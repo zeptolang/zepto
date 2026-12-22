@@ -1161,7 +1161,7 @@ static void play_start(Str *log) {
     for (int pass = 0; pass < 2; pass++) { // counted first, then read
         pl.nev = 1; // 0: no event
         for (i64 i = 0; i < nfiles; i++) read_log(files[i], sizes[i], i > 0);
-        if (pass == 0 && pl.nev == 1) play_die(rt_sprintf("%s: nothing can be read with the key in %s", log, k));
+        if (pass == 0 && pl.nev == 1 && log_before(files[0], sizes[0]) < 0) play_die(rt_sprintf("%s: nothing can be read with the key in %s", log, k));
         if (pass == 0) pl.ev = sys_mmap((u64)(pl.nev + 1) * sizeof(Ev));
     }
     if (lost && cut) pl.hole = rt_sprintf("the end of log %d is missing; log %d by itself, given instead of the folder, plays what is behind it", pl.nos[nfiles - 1], lost);
@@ -1575,9 +1575,9 @@ List *rec_args(void) {
         if (pl.ev[i].kind == K_ARGS) {
             In in = in_of(&pl.ev[i]);
             for (i64 n = (i64)rnum(&in); n > 0 && in.p < in.e; n--) list_push(l, (u64)rstr(&in));
-            break;
+            return l;
         }
-    return l;
+    cut(0); // killed before it had written them down
 }
 
 // --- files: nothing outside is touched when a recording is played back ---

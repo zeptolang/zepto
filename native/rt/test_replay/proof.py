@@ -256,6 +256,7 @@ def one_try(name):
                 out = f"{w}/out{i}"
                 p = play(app, rec, no, f"{w}/played{i}", out)
                 last = json.loads(open(out, encoding="utf-8").read().strip().split("\n")[-1])
+                if no == logs[-1] and os.path.getsize(f"{rec}/{no}.zrec") == 256 << 10 and p.returncode == 0 and last.get("end", 0) < last.get("first", 0): continue # killed when it had just begun this log, before the first request in it
                 res["middle"] = res.get("middle", 0) + 1
                 x, y = open(f"{w}/played{i}/tables.jsonl", "rb").read(), open(left[i], "rb").read()
                 if p.returncode or last.get("unanswered") or "end" not in last or not x.startswith(y): res["bad"].append(f"from log {no} on: exit {p.returncode} {str(last)[:600]} data {len(x)} bytes, recorded {len(y)}")

@@ -141,7 +141,9 @@ fn rp_read(path: str) -> RpReport {
             run(l.checked).checked.append(l.is != 0)
         } elif l.saw >= 0 {
             run(l.saw).saw.append((l.table, l.id))
-        } elif l.cut >= 0 {
+        } elif l.cut == 0 {  # no request: the program itself
+            r.early = if l.what != "" { l.what } else { "the program was killed before it got a request, or when serve() had ended" }
+        } elif l.cut > 0 {
             run(l.cut).cut = true
             run(l.cut).gap = l.what
             if l.what != "" { r.early = l.what }

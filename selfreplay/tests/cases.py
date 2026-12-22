@@ -281,6 +281,9 @@ def holes():  # a log in the middle is missing, empty or damaged: never "all is 
     open(second, "wb").write(keep); n = 32 + whole(s, second)
     for cut in (keep[:n], keep[:n] + bytes(len(keep) - n)):  # its end is lost, exactly behind a record
         open(second, "wb").write(cut); code, out = tool("diff", s.main, other, s.rec); assert code == 3, out; has(out, "the end of log 2 is missing")
+        code, out = tool("replay", second, s.main); assert code == 0, out; has(out, "0 requests", "the end of log 2 is missing"); lacks(out, "1970", "request 0")
+        alone = s.w + "/alone"; shutil.rmtree(alone, ignore_errors=True); os.mkdir(alone); shutil.copy(s.rec + ".key", alone + ".key"); shutil.copy(second, alone)  # killed when it had just begun it
+        code, out = tool("replay", alone, s.main); assert code == 0, out; has(out, "0 requests", "killed before it got a request"); lacks(out, "1970", "request 0")
     open(second, "wb").write(keep); first = f"{s.rec}/{logs[0]}"; keep = open(first, "rb").read(); open(first, "wb").write(b"ZREC0001" + keep[8:])  # of another version
     code, out = tool("diff", s.main, other, s.rec); assert code == 1, out; has(out, "000001.zrec is not played", "GET /bug: 1 answer of 1 differs")
     code, out = tool("diff", s.main, s.main, s.rec); assert code == 3, out

@@ -13,17 +13,20 @@
 #include "rt.h"
 
 typedef struct Space {
-    u64 since; // nodes made at this time or later belong to this space and are changed in place; 0: all
+    u64 since; // 0: every node is changed in place. Otherwise the same as now: only those that were made at this time
     u64 now;   // the time of new nodes
     i64 shift; // from the address at which its nodes are read to the one at which they are written
     void *(*take)(struct Space *s, u64 size);       // where to write a new node: never 0 after ready() has said yes
     void (*drop)(struct Space *s, const void *node); // the newest version has no such node any more. Its first word is its time
-    bool (*ready)(struct Space *s, i64 nodes);       // whether so many nodes of any size can be taken; false: no memory
+    bool (*ready)(struct Space *s, i64 nodes);       // whether so many nodes of up to TREE_MOST bytes can be taken; false: no memory
 } Space;
 
-enum { TREE_NODES = 40, TREE_MOST = 1088 }; // one change of a tree never takes more nodes, nor larger ones: ask ready() before each
+// One change of a tree never takes more nodes, nor larger ones: ask ready() before each. A row needs at most 20 (new nodes
+// above the tree and a path down, for 11 levels of 6 bits), a hash 21, and a list 14 + 2 for each level above its leaves, of which
+// LIST_TALL has 13. That more are dropped than taken is possible, up to about 65: a drop() that needs memory must know it.
+enum { TREE_NODES = 40, TREE_MOST = 1088 };
 
-// --- rows by id: 64 children for each node, no deeper than the ids need ---
+// --- rows by id: 64 children for each node, no deeper than the ids need. A row alone among its 64 ids costs a node of 528 bytes ---
 
 typedef struct ById {
     const void *top;
@@ -33,11 +36,13 @@ typedef struct ById {
 
 const void *byid_get(const ById *x, i64 id); // or 0
 void byid_set(Space *s, ById *x, i64 id, const void *row); // 0 takes it out: its place stays until byid_trim
-void byid_room(Space *s, ById *x, i64 id); // after this byid_set needs no node, if the space changes all nodes in place
+void byid_room(Space *s, ById *x, i64 id); // after this byid_set needs no node, if since is 0
 void byid_all(const ById *x, const void **out); // all rows, in the order of ids
 bool byid_place(const ById *x, i64 id);    // whether there is such a place
+// Takes the place of an id away that has no row, with those of its neighbours if all 64 are empty. Afterwards byid_set takes nodes.
 void byid_trim(Space *s, ById *x, i64 id);
-// Drops all nodes made at this time or later (0: all), and calls row, which may be 0, for each row below them.
+// Drops all nodes made at this time or later (0: all), and calls row, which may be 0, for each row below them, also for older ones.
+// The root stays as it is: who goes on with the tree forgets it.
 void byid_free(Space *s, const ById *x, u64 since, void (*row)(void *arg, const void *row), void *arg);
 
 #define BYID_TALL 11
@@ -61,7 +66,7 @@ Found byval_find(ByVal x, u64 h);
 
 enum { WAS_THERE, ALONE, WITH_OTHERS };
 int byval_add(Space *s, ByVal *x, u64 h, i64 id, i64 *other); // *other: one that is there already WITH_OTHERS
-bool byval_cut(Space *s, ByVal *x, u64 h, i64 id); // false: it was not there. Needs no node if the space changes all nodes in place
+bool byval_cut(Space *s, ByVal *x, u64 h, i64 id); // false: it was not there. Needs no node if since is 0
 bool byval_single(ByVal x); // no hash has two ids
 void byval_free(Space *s, ByVal x, u64 since);
 

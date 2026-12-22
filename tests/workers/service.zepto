@@ -1,0 +1,65 @@
+// The service of server.py.   PROGRAM PORT FOLDER
+table Item {
+    key: str unique
+    n: int = 0
+    text: str = ""
+}
+
+struct NewItem {
+    key: str
+    text: str = ""
+}
+
+route GET "/health" () -> str { return "ok" }
+
+route POST "/items" (body: NewItem) -> 201 int {
+    return Item.add(key=body.key, text=body.text).id
+}
+
+route GET "/items" () -> {str: int} {
+    return {i.key: i.n for i in Item}
+}
+
+route GET "/len/{id}" (id: int) -> int {
+    let i = Item.get(id)
+    return if i == none { -1 } else { len(i.text) }
+}
+
+route POST "/bump/{id}" (id: int) -> int {
+    let i = Item.get(id)
+    if i == none { fail(404, "no such item") }
+    i.n += 1
+    return i.n
+}
+
+route POST "/big" (key: str, size: int) -> int {
+    return Item.add(key=key, text="x" * size).id
+}
+
+// tells another service what it has read
+route POST "/tell" (port: int) -> int {
+    let n = len(Item)
+    fetch(f"http://127.0.0.1:{port}/told", method="POST", body=str(n))
+    return n
+}
+
+route GET "/events" () -> Events {
+    send(str(len(Item)))
+}
+
+// looks again and again, as services do that tell their clients of changes
+route GET "/ticks" () -> Events {
+    while true {
+        send(str(len(Item)))
+        sleep(0.05)
+    }
+}
+
+route POST "/leave" (key: str) {
+    Item.add(key=key)
+    exit(3)
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1], max_body=20000000)
+}

@@ -1,0 +1,305 @@
+"""The whole server with its journal process (ZEPTO_WORKERS=1) and without it, on macOS and Linux.
+     server.py ZC RT RT_TEST [--rounds N] [--only NAME]
+RT_TEST is the runtime built with HOOKS=RT_TEST sh native/rt/build.sh: there the disk can be made slow or fail."""
+import http.client, http.server, json, os, platform, random, re, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
+
+HERE = os.path.dirname(os.path.abspath(__file__)); LINUX = sys.platform == "linux"
+ARGS = sys.argv[1:]
+def option(name, default):
+    if name not in ARGS: return default
+    i = ARGS.index(name); v = ARGS[i + 1]; del ARGS[i:i + 2]; return v
+ROUNDS, ONLY = int(option("--rounds", 4)), option("--only", "")
+ZC, RT, RT_TEST = (os.path.abspath(a) for a in ARGS)
+BOX = tempfile.mkdtemp(prefix="workers-"); servers = []; bad = []; checks = [0]
+
+def check(ok, what, *more):
+    checks[0] += 1
+    if not ok: bad.append(what); print("FAILED:", what, *[str(m)[:600] for m in more], flush=True)
+    return ok
+
+def alive(pid):
+    try: return open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0] != "Z" if LINUX else "Z" not in (subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout or "Z")
+    except OSError: return False
+
+def children(pid):
+    if not LINUX: return [int(x) for x in subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True).stdout.split()]
+    out = []
+    for q in os.listdir("/proc"):
+        try:
+            if q.isdigit() and open(f"/proc/{q}/stat").read().rsplit(")", 1)[1].split()[1] == str(pid): out.append(int(q))
+        except OSError: pass
+    return out
+
+class Server:
+    def __init__(self, exe, folder, workers, pre=(), **env):
+        self.folder, self.file = folder, folder + "/tables.jsonl"
+        with socket.socket() as s: s.bind(("127.0.0.1", 0)); self.port = s.getsockname()[1]
+        self.log = open(folder + ".log", "ab+"); self.log_from = self.log.tell()
+        self.p = subprocess.Popen([*pre, exe, str(self.port), folder], env={**os.environ, "ZEPTO_WORKERS": str(workers), **{k: str(v) for k, v in env.items()}}, stdout=subprocess.DEVNULL, stderr=self.log)
+        servers.append(self); end = time.time() + 60
+        while True:
+            if self.p.poll() is not None: raise RuntimeError(f"the server ended with {self.p.returncode}: {self.said()}")
+            try: self.ask("GET", "/health"); break
+            except (OSError, http.client.HTTPException):
+                if time.time() > end: raise
+                time.sleep(.01)
+        self.kids = children(self.p.pid)
+        check(len(self.kids) == (1 if workers else 0), f"{workers}: number of processes", self.kids)
+
+    def said(self): self.log.flush(); self.log.seek(self.log_from); return self.log.read().decode("utf-8", "replace")
+    def conn(self): return http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
+    def ask(self, method, path, body=None, c=None):
+        k = c or self.conn(); k.request(method, path, None if body is None else json.dumps(body), {"Content-Type": "application/json"}); r = k.getresponse(); t = r.read().decode()
+        if not c: k.close()
+        return r.status, t
+    def add(self, key, c=None, text=""): return self.ask("POST", "/items", {"key": key, "text": text}, c)
+    def items(self): return json.loads(self.ask("GET", "/items")[1])
+    def kill(self): self.p.kill(); self.p.wait()
+    def stop(self):
+        self.p.send_signal(signal.SIGTERM); r = self.p.wait(20)
+        check(r == 0, "exit code after SIGTERM", r, self.said()); self.gone(); return r
+    def gone(self):
+        """The journal process does not outlive the server."""
+        end = time.time() + 5
+        while any(alive(k) for k in self.kids) and time.time() < end: time.sleep(.01)
+        check(not any(alive(k) for k in self.kids), "a process is left over", self.kids)
+
+def folder(name): d = tempfile.mkdtemp(prefix=name + "-", dir=BOX); return d
+
+def at_once(n, f):
+    out = [None] * n
+    def run(i):
+        try: out[i] = f(i)
+        except Exception as e: out[i] = e
+    ts = [threading.Thread(target=run, args=(i,)) for i in range(n)]; [t.start() for t in ts]; [t.join() for t in ts]; return out
+
+def kinds(answers): return {x[0] if isinstance(x, tuple) else None if isinstance(x, http.client.RemoteDisconnected) else repr(x) for x in answers} # None: the connection was closed without an answer
+
+class Load:
+    """Clients that add items and count one up; `done` holds what was answered."""
+    def __init__(self, s, n=6, big=False): self.s, self.done, self.bumps, self.other, self.stop, self.big = s, [], 0, [], False, big; self.lock = threading.Lock(); self.ts = [threading.Thread(target=self.run, args=(i,)) for i in range(n)]; [t.start() for t in self.ts]
+    def run(self, i):
+        c = self.s.conn(); k = 0; tag = os.urandom(4).hex(); r = random.Random(tag)
+        while not self.stop:
+            k += 1; key = f"{tag}-{k}"
+            try:
+                if self.big and r.random() < .1: a = self.s.ask("POST", f"/big?key={key}&size={r.choice([70000, 1048000, 1048576, 1500000, 3000000])}", {}, c)
+                elif i == 0: a = self.s.ask("POST", "/bump/1", {}, c); key = None
+                else: a = self.s.add(key, c, "t" * r.choice([0, 10, 300, 5000]))
+            except (OSError, http.client.HTTPException): return
+            with self.lock:
+                if a[0] in (200, 201): self.done.append(key) if key else setattr(self, "bumps", max(self.bumps, int(a[1])))
+                else: self.other.append(a)
+    def end(self): self.stop = True; [t.join() for t in self.ts]
+
+def holds(s, load, what):
+    now = s.items(); lost = [k for k in load.done if k not in now]
+    check(not lost, f"{what}: {len(lost)} of {len(load.done)} answered items are lost", lost[:5])
+    check(not load.bumps or now.get("one", 0) in (load.bumps, load.bumps + 1), f"{what}: the counter", now.get("one"), load.bumps)
+    return len(load.done)
+
+# --- the tests: exe, test build, workers ---
+
+def order(exe, test, w):
+    """With an fsync of 300 ms: nothing that tells of a change leaves before the change is on the disk."""
+    told = []
+    class Other(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        def do_POST(self):
+            told.append((time.time(), int(self.rfile.read(int(self.headers["Content-Length"]))))); self.send_response(200); self.send_header("Content-Length", "2"); self.end_headers(); self.wfile.write(b"ok")
+        def log_message(self, *a): pass
+    other = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Other); threading.Thread(target=other.serve_forever, daemon=True).start(); port = other.server_address[1]
+    s = Server(test, folder("order"), w, ZEPTO_TEST_SYNC_MS=300); s.add("first")
+    s.ask("POST", f"/tell?port={port}", {})  # from here on the connection to the other service is open
+    for i in range(3):
+        told.clear(); start = time.time(); when = {}
+        def one(k):
+            time.sleep([0, .05, .1, .1, .1][k]); a = s.add(f"a{i}{k}") if k < 2 else s.ask("POST", f"/tell?port={port}", {}) if k == 2 else s.ask("GET", "/events") if k == 3 else s.ask("GET", "/items"); when[k] = time.time(); return a
+        a = at_once(5, one); n = 2 * i + 3
+        check([x[0] for x in a] == [201, 201, 200, 200, 200], f"{w}: answers while the disk is slow", a)
+        check(when[0] - start > .29 and when[1] - start > .34, f"{w}: a change is answered before the disk can have it", when[0] - start, when[1] - start)
+        for what, count, at in (("fetch", told[0][1], told[0][0]), ("stream", int(re.search(r"data: (\d+)", a[3][1])[1]), when[3]), ("answer", len(json.loads(a[4][1])), when[4])):
+            if count >= n - 1: check(at >= when[0] - .02, f"{w}: a {what} told of the first item {when[0] - at:.3f} s too early")
+            if count >= n: check(at >= when[1] - .02, f"{w}: a {what} told of the second item {when[1] - at:.3f} s too early")
+        check(max(when.values()) - start < 1.0, f"{w}: at most three fsyncs", max(when.values()) - start)
+    a = at_once(20, lambda i: (s.add(f"b{i}"), time.time())); check(all(x[0][0] == 201 for x in a), f"{w}: 20 at once", a); s.stop(); other.shutdown()
+
+def failing(exe, test, w):
+    """fsync fails while requests wait, also when the lost lines are to be cut off for good, and works again. Nobody can say that such a change did not happen: it gets no answer."""
+    flag = BOX + f"/fails{w}"; d = folder("failing"); s = Server(test, d, w, ZEPTO_TEST_FSYNC=flag, ZEPTO_TEST_SYNC_MS=30); s.add("one"); s.add("two")
+    for i in range(3):
+        open(flag, "w").close(); a = at_once(8, lambda k: s.add(f"lost{i}{k}")); check(kinds(a) <= {None, 503} and None in kinds(a), f"{w}: the disk fails", a)
+        check(s.items().keys() == {"one", "two"} | {f"back{k}" for k in range(i)}, f"{w}: only what is stored can be read", s.items())
+        a = s.add("no"); check(a[0] == 503, f"{w}: 503 while the disk fails", a); os.remove(flag)
+        a = s.add(f"back{i}"); check(a == (201, str(3 + i)), f"{w}: the disk works again, and ids have no gap", a)
+    a = at_once(8, lambda k: s.add(f"more{k}")); check(sorted(int(x[1]) for x in a) == list(range(6, 14)), f"{w}: ids afterwards", a)
+    before = s.items(); s.kill(); s = Server(test, d, w); check(s.items() == before, f"{w}: the same after a restart"); s.stop()
+
+def once(exe, test, w):
+    """fsync fails once. What was refused is cut off for good before anybody hears of it, and the next change is stored."""
+    flag = BOX + f"/once{w}"; d = folder("once"); s = Server(test, d, w, ZEPTO_TEST_FSYNC=flag, ZEPTO_TEST_SYNC_MS=30); s.add("one"); have = {"one"}
+    for i in range(6):
+        with open(flag + "-", "w") as f: f.write("once")
+        os.rename(flag + "-", flag); a = at_once(8, lambda k: s.add(f"x{i}{k}")); check(kinds(a) <= {500, 201} and 500 in kinds(a), f"{w}: the disk fails once", a)
+        have |= {f"x{i}{k}" for k in range(8) if a[k][0] == 201}; check(s.items().keys() == have, f"{w}: what is answered can be read, and nothing else", s.items(), have)
+        a = s.add(f"y{i}"); have.add(f"y{i}"); check(a[0] == 201, f"{w}: the next one is stored", a)
+    check("the journal process has ended" not in s.said() and len(children(s.p.pid)) == (1 if w else 0), f"{w}: the journal process is still there", s.said())
+    s.kill(); s = Server(test, d, w); check(s.items().keys() == have, f"{w}: the same after a restart", s.items(), have); s.stop()
+
+def journal_killed(exe, test, w):
+    if not w: return
+    total = 0
+    for i in range(ROUNDS):
+        d = folder("jk"); s = Server(exe, d, w); s.add("one"); l = Load(s, big=i % 2); time.sleep(random.random() * .5); os.kill(s.kids[0], 9); time.sleep(.3); l.end()
+        check(not l.other, "answers after the journal process was killed", l.other[:3]); total += holds(s, l, "journal process killed")
+        check("the journal process has ended" in s.said() and s.said().count("\n") == 1, "the log says it once", s.said())
+        if i % 2: s.kill()
+        else: s.stop()
+        s = Server(exe, d, w); holds(s, l, "journal process killed, after a restart"); s.stop()
+    return f"{total} answers"
+
+def server_killed(exe, test, w):
+    d = folder("sk"); s = Server(exe, d, w); s.add("one"); total = 0; slow = 0; done = []
+    for i in range(ROUNDS * 2):
+        l = Load(s, big=i % 2); time.sleep(.05 + random.random() * .4); s.kill(); l.end(); t = time.time()
+        old = s; s = Server(exe if i % 3 else test, d, w if i % 4 else 1 - w); slow = max(slow, time.time() - t); old.gone(); done += l.done; l.done = done; total = holds(s, l, "server killed")
+    s.stop(); return f"{total} answers, start after a kill at most {slow:.2f} s"
+
+def big_lines(exe, test, w):
+    """Lines longer than the ring between short ones, and the data after a restart."""
+    d = folder("big"); s = Server(test, d, w, ZEPTO_TEST_SYNC_MS=20); s.add("one"); sizes = [10, 1048400, 1048576, 1048600, 5, 2500000, 9000000, 0, 1048500, 1, 3000000, 3000000]
+    a = at_once(len(sizes), lambda i: s.ask("POST", f"/big?key=k{i}&size={sizes[i]}", {})); check(all(x[0] == 200 for x in a), f"{w}: big lines", a)
+    want = {int(x[1]): z for x, z in zip(a, sizes)}; got = lambda: {i: int(s.ask("GET", f"/len/{i}")[1]) for i in want}
+    check(got() == want, f"{w}: big rows"); s.stop(); s = Server(exe, d, w); check(got() == want, f"{w}: big rows after a restart"); s.stop()
+
+def rewritten(exe, test, w):
+    """The file is written anew under load, three times (however slow the disk is), and the server is killed at some moment."""
+    d = folder("re"); s = Server(exe, d, w); s.add("one"); most = 0; anew = 0; size = 0; end = time.time() + 90; c = [s.conn() for _ in range(64)]; done = [0]; go = lambda: anew < 3 and time.time() < end
+    def bump(k):
+        best = 0
+        while go(): a = s.ask("POST", "/bump/1", {}, c[k]); assert a[0] == 200, a; best = max(best, int(a[1])); done[0] += 1
+        return best
+    seen = []
+    def look():
+        nonlocal anew, size
+        while go():
+            n = os.path.getsize(s.file); anew += n < size; size = n; time.sleep(.002)
+    t = threading.Thread(target=look); t.start(); best = at_once(64, bump); t.join(); check(all(isinstance(b, int) for b in best), f"{w}: counting", best); most = max(best); s.kill()
+    s = Server(exe, d, w); n = s.items()["one"]; check(n in (most, most + 1), f"{w}: the counter after {anew} new files", n, most); s.stop()
+    check(anew >= 3, f"{w}: the file was written anew three times", anew, most)
+    return f"{most} changes, {anew} new files"
+
+def stopped(exe, test, w):
+    """SIGTERM under load: what was answered is stored, nobody is left, and the folder is free at once."""
+    d = folder("st"); s = Server(exe, d, w); s.add("one"); done = []
+    for i in range(ROUNDS): l = Load(s); time.sleep(random.random() * .3); s.stop(); l.end(); s = Server(exe, d, w); done += l.done; l.done = done; holds(s, l, "stopped")
+    a = None
+    try: a = s.ask("POST", "/leave?key=last", {})
+    except (OSError, http.client.HTTPException): pass
+    check(s.p.wait(10) == 3 and a is None, f"{w}: exit(3) in a route", a, s.p.returncode); s.gone(); s = Server(exe, d, w); check(set(done) <= s.items().keys(), f"{w}: after exit"); s.stop()
+    s = Server(exe, d, w); t = time.time(); r = subprocess.run([exe, str(s.port + 1), d], env={**os.environ, "ZEPTO_WORKERS": str(w)}, capture_output=True, text=True, timeout=60); took = time.time() - t
+    check(r.returncode == 1 and "another program is running" in r.stderr, f"{w}: a second one", r); check(took < 2, f"{w}: a second one gives up at once", took); s.stop(); return f"a second one gives up after {took:.1f} s"
+
+def bell(exe, test, w):
+    """Lines that fill the ring all the time: a route takes the byte of the bell that the loop has been told of. Once both slept for ever."""
+    s = Server(exe, folder("bell"), w); end = time.time() + 6; n = [0]
+    def run(i):
+        c = s.conn(); k = 0; c.timeout = 20
+        while time.time() < end: k += 1; a = s.add(f"{i}-{k}", c, "t" * 40000); assert a[0] == 201, a; n[0] += 1
+        return True
+    a = at_once(64, run); check(a == [True] * 64, f"{w}: 64 clients with lines of 40 KB", [x for x in a if x is not True][:3]); s.kill() if any(x is not True for x in a) else s.stop(); return f"{n[0]} answers"
+
+def used(pid):
+    if LINUX: x = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split(); return (int(x[11]) + int(x[12])) / os.sysconf("SC_CLK_TCK")
+    m, x = subprocess.run(["ps", "-o", "cputime=", "-p", str(pid)], capture_output=True, text=True).stdout.strip().rsplit(":", 1); return 60 * int(m.split(":")[-1]) + float(x)
+
+def gone(exe, test, w):
+    """The disk stands still while clients leave, say that they send no more, or go on asking. That costs no processor time and no memory without end."""
+    if not w: return
+    s = Server(exe, folder("gone"), w); s.add("one"); add = lambda k: (b := json.dumps({"key": k, "text": ""})) and f"POST /items HTTP/1.1\r\nHost: x\r\nContent-Length: {len(b)}\r\n\r\n{b}".encode()
+    c = {k: socket.create_connection(("127.0.0.1", s.port), timeout=20) for k in ("stays", "closes", "resets", "half", "asks", "last", "stream")}; c["stream"].sendall(b"GET /ticks HTTP/1.1\r\nHost: x\r\n\r\n"); time.sleep(.1); os.kill(s.kids[0], signal.SIGSTOP)
+    try:
+        for k in c:
+            if k != "stream": c[k].sendall(add(k) if k != "last" else add(k).replace(b"Host: x", b"Host: x\r\nConnection: close") + add("not taken"))
+        time.sleep(.3); c["closes"].close(); c["stream"].close(); c["resets"].setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0)); c["resets"].close(); c["half"].shutdown(socket.SHUT_WR)
+        c["asks"].settimeout(1); one = b"GET /items HTTP/1.1\r\nHost: x\r\n\r\n"; sent = 0
+        try:
+            while sent < 200_000 * len(one): sent += c["asks"].send((one * 200)[sent % len(one):])
+        except socket.timeout: pass
+        asked = sent // len(one)
+        time.sleep(.3); t = used(s.p.pid); time.sleep(1.5); t = used(s.p.pid) - t; mb = int(subprocess.run(["ps", "-o", "rss=", "-p", str(s.p.pid)], capture_output=True, text=True).stdout) / 1024 if not LINUX else int(re.search(r"VmRSS:\s*(\d+)", open(f"/proc/{s.p.pid}/status").read())[1]) / 1024
+    finally: os.kill(s.kids[0], signal.SIGCONT)
+    check(t < .15, f"the server computes for {t:.2f} of 1.5 s while the disk stands still"); check(asked < 200_000 and mb < 100, "a connection may ask on without end", asked, mb); c["asks"].settimeout(20)
+    end = lambda: c["asks"].sendall((one[sent % len(one):] if sent % len(one) else b"") + one.replace(b"Host: x", b"Host: x\r\nConnection: close")); t = threading.Thread(target=end); t.start(); got = b""; n = 0
+    try:
+        while (b := c["asks"].recv(1 << 20)): n += (got + b).count(b"HTTP/1.1 ") - got.count(b"HTTP/1.1 "); got = (got + b)[-20:]
+    except socket.timeout: pass
+    t.join(); want = 1 + sent // len(one) + (sent % len(one) > 0) + 1; check(n == want, "the server listens again, and every request behind the slow one has its answer", n, want)
+    for k in ("stays", "half", "last"): a = c[k].recv(4000); check(a.startswith(b"HTTP/1.1 201"), f"the answer of `{k}`", a[:200])
+    check(s.items().keys() == {"one", "stays", "closes", "resets", "half", "asks", "last"}, "what is stored", s.items()); s.stop(); return f"{asked} requests until it did not listen, {mb:.0f} MB"
+
+def mixed(exe, test, w):
+    """Room can be reserved for some lines and not for others: the ring and the server itself write in turn."""
+    if not w: return
+    total = 0
+    for i in range(ROUNDS):
+        d = folder("mixed"); s = Server(test, d, w, ZEPTO_TEST_NO_ROOM=3, ZEPTO_TEST_SYNC_MS=3 * (i % 3)); s.add("one"); l = Load(s, big=i % 2); time.sleep(.3)
+        if i % 4 == 1: os.kill(s.kids[0], 9)
+        elif i % 4 == 3: s.kill()
+        time.sleep(.1); l.end(); total += holds(s, l, "mixed") if i % 4 != 3 else 0; s.kill(); s = Server(exe, d, w); holds(s, l, "mixed, after a restart"); s.stop()
+    return f"{total} answers"
+
+def twice(exe, test, w):
+    """Two failures, one after the other. Once the service answered 503 for ever afterwards."""
+    if not w: return
+    for how in ("the process dies", "the file cannot be opened again"):
+        flag = BOX + "/twice"; d = folder("twice"); s = Server(test, d, w, ZEPTO_TEST_FSYNC=flag); s.add("one"); open(flag, "w").close(); a = at_once(1, lambda i: s.add("two")); check(kinds(a) == {None}, f"{how}: the disk fails", a)
+        if how == "the process dies": os.kill(s.kids[0], 9); time.sleep(.2)
+        else: os.chmod(s.file, 0)
+        os.remove(flag); a = [s.add(f"a{i}")[0] for i in range(2)]; os.chmod(s.file, 0o600); a += [s.add(f"b{i}")[0] for i in range(4)]
+        if how == "the process dies" or os.getuid(): check("the journal process has ended" in s.said(), f"{how}: the log says so", s.said())
+        check(a == [201] * 6, f"{how}: the disk works again", a); s.stop(); s = Server(exe, d, w); check(len(s.items()) == 7, f"{how}: after a restart", s.items()); s.stop()
+
+def closed(exe, test, w):
+    """Started without stdin, stdout and stderr (`<&- >&-`): the lock of the folder must not be one of them, or the journal process gives it up."""
+    if not w: return
+    d = folder("closed"); s = Server(test, d, w, pre=("sh", "-c", 'exec "$@" <&- >&-', "x"), ZEPTO_TEST_SYNC_MS=20); s.add("one"); os.kill(s.kids[0], signal.SIGSTOP); t = threading.Thread(target=lambda: at_once(1, lambda i: s.add("old"))); t.start(); time.sleep(.2); s.kill()
+    try: r = subprocess.run([exe, str(s.port + 1), d], env={**os.environ, "ZEPTO_WORKERS": "1"}, capture_output=True, text=True, timeout=30); check("another program is running" in r.stderr, "a second server while the old journal process writes", r)
+    except subprocess.TimeoutExpired: check(False, "a second server starts while the old journal process still writes")
+    finally: os.kill(s.kids[0], signal.SIGCONT)
+    t.join(); s.gone(); s = Server(exe, d, w); check({"one"} <= s.items().keys() <= {"one", "old"}, "what is there", s.items()); s.stop()
+
+def full(exe, test, w):
+    """A disk that is really full (Linux: /dev/shm): only the request that finds it full fails."""
+    if not LINUX or os.statvfs("/dev/shm").f_bavail * 4096 > 1 << 30: return "not here"
+    d = tempfile.mkdtemp(prefix="workers-full-", dir="/dev/shm"); fill = d + ".fill"
+    try:
+        s = Server(exe, d + "/data", w) if os.mkdir(d + "/data") is None else None; s.add("one"); v = os.statvfs(d)
+        with open(fill, "wb") as f: f.write(b"x" * (v.f_bavail * v.f_bsize - 600000))
+        n = 0; keys = ["one"]
+        while n < 400:
+            a = s.add(f"f{n}", text="y" * 5000); n += 1
+            if a[0] == 201: keys.append(f"f{n - 1}")
+            else: break
+        check(a[0] == 500 and n > 20, f"{w}: the disk is full", a, n); check(list(s.items()) == keys, f"{w}: the others stay")
+        a = [s.add(f"g{i}", text="z" * 5000) for i in range(3)]; check(all(x[0] in (500, 503) for x in a) and s.items(), f"{w}: still full", a)
+        os.remove(fill); a = s.add("room"); check(a[0] == 201, f"{w}: room again", a); keys.append("room"); s.kill(); s.gone(); s = Server(exe, d + "/data", w); check(list(s.items()) == keys, f"{w}: after a restart", len(keys)); s.stop()
+        return f"{n} lines until it was full"
+    finally: shutil.rmtree(d, ignore_errors=True); shutil.rmtree(d + "/data", ignore_errors=True); [os.remove(x) for x in (fill, d + "/data.log") if os.path.exists(x)]
+
+try:
+    cpu = "arm64" if platform.machine() in ("arm64", "aarch64") else "amd64"; exes = []
+    for rt, name in ((RT, "service"), (RT_TEST, "service-test")):
+        exes.append(f"{BOX}/{name}"); subprocess.run([ZC, "build", HERE + "/service.zepto", "-o", exes[-1], "--target", f"{'linux' if LINUX else 'darwin'}/{cpu}", "--rt", rt, "--tls", os.path.dirname(RT) + "/tls_arm64.elf"], check=True)
+    for f in (order, failing, once, twice, big_lines, bell, gone, full, closed, mixed, rewritten, stopped, journal_killed, server_killed):
+        if ONLY and f.__name__ != ONLY: continue
+        for w in (1, 0):
+            t = time.time(); n = len(bad)
+            try: r = f(*exes, w)
+            except Exception as e: check(False, f"{f.__name__}, workers {w}", type(e).__name__, e); r = ""
+            print(f"{f.__name__}, workers {w}: {'ok' if len(bad) == n else 'FAILED'} {r or ''} ({time.time() - t:.1f} s)", flush=True)
+finally:
+    for s in servers:
+        if s.p.poll() is None: s.p.kill(); s.p.wait()
+    shutil.rmtree(BOX, ignore_errors=True)
+print(f"{checks[0]} checks, load {os.getloadavg()[0]:.0f}\n" + ("WORKERS OK" if not bad else f"WORKERS FAILED: {len(bad)}")); sys.exit(bool(bad))

@@ -411,9 +411,12 @@ void rt_try_leave(TryFrame *f) { rt_try_top = f->prev; }
 static bool gc_stats;
 void rt_gc_stats(void);
 
+void jproc_leave(void);
+
 _Noreturn void exit_(i64 code) {
     if (rt_in_test) failf("exit(%d) was called in a test", code);
     flushOut();
+    jproc_leave();
     if (gc_stats) rt_gc_stats();
     sys_exit(code);
 }
@@ -1068,6 +1071,9 @@ extern i64 (*rt_data_sync)(void);
 extern bool (*rt_data_lost)(i64 no);
 extern bool (*rt_data_in_doubt)(void);
 extern i64 (*rt_data_losses)(void);
+extern i64 (*rt_data_fd)(void);
+extern bool (*rt_data_rest)(void);
+extern void (*rt_data_news)(void), (*rt_data_settle)(void);
 extern i64 (*rt_tables_changing)(void);
 
 static ProgramDecl empty_program;
@@ -1082,6 +1088,7 @@ static void run(void) {
     rt_data_lost = data_lost;
     rt_data_in_doubt = data_in_doubt;
     rt_data_losses = data_losses;
+    rt_data_fd = data_fd, rt_data_rest = data_rest, rt_data_news = data_news, rt_data_settle = data_settle;
     rt_tables_changing = tables_changing;
     rt_tables_reset = tables_reset;
     rt_fetch_reset = rt_fetch_test;

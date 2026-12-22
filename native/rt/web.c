@@ -69,6 +69,9 @@ i64 (*rt_data_sync)(void);
 bool (*rt_data_lost)(i64 no);
 bool (*rt_data_in_doubt)(void);
 i64 (*rt_data_losses)(void);
+i64 (*rt_data_fd)(void);
+bool (*rt_data_rest)(void);
+void (*rt_data_news)(void), (*rt_data_settle)(void);
 i64 (*rt_tables_changing)(void);
 
 // --- system calls ---
@@ -757,7 +760,7 @@ typedef struct EveryState EveryState;
 enum { MAX_HEADER = (1 << 20) + 4096, MAX_LINES = 500, CHUNK_OUT = 2048 }; // MAX_LINES: MaxHeaderValueCount of net/http
 enum { OUT_MAX = 1 << 20 }; // with more than this to be written, a connection is not read
 enum { CORO_STACK_SIZE = 4 << 20, CORO_GUARD = 1 << 16, CORO_RESERVE = 1 << 20, CORO_KEEP = 64 << 10, CORO_POOL_MAX = 64 };
-enum { TAG_LISTEN = 1, TAG_WAIT = 2, TAG_SIG = 3 };
+enum { TAG_LISTEN = 1, TAG_WAIT = 2, TAG_SIG = 3, TAG_DATA = 5 };
 enum { CORO_ROUTE = 0, CORO_EVERY = 1 };
 
 struct RespQ {
@@ -964,6 +967,12 @@ static void poll_conn(Conn *c, bool read, bool write, bool add) {
         kev_u(e + 4, c->fd, -2, write ? (1 | 4) : (1 | 8), (u64)c); // EVFILT_WRITE, EV_ADD + ENABLE/DISABLE
         sc(0, 363, poll_fd, (i64)e, 2, 0, 0, 0);
     }
+}
+
+// Out of the loop of events. Linux reports a connection that is gone for good again and again, whatever poll_conn asks for.
+static void poll_none(Conn *c) {
+    if (L) sc(21, 0, poll_fd, 2, c->fd, 0, 0, 0), c->poll_r = c->poll_w = false; // EPOLL_CTL_DEL
+    else poll_conn(c, false, false, false);
 }
 
 static void conn_close_ptr(Conn *c) {
@@ -3107,7 +3116,7 @@ static void on_read_active(Conn *c, bool err_hup) {
     if (co->is_events) {
         if (err_hup) {
             c->eof = true, co->write_err = true, co->client_gone = true, co->wake_now = true;
-            poll_conn(c, false, c->poll_w, false);
+            poll_none(c);
             return;
         }
         u8 tmp[4096];
@@ -3161,7 +3170,15 @@ static void on_read_active(Conn *c, bool err_hup) {
     }
 }
 
+// Answers wait for the disk, and this connection has nothing to say that can be used before they are gone. The socket must
+// not wake the loop for it again and again. flush_queued listens again.
+static bool deaf(Conn *c) { return c->qhead && (c->eof || (!c->drain && (c->closing || c->stop_read || full(c)))); }
+
 static void on_read(Conn *c) {
+    if (deaf(c)) {
+        poll_conn(c, false, c->poll_w, false);
+        return;
+    }
     if (full(c) && !c->drain) { // flush_conn reads again when all is written
         poll_conn(c, false, true, false);
         return;
@@ -3247,6 +3264,7 @@ static void on_read(Conn *c) {
         if (r < want || total_read >= MAX_HEADER + (4 << 20)) break;
     }
     if (!c->closed && !c->active && !c->qhead && !c->pending_work && c->eof && c->out.n == 0 && !c->linger) conn_close_ptr(c);
+    else if (!c->closed && deaf(c)) poll_conn(c, false, c->poll_w, false);
 }
 
 static void finish_coro(Coro *co, bool run_next) {
@@ -3300,7 +3318,9 @@ static void flush_queued(Conn *c, i64 synced, bool lost_pass, bool run_next) {
             unread(c, q->waits);
         }
     }
-    if (flush_conn(c) && ready(c)) {
+    if (!flush_conn(c)) return;
+    if (!c->poll_r && !c->poll_w && !c->active && !deaf(c)) poll_conn(c, true, false, false);
+    if (ready(c)) {
         if (run_next) work(c);
         else c->pending_work = true;
     }
@@ -3511,6 +3531,15 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
         kev_u(e, listen_fd, -1, 1, TAG_LISTEN);
         sc(0, 363, poll_fd, (i64)e, 1, 0, 0, 0);
     }
+    i64 data_fd = rt_data_fd ? rt_data_fd() : -1; // the journal process
+    if (data_fd >= 0 && L) {
+        EpollEvent ev = {1, TAG_DATA};
+        sc(21, 0, poll_fd, 1, data_fd, (i64)&ev, 0, 0);
+    } else if (data_fd >= 0) {
+        i64 e[4];
+        kev_u(e, data_fd, -1, 1, TAG_DATA);
+        sc(0, 363, poll_fd, (i64)e, 1, 0, 0, 0);
+    }
     main_gc_stack.hi = rt_stack_hi;
     main_gc_stack.saved_sp = 0;
     rt_gc_stack_add(&main_gc_stack);
@@ -3552,9 +3581,10 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             if (ms_now >= listen_again) listen_again = 0, listen_poll(true);
             else if (wait_ns > (listen_again - ms_now) * 1000000LL) wait_ns = (listen_again - ms_now) * 1000000LL;
         }
+        bool on_way = data_fd >= 0 && rt_data_rest(); // answers wait for the journal process, and it will wake this loop
         for (i64 i = 0; i < nconns; i++) {
             Conn *c = conns[i];
-            if (c->qhead || c->pending_work) { wait_ns = 0; break; }
+            if ((c->qhead && !on_way) || c->pending_work) { wait_ns = 0; break; }
             if (c->linger) {
                 i64 rem = (c->linger - ms_now) * 1000000LL;
                 if (rem < wait_ns) wait_ns = rem;
@@ -3565,7 +3595,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             if (rem < wait_ns) wait_ns = rem;
         }
         for (Coro *co = coro_all; co && wait_ns > 0; co = co->next) {
-            if (co->wake_now || co->wait_sync) {
+            if (co->wait_sync ? !on_way : co->wake_now) {
                 wait_ns = 0;
             } else if (co->waiting || co->wait_write) {
                 i64 rem = co->until_ns - now_ns;
@@ -3637,6 +3667,10 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
                 if (!shutting) accept_all();
                 continue;
             }
+            if (tag == TAG_DATA) {
+                rt_data_news();
+                continue;
+            }
             if ((tag & 3) == TAG_WAIT) {
                 WaitSlot *ws = (WaitSlot *)(tag & ~(u64)3);
                 if (ws->active && ws->coro && ws->coro->waiting) {
@@ -3664,6 +3698,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             }
             if (rd && !c->closed) {
                 if (c->active) on_read_active(c, err_hup);
+                else if (err_hup && c->qhead) conn_close_ptr(c); // nobody is there to get the answers
                 else on_read(c);
             }
         }
@@ -3715,6 +3750,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             if (c->linger ? ms >= c->linger : now > (c->due ? c->due : c->deadline)) conn_close_ptr(c);
         }
     }
+    if (rt_data_settle) rt_data_settle();
     sync_and_flush();
     while (nconns > 0) conn_close_ptr(conns[nconns - 1]);
     if (listen_fd >= 0) sclose(listen_fd), listen_fd = -1;

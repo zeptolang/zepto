@@ -1,0 +1,119 @@
+# The service of tests/workers/onecore.py: many operations on one table in each request, so that their own price shows.
+
+table Item {
+    key: str unique
+    owner: int
+    kind: str
+    note: str
+    n: int
+}
+
+fn next(x: int) -> int {
+    return (x * 1103515245 + 12345) % 2147483648
+}
+
+route GET "/health" () -> str {
+    return "ok"
+}
+
+# Rows from..from+n-1; every owner has about ten of them, every kind a fifth.
+route POST "/add" (from: int, n: int, rows: int) -> int {
+    let x = from + 1
+    for i in range(from, from + n) {
+        x = next(x)
+        Item.add(key=f"key-{i}", owner=x // 16 % (rows // 10 + 1), kind=f"kind{x // 64 % 5}", note="a note", n=i)
+    }
+    return len(Item)
+}
+
+route POST "/get" (seed: int, n: int, rows: int) -> int {
+    let x = seed
+    let sum = 0
+    for i in range(n) {
+        x = next(x)
+        let r = Item.get(1 + x // 16 % rows)
+        if r != none { sum += r.n }
+    }
+    return sum
+}
+
+route POST "/find" (seed: int, n: int, rows: int) -> int {
+    let x = seed
+    let sum = 0
+    for i in range(n) {
+        x = next(x)
+        let r = Item.find(key=f"key-{x // 16 % rows}")
+        if r != none { sum += r.n }
+    }
+    return sum
+}
+
+route POST "/owner" (seed: int, n: int, rows: int) -> int {
+    let x = seed
+    let sum = 0
+    for i in range(n) {
+        x = next(x)
+        sum += len(Item.all(owner=x // 16 % (rows // 10 + 1)))
+    }
+    return sum
+}
+
+route POST "/kind" (seed: int, n: int, rows: int) -> int {
+    let sum = 0
+    for i in range(n) {
+        sum += len(Item.all(kind=f"kind{(seed + i) % 5}"))
+    }
+    return sum
+}
+
+route POST "/scan" (seed: int, n: int, rows: int) -> int {
+    let sum = 0
+    for i in range(n) {
+        for r in Item { sum += r.n }
+    }
+    return sum
+}
+
+route POST "/change" (seed: int, n: int, rows: int) -> int {
+    let x = seed
+    for i in range(n) {
+        x = next(x)
+        let r = Item.get(1 + x // 16 % rows)
+        if r != none { r.n += 1 }
+    }
+    return x
+}
+
+route POST "/move" (seed: int, n: int, rows: int) -> int {
+    let x = seed
+    for i in range(n) {
+        x = next(x)
+        let r = Item.get(1 + x // 16 % rows)
+        if r != none { r.owner = x // 64 % (rows // 10 + 1) }
+    }
+    return x
+}
+
+route POST "/sort" (seed: int, n: int, rows: int) -> int {
+    let x = seed
+    for i in range(n) {
+        x = next(x)
+        let r = Item.get(1 + x // 16 % rows)
+        if r != none { r.kind = f"kind{x // 64 % 5}" }
+    }
+    return x
+}
+
+route POST "/cut" (seed: int, n: int, rows: int) -> int {
+    let x = seed
+    for i in range(n) {
+        x = next(x)
+        let r = Item.get(1 + x // 16 % rows)
+        if r != none { r.delete() }
+    }
+    return len(Item)
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

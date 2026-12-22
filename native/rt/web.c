@@ -3204,6 +3204,13 @@ static void time_next(Conn *c) {
 // The last answer waits until work has seen the end of the body, as its head may still change (splice_close).
 static bool held(Conn *c) { return c->hold && c->drain; }
 
+// Bytes of the client that nobody reads would turn the close into a reset, which can take the answer from a client that has not
+// read it yet: true if there are some behind the last request.
+static bool leftover(Conn *c) {
+    u8 b[4096];
+    return !c->eof && sys_read(c->fd, b, sizeof b) > 0;
+}
+
 // Writes what can be written; false if the connection is finished and closed.
 static bool flush_conn(Conn *c) {
     if (!c || c->closed) return false;
@@ -3238,6 +3245,7 @@ static bool flush_conn(Conn *c) {
     if (c->poll_w) poll_conn(c, c->poll_r || !c->active, false, false); // on_read may have left it alone
     if (c->qhead || c->active) return true; // never close/linger while queued answers or active coroutine remain
     if (c->closing && c->drain && !c->eof) return true; // the rest of the body first
+    if (c->closing && !c->waitclose) c->waitclose = leftover(c); // remembered: this may be called again while c waits
     if (c->closing && c->waitclose) { // shut the writing side, read nothing more, close after 500 ms
         sc(210, 134, c->fd, 1, 0, 0, 0, 0);
         if (L) sc(21, 0, poll_fd, 2, c->fd, 0, 0, 0); // EPOLL_CTL_DEL
@@ -3697,11 +3705,22 @@ static void more_files(void) {
     sys_call(164, 195, L ? 7 : 8, (i64)want, 0, 0, 0, 0);
 }
 
+// No file is free for a new client: those that have their answer and only wait to be closed give theirs back. True if there were some.
+static bool give_way(void) {
+    bool any = false;
+    for (i64 i = nconns - 1; i >= 0; i--)
+        if (conns[i]->linger) conn_close_ptr(conns[i]), any = true;
+    return any;
+}
+
 static void accept_all(void) {
     for (;;) {
         i64 fd = L ? sc(242, 0, listen_fd, 0, 0, 0x800 | 0x80000, 0, 0) : sc(0, 30, listen_fd, 0, 0, 0, 0, 0);
         if (fd == -EINTR_) continue;
-        if (fd == -24 || fd == -23) listen_poll(false), listen_again = now_ms_() + 50; // EMFILE, ENFILE
+        if (fd == -24 || fd == -23) { // EMFILE, ENFILE
+            if (give_way()) continue;
+            listen_poll(false), listen_again = now_ms_() + 50;
+        }
         if (fd < 0) return;
         conn_new(fd);
     }

@@ -6,6 +6,10 @@
 #
 # The constructor copies the header, so nobody else may have the list that it is given: two names for one list see each
 # other's changes. find_embedded says for which fields that is certain.
+#
+# A value of an enum is the address of a block: the number of the variant, then its values. Blocks lie on 8 bytes, so for an
+# enum with at most 8 variants the low 3 bits of the value hold the number too: `match` tests them and loads nothing. The
+# runtime takes them away before it reads such a block (desc.h: enum_block), and makes none (made_by_rt).
 
 let max_words = 16  # of a struct with its headers: a cache line of 128 bytes; larger ones are slower to go through
 let header_words = 4  # rt.h: struct List
@@ -13,6 +17,7 @@ let header_words = 4  # rt.h: struct List
 struct Embedded {
     at: {str: int} = {}  # "Struct.field": where the header lies in the struct, in bytes
     words: {str: int} = {}  # the size of the structs that hold headers
+    by_rt: {str} = set()  # what the runtime makes or copies, or what is copied word by word: names of structs, "enum " and names of enums
 }
 
 fn field_key(s: StructDecl, i: int) -> str { return s.name + "." + s.fields[i].name }
@@ -60,8 +65,8 @@ fn find_embedded(g: NG) -> Embedded {
     let p = g.c.prog
     let out = Embedded()
     let cand = {field_key(s, i) for s in p.structs if s.pos.line > 0 and not s.table for i, f in enumerate(s.fields) if prune(f.t!).k == KList}
-    if len(cand) == 0 { return out }
-    let by_rt: {str} = set()  # structs that the runtime makes or copies, or that are copied word by word
+    if len(cand) == 0 and all([e.builtin for e in p.enums]) { return out }
+    let by_rt = out.by_rt
     for s in p.structs {
         if s.table { structs_in(s.t!, by_rt) }
     }
@@ -137,14 +142,37 @@ fn makes_struct(g: NG, e: Expr, t: Type) -> bool {
     }
 }
 
-# made_by_rt is the description of a type for a call that makes values of it: the runtime knows nothing of headers in structs.
+# made_by_rt is the description of a type for a call that makes values of it: the runtime knows nothing of headers in structs
+# and of numbers in addresses.
 fn made_by_rt(g: NG, t: Type) -> int {
     let seen: {str} = set()
     structs_in(t, seen)
     for s in seen {
-        if s in g.embedded.words { fail(f"native: internal error: the runtime makes values of {s}, which holds lists") }
+        if s in g.embedded.words {
+            fail(f"native: internal error: the runtime makes values of {s}, which holds lists")
+        }
+    }
+    for e in g.c.prog.enums {
+        if "enum " + e.name in seen and numbered(g, e) {
+            fail(f"native: internal error: the runtime makes values of the enum {e.name}")
+        }
     }
     return g.desc(t)
+}
+
+# numbered says whether the values of an enum hold the number of the variant in their low 3 bits.
+fn numbered(g: NG, e: EnumDecl) -> bool {
+    return not e.builtin and len(e.variants) <= 8 and "enum " + e.name not in g.embedded.by_rt
+}
+
+# variant_bits are the low bits of a value of the variant v.
+fn variant_bits(g: NG, v: Variant) -> int {
+    return if numbered(g, v.edecl!) { variant_index(v) } else { 0 }
+}
+
+# load_payload is value i of x, which is of the variant v.
+fn load_payload(g: NG, x: int, v: Variant, i: int) -> NVal {
+    return g.load(x, 8 * (i + 1) - variant_bits(g, v), prune(v.fields[i].t!))
 }
 
 # load_field is field i of the struct at x.

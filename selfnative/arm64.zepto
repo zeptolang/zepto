@@ -119,6 +119,10 @@ fn mem(c: Code, op: int, rt: int, base: int, off: int, size: int) {
         emit(c, x_mem(op, rt, base, off // size))
         return
     }
+    if off > -256 and off < 256 {  # a value of an enum, whose address has the number of the variant in it
+        emit(c, x_unscaled(op, rt, base, off))
+        return
+    }
     add_imm(c, 9, base, off)
     emit(c, x_mem(op, rt, 9, 0))
 }
@@ -455,6 +459,8 @@ fn gen_ins(c: Code, i: Ins, next: int, save_at: int) {
             } else {
                 emit(c, x_asr_imm(d, a, s))
             }
+        } elif i.b == -1 and op == "and" and i.imm > 0 and i.imm < 1 << 62 and i.imm & (i.imm + 1) == 0 {
+            emit(c, x_low_bits(d, a, i.imm))
         } else {
             let b = operand_b(c, i)
             emit(c, x_rrr(a64bin[op], d, a, b))

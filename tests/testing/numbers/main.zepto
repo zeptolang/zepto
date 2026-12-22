@@ -1,0 +1,40 @@
+# Enums of rows and requests, which the runtime makes, have no number in their address; the one around them has.
+enum Shape { Dot, Circle(float), Many([int]) }
+enum Local { X, Y(Shape), Z(int) }
+table Item { s: Shape, note: str = "" }
+struct Sent { s: Shape, n: int = 0 }
+
+route GET "/all" () -> [Item] {
+    return Item.all()
+}
+
+route POST "/add" (body: Sent) -> Item {
+    return Item.add(s=body.s, note=str(body.n))
+}
+
+route GET "/local" () -> [Local] {
+    return [X, Y(Circle(2.5)), Z(3)]
+}
+
+test "rows with enums" {
+    let a = Item.add(s=Circle(1.5))
+    let b = Item.add(s=Many([1, 2]))
+    let c = Item.get(b.id)
+    print(c, a.s == Circle(1.5))
+    match c!.s {
+        Many(xs) => print(sum(xs))
+        _ => print("wrong")
+    }
+    let l = Y(a.s)
+    match l {
+        Y(Circle(r)) => print("r", r)
+        _ => print("wrong")
+    }
+    print(Item.all(), l)
+    print(call("POST", "/add", Sent(Many([7]), 2)).body)
+    print(call("GET", "/local").body, call("GET", "/all").body)
+}
+
+fn main() {
+    serve(port=8080, data="data")
+}

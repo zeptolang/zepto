@@ -346,7 +346,8 @@ fn call_expr(g: NG, e: Expr, t: Type) -> NVal {
                 for i, r in enumerate(a) {
                     g.store(pr, 8 * (i + 1), r)
                 }
-                return NVal(pr, t)
+                let bits = variant_bits(g, vo!)
+                return NVal(if bits == 0 { pr } else { g.opi("add", pr, bits) }, t)
             }
             let is_field = match callee {
                 Field(_, _, _, _) => true

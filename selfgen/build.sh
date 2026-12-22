@@ -6,6 +6,7 @@
 # else is changed. Then, if ZEPTO is given (a zepto binary), builds it: ZEPTO build DIR -o OUT.
 #   selfgen/build.sh [DIR]                      only the sources
 #   ZEPTO=build/zepto/bin/zepto OUT=build/zc selfgen/build.sh
+export LC_ALL=C  # the order of `*` is in the texts of selftools/pack.sh
 cd "$(dirname "$0")/.." || exit 2
 dir=${1:-build/zc-src}
 case "$dir" in build/*) ;; *) echo "build.sh: the folder must be under build/" >&2; exit 2 ;; esac

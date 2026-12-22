@@ -34,6 +34,9 @@ compile() { # PATH OUT [options]
     "$zc" build "$from" -o "$to" --rt "$rt" "$@" || exit 2
 }
 
+# The last line first. (Not sort -r: that of macOS can hang for ever when a signal comes just as it begins.)
+reversed() { sed '1!G;h;$!d'; }
+
 # logs prints the first log of each process that is recorded in the folder, the newest first.
 logs() {
     if [ -f "$recording" ]; then
@@ -53,7 +56,7 @@ logs() {
         who=$(od -An -tx1 -j24 -N8 "$f" | tr -d ' \n')
         case " $seen " in *" $who "*) ;; *) printf '%s\n' "$f" ;; esac
         seen="$seen $who"
-    done | sort -r
+    done | reversed
 }
 
 first() { od -An -tx1 -j32 -N8 "$1" 2> /dev/null | tr -d ' 0\n'; } # FILE: where the first record says how long it is, zeros left out
@@ -65,18 +68,28 @@ snapshot() {
     [ -d "$dir" ] || { only=$(basename "$recording") dir=$(dirname "$recording"); }
     [ -f "$dir.key" ] || say "there is no $dir.key; without it the recording cannot be read"
     mkdir "$tmp/rec"
-    names=$(ls "$dir" | sed -n 's/^\([0-9]*\)\.zrec$/\1/p' | sort -r) # the newest first: what is deleted meanwhile leaves no hole
-    for n in $names; do
-        # the log before its state: the service makes the state first and names it in the log then
-        # dd, not cp, which may clone the file: then a record can have its length already and not yet all of its text.
-        dd if="$dir/$n.zrec" of="$tmp/rec/$n.zrec" bs=262144 2> /dev/null || {
-            rm -f "$tmp/rec/$n.zrec"
-            [ ! -f "$dir/$n.zrec" ] || { : > "$tmp/unread"; echo "zepto $cmd: $dir/$n.zrec is not played: it cannot be read" >&2; }
-            continue # deleted meanwhile
-        }
-        t=$dir/$n.tables
-        [ ! -f "$t" ] || ln "$t" "$tmp/rec/" 2> /dev/null || ln -s "$(cd "$dir" && pwd)/$n.tables" "$tmp/rec/"
-        [ -f "$dir/$n.zrec" ] || rm -f "$tmp/rec/$n".* # deleted while it was copied
+    tries=0
+    while :; do
+        gone= full=
+        names=$(ls "$dir" | sed -n 's/^\([0-9]*\)\.zrec$/\1/p' | reversed) # the newest first: what is deleted meanwhile leaves no hole
+        for n in $names; do
+            # the log before its state: the service makes the state first and names it in the log then
+            # dd, not cp, which may clone the file: then a record can have its length already and not yet all of its text.
+            dd if="$dir/$n.zrec" of="$tmp/rec/$n.zrec" bs=262144 2> /dev/null || {
+                rm -f "$tmp/rec/$n.zrec"
+                if [ -f "$dir/$n.zrec" ]; then : > "$tmp/unread"; echo "zepto $cmd: $dir/$n.zrec is not played: it cannot be read" >&2; else gone=1; fi
+                continue
+            }
+            t=$dir/$n.tables
+            [ ! -f "$t" ] || ln "$t" "$tmp/rec/" 2> /dev/null || ln -s "$(cd "$dir" && pwd)/$n.tables" "$tmp/rec/"
+            [ -f "$dir/$n.zrec" ] || { rm -f "$tmp/rec/$n".*; gone=1; continue; } # deleted while it was copied
+            [ -z "$(first "$tmp/rec/$n.zrec")" ] || full=1
+        done
+        # On a busy machine all that hold something can be gone before they are copied: then the list is taken again.
+        [ -n "$gone" ] && [ -z "$full" ] || break
+        rm -f "$tmp/rec/"*
+        tries=$((tries + 1))
+        [ $tries -lt 20 ] || say "the service deletes its logs in $dir faster than they can be copied; give it more room (ZEPTO_RECORD_MB), or stop it first"
     done
     # A log begun meanwhile, or caught by cp in the moment in which its first record was written: its head alone says that the
     # one before it is whole.
@@ -100,12 +113,9 @@ play() {
         ZEPTO_REPLAY_EVERYS="${7-}" "$1" > /dev/null 2> "$tmp/err" < /dev/null 3<&- &
     player=$!
     rm -f "$tmp/stuck"
-    plays=$((plays + 1))
-    # The guard sees by itself that it is not needed any more: the shell of Debian (dash) loses a signal that comes before a new
-    # process has put the traps of its parent away, and a short playback is over that soon.
     (
         still=0 was=
-        while sleep 1 && [ -d "$tmp" ] && [ ! -f "$tmp/ended-$plays" ]; do
+        while sleep 1 && [ -d "$tmp" ]; do
             now=$(wc -c < "$4")
             if [ "$now" = "$was" ]; then still=$((still + 1)); else still=0 was=$now; fi
             [ $still -lt "$wait" ] || { : > "$tmp/stuck"; kill -9 $player; exit; }
@@ -115,9 +125,8 @@ play() {
     wait $player 2> /dev/null
     code=$?
     player= # ended: its number may soon belong to another program, so nothing may send it a signal
-    : > "$tmp/ended-$plays"
-    kill $guard 2> /dev/null
-    guard=
+    { kill -9 $guard; wait $guard; } 2> /dev/null
+    guard= over=$!
     if [ -f "$tmp/stuck" ]; then
         echo "zepto $cmd: stopped after $wait s without progress; the last run did not end:" >&2
         return 0
@@ -132,7 +141,7 @@ play() {
 }
 
 wait=${ZEPTO_REPLAY_WAIT:-60}
-player= guard= plays=0
+player= guard= over=
 cmd=$1
 [ $# = 0 ] || shift
 if [ "$cmd" = diff ] && { [ $# = 2 ] || [ "$1" = --json ]; }; then # without a recording: what the two sources tell
@@ -158,8 +167,16 @@ diff) [ -n "$third" ] || usage; recording=${third%/} ;;
 esac
 [ -e "$recording" ] || say "there is no $recording"
 # The folder holds a copy of the key: it goes in every case. A second signal, or the same one for the rm, must not stop that.
+# What runs beside the shell is ended first, and waited for: a process that has only just begun still makes its file in the folder.
+# With -9, here and in play: the shell of Debian (dash) loses a TERM that comes before a new process has put the traps of its
+# parent away. $! is the last one that was begun, even if its number is not noted yet.
+clear_up() {
+    trap "" HUP INT TERM
+    { [ "$!" = "$over" ] || kill -9 $! $player $guard; wait; } 2> /dev/null
+    [ -z "$tmp" ] || rm -rf "$tmp"
+}
 tmp=
-trap 'trap "" HUP INT TERM; [ -z "$player" ] || kill $player $guard 2> /dev/null; [ -z "$tmp" ] || rm -rf "$tmp"' EXIT
+trap clear_up EXIT
 trap 'trap "" HUP INT TERM; exit 129' HUP
 trap 'trap "" HUP INT TERM; exit 130' INT
 trap 'trap "" HUP INT TERM; exit 143' TERM
@@ -173,7 +190,7 @@ if [ "$cmd" = diff ]; then
     compile "$second" "$tmp/new-program"
     everys=$("$zc" diff everys "$first" "$second") || exit 2
     result=0
-    sort "$tmp/logs" > "$tmp/sorted"
+    reversed < "$tmp/logs" > "$tmp/sorted"
     while read -r log <&3; do
         play "$tmp/old-program" "$log" "$tmp/old" "$tmp/old.out" loose ''
         play "$tmp/new-program" "$log" "$tmp/new" "$tmp/new.out" loose '' "$everys"

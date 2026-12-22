@@ -1,8 +1,8 @@
-"""Is every rule of the checker needed, and does Zepto/Cases.lean show it?      usage: rules.py [--jobs 2] [WORD]
+"""Is every rule of the checker needed, and does Zepto/Cases.lean show it?      usage: rules.py [--jobs 2] [WORD ...]
 
 Each rule below is switched off in a copy of proofs/ (the text on the left is replaced by the one on the right), and Cases.lean or CasesX86.lean must
 then fail. A rule whose absence nothing notices is either not needed or not shown. Exit status 1 if there is one.
-WORD: only the rules whose description contains it."""
+WORD: only the rules whose description contains one of them."""
 import concurrent.futures, os, queue, re, shutil, subprocess, sys, tempfile
 
 here = os.path.dirname(os.path.abspath(__file__))
@@ -154,12 +154,12 @@ PROOF = {"start: values do not depend on each other", "start: one value for each
 
 
 def main():
-    a, jobs, word = sys.argv[1:], 2, ""
+    a, jobs, words = sys.argv[1:], 2, []
     while a:
         x = a.pop(0)
         if x == "--jobs" and a: jobs = int(a.pop(0))
         elif x.startswith("-"): sys.exit(__doc__)
-        else: word = x
+        else: words.append(x)
     tmp = tempfile.mkdtemp(prefix="rules-")
     places = queue.Queue()
     for k in range(jobs):
@@ -186,7 +186,7 @@ def main():
             places.put(d)
 
     bad = 0
-    rules = [r for r in RULES if word in r[1]]
+    rules = [r for r in RULES if not words or any(w in r[1] for w in words)]
     with concurrent.futures.ThreadPoolExecutor(jobs) as ex:
         for what, how, wrong in ex.map(one, rules):
             print(f"{what}: {how}", flush=True); bad += wrong

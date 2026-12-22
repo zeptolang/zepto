@@ -1099,6 +1099,14 @@ fn esc_ends(s: EscFn, slots: [int]) -> EscEnds {
         for at in range(len(ins) - 1, -1, -1) {
             k -= 1
             let i = ins[at]
+            # most instructions have nothing to do with a list or a map in the frame
+            let mine = k in made or i.dst != -1 and v.id[i.dst] >= 0 or i.a != -1 and v.id[i.a] >= 0 or i.b != -1 and v.id[i.b] >= 0 or i.c != -1 and v.id[i.c] >= 0
+            if not mine {
+                for r in i.args {
+                    if r != -1 and v.id[r] >= 0 { mine = true }
+                }
+                if not mine { continue }
+            }
             let seen: [int] = []
             let was: [bool] = []
             let look = (p: int) => {

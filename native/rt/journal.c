@@ -730,7 +730,7 @@ static _Noreturn void refuse_large(void) {
         if (enough < need / 2 * 3) enough = need / 2 * 3; // with room for requests
         so_far = part == 100 ? rt_sprintf("The tables hold %s", rt_size_text(store_held()))
                              : rt_sprintf("The first %d%% of the file fill %s in the tables, so all of it may need about %s", part, rt_size_text(store_held()), rt_size_text(need));
-    }
+    } else if (size > 0 && enough < (u64)size * 3) enough = (u64)size * 3; // one long line, and what is read of it
     Str *advice = S("    The system has no more memory to give.\n");
     if (!rt_limit_is_off())
         advice = rt_sprintf("    Give it more, for example ZEPTO_MEMORY=%dM if the machine or the container has that much.\n", (i64)((enough + (1 << 26) - 1) >> 26 << 6));

@@ -209,15 +209,32 @@ def gone(exe, test, w):
         for k in c:
             if k != "stream": c[k].sendall(add(k) if k != "last" else add(k).replace(b"Host: x", b"Host: x\r\nConnection: close") + add("not taken"))
         time.sleep(.3); c["closes"].close(); c["stream"].close(); c["resets"].setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0)); c["resets"].close(); c["half"].shutdown(socket.SHUT_WR)
-        c["asks"].settimeout(1); asked = 0
+        c["asks"].settimeout(1); one = b"GET /items HTTP/1.1\r\nHost: x\r\n\r\n"; sent = 0
         try:
-            while asked < 200_000: c["asks"].sendall(b"GET /items HTTP/1.1\r\nHost: x\r\n\r\n" * 100); asked += 100
+            while sent < 200_000 * len(one): sent += c["asks"].send((one * 200)[sent % len(one):])
         except socket.timeout: pass
+        asked = sent // len(one)
         time.sleep(.3); t = used(s.p.pid); time.sleep(1.5); t = used(s.p.pid) - t; mb = int(subprocess.run(["ps", "-o", "rss=", "-p", str(s.p.pid)], capture_output=True, text=True).stdout) / 1024 if not LINUX else int(re.search(r"VmRSS:\s*(\d+)", open(f"/proc/{s.p.pid}/status").read())[1]) / 1024
     finally: os.kill(s.kids[0], signal.SIGCONT)
     check(t < .15, f"the server computes for {t:.2f} of 1.5 s while the disk stands still"); check(asked < 200_000 and mb < 100, "a connection may ask on without end", asked, mb); c["asks"].settimeout(20)
-    for k in ("stays", "half", "last", "asks"): a = c[k].recv(4000); check(a.startswith(b"HTTP/1.1 201"), f"the answer of `{k}`", a[:200])
+    end = lambda: c["asks"].sendall((one[sent % len(one):] if sent % len(one) else b"") + one.replace(b"Host: x", b"Host: x\r\nConnection: close")); t = threading.Thread(target=end); t.start(); got = b""; n = 0
+    try:
+        while (b := c["asks"].recv(1 << 20)): n += (got + b).count(b"HTTP/1.1 ") - got.count(b"HTTP/1.1 "); got = (got + b)[-20:]
+    except socket.timeout: pass
+    t.join(); want = 1 + sent // len(one) + (sent % len(one) > 0) + 1; check(n == want, "the server listens again, and every request behind the slow one has its answer", n, want)
+    for k in ("stays", "half", "last"): a = c[k].recv(4000); check(a.startswith(b"HTTP/1.1 201"), f"the answer of `{k}`", a[:200])
     check(s.items().keys() == {"one", "stays", "closes", "resets", "half", "asks", "last"}, "what is stored", s.items()); s.stop(); return f"{asked} requests until it did not listen, {mb:.0f} MB"
+
+def mixed(exe, test, w):
+    """Room can be reserved for some lines and not for others: the ring and the server itself write in turn."""
+    if not w: return
+    total = 0
+    for i in range(ROUNDS):
+        d = folder("mixed"); s = Server(test, d, w, ZEPTO_TEST_NO_ROOM=3, ZEPTO_TEST_SYNC_MS=3 * (i % 3)); s.add("one"); l = Load(s, big=i % 2); time.sleep(.3)
+        if i % 4 == 1: os.kill(s.kids[0], 9)
+        elif i % 4 == 3: s.kill()
+        time.sleep(.1); l.end(); total += holds(s, l, "mixed") if i % 4 != 3 else 0; s.kill(); s = Server(exe, d, w); holds(s, l, "mixed, after a restart"); s.stop()
+    return f"{total} answers"
 
 def twice(exe, test, w):
     """Two failures, one after the other. Once the service answered 503 for ever afterwards."""
@@ -261,7 +278,7 @@ try:
     cpu = "arm64" if platform.machine() in ("arm64", "aarch64") else "amd64"; exes = []
     for rt, name in ((RT, "service"), (RT_TEST, "service-test")):
         exes.append(f"{BOX}/{name}"); subprocess.run([ZC, "build", HERE + "/service.zepto", "-o", exes[-1], "--target", f"{'linux' if LINUX else 'darwin'}/{cpu}", "--rt", rt, "--tls", os.path.dirname(RT) + "/tls_arm64.elf"], check=True)
-    for f in (order, failing, twice, big_lines, bell, gone, full, closed, rewritten, stopped, journal_killed, server_killed):
+    for f in (order, failing, twice, big_lines, bell, gone, full, closed, mixed, rewritten, stopped, journal_killed, server_killed):
         if ONLY and f.__name__ != ONLY: continue
         for w in (1, 0):
             t = time.time(); n = len(bad)

@@ -21,6 +21,7 @@
 // the process: `direct` says how far. Before it writes one, the process must be done with all lines in the ring.
 #include "jproc.h"
 #include "files.h"
+#include "strings.h"
 #include "wait.h"
 
 #define RING (1 << 20)
@@ -106,6 +107,7 @@ static i64 later(i64 a, i64 b) { return a > b ? a : b; }
 // would start without them, and each would wait for two. An eighth of the time that an fsync takes is enough for clients nearby.
 static void let_them_come(i64 took) {
     i64 ns = took / 8 < 1000000 ? took / 8 : 1000000;
+    if (ns < 50000) return; // a fast disk: the system cannot sleep for so short a time
     if (rt_os == 0) {
         i64 t[2] = {0, ns};
         sys_linux(101, (i64)t, 0, 0, 0, 0, 0); // nanosleep
@@ -303,6 +305,11 @@ static void wait_for(i64 place) {
 // Room on the disk up to this place. The file keeps its length, only its blocks are there already.
 static i64 reserve(i64 end) {
     if (end > file_limit()) return -27; // EFBIG
+#ifdef ZEPTO_RUNTIME_TESTS
+    static i64 calls;
+    Str *every = env_(S("ZEPTO_TEST_NO_ROOM")); // each so-manieth line finds none
+    if (every && ++calls % strToInt(every) == 0) return -E_CANNOT;
+#endif
     if (!P.chunk) return -E_CANNOT;
     while (P.reserved < end) {
         i64 n = later(P.chunk, end - P.reserved), r;

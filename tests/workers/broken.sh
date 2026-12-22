@@ -30,4 +30,6 @@ try answers-without-end gone web.c '|| c->qbytes > 1 << 20); }' '); }'
 try old-error-stays twice jproc.c '    P.dead_error = 0; // the caller' '    // the caller'
 try cannot-open-and-stays twice jproc.c '            if (fd < 0) sys_exit(1);' '            if (fd < 0) set(&J->error, word(file_of(w), 13));'
 try lock-is-stdin closed journal.c 'if (jproc_wanted()) // descriptors' 'if (0) // descriptors'
+try never-listens-again gone web.c 'if (!c->poll_r && !c->active && !c->eof && !deaf(c)) poll_conn(c, true, c->poll_w, false);' ''
+try direct-passes-the-ring mixed jproc.c '    if (on_disk() < P.in_ring) {' '    if (0) {'
 [ $bad = 0 ] && echo "ALL CAUGHT" || echo "SOME NOT CAUGHT"; exit $bad

@@ -61,13 +61,6 @@ struct MuChange {
     }
 }
 
-fn call_name(e: Expr) -> str {
-    return match e {
-        Call(_, Ident(_, n), _, _) => n
-        _ => ""
-    }
-}
-
 # mu_key names a node by kind and place without the file, so that it is found again in a copy.
 fn mu_key(e: Expr) -> str {
     let p = e.pos()
@@ -223,10 +216,18 @@ fn mu_rank(e: Expr) -> int {
         If(_, _, _, _) | Lambda(_, _, _, _) | Match(_, _, _) => 0
         Coalesce(_, _, _) => 5
         Logic(_, op, _, _) => if op == "or" { 1 } else { 2 }
-        Unary(_, op, _) => if op == "not" { 3 } else { 8 }
+        Unary(_, op, _) => if op == "not" { 3 } else { 12 }
         Compare(_, _, _) => 4
-        Binary(_, op, _, _) => if op in ["*", "/", "//", "%"] { 7 } else { 6 }
-        _ => 9
+        Binary(_, op, _, _) => match op {
+            "|" => 6
+            "^" => 7
+            "&" => 8
+            "<<" | ">>" => 9
+            "+" | "-" => 10
+            "**" => 13
+            _ => 11
+        }
+        _ => 14
     }
 }
 
@@ -246,13 +247,23 @@ fn mu_show(e: Expr) -> str {
             }
             s
         }
-        Binary(_, op, l, r) => both(l, op, r)
+        Binary(_, op, l, r) => if op == "**" {
+            in_it(l, 14) + " ** " + in_it(r, 13)
+        } elif op in ["|", "^", "&", "<<", ">>"] {  # few know their order: `(a + b) & 7`
+            let part = (x: Expr) => match x {
+                Binary(_, o, _, _) => if o == op { mu_show(x) } else { "(" + mu_show(x) + ")" }
+                _ => in_it(x, 6)
+            }
+            part(l) + " " + op + " " + in_it(r, 12)
+        } else {
+            both(l, op, r)
+        }
         Logic(_, op, l, r) => both(l, op, r)
         Coalesce(_, x, d) => both(x, "??", d)
-        Unary(_, op, x) => if op == "not" { "not " + in_it(x, 3) } else { op + in_it(x, 8) }
-        Unwrap(_, x) => in_it(x, 9) + "!"
-        Index(_, x, i) => mu_show(x) + "[" + mu_show(i) + "]"
-        Slice(_, x, a, b, _) => mu_show(x) + "[" + if a != none {
+        Unary(_, op, x) => if op == "not" { "not " + in_it(x, 3) } else { op + in_it(x, 12) }
+        Unwrap(_, x) => in_it(x, 14) + "!"
+        Index(_, x, i) => in_it(x, 14) + "[" + mu_show(i) + "]"
+        Slice(_, x, a, b, _) => in_it(x, 14) + "[" + if a != none {
             mu_show(a)
         } else {
             ""
@@ -261,8 +272,8 @@ fn mu_show(e: Expr) -> str {
         } else {
             "]"
         }
-        Field(_, x, n, _) => mu_show(x) + "." + n
-        Call(_, f, xs, named) => mu_show(f) + "(" + ", ".join([mu_show(x) for x in xs] + [q.name + "=" + mu_show(q.x) for q in named]) + ")"
+        Field(_, x, n, _) => in_it(x, 14) + "." + n
+        Call(_, f, xs, named) => in_it(f, 14) + "(" + ", ".join([mu_show(x) for x in xs] + [q.name + "=" + mu_show(q.x) for q in named]) + ")"
         ListLit(_, xs) => "[" + ", ".join([mu_show(x) for x in xs]) + "]"
         TupleLit(_, xs) => "(" + ", ".join([mu_show(x) for x in xs]) + ")"
         _ => short_expr(e)
@@ -280,6 +291,22 @@ fn mu_code(e: Expr) -> str {
 }
 
 # --- finding the places ---
+
+# mu_called is the name of the function that is called, or "".
+fn mu_called(e: Expr) -> str {
+    return match e {
+        Call(_, Ident(_, n), _, _) => n
+        _ => ""
+    }
+}
+
+fn mu_names(p: LetPat) -> [str] {
+    let out = [p.name]
+    for q in p.subs {
+        out.extend(mu_names(q))
+    }
+    return out
+}
 
 fn mu_name(e: Expr) -> str {
     return match e {
@@ -365,7 +392,7 @@ fn mu_restatus(e: Expr, to: int) -> Expr {
 fn mu_clock(e: Expr) -> bool {
     let yes = false
     let w = Walk((s: Stmt) => true, (x: Expr) => {
-        if call_name(x) in ["now", "now_ms"] { yes = true }
+        if mu_called(x) in ["now", "now_ms"] { yes = true }
         return true
     })
     w.expr(e)
@@ -600,7 +627,7 @@ struct MuFinder {
         let helper = (f: FnDecl) => {
             let asks = false
             Walk((s: Stmt) => true, (e: Expr) => {
-                if call_name(e) == "call" { asks = true }
+                if mu_called(e) == "call" { asks = true }
                 return true
             }).fn_decl(f)
             return fn_key(f) in by_tests and (asks or self.stores(f.body))
@@ -946,7 +973,7 @@ struct MuFinder {
     fn as_if_gone(self, no: MuRefusal) -> bool {
         let n = 0
         Walk((s: Stmt) => true, (e: Expr) => {
-            if no.call != none and call_name(e) == "fail" and mu_show(e) == mu_show(no.call!) {
+            if no.call != none and mu_called(e) == "fail" and mu_show(e) == mu_show(no.call!) {
                 n += 1
             }
             return true
@@ -976,47 +1003,116 @@ struct MuFinder {
             }
             i += 1
         }
-        let names = [mu_name(x) for x in parts]
-        for j, q in enumerate(f.params) {
-            let off = q.name in names and q.def != none and match q.def! {
-                BoolLit(_, false) => true
-                _ => false
+        for x in parts {
+            let name = match x {
+                Ident(_, n) => n
+                _ => continue
             }
-            if not off or self.assigned(q.name) { continue }
-            let given: {int} = set()
-            for h in self.hosts {
-                Walk((s: Stmt) => true, (e: Expr) => {
-                    match e {
-                        Call(_, _, args, named) => {
-                            let g = self.callee(e)
-                            if g != none and fn_key(g) == fn_key(f) and (len(args) > j or named_x(named, q.name) != none) {
-                                for r in h.routes {
-                                    given.add(r)
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                    return true
-                }).block(h.f.body)
-            }
-            if len(given) > 0 { return [r for r in self.host.routes if r not in given] }
+            if not self.is_off(f, name) { continue }
+            let given = self.giving(f, name, set())
+            return [r for r in self.host.routes if r not in given]
         }
         return []
     }
 
-    fn assigned(self, name: str) -> bool {
+    # is_off: a parameter `name: bool = false` that the function never gives another value.
+    fn is_off(self, f: FnDecl, name: str) -> bool {
+        for q in f.params {
+            if q.name != name or q.def == none { continue }
+            return match q.def! {
+                BoolLit(_, false) => not self.changes_name(f, name)
+                _ => false
+            }
+        }
+        return false
+    }
+
+    # giving gives the routes in which a parameter may have another value than its default.
+    fn giving(self, f: FnDecl, name: str, seen: {str}) -> {int} {
+        let out: {int} = set()
+        let key = fn_key(f) + " " + name
+        if key in seen { return out }
+        seen.add(key)
+        let j = [q.name for q in f.params].index(name)
+        for i, r in enumerate(self.c.prog.routes) {
+            for q in r.params {
+                if q.call_fn == none or fn_key(q.call_fn!) != fn_key(f) { continue }
+                for a in q.fills {
+                    if a.p.name == name and a.kind != "default" { out.add(i) }
+                }
+            }
+        }
+        for h in self.hosts {
+            Walk((s: Stmt) => true, (e: Expr) => {
+                match e {
+                    Call(_, callee, args, named) => {
+                        for x in args + [q.x for q in named] {  # the function itself is given away: anybody may call it
+                            if mu_name(x) == f.name { out.update(set(h.routes)) }
+                        }
+                        let g = self.callee(e)
+                        if g == none or fn_key(g) != fn_key(f) { return true }
+                        let x = if len(args) > j { args[j] } else { named_x(named, name) }
+                        if x == none { return true }
+                        match x {
+                            BoolLit(_, false) => {}
+                            Ident(_, n) => out.update(if self.is_off(h.f, n) and h.route < 0 { self.giving(h.f, n, seen) } else { set(h.routes) })
+                            _ => out.update(set(h.routes))
+                        }
+                    }
+                    _ => {}
+                }
+                return true
+            }).block(h.f.body)
+        }
+        return out
+    }
+
+    # changes_name tells whether a function gives a name another value, or has a second thing of that name.
+    fn changes_name(self, f: FnDecl, name: str) -> bool {
         let found = false
         Walk((s: Stmt) => {
             match s {
                 AssignS(_, targets, _, _) => {
                     if name in [mu_show(x) for x in targets] { found = true }
                 }
+                LetS(_, pat, _, _) => { if name in mu_names(pat) { found = true } }
+                ForS(_, pat, _, _) => { if name in mu_names(pat) { found = true } }
                 _ => {}
             }
             return true
-        }, (e: Expr) => true).block(self.host.f.body)
+        }, (e: Expr) => {
+            match e {
+                Lambda(_, ps, _, _) => { if name in [q.name for q in ps] { found = true } }
+                _ => {}
+            }
+            return true
+        }).block(f.body)
         return found
+    }
+
+    # touched tells whether a list may have changed between its `let` and the place p: it is mentioned in between.
+    fn touched(self, name: str, p: Pos) -> bool {
+        let n = 0
+        let lets = 0
+        Walk((s: Stmt) => {
+            match s {
+                AssignS(_, targets, _, _) => { if name in [mu_show(x) for x in targets] { n += 1 } }
+                LetS(_, pat, _, _) => { if name in mu_names(pat) { lets += 1 } }
+                _ => {}
+            }
+            return true
+        }, (e: Expr) => {
+            match e {
+                Ident(q, m) => {
+                    if m == name and (q.line < p.line or q.line == p.line and q.col < p.col) {
+                        n += 1
+                    }
+                }
+                _ => {}
+            }
+            return true
+        }).block(self.host.f.body)
+        return n > 0 or lets != 1
     }
 
     # there tells whether a row must be there: the column names a row, and such rows are never deleted.
@@ -1099,7 +1195,7 @@ struct MuFinder {
     # empty tells whether a condition asks for a text that is not there: `x == ""`, `not x`, `len(x) == 0`.
     fn empty(self, cond: Expr) -> bool {
         return match cond {
-            Compare(_, xs, ops) => ops == ["=="] and (text_of(xs[1]) == "" and mu_show(xs[1]) == "\"\"" or call_name(xs[0]) == "len" and int_lit(xs[1]) == 0)
+            Compare(_, xs, ops) => ops == ["=="] and (text_of(xs[1]) == "" and mu_show(xs[1]) == "\"\"" or mu_called(xs[0]) == "len" and int_lit(xs[1]) == 0)
             Unary(_, "not", x) => mu_name(x) == "startswith"
             _ => false
         }
@@ -1178,7 +1274,7 @@ struct MuFinder {
                     let to = {"<": "<=", "<=": "<", ">": ">=", ">=": ">"}.get(op, "")
                     if to != "" {
                         let t = self.tyof(xs[i])
-                        let always = op == ">" and call_name(xs[i]) == "len" and int_lit(xs[i + 1]) == 0  # as `if true`
+                        let always = op == ">" and mu_called(xs[i]) == "len" and int_lit(xs[i + 1]) == 0  # as `if true`
                         if always or mu_key(e) in self.equal or mu_clock(xs[i]) or mu_clock(xs[i + 1]) or t != none and t.k == KFloat or self.found(xs[i]) and int_lit(xs[i + 1]) == 0 {
                             self.dull += 1
                             continue
@@ -1309,7 +1405,7 @@ struct MuFinder {
             _ => false
         }
         let from = match x {
-            Ident(_, n) => self.inits.get(n) ?? x
+            Ident(p, n) => if self.touched(n, p) { x } else { self.inits.get(n) ?? x }
             _ => x
         }
         return id and match from {
@@ -2121,8 +2217,16 @@ struct MuPatch {
             let out: [Ins] = []
             for i in b.ins {
                 if i.op == "call" and "f_zx_on_" + i.sym in self.has { i.sym = "f_zx_on_" + i.sym }
-                if i.op == "call" and i.sym.rstrip("_") in ["str_ljust", "str_rjust", "str_center", "str_zfill"] {
-                    out.append(Ins("call", sym="f_zx_wide", args=[i.args[1]]))
+                if i.op == "call" {
+                    # the arguments that say how long the result gets: `s.rjust(n)`, `f"{x:>{w}.{d}}"`, `x << n`
+                    let long = match i.sym.rstrip("_") {
+                        "str_ljust" | "str_rjust" | "str_center" | "str_zfill" | "bigShl" => [1]
+                        "fmtInt" | "fmtBig" | "fmtFloat" | "fmtStr" => [3, 4]
+                        _ => []
+                    }
+                    for k in long {
+                        out.append(Ins("call", sym="f_zx_wide", args=[i.args[k]]))
+                    }
                 }
                 out.append(i)
                 if i.op == "call" and i.sym == "web_call" {
@@ -2200,10 +2304,40 @@ fn mu_source(files: [Source], p: Pos) -> str {
     return if 1 <= p.line <= len(ls) { ls[p.line - 1].strip() } else { "" }
 }
 
+# mu_clash finds a name at the top of the program that hides a built-in function which the harness calls.
+fn mu_clash(prog: Program) -> str {
+    let text = mu_harness()
+    for n in [f.name for f in prog.fns if not f.prelude] + [n for l in prog.lets for n in mu_let_names(l)] {
+        if n in ["begin", "look", "routes", "where"] { continue }  # these are local there
+        let at = text.find(n + "(")
+        while n != "" and at >= 0 {
+            let before = text[at - 1:at]
+            if not (before.isalnum() or before in ["_", "."]) and not text[:at].endswith("fn ") {
+                return n
+            }
+            let next = text[at + 1:].find(n + "(")
+            at = if next < 0 { -1 } else { at + 1 + next }
+        }
+    }
+    return ""
+}
+
+fn mu_let_names(s: Stmt) -> [str] {
+    return match s {
+        LetS(_, pat, _, _) => mu_names(pat)
+        _ => []
+    }
+}
+
 fn build_mutants(path: str, out: str, target: str, rt_path: str, tls_path: str) -> int {
     let c0, files, dir = checked_program(path)
     if len(c0.prog.tests) == 0 {
         eprint("zepto test --mutate: the program has no `test \"name\" { ... }`")
+        return 1
+    }
+    let clash = mu_clash(c0.prog)
+    if clash != "" {
+        eprint(f"zepto test --mutate: the program has its own `{clash}`, and the check needs the built-in one: give yours another name")
         return 1
     }
     let none_host = MuHost("", "", Pos(0, 0), FnDecl(Pos(0, 0), "", false, [], none, Block(Pos(0, 0), Pos(0, 0), [])))
@@ -2443,6 +2577,42 @@ fn zx_rt_strRepeat(s: str, n: int) -> str {
     return ""
 }
 
+fn zx_rt_now_ms_() -> int {
+    return 0
+}
+
+fn zx_rt_args_() -> [str] {
+    return []
+}
+
+fn zx_rt_check_password_(p: str, hash: str?) -> bool {
+    return false
+}
+
+fn zx_rt_file_exists(path: str) -> bool {
+    return false
+}
+
+fn zx_rt_is_dir(path: str) -> bool {
+    return false
+}
+
+fn zx_rt_list_dir(path: str) -> [str] {
+    return []
+}
+
+fn zx_rt_read_file(path: str) -> str {
+    return ""
+}
+
+fn zx_max(a: int, b: int) -> int {
+    return if a > b { a } else { b }
+}
+
+fn zx_min(a: int, b: int) -> int {
+    return if a < b { a } else { b }
+}
+
 fn zx_rt_listRepeat(l: int, n: int) -> int {
     return 0
 }
@@ -2468,7 +2638,9 @@ fn zx_at_f_zx_quiet() -> int {
 }
 
 # within a level, the coarse mistakes first
-let zx_kinds = "check rule rollback unique update delete add call filter if always turned assign none part bound sort limit status".split()
+fn zx_kinds() -> [str] {
+    return "check rule rollback unique update delete add call filter if always turned assign none part bound sort limit status".split()
+}
 
 struct ZxChange {
     at: str
@@ -2565,15 +2737,28 @@ fn zx_path(path: str) -> str {
     return if p == "" and path != "" { "." } else { p }
 }
 
+# zx_named refuses a name that no file can have, in a route with 400 as the runtime does.
+fn zx_named(path: str) {
+    let bad = if chr(0) in path {
+        "the file name has a character with the code 0"
+    } elif len(path) > 1023 or len([n for n in path.split("/") if len(n) > 255]) > 0 {
+        "the file name is too long"
+    } else {
+        return
+    }
+    if zx_state().route >= 0 { fail(400, bad) }
+    fail(f"{path}: {bad}")
+}
+
 fn zx_is_file(p: str) -> bool {
     let z = zx_state()
-    return p in z.files or p not in z.gone and file_exists(p) and not is_dir(p)
+    return p in z.files or p not in z.gone and zx_rt_file_exists(p) and not zx_rt_is_dir(p)
 }
 
 fn zx_on_is_dir(path: str) -> bool {
     let z = zx_state()
     let p = zx_path(path)
-    return p in z.dirs or p not in z.gone and p not in z.files and is_dir(p)
+    return p in z.dirs or p not in z.gone and p not in z.files and zx_rt_is_dir(p)
 }
 
 fn zx_on_file_exists(path: str) -> bool {
@@ -2581,19 +2766,21 @@ fn zx_on_file_exists(path: str) -> bool {
 }
 
 fn zx_on_read_file(path: str) -> str {
+    zx_named(path)
     let z = zx_state()
     let p = zx_path(path)
     if zx_on_is_dir(p) { fail(f"{path}: is a directory") }
     let t = z.files.get(p)
     if t != none { return t }
     if p in z.gone { fail(f"{path}: no such file or directory") }
-    return read_file(path)
+    return zx_rt_read_file(path)
 }
 
 fn zx_on_write_file(path: str, text: str) {
+    zx_named(path)
     let z = zx_state()
     let p = zx_path(path)
-    if zx_on_is_dir(p) { fail(f"{path}: is a directory") }
+    if zx_on_is_dir(p) or path.endswith("/") { fail(f"{path}: is a directory") }
     let end = p.rfind("/")
     if end > 0 and not zx_on_is_dir(p[:end]) {
         fail(f"{path}: {if zx_is_file(p[:end]) { "not a directory" } else { "no such file or directory" }}")
@@ -2608,6 +2795,7 @@ fn zx_on_append_file(path: str, text: str) {
 }
 
 fn zx_on_make_dir(path: str) {
+    zx_named(path)
     let z = zx_state()
     let p = zx_path(path)
     for i in range(1, len(p) + 1) {
@@ -2619,6 +2807,7 @@ fn zx_on_make_dir(path: str) {
 }
 
 fn zx_on_list_dir(path: str) -> [str] {
+    zx_named(path)
     let z = zx_state()
     let p = zx_path(path)
     if not zx_on_is_dir(p) { fail(f"{path}: {if zx_is_file(p) { "not a directory" } else { "no such file or directory" }}") }
@@ -2627,8 +2816,8 @@ fn zx_on_list_dir(path: str) -> [str] {
     for f in list(z.files) + list(z.dirs) {
         if f != p and f.startswith(head) and (head != "" or not f.startswith("/")) { out.add(f[len(head):].split("/")[0]) }
     }
-    if is_dir(p) {
-        for f in list_dir(p) {
+    if zx_rt_is_dir(p) {
+        for f in zx_rt_list_dir(p) {
             if head + f not in z.gone { out.add(f) }
         }
     }
@@ -2636,9 +2825,11 @@ fn zx_on_list_dir(path: str) -> [str] {
 }
 
 fn zx_on_remove_file(path: str) {
+    zx_named(path)
     let z = zx_state()
     let p = zx_path(path)
     if zx_on_is_dir(p) {
+        if p == "." { fail(f"{path}: invalid argument") }
         if len(zx_on_list_dir(p)) > 0 { fail(f"{path}: directory not empty") }
         z.dirs.discard(p)
     } elif zx_is_file(p) {
@@ -2668,7 +2859,9 @@ fn zx_reach(place: int) {
     if z.watch { z.hit[(z.route + 1) * z.p.places + place] = true }
 }
 
-let zx_late = "it takes too long"
+fn zx_late() -> str {
+    return "it takes too long"
+}
 
 # zx_stop ends a test, also when the program catches the failure.
 fn zx_stop(why: str) {
@@ -2687,8 +2880,8 @@ fn zx_tick() {
     if z.ticks > z.most { zx_stop("a loop or a recursion does not end") }
     let asked = zx_peek(zx_at_since_gc())
     if asked - z.asked > 65536 or z.ticks & 1023 == 0 {
-        if z.watch { z.peak = max(z.peak, zx_peek(zx_at_st_mapped())) }
-        if now_ms() > z.until { zx_stop(zx_late) }
+        if z.watch { z.peak = zx_max(z.peak, zx_peek(zx_at_st_mapped())) }
+        if zx_rt_now_ms_() > z.until { zx_stop(zx_late()) }
         if z.room > 0 and zx_peek(zx_at_st_mapped()) > z.room {
             zx_rt_rt_gc()
             if zx_peek(zx_at_st_mapped()) > z.room { zx_stop("it needs too much memory") }
@@ -2700,7 +2893,7 @@ fn zx_tick() {
 # zx_work is called before a single step that may be huge, such as `"x" * n`: it counts like so many rounds.
 fn zx_work(n: int) {
     let z = zx_state()
-    z.ticks += max(n, 0)
+    z.ticks += zx_max(n, 0)
     if z.ticks > z.most { zx_stop("it needs too much time or memory") }
 }
 
@@ -2730,7 +2923,7 @@ fn zx_on_bigMul(a: int, b: int) -> int {
 }
 
 fn zx_on_bigPow(a: int, b: int) -> int {
-    if zx_peek(b) == 1 and zx_peek(b + 8) == 0 { zx_work(min(zx_peek(a), 1000000) * min(zx_peek(b + 16) & 0xffffffff, 1000000000) // 8) }
+    if zx_peek(b) == 1 and zx_peek(b + 8) == 0 { zx_work(zx_min(zx_peek(a), 1000000) * zx_min(zx_peek(b + 16) & 0xffffffff, 1000000000) // 8) }
     return zx_rt_bigPow(a, b)
 }
 
@@ -2759,25 +2952,28 @@ fn zx_on_random_token_(n: int) -> str {
         s += letters[k % 62]
         k = k // 62
     }
-    while len(s) < n {
-        s += zx_rt_sha256_(s)
+    if n > len(s) {
+        zx_work(n // 1000)
+        s += zx_rt_strRepeat(zx_rt_sha256_(s), (n - len(s)) // 64 + 1)
     }
-    return s[:max(n, 0)]
+    return s[:zx_max(n, 0)]
 }
 
 # a quick hash of the same form; one that was not made here is checked as usual
-let zx_salt = "pbkdf2-sha256$600000$7a78"
+fn zx_salt() -> str {
+    return "pbkdf2-sha256$600000$7a78"
+}
 
 fn zx_on_hash_password_(p: str) -> str {
     let z = zx_state()
     z.tokens += 1
-    let head = zx_salt + str(z.tokens).rjust(28, "0") + "$"
+    let head = zx_salt() + str(z.tokens).rjust(28, "0") + "$"
     return head + zx_rt_sha256_(head + p)
 }
 
 fn zx_on_check_password_(p: str, hash: str?) -> bool {
     if hash == none { return false }
-    if not hash.startswith(zx_salt) { return check_password(p, hash) }
+    if not hash.startswith(zx_salt()) { return zx_rt_check_password_(p, hash) }
     let head = hash[:54]
     return hash == head + zx_rt_sha256_(head + p)
 }
@@ -2786,7 +2982,7 @@ fn zx_on_check_password_(p: str, hash: str?) -> bool {
 fn zx_test(z: Zx, t: int, most: int, ms: int) -> str {
     z.runs += 1
     z.most = most
-    z.until = now_ms() + ms
+    z.until = zx_rt_now_ms_() + ms
     z.stop = ""
     z.asked = zx_peek(zx_at_since_gc())
     zx_rt_web_call_reset()
@@ -2848,7 +3044,7 @@ fn zx_count(n: int, one: str) -> str {
 
 fn zx_main() {
     let p: ZxPlan = parse_json(zx_at_zxmodel())
-    let z = Zx(p, now() // 86400 * 86400 + 43200)
+    let z = Zx(p, zx_rt_now_ms_() // 86400000 * 86400 + 43200)
     zx_poke(zx_at_zxstate(), zx_as_int(z))
     zx_poke1(zx_at_rt_in_test(), 1)
     zx_poke(zx_at_rt_err_log_hook(), zx_at_f_zx_quiet())
@@ -2857,7 +3053,7 @@ fn zx_main() {
     let as_json = false
     let every = false
     let trace = false
-    let a = args()
+    let a = zx_rt_args_()
     let k = 0
     while k < len(a) {
         let n = if k + 1 < len(a) { parse_int(a[k + 1]) } else { none }
@@ -2887,7 +3083,7 @@ fn zx_main() {
         let list = zx_peek(zx_at_program_tables() + 32)
         z.decls = [zx_peek(list + 8 * t) for t in range(len(p.tables))]
     }
-    let from = now_ms()
+    let from = zx_rt_now_ms_()
     # the tests without a mistake: which pass, and where each comes by
     let reach: [[bool]] = []
     let ticks: [int] = []
@@ -2901,10 +3097,10 @@ fn zx_main() {
         zx_rt_rt_gc()
         let floor = zx_peek(zx_at_st_mapped())
         z.peak = floor
-        let start = now_ms()
-        let why = zx_test(z, t, 500000000, 20000)
-        need.append(max(z.peak, zx_peek(zx_at_st_mapped())) - floor)
-        spent.append(now_ms() - start)
+        let start = zx_rt_now_ms_()
+        let why = zx_test(z, t, 2000000000, 20000)
+        need.append(zx_max(z.peak, zx_peek(zx_at_st_mapped())) - floor)
+        spent.append(zx_rt_now_ms_() - start)
         if why != "" {
             left.append(f"{p.test_at[t]} {p.tests[t]}: {why}")
             z.hit = []
@@ -2913,7 +3109,7 @@ fn zx_main() {
         ticks.append(z.ticks)
     }
     z.watch = false
-    let base = now_ms() - from
+    let base = zx_rt_now_ms_() - from
     zx_rt_rt_gc()
     let floor = zx_peek(zx_at_st_mapped())
     # with --max a part of the changes: they are taken in an order that the seed gives
@@ -2973,7 +3169,7 @@ fn zx_main() {
             if zx_peek(zx_at_st_mapped()) > floor + 50000000 { zx_rt_rt_gc() }
             z.room = zx_peek(zx_at_st_mapped()) + 200000000 + 2 * need[t]
             let why = zx_test(z, t, 10 * ticks[t] + 100000, 5000 + 100 * spent[t])
-            if why == zx_late { why = zx_test(z, t, 10 * ticks[t] + 100000, 5000 + 100 * spent[t]) }  # the machine may have slept
+            if why == zx_late() { why = zx_test(z, t, 10 * ticks[t] + 100000, 5000 + 100 * spent[t]) }  # the machine may have slept
             if why != "" {
                 state[i] = 1
                 killer = t
@@ -2992,10 +3188,11 @@ fn zx_main() {
         look(i)
     }
     take = [i for i in range(len(state)) if state[i] != 0]  # with --max also those that a change follows from
-    let ms = now_ms() - from
+    let ms = zx_rt_now_ms_() - from
     let noticed = len([i for i in take if state[i] == 1])
     let not_run = [i for i in take if state[i] == 3]
-    let missed = sorted([i for i in take if state[i] == 2], key=i => (p.changes[i].level, zx_kinds.index(p.changes[i].kind), i))
+    let kinds = zx_kinds()
+    let missed = sorted([i for i in take if state[i] == 2], key=i => (p.changes[i].level, kinds.index(p.changes[i].kind), i))
     let told = noticed + len(not_run) + len(missed)
     let begin = (i: int) => {
         let l = ran[i]
@@ -3045,7 +3242,7 @@ fn zx_main() {
     for i in not_run {
         groups.setdefault(p.changes[i].where, []).append(i)
     }
-    let worst = sorted(groups.items(), key=g => (min([p.changes[i].level for i in g.1]), -len(g.1), g.0))
+    let worst = sorted(groups.items(), key=g => (sorted([p.changes[i].level for i in g.1])[0], -len(g.1), g.0))
     for g in worst[:if every { len(worst) } else { 10 }] {
         let ch = p.changes[g.1[0]]
         print(f"{ch.at}  {g.0}: no test runs it, or not this far: {zx_count(len(g.1), "change")} went unnoticed, such as: {ch.what}")

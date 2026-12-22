@@ -117,6 +117,10 @@ route GET "/power" (n: int(1..1000)) -> int {
     return len(str(big(3) ** n))
 }
 
+route GET "/wide" (n: int(1..1000)) -> int {
+    return len(f"{"x":>{n}}") + len(f"{1.5:.{n}f}") + len(random_token(n)) + len(str(big(1) << n))
+}
+
 route GET "/money" (n: int) -> str {
     return Money(n).plus(Money(1)).show()
 }
@@ -181,6 +185,8 @@ test "one step" {
     assert call("GET", "/line?n=9000000000").status == 400
     assert call("GET", "/power?n=2").body == "1"
     assert call("GET", "/power?n=2000000000").status == 400
+    assert call("GET", "/wide?n=4").body == "16"
+    assert call("GET", "/wide?n=5000000000").status == 400
     assert call("GET", "/money?n=4").body == "5 cents" and call("GET", "/money?n=-1").body == "nothing"
 }
 
@@ -203,6 +209,7 @@ test "files" {
         why = e
     }
     assert why == "notes/old/a: no such file or directory"
+    assert no(() => save("x" * 300, "a")[0]) == "no" and no(() => read_file("a" + chr(0))) == "no"
 }
 
 fn main() {

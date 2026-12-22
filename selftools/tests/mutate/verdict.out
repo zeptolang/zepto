@@ -3,7 +3,7 @@ verdict.zepto:46  GET /items/{id}, PATCH /items/{id}: the check `me.role == "rea
   1 test runs this and still passes. What would notice it: somebody who may not do it asks for it and is answered with 403, "you can only read"
 
     test "GET /items/{id}: is not for everybody" {
-        # begin like the test "items" (verdict.zepto:143)
+        # begin like the test "items" (verdict.zepto:147)
         let id = 1  # a row that belongs to somebody else
         let token = ""  # the login of somebody who may not do this
         let r = call("GET", f"/items/{id}", token=token)
@@ -15,7 +15,7 @@ verdict.zepto:47  PATCH /items/{id}: the check `i.owner_id != me.id` is missing
   1 test runs this and still passes. What would notice it: somebody who may not do it asks for it and is answered with 403, "not yours"
 
     test "PATCH /items/{id}: is not for everybody (2)" {
-        # begin like the test "items" (verdict.zepto:143)
+        # begin like the test "items" (verdict.zepto:147)
         let id = 1  # a row that belongs to somebody else
         let token = ""  # the login of somebody who may not do this
         let r = call("PATCH", f"/items/{id}", token=token, body={"name": "text"})
@@ -27,7 +27,7 @@ verdict.zepto:83  POST /share: the check `not can_read(me, i)` is missing
   1 test runs this and still passes. What would notice it: somebody who may not see it asks for it and gets 400, as if it were not there
 
     test "POST /share: not for somebody who may not see it" {
-        # begin like the test "items" (verdict.zepto:143)
+        # begin like the test "items" (verdict.zepto:147)
         let token = ""  # the login of somebody who may not do this
         let r = call("POST", "/share", token=token, body={"item": 1})
         assert r.status == 400, r.body
@@ -42,7 +42,7 @@ verdict.zepto:23  Link: two rows of Link may have the same `code`: `unique` is m
   5 tests run this and still pass. What would notice it: a second row with the same value is refused
 
     test "POST /links: 409 when it does not fit" {
-        # begin like the test "items" (verdict.zepto:143)
+        # begin like the test "items" (verdict.zepto:147)
         call("POST", "/links", body={"url": "text"})
         let r = call("POST", "/links", body={"url": "text"})
         assert r.status == 409, r.body
@@ -53,7 +53,7 @@ verdict.zepto:88  POST /pay: the check `not fits(me, amount)` is missing
   1 test runs this and still passes. What would notice it: a request with a wrong value is answered with 400, "too much"
 
     test "POST /pay: a wrong value is refused" {
-        # begin like the test "items" (verdict.zepto:143)
+        # begin like the test "items" (verdict.zepto:147)
         let token = ""  # a login that may do this
         let r = call("POST", "/pay", token=token, body={"amount": 1})
         assert r.status == 400, r.body
@@ -64,7 +64,7 @@ verdict.zepto:67  GET /items/{id}/friends: `Friend.all(item_id=id)` does not loo
   1 test runs this and still passes. What would notice it: there are rows of Friend with another `item_id`
 
     test "GET /items/{id}/friends: there are rows of Friend with another item_id" {
-        # begin like the test "items" (verdict.zepto:143)
+        # begin like the test "items" (verdict.zepto:147)
         let id = 1
         let r = call("GET", f"/items/{id}/friends")
         assert r.status < 300, r.body
@@ -76,7 +76,7 @@ verdict.zepto:45  own: what follows `if i.name == "locked"` is never done
   1 test runs this and still passes. What would notice it: the case in which the condition holds
 
     test "GET /items/{id}: the case in which the condition holds" {
-        # begin like the test "items" (verdict.zepto:143)
+        # begin like the test "items" (verdict.zepto:147)
         let id = 1
         let token = ""  # a login that may do this
         let r = call("GET", f"/items/{id}", token=token)
@@ -89,18 +89,18 @@ verdict.zepto:101  label: what follows `if n > 5` is done always
   1 test runs this and still passes. What would notice it: the case in which the condition does not hold
 
     test "GET /big: the case in which the condition does not hold" {
-        # begin like the test "much" (verdict.zepto:174)
+        # begin like the test "much" (verdict.zepto:178)
         let r = call("GET", "/big")
         assert r.status < 300, r.body
         # and assert here: the case in which the condition does not hold
     }
 
-verdict.zepto:125  save: what follows `if not is_dir(dir)` is done always
+verdict.zepto:129  save: what follows `if not is_dir(dir)` is done always
       if not is_dir(dir) { make_dir(dir) }
   1 test runs this and still passes. What would notice it: the case in which the condition does not hold
 
     test "POST /notes: the case in which the condition does not hold" {
-        # begin like the test "files" (verdict.zepto:187)
+        # begin like the test "files" (verdict.zepto:193)
         let r = call("POST", "/notes", body={"text": "text"})
         assert r.status < 300, r.body
         # and assert here: the case in which the condition does not hold
@@ -111,7 +111,7 @@ verdict.zepto:45  own: `write = true` is missing
   1 test runs this and still passes. What would notice it: what `write` is needed for comes out right
 
     test "GET /items/{id}: what write is needed for comes out right" {
-        # begin like the test "items" (verdict.zepto:143)
+        # begin like the test "items" (verdict.zepto:147)
         let id = 1
         let token = ""  # a login that may do this
         let r = call("GET", f"/items/{id}", token=token)
@@ -124,7 +124,7 @@ verdict.zepto:77  fits: `<=` instead of `<` in `amount < 100`
   1 test runs this and still passes. What would notice it: the case in which `amount` is exactly `100`
 
     test "POST /pay: the case in which amount is exactly 100" {
-        # begin like the test "items" (verdict.zepto:143)
+        # begin like the test "items" (verdict.zepto:147)
         let token = ""  # a login that may do this
         let r = call("POST", "/pay", token=token, body={"amount": 1})
         assert r.status < 300, r.body
@@ -136,7 +136,7 @@ verdict.zepto:68  GET /items/{id}/friends: `us` is not sorted
   1 test runs this and still passes. What would notice it: several entries come in the right order
 
     test "GET /items/{id}/friends: several entries come in the right order" {
-        # begin like the test "items" (verdict.zepto:143)
+        # begin like the test "items" (verdict.zepto:147)
         let id = 1
         let r = call("GET", f"/items/{id}/friends")
         assert r.status < 300, r.body
@@ -148,7 +148,7 @@ verdict.zepto:83  POST /share: answers 409 instead of 400
   1 test runs this and still passes. What would notice it: a request with a wrong value is answered with 400, "no such item"
 
     test "POST /share: a wrong value is refused (3)" {
-        # begin like the test "items" (verdict.zepto:143)
+        # begin like the test "items" (verdict.zepto:147)
         let token = ""  # a login that may do this
         let r = call("POST", "/share", token=token, body={"item": 1})
         assert r.status == 400, r.body
@@ -159,7 +159,7 @@ verdict.zepto:88  POST /pay: answers 409 instead of 400
   1 test runs this and still passes. What would notice it: a request with a wrong value is answered with 400, "too much"
 
     test "POST /pay: a wrong value is refused (2)" {
-        # begin like the test "items" (verdict.zepto:143)
+        # begin like the test "items" (verdict.zepto:147)
         let token = ""  # a login that may do this
         let r = call("POST", "/pay", token=token, body={"amount": 1})
         assert r.status == 400, r.body
@@ -167,7 +167,7 @@ verdict.zepto:88  POST /pay: answers 409 instead of 400
 
 verdict.zepto:62  PATCH /items/{id}: no test runs it, or not this far: 1 change went unnoticed, such as: `i.name` is not stored
 Not changed, because no route runs them: no
-38 changes: 21 noticed, 16 not noticed by the tests that run them, 1 where no test runs (5 tests, 50 runs)
+39 changes: 22 noticed, 16 not noticed by the tests that run them, 1 where no test runs (5 tests, 51 runs)
 2 verdict.zepto:20 2 unique User | two rows of User may have the same `name`: `unique` is missing |  5
 2 verdict.zepto:23 2 unique Link | two rows of Link may have the same `code`: `unique` is missing |  5
 1 verdict.zepto:33 4 if Money.show | what follows `if self.cents == 0` is never done | one step 1
@@ -206,8 +206,9 @@ Not changed, because no route runs them: no
 4 verdict.zepto:101 4 bound label | `>=` instead of `>` in `n > 5` |  0
 1 verdict.zepto:112 3 rule GET /line | `n` takes any value: the rule `int(1..1000)` is missing | one step 1
 1 verdict.zepto:116 3 rule GET /power | `n` takes any value: the rule `int(1..1000)` is missing | one step 1
-1 verdict.zepto:125 4 if save | what follows `if not is_dir(dir)` is never done | files 1
-2 verdict.zepto:125 4 always save | what follows `if not is_dir(dir)` is done always |  1
-1 verdict.zepto:125 2 call save | `make_dir(dir)` is missing | files 1
-1 verdict.zepto:126 2 call save | `append_file(dir + "/note", text)` is missing | files 1
+1 verdict.zepto:120 3 rule GET /wide | `n` takes any value: the rule `int(1..1000)` is missing | one step 1
+1 verdict.zepto:129 4 if save | what follows `if not is_dir(dir)` is never done | files 1
+2 verdict.zepto:129 4 always save | what follows `if not is_dir(dir)` is done always |  1
+1 verdict.zepto:129 2 call save | `make_dir(dir)` is missing | files 1
+1 verdict.zepto:130 2 call save | `append_file(dir + "/note", text)` is missing | files 1
 0 places left alone

@@ -39,6 +39,7 @@ i64 tables_back(i64 stored);                // after a failed fsync, with the la
 Row table_row(TableDecl *t, i64 id);        // or 0; unlike table_get also before serve() has opened the data
 void table_load(TableDecl *t, JNode *row);  // puts a row or replaces it; fails with "JSON: ..." if it is no row of t
 void table_drop(TableDecl *t, i64 id);      // deletes the row if it is there; the id is never used again
+void tables_empty(void);                    // no row is left, and what the program has changed belongs to no folder: the next one can be read
 void tables_opened(void);                   // from here on programs may use tables
 extern bool tables_migrating;               // rules are not checked while migrates run
 

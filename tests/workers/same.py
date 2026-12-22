@@ -135,6 +135,7 @@ def second_folder(): # serve() again with another folder, on which the migrates 
                 names = lambda a: [r["name"] for r in json.loads(a[1])]; old = ["p1", "p2", "p3", "p4", "p5", "from migrate"]; at = -10 if refused else -5
                 for got, want in [(names(x[0][at]), old[:1] + old[2:] + ["new"] * (not lose) + ["newer"])] + [(names(x[0][-5]), old)] * refused:
                     if got != want: raise Different(f"{name}: there are {got}, not {want}")
+                if refused and [r["text"] for r in json.loads(x[0][-3][1])][-1:] != ["7"]: raise Different(f"{name}: what was answered after a serve() that was refused is not stored: {x[0][-3]}")
 
 def anew(): # at which change is the file written anew, if lines are lost before, or the new file cannot take the place?
     def fill(s, k):

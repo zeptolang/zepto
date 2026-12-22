@@ -189,7 +189,9 @@ fn main() {
         empty(later == 0)
         if len(args()) > 3 { # one that cannot be served, because its port is taken
             try { serve(port=int(args()[4]), data=args()[3]) } catch e { print(e) }
-            print(len(Node), len(Log), call("POST", "/set?n=6").status, call("POST", "/set?n=7").status)
+            print(len(Node), len(Log), call("POST", "/set?n=6").status)
+            try { serve(port=int(args()[0]), data=args()[2]) } catch e { print(e) } # refused: there are rows. The folder before stays open
+            print(call("POST", "/set?n=7").status)
             Node.add(name="nowhere", pos=(-3, ""))
             empty(false)
         }

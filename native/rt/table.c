@@ -1340,12 +1340,10 @@ i64 table_size(TableDecl *d) { return d->table->n; }
 i64 table_last(TableDecl *d) { return d->table->last; }
 Row table_row(TableDecl *d, i64 id) { return by_id(d->table, id); }
 Row table_stored(TableDecl *d, i64 id, bool first) { return ids_after(&d->table->rows, id, first); }
-void tables_opened(void) {
-    tx_commit(); // what the program has changed since an earlier serve() is no part of this folder
-    data_is_open = true;
-    i64 left = 0;
-    for (i64 i = 0; i < program->ntables; i++) left += all_tables[i]->n;
-    if (view_on && left) return; // data_open refuses that
+void tables_opened(void) { data_is_open = true; }
+
+void tables_empty(void) {
+    tx_commit(); // what the program has changed since an earlier serve() is no part of the next folder
     for (i64 i = 0; view_on && i < program->ntables; i++) { // the rows of this folder are read into trees of this worker, until tables_share
         Table *t = all_tables[i];
         for (i64 c = 0; c < t->d->ncols; c++)

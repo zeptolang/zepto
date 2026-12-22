@@ -1003,6 +1003,10 @@ i64 data_losses(void) { return journal.losses; }
 
 bool data_lost(i64 no) { return no > journal.lost_from && no <= journal.lost_to; }
 
+// After data_sync has given -1: the lost lines could not be cut off for good, a power loss may bring them back. Then nobody
+// can say that a change did not happen: such a request gets no answer (proofs/journal/Theorems.lean: refused_stays).
+bool data_in_doubt(void) { return journal.broken; }
+
 void data_close(void) {
     if (!journal.open) return;
     journal.open = false;

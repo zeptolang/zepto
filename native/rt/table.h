@@ -175,6 +175,7 @@ bool tx_changed(void);
 // change something; those that read go on. -1 comes once for a failure, not again on the next call.
 i64 data_sync(void);
 bool data_lost(i64 no); // among the lines that the last -1 was about
+bool data_in_doubt(void); // after a -1: those lines may come back after a power loss, so nobody may be told that they did not happen
 
 // A route that pauses (send and sleep of `-> Events`, and any later pause in which other routes run) does as Go's
 // eventStream.step: it may not pause in the middle of a change of a row (tables_changing() > 0: it fails, "`send` cannot

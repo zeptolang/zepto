@@ -685,8 +685,7 @@ def many_unfinished_after_a_change(s):
 
 
 def many_unfinished_all_together(s):
-    """Whole requests whose routes wait, 64 KB behind each, and small ones that do not end: all at once they do not end the service.
-    Of the small ones 512 fit in their eighth, so 88 would be refused: the rest of them because the memory is full."""
+    """whole requests whose routes wait, 64 KB behind each, and small ones that do not end: all at once they do not end the service"""
     with answering(None) as slow:
         port, ks, small = slow.getsockname()[1], [connect(s) for _ in range(300)], []
         for k in ks:
@@ -700,7 +699,31 @@ def many_unfinished_all_together(s):
         bad = not_200(statuses(s, [1000, 15000]))
         for k in ks + small:
             k.close()
-    return None, "; ".join([f"in one piece: {bad}"] * bool(bad) + [f"only {refused} of 600 small ones are refused"] * (refused < 110))
+    return None, "; ".join([f"in one piece: {bad}"] * bool(bad) + [f"only {refused} of 600 small ones are refused"] * (refused < 60))
+
+
+def many_unfinished_and_a_full_memory(s):
+    """When a route gets a 500 because the memory is full, small requests that do not end are refused too, though their share is free."""
+    ask(s.port, request("GET", "/grow?n=200000"), 20)
+    with answering(None) as slow:
+        ks, got = [], []
+
+        def wait(n):
+            ks.append(connect(s))
+            push(ks[-1], b"POST /late?port=%d HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n" % (slow.getsockname()[1], n) + b"x" * n, 3)
+        for _ in range(160):
+            wait(200000)
+        for i in range(900):
+            wait(15000)
+            if i % 15 == 14 and "500" in [answer(k, 0.01) for k in ks[-15:]]:
+                break
+        for _ in range(20):
+            ks.append(connect(s))
+            push(ks[-1], b"GET /health HTTP/1.1\r\nX: " + b"a" * 8300, 1)
+            got.append(answer(ks[-1], 0.1))
+        for k in ks:
+            k.close()
+    return None, f"after {i + 1} small ones only {got.count('503')} of 20 are refused" * (got.count("503") < 10)
 
 
 def many_unfinished_and_full_tables(s):
@@ -854,7 +877,8 @@ CASES = [tiny_after_long_line, tiny_chunked_after_long_head, one_byte_chunks, ch
          next_body_behind_held_answer, body_behind_events, many_unfinished_bodies, many_unfinished_chunks, many_unfinished_heads,
          many_unfinished_starts, many_unfinished_small, many_unfinished_promises, many_unfinished_and_others, many_unfinished_behind,
          many_unfinished_idle, many_unfinished_rests, many_unfinished_after_a_wait, many_unfinished_after_a_change, many_unfinished_behind_an_error,
-         many_unfinished_all_together, many_unfinished_and_full_tables, many_unfinished_and_a_large_heap, many_unfinished_and_read_away,
+         many_unfinished_all_together, many_unfinished_and_a_full_memory, many_unfinished_and_full_tables,
+         many_unfinished_and_a_large_heap, many_unfinished_and_read_away,
          many_unfinished_whole_ones, many_unfinished_over_the_eighth,
          more_than_files, soft_limit_of_files]
 

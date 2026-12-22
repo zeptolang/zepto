@@ -31,4 +31,6 @@ test "other messages: the change must not reach one of them" {
     c.msgs[0].text += call("PATCH", f"/chats/{c.id}", body={"msgs": [Msg("new")]}).body
 }
 
-fn main() { serve() }
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

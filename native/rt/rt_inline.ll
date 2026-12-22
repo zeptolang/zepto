@@ -109,6 +109,8 @@ define available_externally hidden ptr @bigDivMod(ptr %0, ptr %1) #0 {
   store i64 %7, ptr %8, align 8
   ret ptr %3
 }
+;;@bigDiv_at
+declare hidden ptr @bigDiv_at(ptr writeonly, ptr, ptr) nounwind
 ;;@bigGCD
 declare hidden ptr @bigGCD(ptr, ptr) nounwind
 ;;@bigHash
@@ -119,10 +121,16 @@ declare hidden ptr @bigLCM(ptr, ptr) nounwind
 declare hidden ptr @bigLit(ptr readonly) nounwind
 ;;@bigMod
 declare hidden ptr @bigMod(ptr, ptr) nounwind
+;;@bigMod_at
+declare hidden ptr @bigMod_at(ptr writeonly, ptr, ptr) nounwind
 ;;@bigMul
 declare hidden ptr @bigMul(ptr readonly, ptr readonly) nounwind
+;;@bigMul_at
+declare hidden ptr @bigMul_at(ptr writeonly, ptr, ptr) nounwind
 ;;@bigNeg
 declare hidden ptr @bigNeg(ptr) nounwind
+;;@bigNeg_at
+declare hidden ptr @bigNeg_at(ptr writeonly, ptr) nounwind
 ;;@bigNot
 declare hidden ptr @bigNot(ptr readonly) nounwind
 ;;@bigOf @rt_alloc
@@ -157,6 +165,33 @@ define available_externally hidden ptr @bigOf(i64 %0) #0 {
 17:                                               ; preds = %11, %6
   %18 = phi ptr [ %10, %6 ], [ %12, %11 ]
   ret ptr %18
+}
+;;@bigOf_at @bigOf @llvm.abs.i64
+define available_externally hidden ptr @bigOf_at(ptr writeonly %0, i64 %1) #0 {
+  %3 = icmp eq ptr %0, null
+  br i1 %3, label %12, label %4
+
+4:                                                ; preds = %2
+  %5 = call i64 @llvm.abs.i64(i64 %1, i1 false)
+  %6 = lshr i64 %1, 63
+  %7 = icmp ne i64 %1, 0
+  %8 = zext i1 %7 to i64
+  store i64 %8, ptr %0, align 8
+  %9 = getelementptr inbounds i8, ptr %0, i64 8
+  store i64 %6, ptr %9, align 8
+  %10 = getelementptr inbounds i8, ptr %0, i64 16
+  store i64 %5, ptr %10, align 8
+  %11 = getelementptr inbounds i8, ptr %0, i64 24
+  store i64 0, ptr %11, align 8
+  br label %14
+
+12:                                               ; preds = %2
+  %13 = call ptr @bigOf(i64 %1) nobuiltin nomerge nounwind
+  br label %14
+
+14:                                               ; preds = %12, %4
+  %15 = phi ptr [ %0, %4 ], [ %13, %12 ]
+  ret ptr %15
 }
 ;;@bigOr
 declare hidden ptr @bigOr(ptr readonly, ptr readonly) nounwind
@@ -233,6 +268,10 @@ define available_externally hidden i64 @bigToInt(ptr readonly %0) #0 {
 }
 ;;@bigXor
 declare hidden ptr @bigXor(ptr readonly, ptr readonly) nounwind
+;;@big_own
+declare hidden ptr @big_own(ptr) nounwind
+;;@big_ret
+declare hidden ptr @big_ret(ptr, ptr, i64, ptr writeonly) nounwind
 ;;@bin
 declare hidden ptr @bin(i64) nounwind
 ;;@boolInt
@@ -535,6 +574,8 @@ declare hidden ptr @fmtBig(ptr, ptr, i64, i64, i64) nounwind
 declare hidden ptr @fmtFloat(double, ptr, i64, i64, i64) nounwind
 ;;@fmtInt
 declare hidden ptr @fmtInt(i64, ptr, i64, i64, i64) nounwind
+;;@fmtInt_at
+declare hidden ptr @fmtInt_at(ptr, i64, ptr, i64, i64, i64) nounwind
 ;;@fmtStr
 declare hidden ptr @fmtStr(ptr, ptr, i64, i64, i64) nounwind
 ;;@folder_of
@@ -1208,6 +1249,8 @@ define available_externally hidden void @list_push(ptr %0, i64 %1) alwaysinline 
 declare hidden void @list_push_grow(ptr, i64) nounwind
 ;;@list_reverse
 declare hidden void @list_reverse(ptr readonly) nofree norecurse nosync nounwind
+;;@llvm.abs.i64
+declare i64 @llvm.abs.i64(i64, i1 immarg)
 ;;@llvm.ceil.f64
 declare double @llvm.ceil.f64(double)
 ;;@llvm.copysign.f64
@@ -2162,6 +2205,11 @@ define available_externally hidden ptr @rt_box(i64 %0) #0 {
 }
 ;;@rt_cat
 declare hidden ptr @rt_cat(ptr readonly, ptr readonly) nounwind
+;;@rt_cat_at @strCat_at
+define available_externally hidden ptr @rt_cat_at(ptr %0, ptr %1, ptr %2) #0 {
+  %4 = call ptr @strCat_at(ptr %0, ptr %1, ptr %2) nobuiltin nomerge
+  ret ptr %4
+}
 ;;@rt_cat_forget
 declare hidden void @rt_cat_forget(ptr readnone, ptr readnone) nofree norecurse nosync nounwind willreturn
 ;;@rt_cat_swap
@@ -2365,6 +2413,8 @@ declare hidden i1 @rt_limit_look() nounwind
 declare hidden ptr @rt_limit_text() nounwind
 ;;@rt_limit_words
 @rt_limit_words = external hidden global [8 x i8], align 8
+;;@rt_line_end
+declare hidden i64 @rt_line_end(ptr readonly, i64, ptr writeonly) nofree norecurse nosync nounwind
 ;;@rt_made @since_gc @st_allocated
 define available_externally hidden i64 @rt_made() nofree norecurse nosync  willreturn #0 {
   %1 = load i64, ptr @st_allocated, align 8
@@ -2772,6 +2822,8 @@ define available_externally hidden ptr @showBool(i64 %0) nofree norecurse nosync
 declare hidden ptr @showFloat(double) nounwind
 ;;@showInt
 declare hidden ptr @showInt(i64) nounwind
+;;@showInt_at
+declare hidden ptr @showInt_at(ptr, i64) nounwind
 ;;@since_gc
 @since_gc = external hidden global [8 x i8], align 8
 ;;@sleep_
@@ -2832,8 +2884,8 @@ define available_externally hidden i1 @st_json(ptr readonly %0, ptr %1) #0 {
 }
 ;;@st_known
 declare hidden ptr @st_known(ptr readonly) nounwind
-;;@st_mapped.905
-@st_mapped.905 = external hidden global [8 x i8], align 8
+;;@st_mapped.909
+@st_mapped.909 = external hidden global [8 x i8], align 8
 ;;@st_named
 define available_externally hidden i1 @st_named(ptr readonly %0) nofree nosync #0 {
   %2 = getelementptr inbounds i8, ptr %0, i64 16
@@ -2896,16 +2948,16 @@ declare hidden ptr @store_block(ptr readonly, i64) nofree norecurse nosync nounw
 declare hidden i1 @store_clone(ptr readonly, i64, ptr writeonly) nounwind
 ;;@store_free
 declare hidden void @store_free(ptr) nounwind
-;;@store_held @st_given @st_mapped.905
+;;@store_held @st_given @st_mapped.909
 define available_externally hidden i64 @store_held() nofree norecurse nosync  willreturn #0 {
-  %1 = load i64, ptr @st_mapped.905, align 8
+  %1 = load i64, ptr @st_mapped.909, align 8
   %2 = load i64, ptr @st_given, align 8
   %3 = sub i64 %1, %2
   ret i64 %3
 }
-;;@store_holes @st_given @st_mapped.905 @st_used
+;;@store_holes @st_given @st_mapped.909 @st_used
 define available_externally hidden i64 @store_holes() nofree norecurse nosync  willreturn #0 {
-  %1 = load i64, ptr @st_mapped.905, align 8
+  %1 = load i64, ptr @st_mapped.909, align 8
   %2 = load i64, ptr @st_given, align 8
   %3 = load i64, ptr @st_used, align 8
   %4 = add i64 %2, %3
@@ -3001,12 +3053,18 @@ define available_externally hidden ptr @strBack(ptr readonly %0, i64 %1) #0 {
 declare hidden ptr @strCat(ptr, ptr) nounwind
 ;;@strCatN
 declare hidden ptr @strCatN(ptr readonly, i64) nounwind
+;;@strCatN_at
+declare hidden ptr @strCatN_at(ptr, ptr, i64) nounwind
+;;@strCat_at
+declare hidden ptr @strCat_at(ptr, ptr, ptr) nounwind
 ;;@strChars
 declare hidden ptr @strChars(ptr readonly) nounwind
 ;;@strCmp
 declare hidden i64 @strCmp(ptr readonly, ptr readonly) nofree norecurse nosync nounwind
 ;;@strConcatN
 declare hidden ptr @strConcatN(ptr readonly, i64) nounwind
+;;@strConcatN_at
+declare hidden ptr @strConcatN_at(ptr, ptr, i64) nounwind
 ;;@strEq @eq_same_len
 define available_externally hidden i64 @strEq(ptr readonly %0, ptr readonly %1) nofree norecurse nosync #0 {
   %3 = icmp eq ptr %0, %1
@@ -3049,12 +3107,18 @@ declare hidden i64 @strHas(ptr readonly, ptr readonly) nofree norecurse nosync n
 declare hidden i64 @strHasLower(ptr, ptr readonly) nounwind
 ;;@strRepeat
 declare hidden ptr @strRepeat(ptr readonly, i64) nounwind
+;;@strRepeat_at
+declare hidden ptr @strRepeat_at(ptr, ptr, i64) nounwind
 ;;@strRuneLen
 declare hidden i64 @strRuneLen(ptr readonly, i64) nofree norecurse nosync nounwind
 ;;@strSlice
 declare hidden ptr @strSlice(ptr readonly, i64, i64, i64, i64, i64) nounwind
+;;@strSlice_at
+declare hidden ptr @strSlice_at(ptr, ptr, i64, i64, i64, i64, i64) nounwind
 ;;@strSub
 declare hidden ptr @strSub(ptr readonly, i64, i64) nounwind
+;;@strSub_at
+declare hidden ptr @strSub_at(ptr, ptr, i64, i64) nounwind
 ;;@strToBig @bigBase
 define available_externally hidden ptr @strToBig(ptr readonly %0) #0 {
   %2 = call ptr @bigBase(ptr %0, i64 10) nobuiltin nomerge
@@ -3275,6 +3339,8 @@ declare hidden ptr @str_join(ptr readonly, ptr readonly) nounwind
 declare hidden ptr @str_ljust(ptr, i64) nounwind
 ;;@str_ljust_
 declare hidden ptr @str_ljust_(ptr, i64, ptr readonly) nounwind
+;;@str_ljust_at
+declare hidden ptr @str_ljust_at(ptr, ptr, i64) nounwind
 ;;@str_lower
 declare hidden ptr @str_lower(ptr) nounwind
 ;;@str_lstrip
@@ -3285,6 +3351,8 @@ declare hidden ptr @str_lstrip_(ptr readonly, ptr readonly) nounwind
 declare hidden ptr @str_new(ptr, i64) nounwind
 ;;@str_next_line
 declare hidden ptr @str_next_line(ptr readonly, ptr) nounwind
+;;@str_next_line_at
+declare hidden ptr @str_next_line_at(ptr, ptr, ptr) nounwind
 ;;@str_partition
 declare hidden ptr @str_partition(ptr, ptr) nounwind
 ;;@str_removeprefix
@@ -3304,6 +3372,8 @@ declare hidden i64 @str_rfind(ptr readonly, ptr readonly) nofree norecurse nosyn
 declare hidden ptr @str_rjust(ptr, i64) nounwind
 ;;@str_rjust_
 declare hidden ptr @str_rjust_(ptr, i64, ptr readonly) nounwind
+;;@str_rjust_at
+declare hidden ptr @str_rjust_at(ptr, ptr, i64) nounwind
 ;;@str_rstrip
 declare hidden ptr @str_rstrip(ptr readonly) nounwind
 ;;@str_rstrip_
@@ -3353,6 +3423,8 @@ define available_externally hidden i64 @str_startswith(ptr readonly %0, ptr read
 declare hidden ptr @str_strip(ptr readonly) nounwind
 ;;@str_strip_
 declare hidden ptr @str_strip_(ptr readonly, ptr readonly) nounwind
+;;@str_strip_at
+declare hidden ptr @str_strip_at(ptr, ptr) nounwind
 ;;@str_trim_space
 declare hidden ptr @str_trim_space(ptr readonly) nounwind
 ;;@str_upper
@@ -3521,6 +3593,10 @@ define available_externally hidden void @tables_opened() #0 {
 }
 ;;@tables_reset
 declare hidden void @tables_reset() nounwind
+;;@text_own
+declare hidden ptr @text_own(ptr) nounwind
+;;@text_ret
+declare hidden ptr @text_ret(ptr, ptr, i64, ptr) nounwind
 ;;@threshold
 @threshold = external hidden global [8 x i8], align 8
 ;;@tls_wire

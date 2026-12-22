@@ -1473,12 +1473,14 @@ List *str_splitlines(Str *s) {
 
 // The line of s that starts at byte *at, and *at moves to the next one; 0 at the end. `for line in read_lines()` takes
 // its lines from here one by one, so they need not all exist at once.
+i64 rt_line_end(Str *s, i64 a, i64 *next) {
+    i64 n = s->len, e = a + line_len(s->p + a, n - a);
+    *next = e + 1 < n && s->p[e] == '\r' && s->p[e + 1] == '\n' ? e + 2 : e + 1;
+    return e;
+}
 Str *str_next_line(Str *s, i64 *at) {
-    i64 a = *at, n = s->len;
-    if (a >= n) return 0;
-    i64 e = a + line_len(s->p + a, n - a);
-    *at = e + 1 < n && s->p[e] == '\r' && s->p[e + 1] == '\n' ? e + 2 : e + 1;
-    return slice(s, a, e);
+    i64 a = *at;
+    return a < s->len ? slice(s, a, rt_line_end(s, a, at)) : 0;
 }
 
 // --- stripping ---

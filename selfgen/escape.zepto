@@ -38,7 +38,7 @@ ord -. | byteAt -.. | strAt -.. | strRuneLen -.. | rt_runecount -. | strChars -.
 strToInt -. | strToFloat -. | strToIntBase -. | intBase -.. | parse_int -. | parse_float -. | rt_out_str -.
 str_ljust_ ->.. | str_rjust_ ->.. | str_center ->. | str_center_ ->.. | str_zfill ->. | str_replace ->.. | str_removeprefix -k. | str_removesuffix -k.
 fmtBig -..... | bigAbs -. | showBig -. | cmpBig -.. | bigToInt -. | bigSign -. | bigToFloat -. | bigHash -. | bigQuo -.. | bigRem -.. | bigPow -..
-bigShl -.. | bigShr -.. | bigAnd -.. | bigOr -.. | bigXor -.. | rt_none_check -.
+bigShl -.. | bigShr -.. | bigAnd -.. | bigOr -.. | bigXor -.. | rt_none_check ->
 map_set -..k | set_add -.. | map_setdefault -..k | map_at -.. | map_has -.. | map_find ->. | map_getOr -..> | map_pop -.. | map_popOr -..> | set_discard -.. | set_remove -..
 listHas -... | listFind -... | listIndex -... | listCount -... | listRemove -...
 """
@@ -47,7 +47,7 @@ let ESC_TEXT = 1
 let ESC_BIG = 2
 let ESC_LIST = 4   # and more than that: it can change, so it has no copies. If it is kept anywhere, it has no place at all
 let ESC_MAP = 8
-let ESC_WORDS = [0, 8, 6, 0, 13, 0, 0, 0, 20]  # of a place
+let ESC_WORDS = [0, 8, 6, 0, 12, 0, 0, 0, 20]  # of a place
 let ESC_FRAME_MAX = 256    # words for places in one frame
 let ESC_DEEP_MAX = 16      # in one that can call itself, and one more for 32 instructions: recursion must not get much shallower
 
@@ -1351,7 +1351,7 @@ fn esc_rewrite(s: EscFn, fns: [EscFn], check: bool) {
                         i.args = i.args + [at]
                     } else {
                         i.args = [at] + i.args
-                        i.sym += "_at"
+                        i.sym = if i.sym == "list_new" { "list_new_in" } else { i.sym + "_at" }  # (list_new_at: embed.zepto)
                     }
                 }
             }

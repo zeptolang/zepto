@@ -334,6 +334,30 @@ fn made() {
     print([f() for f in later], [f() for f in later])
 }
 
+# Lists that move into a struct with their header (embed.zepto): their elements must not stay in the frame.
+struct Bag {
+    name: str
+    xs: [int]
+    names: [str] = []
+}
+
+fn bag(n: int) -> Bag {
+    let xs = [n, n + 1, n + 2]
+    return Bag(f"bag {n}", xs, [str(n), str(n * 100)])
+}
+
+fn bags(n: int) {
+    let all = [bag(i) for i in range(n)]
+    noise(7)
+    for b in all { b.xs.append(len(b.names)) }
+    let small = bag(77)
+    small.xs.clear()
+    small.xs.append(5)
+    noise(8)
+    for b in all { print(b.name, b.xs[0], b.xs[1], b.xs[2], b.xs[3], len(b.xs), b.names[0], b.names[1]) }
+    print(small.xs[0], len(small.xs), small.names[1])
+}
+
 fn main() {
     given(len(args()))
     texts_in(11)
@@ -357,4 +381,5 @@ fn main() {
     print(deep(50), noise(9))
     nested(4)
     changed_while_read(9)
+    bags(5)
 }

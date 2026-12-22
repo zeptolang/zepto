@@ -17,7 +17,7 @@ READ = {
     **{f'{n} 2': 'the descriptor of the elements' for n in ('listCount', 'listFind', 'listHas', 'listIndex', 'listRemove')},
     **{f'{n} 1': 'a key that is looked up; add_set of map.c copies a new one' for n in ('map_at', 'map_find', 'map_getOr', 'map_has', 'map_pop', 'map_popOr', 'map_setdefault', 'map_set', 'set_add', 'set_discard', 'set_remove')},
     **{f'{n} 1': 'an element that is only compared' for n in ('listCount', 'listFind', 'listHas', 'listIndex', 'listRemove')},
-    'rt_none_check 0': 'compared with none',
+    **{f'{n} 0': 'its own address is only compared with that of its data: in_place, in_frame' for n in ('list_clear', 'list_extend', 'list_insert', 'list_popFront', 'map_clear')},
     **{x: 'a descriptor: it lies in the data of the program, never in a frame' for x in ('best 2', 'eqMap 2', 'heapify 1', 'heappop 1', 'heappush 2', 'map_new 0', 'map_new_at 0', 'rt_show 0', 'setFrom 1', 'sortByKeys 2',
                                                                                               'sortList 1', 'sorted 1', )},
     **{f'{n} {i}': 'the list or map itself: only its own words change, nothing keeps it or its data' for n, k in (('heappush', 1), ('list_push', 1), ('map_set', 1), ('map_setdefault', 1), ('map_update', 1), ('set_add', 1),
@@ -54,7 +54,7 @@ def main():
     c_types = {n: [a.strip() for a in a.split(',')] for n, a in re.findall(r'(?m)^(?:\w+ )+\**(\w+)\(([^()]*)\) \{', src)}
     bad, used, seen = [], set(), 0
     for n, r in sorted(rules.items()):
-        for name, off in ((n, 0), (n + '_at', 1)):
+        for name, off in ((n, 0), ('list_new_in' if n == 'list_new' else n + '_at', 1)):
             if name not in ps:
                 if off == 0 or r[0] in 'TB': bad.append(f'{name}: the runtime has no such function')
                 continue

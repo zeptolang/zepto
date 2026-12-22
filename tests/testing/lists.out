@@ -1,0 +1,8 @@
+ok    main.zepto:28  apply
+    > {"tags": ["b", "c"], "n": 0}
+    > {"tags": ["b", "c", "old"], "n": 3}
+    > {"id": 1, "title": "t", "tags": ["q", "x", "y"]}
+    > [2, 3]
+    > Note(tags=['b', 'c', 'old'], n=3) Own(seen=[2, 3], n=2)
+1 test, 0 failed
+exit 0

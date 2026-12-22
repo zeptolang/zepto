@@ -1,5 +1,5 @@
 #!/bin/sh
-# The build through LLVM: `zepto build --release`, and every build for x86-64, for which the compiler has no generator.
+# The build through LLVM: `zepto build --release`.
 #   llvm.sh build|test PATH OUT TARGET        TARGET is darwin/arm64, linux/arm64 or linux/amd64
 # zc writes the program as LLVM IR; clang compiles it, and once per clang the runtime (rt-src/, C without a libc); then
 # everything is linked, with ld.lld for Linux and with Apple's linker for macOS. The program is static and needs nothing
@@ -19,10 +19,7 @@ case $(uname -s) in
 Darwin) install='run `xcode-select --install`'; lldhelp='install LLVM'"'"'s linker, with Homebrew `brew install lld`, or set ZEPTO_LLD' ;;
 *) install='install clang and lld, on Debian and Ubuntu `apt install clang lld`'; lldhelp=$install ;;
 esac
-case $target in
-*/amd64) why="programs for x86-64 are compiled with clang (LLVM)" ;;
-*) why="\`--release\` compiles with clang (LLVM)" ;;
-esac
+why="\`--release\` compiles with clang (LLVM)"
 
 # the program of a tool: from its variable, from PATH, or with the number of a version behind it as Debian names them
 tool() {

@@ -73,13 +73,22 @@ fn zx_name(r: ZxRoute) -> str {
     return if r.every { f"every ({r.at})" } else { f"{r.method} {r.path}" }
 }
 
+# zx_place is FILE:LINE at the start of a line of a trace; the name of a file may contain spaces.
+fn zx_place(s: str) -> str {
+    let i = s.find(".zepto:")
+    if i < 0 { return s.split(" ")[0] }
+    i += 7
+    while i < len(s) and s[i].isdigit() { i += 1 }
+    return s[:i]
+}
+
 # zx_where is the message of an internal error and the first place in the program.
 fn zx_where(z: Zx, log: str) -> (str, str) {
     let msg = ""
     let at = ""
     for i, line in enumerate(log.split("\n")) {
         if line.startswith("    at ") {
-            if at == "" and "harness.zepto" not in line { at = line[7:].split(" ")[0] }
+            if at == "" and "harness.zepto" not in line { at = zx_place(line[7:]) }
         } elif i == 0 {
             let k = line.find(": ")
             msg = if k >= 0 { line[k + 2:] } else { line }

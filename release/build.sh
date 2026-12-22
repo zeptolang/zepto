@@ -4,12 +4,11 @@
 #   ZEPTO=path/to/zepto release/build.sh dev               only the compiler for this system: build/zepto/bin/zepto
 #   release/build.sh --check-rt                            compares rt_src.py with the runtime of the trials (on a Mac)
 # ZEPTO is the command of an installed or unpacked Zepto (default: the one in PATH); release/bootstrap.sh fetches one.
-# Needs Python 3 and patch. linux/amd64 also needs clang and ld.lld, on every system (release/llvm.sh says so if they are missing).
+# Needs Python 3 and patch, and no clang: the compiler has generators of its own for both processors.
 #
 # The compiler is built three times: by ZEPTO, by the result, and by the result of that. The last two must be the same
 # file, else nothing is written. The files are in build/release/: one archive for each target and SHA256SUMS. The same
-# checkout gives the same bytes, whichever Zepto and system it started from; for linux/amd64 also clang and lld must
-# be the same: the published file was made with LLVM and lld 22.1.8 of Homebrew.
+# checkout gives the same bytes, whichever Zepto and system it started from.
 set -e
 cd "$(dirname "$0")/.."
 say() { printf '%s\n' "$*"; }
@@ -43,7 +42,8 @@ package() {
     rm -rf "$3"; mkdir -p "$3/bin" "$3/lib/zepto"
     cp release/zepto.sh "$3/bin/zepto"
     cp "$1" "$3/lib/zepto/zc"
-    cp release/llvm.sh native/rt/rt_arm64.elf native/rt/tls_arm64.elf native/rt/tls_amd64.elf build/rt-src.sum VERSION "$3/lib/zepto"
+    cp release/llvm.sh selftools/zt selftools/changes.sh selftools/mcp.sh native/rt/rt_arm64.elf native/rt/rt_amd64.elf \
+        native/rt/tls_arm64.elf native/rt/tls_amd64.elf build/rt-src.sum VERSION "$3/lib/zepto"
     cp -R build/rt-src "$3/lib/zepto/rt-src"
     echo "$2" > "$3/lib/zepto/TARGET"
     cp LICENSE THIRD-PARTY.md SPEC.md SPEC-ops.md SPEC-python.md "$3"

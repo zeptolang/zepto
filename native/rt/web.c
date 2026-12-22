@@ -875,6 +875,7 @@ struct Coro {
     i64 arena;
     bool arena_on;
     bool in_route;
+    int who; // for rt_gc_for; 0 is RT_PROGRAM, as an `every` is
     // Target:
     i64 kind; // CORO_ROUTE or CORO_EVERY
     bool done;
@@ -1363,6 +1364,7 @@ static void coro_enter(Coro *co) {
     rt_arena_cur = co->arena;
     rt_arena_on = co->arena_on;
     rt_in_route = co->in_route;
+    rt_gc_for(co->who);
     rt_seen = co->seen;
     pw_run = co->pw_run;
 
@@ -1402,6 +1404,7 @@ static void coro_enter(Coro *co) {
     rt_arena_cur = loop_saved.arena;
     rt_arena_on = loop_saved.arena_on;
     rt_in_route = loop_saved.in_route;
+    rt_gc_for(RT_SERVER);
     rt_seen = loop_saved.seen;
     pw_run = loop_saved.pw_run;
 }
@@ -2541,6 +2544,16 @@ static void route_over(Coro *co, Answer *a, i64 arena) {
     }
 }
 
+struct Over {
+    Coro *co;
+    Answer *a;
+    i64 arena;
+};
+static void over(void *p) { // if it fails for want of memory it has changed nothing but the end of `out`
+    struct Over *o = p;
+    route_over(o->co, o->a, o->arena);
+}
+
 // Entry point for every route and every-block coroutine on its own stack.
 static _Noreturn void coro_main(void *arg) {
 #ifdef RT_ASAN
@@ -2556,13 +2569,18 @@ static _Noreturn void coro_main(void *arg) {
         Answer *a = attempt(co, co->route, co->req);
         rt_in_route = false;
         if (co->rec) rec_done(co->rec, 0, false);
-        TryFrame f;
-        if (!rt_try_enter(&f)) {
-            Req *q = co->req; // nor the body of the request
-            if (q->body && q->body->len > LARGE) q->body = S("");
-            route_over(co, a, arena);
-            rt_try_leave(&f);
-        } else { // there is no memory for the answer
+        Req *q = co->req; // nor the body of the request
+        if (q->body && q->body->len > LARGE) q->body = S("");
+        struct Over o = {co, a, arena};
+        i64 out_n = conn_alive(co->conn, co->conn_gen) ? co->conn->out.n : -1;
+        bool fine = !tried(over, &o);
+        if (!fine && (!a || co->stream_begun || co->req_head || a->body->len <= LARGE) && rt_room_to_answer()) { // as in flush_queued
+            if (out_n >= 0) co->conn->out.n = out_n;
+            rt_reserve(true);
+            fine = !tried(over, &o);
+            rt_reserve(false);
+        }
+        if (!fine) { // there is no memory for the answer
             rt_arena_on = false;
             rt_arena_end(arena);
             if (conn_alive(co->conn, co->conn_gen)) last_words(co->conn);
@@ -2819,6 +2837,7 @@ static bool stack_room(void) {
     not_before = end + 20 * (end - now);
     return false;
 }
+static bool only_reads(Req *q) { return eq_c(q->method, "GET") || eq_c(q->method, "HEAD"); }
 static void begin_route(void *x) {
     struct Begin *b = x;
     Req *q = b->q;
@@ -2832,6 +2851,7 @@ static void begin_route(void *x) {
         fail(s);
     }
     b->co = coro_spawn(CORO_ROUTE);
+    b->co->who = only_reads(q) ? RT_READS : RT_STORES;
 }
 
 // Reads one request from the connection's bytes and answers it. Returns false if more bytes are needed.
@@ -3698,6 +3718,12 @@ static void flush_queued(Conn *c, i64 synced, bool lost_pass, bool run_next) {
             c->hold_at = c->out.n;
             q->a = a, q->conn = c;
             bool fine = !tried(respond_queued, q);
+            if (!fine && (q->head || a->body->len <= LARGE) && rt_room_to_answer()) { // its few KB may go beyond the limit, as the text of an error may
+                c->out.n = c->hold_at;
+                rt_reserve(true);
+                fine = !tried(respond_queued, q);
+                rt_reserve(false);
+            }
             if (q->arena >= 0) rt_arena_end(q->arena);
             if (!fine) return last_words(c); // there is no memory for the answer
             if (q->waitclose) c->waitclose = true;
@@ -3923,7 +3949,9 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
     call_routes_src = rs;
     max_body = maxBody;
     if (rec_on == REC_PLAY) {
+        rt_gc_for(RT_SERVER);
         web_play();
+        rt_gc_for(RT_PROGRAM);
         return;
     }
     poll_fd = L ? sc(20, 0, 0x80000, 0, 0, 0, 0, 0) : sc(0, 362, 0, 0, 0, 0, 0, 0);
@@ -3940,6 +3968,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
     main_gc_stack.hi = rt_stack_hi;
     main_gc_stack.saved_sp = 0;
     rt_gc_stack_add(&main_gc_stack);
+    rt_gc_for(RT_SERVER);
     i64 (*saved_wait_loop)(FdWait *, i64, i64) = rt_wait_loop;
     i64 (*saved_fetch_changed)(void) = rt_fetch_changed;
     rt_wait_loop = web_wait;
@@ -4164,6 +4193,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
     pw_may_leave = 0, pw_leave = 0;
     hash_first = hash_last = 0, hashing = 0;
     rt_gc_stack_del(&main_gc_stack);
+    rt_gc_for(RT_PROGRAM);
     if (rec_on) rec_loop_end();
     if (rt_data_close) rt_data_close();
 }
@@ -4175,6 +4205,7 @@ Str *rt_go_quote(Str *s);
 void web_call_reset(void) {
     coro_cur = 0;
     rt_in_route = false;
+    rt_gc_for(RT_PROGRAM);
     rt_fetch_changed = 0;
 }
 
@@ -4313,10 +4344,12 @@ Answer *web_call(Str *method, Str *path, Str *body, Str *kind, Str *token_s, voi
         i64 (*saved_fetch_changed)(void) = rt_fetch_changed;
         coro_cur = &co;
         rt_in_route = true;
+        rt_gc_for(only_reads(q) ? RT_READS : RT_STORES);
         rt_fetch_changed = web_fetch_changed;
         a = attempt(&co, found, q);
         rt_fetch_changed = saved_fetch_changed;
         rt_in_route = saved_in_route;
+        rt_gc_for(RT_PROGRAM);
         coro_cur = saved_coro;
     }
     if (!a || a->status < 200 || a->status > 599) a = json_error(500, S("internal error"));

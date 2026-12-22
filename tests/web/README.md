@@ -22,6 +22,7 @@ until the problem is fixed.
 | `python3 tests/web/hunt_bench.py zepto path/to/zepto-bench` | the 60 web services that models wrote (zepto-bench `results/*web*`): build, the task's tests and attacks, then about 4,000 generic malformed requests per service | 1 h |
 | `sh tests/web/found/run.sh zepto` | the findings: says "N of M reproduce" | 2 min |
 | `sh tests/web/hunt_all.sh zepto [--long] [--bench=DIR]` | all of the above for a branch such as `next` | 3 min (+15, +60) |
+| `python3 tests/web/test_full.py zepto` | a service whose memory is full, filled in four ways: routes that read answer 200 again and again, those that add rows 500; a client that stores all it can does not get past the limit, every request gets an answer, streams go on, and when the data is dropped all goes on | 12 s |
 
 Some tests make fsync fail or end the service at a named point. The runtime of a release does not have these switches:
 `tests/test_runtime.sh` makes one that has them, and the tests take it from `ZEPTO_TEST_RT` (`tests/run.sh` does both).

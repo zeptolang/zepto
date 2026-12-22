@@ -3,7 +3,7 @@
 # when the variable is read. All other uses of the variable go through ident, set_var and declare as before.
 
 let GROWING = 5       # its words
-let GROWING_OWN = 10  # and those of its first buffer. A function that can call itself has none: it must reach nearly as deep as before
+let GROWING_OWN = 10  # and those of its first buffer
 
 # growing_vars finds these variables: they are declared by a `let` outside of the loop, and no function value uses them.
 fn growing_vars(g: NG, w_start: fn(Walk)) -> {str} {
@@ -73,14 +73,53 @@ fn growing_at(g: NG, id: str) -> int {
 }
 
 fn growing_declare(g: NG, id: str, v: int) {
-    let own = if g.deep { 0 } else { GROWING_OWN }
+    if id in g.growing_early {
+        if v == no_reg {
+            g.rt("grow_clear", none, [growing_at(g, id)])
+        } else {
+            g.rt("grow_set", none, [growing_at(g, id), v])
+        }
+        return
+    }
     if id not in g.growing_at {
         g.growing_at[id] = g.f.frame_words
-        g.f.frame_words += GROWING + own
+        g.f.frame_words += GROWING + GROWING_OWN
     }
     let at = growing_at(g, id)
-    g.rt("grow_new", none, [at, g.konst(8 * own)])
+    g.rt("grow_new", none, [at, g.konst(8 * GROWING_OWN)])
     if v != no_reg { g.rt("grow_set", none, [at, v]) }
+}
+
+# growing_begin is called where the body of a function begins: a variable whose `let` lies in a loop begins here, and the `let`
+# only gives it its value. So its buffer serves all its values, and it remembers what they are like.
+fn growing_begin(g: NG, body: Block) {
+    if len(g.growing) == 0 { return }
+    let early: {str} = set()
+    let same = (e: Expr) => match e {
+        Lambda(_, _, _, _) => false  # its variables lie in another frame
+        _ => true
+    }
+    let lets = Walk((s: Stmt) => {
+        match s {
+            LetS(_, pat, _, _) => { if pat.sym != none and pat.sym!.id in g.growing { early.add(pat.sym!.id) } }
+            FnS(_, _) => { return false }
+            _ => {}
+        }
+        return true
+    }, same)
+    Walk((s: Stmt) => {
+        match s {
+            ForS(_, _, _, inner) => lets.block(inner)
+            WhileS(_, _, inner) => lets.block(inner)
+            FnS(_, _) => { return false }
+            _ => {}
+        }
+        return true
+    }, same).block(body)
+    let ids = list(early)
+    ids.sort()
+    for id in ids { growing_declare(g, id, no_reg) }
+    g.growing_early = early
 }
 
 # growing_assign is the assignment `to op x` for such a variable, if it makes it longer or empty.
@@ -165,56 +204,4 @@ fn growing_release(g: NG, before: {str: int}) {
         if id in g.vars { g.vars.pop(id) }
     }
     g.growing_at = before
-}
-
-# deep_functions gives the functions that may call themselves, by fn_key: what is left when those that call nothing of the
-# program, and those that nobody calls, are taken away again and again. (So also some that lie between two of them.)
-fn deep_functions(g: NG, all: [FnDecl]) -> {str} {
-    let calls: {str: {str}} = {}
-    for f in all {
-        let out: {str} = set()
-        Walk((s: Stmt) => true, (e: Expr) => {
-            match e {
-                Call(p, _, args, _) => {
-                    let info = g.c.calls.get(call_key(p, len(args)))
-                    if info != none and info!.method != none { out.add(fn_key(info!.method!)) }
-                }
-                Ident(_, _) => {
-                    let s = g_sym(g, e)
-                    if s != none and s!.decl != none { out.add(fn_key(s!.decl!)) }
-                }
-                _ => {}
-            }
-            return true
-        }).block(f.body)
-        calls[fn_key(f)] = out
-    }
-    let left = {k for k in calls}
-    for turned in [false, true] {
-        let to: {str: [str]} = {}  # who calls it, then whom it calls
-        let n: {str: int} = {}
-        for k in left {
-            n[k] = 0
-            to[k] = []
-        }
-        for k in left {
-            for q in calls[k] {
-                if q in left {
-                    let a = if turned { q } else { k }
-                    n[a] += 1
-                    to[if turned { k } else { q }].append(a)
-                }
-            }
-        }
-        let next = [k for k, v in n.items() if v == 0]
-        while len(next) > 0 {
-            let k = next.pop()
-            left.discard(k)
-            for a in to[k] {
-                n[a] -= 1
-                if n[a] == 0 { next.append(a) }
-            }
-        }
-    }
-    return left
 }

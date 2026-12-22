@@ -997,13 +997,20 @@ void grow_set(Growing *g, Str *s) {
 }
 Str *grow_text(Growing *g) { return g->made ? g->made : grow_make(g); }
 i64 grow_len(Growing *g) { return g->made ? g->made->len : g->at - g->p; }
-void grow_add(Growing *g, Str *s) {
+static __attribute__((noinline)) void grow_first(Growing *g, Str *s) { // the value is empty or lies only in made
+    if (g->made && g->made->len) return grow_second(g, s);
     i64 n = s->len;
-    if (g->at == g->p) { // the empty text and s: s itself, no copy
-        if (g->made && g->made->len) return grow_second(g, s);
-        g->end = g->p, g->made = s;
-        return;
+    if (g->how & GROW_MANY && n < g->end - g->at) {
+        copy_bytes(g->at, s->p, n);
+        g->at += n;
+    } else {
+        g->end = g->p;
     }
+    g->made = s; // s itself is the text
+}
+void grow_add(Growing *g, Str *s) {
+    if (g->at == g->p) return grow_first(g, s);
+    i64 n = s->len;
     if (n >= g->end - g->at) return grow_more(g, s->p, n);
     copy_bytes(g->at, s->p, n);
     g->at += n, g->made = 0;

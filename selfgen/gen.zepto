@@ -46,8 +46,7 @@ struct NG {
     chars: {str} = set()  # variables that hold a character as a number (chars.zepto)
     growing: {str} = set()  # variables that a loop makes longer (growing.zepto),
     growing_at: {str: int} = {}  # and where those that are declared lie in the frame
-    deeps: {str}? = none  # the functions that may call themselves (growing.zepto),
-    deep: bool = false    # and whether this is one of them
+    growing_early: {str} = set()  # those that began with the function
     cell: {str} = set()
     lambdas: int = 0
     json_parse: bool = false
@@ -276,6 +275,7 @@ struct NG {
         self.enter(self.new_block())
         self.vars = {}
         self.growing_at = {}
+        self.growing_early = set()
         self.is_var = set()
         self.raw = {}
         self.cell = set()
@@ -358,7 +358,6 @@ struct NG {
         self.captured = captured_in(self, (w: Walk) => w.block(f.body))
         self.chars = char_vars(self, (w: Walk) => w.block(f.body))
         self.growing = growing_vars(self, (w: Walk) => w.block(f.body))
-        self.deep = len(self.growing) > 0 and fn_key(f) in self.deep_ones()
         let ps = self.param_list(f)
         self.start(name, ps, prune(f.t!).ret!)
         let prelude = f.prelude or f.owner != none and prune(f.owner!).k == KStruct and prune(f.owner!).sdecl!.pos.line == 0  # also the methods of the structs of the prelude
@@ -367,15 +366,11 @@ struct NG {
         self.at(f.pos)
         no_regs_if_try(self, f.body)
         self.box_params([id for id, _ in ps])
+        growing_begin(self, f.body)
         self.block(f.body, no_reg)
         self.finish()
         self.quiet = false
         self.pos = Pos(0, 0)
-    }
-
-    fn deep_ones(self) -> {str} {
-        if self.deeps == none { self.deeps = deep_functions(self, self.c.prog.fns + methods_of_program(self.c)) }
-        return self.deeps!
     }
 
     fn block(self, b: Block, target: int) {

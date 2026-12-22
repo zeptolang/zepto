@@ -56,12 +56,14 @@ def main():
         for env in (PLAIN, hooked) if hooked else (PLAIN,):
             v1, v2 = build(zepto, V1, d, "v1", env), build(zepto, V2, d, "v2", env)
             os.environ["ZEPTO_TEST_FSYNC"] = flag
+            if env is hooked: os.remove(flag)   # the start needs an fsync too
             s = Server([v1]).start()
+            open(flag, "w").write("1")
             st = s.post("/items", json={"name": "a"}).status
             del os.environ["ZEPTO_TEST_FSYNC"]
             s.stop()
             if env is hooked:
-                c(st == 500, "a build for the runtime tests fails fsync while the flag file exists", st)
+                c(st == 500, "a build for the runtime tests fails one fsync if there is something in the flag file", st)
                 continue
             c(st == 201, "an ordinary build ignores ZEPTO_TEST_FSYNC", st)
             try:   # a change of the schema passes the point "planned"

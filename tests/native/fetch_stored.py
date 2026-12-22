@@ -14,6 +14,9 @@ class Other(http.server.BaseHTTPRequestHandler):
 class Server(http.server.ThreadingHTTPServer):
     def handle_error(s, *a): pass  # a connection that ends is no news
 def conn(): return http.client.HTTPConnection("127.0.0.1", port, timeout=20)
+def answer(c):  # a disk that does not even take the refused lines back: a change gets no answer (tests/web/test_doubt.py)
+    try: r = c.getresponse(); return r.status, r.read().decode()
+    except http.client.RemoteDisconnected: return 599, ""
 def number(answer): return int((re.findall(r"\d+", answer[1]) or [0])[0])
 def ask(c, how, path): c.request(how, path); r = c.getresponse(); return r.status, r.read().decode()
 b = subprocess.run([os.path.abspath(sys.argv[1]), "build", "--native", here + "/fetch_stored.zepto", "-o", tmp + "/svc"], capture_output=True, text=True)
@@ -38,7 +41,7 @@ try:
         first = conn(); first.request("GET", "/health"); time.sleep(.05)  # alone in the first turn after the pause; the others come in the next one
         for i, c in enumerate(cs): c.request("GET", path) if i % 2 else c.request("POST", "/add")  # it depends on the system in which order they are handled
         time.sleep(.2); os.kill(p.pid, signal.SIGCONT)
-        got = [(r.status, r.read().decode()) for r in (c.getresponse() for c in cs)]
+        got = [answer(c) for c in cs]
         if not ok: os.remove(fails)
         now = int(ask(conn(), "GET", "/count")[1]); tells = got[1::2]
         if ok:

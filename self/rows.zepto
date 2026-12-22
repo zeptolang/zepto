@@ -49,6 +49,25 @@ fn clonable(x: Type?) -> bool {
     }
 }
 
+# changeable reports whether anything in a value of the type can be changed in place, also what an enum or a tuple holds.
+fn changeable(x: Type?, seen: [str] = []) -> bool {
+    if x == none { return false }
+    let t = prune(x)
+    if t.k == KTuple or t.k == KOpt { return any([changeable(a, seen) for a in t.args]) }
+    if t.k == KEnum {
+        let name = t.edecl!.name
+        return name not in seen and any([any([changeable(f.t, seen + [name]) for f in v.fields]) for v in t.edecl!.variants])
+    }
+    return clonable(t)
+}
+
+# hands_on reports whether what a list, map, set or optional value holds can be changed in place.
+fn hands_on(x: Type?) -> bool {
+    if x == none { return false }
+    let t = prune(x)
+    return t.k in [KList, KMap, KSet, KOpt] and changeable(t.args[-1])
+}
+
 fn same_sym(a: Sym?, b: Sym?) -> bool {
     return a != none and b != none and a == b
 }
@@ -271,14 +290,14 @@ fn rows(c: Checker) {
         let v = looks.get(k)
         if v != none { return v }
         looks[k] = false  # while it is looked at: a method that calls itself is not trusted
-        looks[k] = m.self_sym != none and looks_only(c, (w: Walk) => w.block(m.body), m.self_sym, method_looks, true)
+        looks[k] = m.self_sym != none and looks_only(c, (w: Walk) => w.block(m.body), m.self_sym, method_looks, given_back(m))
         return looks[k]
     }
     # a loop over a list of a row that only looks at its elements needs no copies of them
     let loop_looks = (source: Expr, pat: LetPat, body: fn(Walk)) => {
         let t = c.types_at.get(expr_key(source))
         if row_field(c, source) and pat.sym != none and len(pat.subs) == 0 and t != none and prune(t).k == KList {
-            c.looks[pos_key(pat.pos)] = looks_only(c, body, pat.sym, method_looks, false)
+            c.looks[pos_key(pat.pos)] = looks_only(c, body, pat.sym, method_looks, set())
         }
     }
     let seen: {str} = set()
@@ -519,8 +538,9 @@ fn rules_unchecked(c: Checker) {
 
 # looks_only reports whether code surely only looks at what the variable s holds: it changes no part of it,
 # and every mention of it that could be changed is only looked at where it is (see the Go checker's looksOnly).
-# method tells the same about a method of the program; returned: what a return gives back counts as looked at.
-fn looks_only(c: Checker, code: fn(Walk), s: Sym, method: fn(FnDecl) -> bool, returned: bool) -> bool {
+# method tells the same about a method of the program; returned: what the code gives back, which counts as looked at.
+# A function in the code that mentions s may be kept and look later, so it needs a copy, unless it surely ends with the code.
+fn looks_only(c: Checker, code: fn(Walk), s: Sym, method: fn(FnDecl) -> bool, returned: {str}) -> bool {
     let ok = true
     let fine: {str} = set()
     let called: {str} = set()  # x.name of x.name(...): whether x is only looked at depends on the method
@@ -530,7 +550,7 @@ fn looks_only(c: Checker, code: fn(Walk), s: Sym, method: fn(FnDecl) -> bool, re
         if not same_sym(root_sym(c, source), s) { return }
         let st = ty(source)
         let el = if st != none { elem_of(st) } else { none }
-        if el == none or not clonable(el) or pat.sym != none and looks_only(c, body, pat.sym, method, returned) {
+        if el == none or not changeable(el) or pat.sym != none and looks_only(c, body, pat.sym, method, returned) {
             mark(source)
         }
     }
@@ -541,8 +561,11 @@ fn looks_only(c: Checker, code: fn(Walk), s: Sym, method: fn(FnDecl) -> bool, re
                     ok = ok and not same_sym(root_sym(c, t), s)
                 }
             }
-            ReturnS(_, x) => { if x != none and returned { mark(x) } }
+            ReturnS(_, x) => { if x != none and expr_key(x) in returned { mark(x) } }
             ForS(_, pat, source, body) => loop(source, pat, (v: Walk) => v.block(body))
+            FnS(_, f) => {
+                ok = ok and (not mentions(c, (v: Walk) => v.fn_decl(f), s) or local_fns(c, code).ends("def" + pos_key(f.pos)))
+            }
             _ => {}
         }
         return ok
@@ -551,9 +574,24 @@ fn looks_only(c: Checker, code: fn(Walk), s: Sym, method: fn(FnDecl) -> bool, re
             Field(_, x, _, _) => { if expr_key(e) not in called { mark(x) } }
             Index(_, x, _) => mark(x)
             Unwrap(_, x) => mark(x)
+            Lambda(_, _, _, body) => {
+                ok = ok and (not mentions(c, (v: Walk) => v.block(body), s) or local_fns(c, code).ends(expr_key(e)))
+            }
             FStr(_, _, parts) => mark_parts(fine, parts)
             Compare(_, xs, _) => {
                 for x in xs {
+                    mark(x)
+                }
+            }
+            Match(_, x, arms) => {  # the names in a pattern are other names for what is inside
+                let only = (a: Arm, q: Pattern) => {
+                    let inside = (v: Walk) => {
+                        v.opt(a.guard)
+                        v.block(a.body)
+                    }
+                    return q.sym == none or not changeable(q.sym!.t) or looks_only(c, inside, q.sym, method, returned)
+                }
+                if same_sym(root_sym(c, x), s) and not any([any([any([not only(a, q) for q in all_patterns(p)]) for p in a.pats]) for a in arms]) {
                     mark(x)
                 }
             }
@@ -565,7 +603,7 @@ fn looks_only(c: Checker, code: fn(Walk), s: Sym, method: fn(FnDecl) -> bool, re
             Call(p, callee, args, named) => {
                 let info = c.calls.get(call_key(p, len(args))) ?? CallInfo()
                 let given = info.argv + args + [n.x for n in named]
-                let plain = not clonable(ty(e)) and not any([fn_typed(c, a) for a in given])
+                let plain = not changeable(ty(e)) and not any([fn_typed(c, a) for a in given])
                 match callee {
                     Field(_, x, name, _) => {
                         called.add(expr_key(callee))
@@ -576,7 +614,8 @@ fn looks_only(c: Checker, code: fn(Walk), s: Sym, method: fn(FnDecl) -> bool, re
                     }
                     Ident(fp, name) => {
                         let sym = c.ident_syms.get(pos_key(fp))
-                        if (sym == none or sym.name != name) and is_builtin(name) and plain and not name.startswith("heap") {
+                        let builtin = (sym == none or sym.name != name) and is_builtin(name)
+                        if builtin and plain and not name.startswith("heap") {
                             for a in args + [n.x for n in named] {
                                 mark(a)
                             }
@@ -595,7 +634,7 @@ fn looks_only(c: Checker, code: fn(Walk), s: Sym, method: fn(FnDecl) -> bool, re
         match e {
             Ident(_, _) | Field(_, _, _, _) | Index(_, _, _) | Unwrap(_, _) => {
                 let t = ty(e)
-                if ok and expr_key(e) not in fine and t != none and clonable(t) and same_sym(root_sym(c, e), s) {
+                if ok and expr_key(e) not in fine and t != none and changeable(t) and same_sym(root_sym(c, e), s) {
                     ok = false
                 }
             }
@@ -607,9 +646,130 @@ fn looks_only(c: Checker, code: fn(Walk), s: Sym, method: fn(FnDecl) -> bool, re
     return ok
 }
 
+# given_back returns what a function gives back itself, by expr_key: not what the functions in it give back.
+fn given_back(f: FnDecl) -> {str} {
+    let found: {str} = set()
+    let w = Walk((st: Stmt) => {
+        match st {
+            ReturnS(_, x) => { if x != none { found.add(expr_key(x)) } }
+            FnS(_, _) => { return false }
+            _ => {}
+        }
+        return true
+    }, (e: Expr) => match e {
+        Lambda(_, _, _, _) => false
+        _ => true
+    })
+    w.block(f.body)
+    return found
+}
+
+# LocalFns are the functions in some code that may end with it, by expr_key or "def" and the place: used are those that are
+# called where they stand or that a builtin gets, such as a key to sort by, and the names in such places; named have a name.
+struct LocalFns {
+    c: Checker
+    code: fn(Walk)
+    used: {str} = set()
+    named: {str: Sym} = {}
+
+    # ends reports whether a function surely ends with the code: it is only used, or all that the code does with its name is
+    # to use it, also in other functions, if they end with the code too.
+    fn ends(self, key: str, seen: {str} = set()) -> bool {
+        if key in self.used or key in seen { return true }
+        let s = self.named.get(key)
+        if s == none { return key.startswith("def") }  # nobody mentions it
+        let ok = true
+        seen.add(key)  # one no is the answer, so nobody asks for it again
+        self.code(Walk((st: Stmt) => {
+            match st {
+                FnS(_, f) => {
+                    ok = ok and (not mentions(self.c, (v: Walk) => v.fn_decl(f), s) or self.ends("def" + pos_key(f.pos), seen))
+                }
+                _ => {}
+            }
+            return ok
+        }, (e: Expr) => {
+            match e {
+                Lambda(_, _, _, body) => {
+                    ok = ok and (not mentions(self.c, (v: Walk) => v.block(body), s) or self.ends(expr_key(e), seen))
+                }
+                Ident(_, _) => {
+                    ok = ok and (expr_key(e) in self.used or not same_sym(root_sym(self.c, e), s))
+                }
+                _ => {}
+            }
+            return ok
+        }))
+        return ok
+    }
+}
+
+fn local_fns(c: Checker, code: fn(Walk)) -> LocalFns {
+    let all = LocalFns(c, code)
+    code(Walk((st: Stmt) => {
+        match st {
+            LetS(_, pat, _, x) => { if pat.sym != none { all.named[expr_key(x)] = pat.sym! } }
+            _ => {}
+        }
+        return true
+    }, (e: Expr) => {
+        match e {
+            Ident(fp, _) => {
+                let s = c.ident_syms.get(pos_key(fp))
+                if s != none and s.decl != none { all.named["def" + pos_key(s.pos)] = s }
+            }
+            Call(_, callee, args, named) => {
+                all.used.add(expr_key(callee))
+                let gives_back = false  # max and min give back one of their values
+                let builtin = match callee {
+                    Field(_, x, name, _) => {
+                        let t = c.types_at.get(expr_key(x))
+                        name == "sort" and t != none and prune(t).k == KList
+                    }
+                    Ident(fp, name) => {
+                        let s = c.ident_syms.get(pos_key(fp))
+                        gives_back = name == "max" or name == "min"
+                        (s == none or s.name != name) and is_builtin(name)
+                    }
+                    _ => false
+                }
+                if builtin {
+                    for a in (if gives_back { [] } else { args }) + [n.x for n in named] {
+                        all.used.add(expr_key(a))
+                    }
+                }
+            }
+            _ => {}
+        }
+        return true
+    }))
+    return all
+}
+
+fn mentions(c: Checker, code: fn(Walk), s: Sym) -> bool {
+    let found = false
+    code(Walk((st: Stmt) => not found, (e: Expr) => {
+        match e {
+            Ident(_, _) => { found = found or same_sym(root_sym(c, e), s) }
+            _ => {}
+        }
+        return not found
+    }))
+    return found
+}
+
 fn mark_parts(fine: {str}, ps: [FmtPart]) {
     for q in ps {
         if q.x != none { fine.add(expr_key(q.x!)) }
         mark_parts(fine, q.spec)
     }
+}
+
+# all_patterns returns a pattern and all patterns inside it.
+fn all_patterns(p: Pattern) -> [Pattern] {
+    let all = [p]
+    for q in p.subs {
+        all += all_patterns(q)
+    }
+    return all
 }

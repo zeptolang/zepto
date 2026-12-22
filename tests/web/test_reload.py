@@ -43,15 +43,16 @@ def main():
         c(s.post("/items", json={"name": "password1"}).status == 201, "a row")
         got = []
         for i in range(12):
-            open(flag, "w").close()
+            with open(flag, "w") as f: f.write("1")   # one fsync fails
             w = threading.Thread(target=lambda: s.post("/items", json={"name": "x"}))   # its fsync fails: the tables are read back
             t = threading.Thread(target=lambda: got.append(s.post("/rehash/1", timeout=60).status))
             if i % 2:       # the write first: it has finished before the hash starts, its fsync fails during it
                 w.start(); time.sleep(0.002); t.start()
             else:           # the hash first
                 t.start(); time.sleep(0.01); w.start()
-            w.join(); os.remove(flag); t.join()
-            s.post("/items", json={"name": "y"})   # a write that succeeds ends the 503s
+            w.join(); t.join()
+            if os.path.exists(flag): os.remove(flag)
+            s.post("/items", json={"name": "y"})
         log = log_text(s)
         c("was deleted" not in log, "no route went on with rows from before the tables were read back", log[-1500:])
         c(s.post("/rehash/1", timeout=60).status == 200, "and the route works afterwards")

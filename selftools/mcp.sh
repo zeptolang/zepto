@@ -53,7 +53,7 @@ program() {
     cd "$root" || exit 2
     ulimit -c 0
     ulimit -f $file_blocks
-    exec env -i HOME="$HOME" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" "$d/$n.prog" "$@"
+    exec env -i HOME="$HOME" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" ZEPTO_MEMORY=${memory}M "$d/$n.prog" "$@"
 }
 
 # follow sets $real to the real place of the path $1, links followed, or to "". A place with a line break in its path is
@@ -154,6 +154,8 @@ work() {
                 read -r secs < "$d/$n.seconds"
                 in=$d/$n.stdin out=$d/$n.1 err=$d/$n.2
                 guard "$secs" program "$@"
+                # the program has kept to the limit by itself: guard only looks from time to time
+                [ "$status$why" != 1 ] || ! grep -q "^runtime error: out of memory: .*ZEPTO_MEMORY=${memory}M" "$err" || why=memory
             else
                 rm -f "$d/$n.seconds"
             fi

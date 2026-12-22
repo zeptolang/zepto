@@ -19,7 +19,11 @@ running = []
 class Service:
     def __init__(self, folder, **env):
         self.log = tempfile.TemporaryFile(dir=a.dir)
-        self.p = subprocess.Popen([os.path.abspath(a.service), str(a.port), folder], stderr=self.log, env={**os.environ, "ZEPTO_MEMORY": f"{a.mb}M", **env})
+        while True:
+            self.p = subprocess.Popen([os.path.abspath(a.service), str(a.port), folder], stderr=self.log, env={**os.environ, "ZEPTO_MEMORY": f"{a.mb}M", **env})
+            if not emulated: break
+            time.sleep(.2) # QEMU itself dies at 2 to 6 of 1,000 starts, of any program: again
+            if self.p.poll() != -11 or self.said(): break
         self.most = 0; running.append(self.p)
         for _ in range(2000):
             if self.p.poll() is not None: return
@@ -145,6 +149,22 @@ def holes(d):
         s.watched(run); check(s.most < a.mb * 1.125 + 24, f"more than the limit of {a.mb} MB", s.most); most = s.most; s.end(); os.remove(d + "/tables.jsonl")
     print(f"  room for {got} percent of the rows that went; {most:.0f} MB at most")
 
+def again(d):
+    """Who tries again after the first refusal gets no further: others can read, and the same limit is enough for the next start."""
+    for size, by in ((100000, "requests"), (3000, "requests"), (100000, "every")):
+        s = Service(d); s.ask("/begin"); bits = lambda: s.ask("/push", size=0)[1]; n = a.mb * MB // 200 // size + 1
+        def run():
+            while s.ask("/bits", n=n, size=size)[0] == 200: pass
+            while s.ask("/bits", n=1, size=size)[0] == 200: pass
+            first = bits()
+            if by == "every": s.ask("/push", size=size); time.sleep(3)
+            else:
+                for _ in range(400): s.ask("/bits", n=1, size=size)
+            last = bits(); print(f"  rows of {size} by {by}: {first} rows at the first 500, {last} later", flush=True); check(last <= first * 1.05, "the table went on growing", first, last)
+            check(s.ask("/garbage", "GET", mb=one)[0] == 200, "reading while the table is full", s.said()[-300:]); return last
+        last = s.watched(run); check(s.most < a.mb * 1.125 + 24, f"more than the limit of {a.mb} MB", s.most); s.end()
+        s = Service(d); check(s.p.poll() is None and bits() == last and s.ask("/garbage", "GET", mb=one)[0] == 200, "the next start", s.p.poll(), s.said()[-300:]); s.end(); os.remove(d + "/tables.jsonl")
+
 def after(d):
     """What requests have left behind, answered or failed, takes nothing from the tables: they grow as far as in a new process."""
     rows = {}
@@ -201,7 +221,7 @@ def long_rows(d):
     for k in (100000, a.mb * 6000):
         while s.ask("/series", n=k)[0] == 200:
             n += k; s.end(); s = Service(d)
-            if not check(s.p.poll() is None, f"a start after a row with {k} numbers", s.said()[-600:]): return
+            if not check(s.p.poll() is None, f"a start after a row with {k} numbers", s.p.poll(), s.said()[-600:]): return
             check(s.ask("/series", "GET") == (200, n), "the numbers", n, s.said()[-300:])
             if n > a.mb * 24000: break
     print(f"  {n} numbers in the rows, {os.path.getsize(d + '/tables.jsonl') / MB:.0f} MB in the file"); s.end()
@@ -245,14 +265,34 @@ def edges(d):
         u = got["uploads"]; check(u.get(200) and (u.get(500) or u.get(503)), "uploads with and without room", got) # 503: refused before its end
     s.watched(run); print("  answers with less and less room:", got); s.end()
 
+def waiting(d):
+    """Thousands of requests that wait: their stacks count too, so some get 500 and the process stays near its limit."""
+    import resource
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE); resource.setrlimit(resource.RLIMIT_NOFILE, (12000 if hard < 0 else min(12000, hard), hard))
+    s = Service(d, ZEPTO_MEMORY="64M"); s.ask("/begin"); cs = []
+    def run():
+        for _ in range(5000):
+            c = socket.socket(); c.settimeout(30)
+            try: c.connect(("127.0.0.1", a.port)); c.sendall(b"GET /hold?mb=0&seconds=4 HTTP/1.1\r\nHost: x\r\n\r\n"); cs.append(c)
+            except OSError: c.close()
+        got = {}
+        for c in cs:
+            try: x = c.recv(12)[9:].decode() or "closed"
+            except OSError: x = "closed"
+            got[x] = got.get(x, 0) + 1
+            c.close()
+        check(got.get("200", 0) >= 1000, "answers", got); time.sleep(1); check(s.ask("/health", "GET")[0] == 200, "the service after them", s.said()[-300:])
+        print(f"  5000 requests that wait: {len(cs)} connections, {got}; {s.most:.0f} MB at most", flush=True)
+    s.watched(run); check(s.most < 64 * 1.125 + 24, "more than the limit of 64 MB", s.most); s.end(); resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
 def settings(d):
     for v in ("12", "31M", "5x", "64MB", "-1", "1e9", "M", " 64M", "99999999999999999999G", "OFF"):
         s = Service(d, ZEPTO_MEMORY=v); check(s.p.poll() == 2 and f"ZEPTO_MEMORY={v} is not a size of at least 32M" in s.said(), f"ZEPTO_MEMORY={v}", s.p.poll(), s.said()); s.end()
     for v, text in (("32M", "ZEPTO_MEMORY=32M;"), ("33554432", "ZEPTO_MEMORY=33554432;"), ("1g", "ZEPTO_MEMORY=1g;"), ("off", "ZEPTO_MEMORY=off;"), ("", ": 75% of the ")):
         s = Service(d, ZEPTO_MEMORY=v, ZEPTO_GC_STATS="1"); check(s.ask("/garbage", "GET", mb=30)[0] == 200, f"ZEPTO_MEMORY={v}", s.said()); s.end(); check(text in s.said(), f"ZEPTO_MEMORY={v}: the statistics", s.said())
 
-for f in (settings, requests, garbage, answers, edges, long_rows, after, fill, holes):
-    if a.only and f.__name__ != a.only: continue
+for f in (settings, requests, garbage, answers, edges, waiting, long_rows, after, fill, holes, again):
+    if a.only and f.__name__ not in a.only.split(","): continue
     d = tempfile.mkdtemp(dir=a.dir); t = time.time(); n = bad
     try: f(d)
     except Exception as e: check(False, f"{f.__name__}: {e!r}")

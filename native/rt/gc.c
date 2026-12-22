@@ -199,10 +199,11 @@ bool rt_room(u64 bytes) { return below(&rt_limit, !rt_in_route, bytes); }
 // Rows that went leave holes in pages that others still use. Those pages stay, so the tables can be over their limit for long,
 // but what fits into the holes takes nothing from the system and is let in. A few pages of another size are, too.
 bool rt_room_to_grow(void) {
-    static u64 seen;
-    bool more = store_took != seen;
+    static u64 seen; // store_took when a row was let in last. Not when one was refused: its pages are free now, but no holes
+    if (store_took == seen) return true;
+    if (!below(&rt_limit_grow, 0, 0) && !(rt_held <= rt_limit_grow + rt_limit / 32 && store_holes() > rt_limit / 32)) return false;
     seen = store_took;
-    return !more || below(&rt_limit_grow, 0, 0) || (rt_held <= rt_limit_grow + rt_limit / 32 && store_holes() > rt_limit / 32);
+    return true;
 }
 void rt_gc_try(void) {
     if (!worn()) rt_gc();
@@ -226,7 +227,14 @@ static void collect(u64 size) { // before a block of this size is made
 
 static Arena *new_arena(u64 npages) {
     if (narenas == MAX_ARENAS) oom(false);
-    Arena *a = sys_mmap(npages * PAGE);
+    u64 size = npages * PAGE;
+    Arena *a = sys_mmap(size);
+    if (a && npages > ARENA_PAGES && (u64)a >> 32 != ((u64)a + size - 1) >> 32 && size < (u64)1 << 32) {
+        // An int of 32 bits in a slot of a stack that held a pointer before looks like k * 2^32 + a small number. It would
+        // keep a large block that lies there, and it is found at every collection: take the place beside it.
+        Arena *b = sys_mmap(size);
+        if (b) sys_munmap(a, size), a = b; // if there is no room for both at once, the first one is good enough
+    }
     if (!a) oom(false);
     st_mapped += npages * PAGE;
     hold(npages * PAGE);

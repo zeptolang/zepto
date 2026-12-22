@@ -1073,6 +1073,7 @@ extern void (*rt_tx_undo)(void);
 extern bool (*rt_tx_changed)(void);
 extern i64 (*rt_data_sync)(void);
 extern bool (*rt_data_lost)(i64 no);
+extern bool (*rt_data_in_doubt)(void);
 extern i64 (*rt_data_losses)(void);
 extern i64 (*rt_tables_changing)(void);
 
@@ -1086,6 +1087,7 @@ static void run(void) {
     rt_tx_changed = tx_changed;
     rt_data_sync = data_sync;
     rt_data_lost = data_lost;
+    rt_data_in_doubt = data_in_doubt;
     rt_data_losses = data_losses;
     rt_tables_changing = tables_changing;
     rt_tables_reset = tables_reset;

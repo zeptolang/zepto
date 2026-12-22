@@ -663,12 +663,6 @@ static u8 *cat_p[NCAT];
 static i64 cat_len[NCAT], cat_cap[NCAT];
 static i64 cat_next;
 
-// The memory of a request (gc.c) is given back: buffers in it are forgotten.
-void rt_cat_forget(u8 *lo, u8 *hi) {
-    for (i64 i = 0; i < NCAT; i++)
-        if (cat_p[i] >= lo && cat_p[i] < hi) cat_p[i] = 0, cat_len[i] = cat_cap[i] = 0;
-}
-
 // The collector (gc.c) takes these pointers away while it marks, and brings back those that something else points to.
 void rt_cat_swap(u64 hold[NCAT]) {
     static bool away;
@@ -677,6 +671,12 @@ void rt_cat_swap(u64 hold[NCAT]) {
         else hold[i] = (u64)cat_p[i], cat_p[i] = 0;
     }
     away = !away;
+}
+
+// The memory of a request (gc.c) is given back: buffers in it are forgotten.
+void rt_cat_forget(u8 *lo, u8 *hi) {
+    for (i64 i = 0; i < NCAT; i++)
+        if (cat_p[i] >= lo && cat_p[i] < hi) cat_p[i] = 0, cat_len[i] = cat_cap[i] = 0;
 }
 
 Str *strCat(Str *a, Str *b) {

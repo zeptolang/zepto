@@ -78,7 +78,7 @@ static RtStack *gc_stacks;
 static i64 hint; // where the search for a free page starts
 u64 rt_held, st_most_held;
 extern bool rt_in_route;     // web.c: true while a route runs
-static bool saying;          // an error is being written: that may go beyond the limit
+static bool saying;          // an error is being written or a change taken back: that may go beyond the limit
 static u64 own, coming;      // what only the running route held at the last collection; a large block that is about to be made
 void rt_cat_swap(u64 hold[]); // strings.c
 
@@ -183,6 +183,7 @@ static i64 gc_debt, gc_ended; // nanoseconds; when the last one ended
 static bool worn(void) { return gc_debt - (rt_now() - gc_ended) > 1000000000; }
 
 static bool below(const u64 *limit, u64 over, u64 bytes) { // for the tables
+    if (saying) return true;
     for (int tried = 0;;) {
         if (rt_held + bytes <= *limit + *limit / 8 * over) return true;
         if (rt_limit_look()) continue;

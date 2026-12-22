@@ -438,7 +438,8 @@ _Noreturn void fail(Str *msg) {
     rt_caught_status = rt_fail_status, rt_caught_has = rt_fail_has, rt_fail_status = rt_fail_has = 0;
     rt_caught_assert = rt_fail_assert, rt_fail_assert = 0;
     if (f) {
-        if (f == rt_route_frame) rt_route_trace = trace(false, rt_trace_stop);
+        if (f == rt_route_frame) rt_reserve(true), rt_route_trace = trace(false, rt_trace_stop);
+        rt_reserve(false); // it is for what has failed, not for what goes on
         rt_try_top = f->prev;
 #ifdef CORE_ASAN
         __asan_handle_no_return();

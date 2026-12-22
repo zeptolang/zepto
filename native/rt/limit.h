@@ -17,7 +17,9 @@ extern u64 rt_held;      // what the heap, the requests and the tables have from
 bool rt_room(u64 bytes); // room for so much more of the tables? It may run a collection.
 bool rt_room_to_grow(void);
 _Noreturn void rt_no_memory(void); // a table found none: fails with what they hold and the limit
-void rt_reserve(bool on); // while it is on, the heap may go beyond the limit: for the few KB that it takes to say what is wrong
+// While it is on, the program may go beyond the limit: for the few KB that it takes to say what is wrong, and to end or take
+// back the change of one row, which must not stop halfway. An error ends it.
+void rt_reserve(bool on);
 
 // May a new or a larger row stay? Everything else that tables need, such as what a delete remembers, has more room.
 static inline bool rt_may_grow(void) { return __builtin_expect(rt_held <= rt_limit_grow, 1) || rt_room_to_grow(); }

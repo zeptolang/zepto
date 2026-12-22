@@ -1076,6 +1076,7 @@ void table_before(TableDecl *d, Row r) {
 // k->spare has the values that are refused. The lists, maps and structs of the row are the same as before, with the same in
 // them, and not copies, because a method of one of them goes on. (If there was no memory to remember them: copies.)
 static void take_back(Table *t, Rec *k) {
+    rt_reserve(true);
     for (i64 c = 1; c < t->d->ncols; c++) {
         if (t->how[c] == WORD) continue;
         bool same = k->spare[c] == k->was[c];
@@ -1095,18 +1096,25 @@ static void take_back(Table *t, Rec *k) {
             k->gave[c] = k->r[c] == v ? v : 0;
         }
     }
+    rt_reserve(false);
 }
 
 void table_give_up(i64 changing) {
     while (tx.nopen > changing) {
         Rec *k = tx.open[tx.nopen - 1].k;
-        if (k && k->open > 1) parts_apart(tx.open[tx.nopen - 1].held, k->t->d->row, k->t->d->ncols, k->r, 0, 0);
+        if (k && k->open > 1) {
+            rt_reserve(true);
+            parts_apart(tx.open[tx.nopen - 1].held, k->t->d->row, k->t->d->ncols, k->r, 0, 0);
+            rt_reserve(false);
+        }
         if (k && k->open == 1) {
             // What the change has stored before it failed stays, as in the Go build, and the row is found under it, unless
             // the table could not keep it: the next start would refuse such a row. If the change began inside of another one,
             // that one goes on, and its end or the next change inside of it sees to the rest.
             Table *t = k->t;
+            rt_reserve(true);
             if (!pack_row(t, k->r, k->was, k->gave, k->spare)) rt_no_memory();
+            rt_reserve(false);
             memcpy(k->r, k->spare, 8 * t->d->ncols);
             bool wrong = check_row(t, k->r).what != FINE || !refile(t, k, false);
             drop_values(t, wrong ? k->r : k->was, wrong ? k->was : k->r, wrong ? 0 : k->old, wrong ? UNSEEN : SHARED_SEEN);
@@ -1128,10 +1136,12 @@ void table_after(TableDecl *d, Row r) {
         if (!pack_row(t, r, k->was, k->gave, k->spare)) rt_no_memory();
         w = settle(t, k);
         if (w.what) take_back(t, k);
-        else {
+        else { // the change is made: its end does not fail for the few words that this takes
+            rt_reserve(true);
             parts_drop(k->parts), k->parts = 0;
             parts_apart(tx.open[tx.nopen - 1].held, d->row, d->ncols, r, k->spare, k->was); // row.tags = xs shares nothing with xs, here neither
             if (k->open > 2) k->parts = parts_of(d->row, d->ncols, r); // the one around it may still be refused
+            rt_reserve(false);
         }
         change_over();
         if (w.what) refuse_wrong(t, w);

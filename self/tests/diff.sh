@@ -72,11 +72,13 @@ as_ref() {
 
 # known PROGRAM: 0.2.7 says something else about it on purpose: `check_password(p, none)`, `fetch(url, public=true)` and warnings
 # (polls, shop, early, password_none, testing/fetch), values of type void (void_*), changes of a copy of a part of a row that
-# 0.2.6 did not see (apply_part, changed_parts, rows_temp), a method named `join` that calls itself (join_method)
+# 0.2.6 did not see (apply_part, changed_parts, rows_temp), a method named `join` that calls itself (join_method), and
+# `base64_encode` and `base64_decode`, which 0.2.6 does not have (base64*)
 known() {
     case $1 in
     examples/polls | examples/polls/accounts.zepto | examples/shop.zepto | tests/errors/early.zepto | tests/password_none.zepto | tests/testing/fetch | tests/testing/fetch/main.zepto | \
-        tests/errors/void_later.zepto | tests/errors/void_type.zepto | tests/errors/apply_part.zepto | tests/errors/changed_parts.zepto | tests/errors/rows_temp.zepto | tests/join_method.zepto) ;;
+        tests/errors/void_later.zepto | tests/errors/void_type.zepto | tests/errors/apply_part.zepto | tests/errors/changed_parts.zepto | tests/errors/rows_temp.zepto | tests/join_method.zepto | \
+        tests/base64.zepto | tests/errors/base64.zepto | tests/errors/base64_args.zepto | tests/errors/base64_own.zepto) ;;
     *) return 1 ;;
     esac
 }

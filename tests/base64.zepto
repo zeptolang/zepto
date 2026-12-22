@@ -1,0 +1,27 @@
+# The two functions for Base64: RFC 4648, sections 4, 5 and 10. tests/test_base64.py compares them with Python.
+fn refused(text: str, url: bool = false) {
+    try {
+        print(base64_decode(text, url=url).bytes())
+    } catch e {
+        print(e)
+    }
+}
+
+fn main() {
+    for t in ["", "f", "fo", "foo", "foob", "fooba", "foobar"] {
+        let a = base64_encode(t)
+        let b = base64_encode(t, url=true)
+        print(t, a, b, base64_decode(a) == t, base64_decode(b, url=true) == t, base64_decode(a, url=true) == t)
+    }
+    let all = bytes(list(range(256)))
+    print(base64_encode(all))
+    print(base64_encode(all, url=true))
+    assert base64_decode(base64_encode(all)) == all and base64_decode(base64_encode(all, true), true) == all
+    let f: fn(str) -> str = base64_encode
+    let g: fn(str, bool) -> str = base64_decode
+    print(f("x"), map(base64_encode, ["a", "ab"]), g("w7_DvsO9", true))
+    for t in ["Zg", "Zg=", "Zg===", "Zh==", "Zm9=", "Zg==Zg==", "Zg==\n", "Zm9v Zm9v", "Z", "=", "Zm9v====", "a-_b", "a+/b", "é", "\0AAA", "Z=g="] {
+        refused(t)
+        refused(t, true)
+    }
+}

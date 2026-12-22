@@ -1320,10 +1320,8 @@ Row table_next(TableDecl *d, i64 *pos) { // pos is the last row
 i64 table_size(TableDecl *d) { return d->table->n; }
 i64 table_last(TableDecl *d) { return d->table->last; }
 Row table_row(TableDecl *d, i64 id) { return by_id(d->table, id); }
-void tables_opened(void) {
-    tx_commit(); // what the program has changed since an earlier serve() is no part of this folder
-    data_is_open = true;
-}
+void tables_opened(void) { data_is_open = true; }
+void tables_empty(void) { tx_commit(); } // what the program has changed since an earlier serve() is no part of the next folder
 
 void table_set_last(TableDecl *d, i64 id) {
     if (id > d->table->last) d->table->last = id;

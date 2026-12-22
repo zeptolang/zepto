@@ -229,9 +229,13 @@ fn print_call(g: NG, argv: [Expr], named: [NamedArg], name: str) -> NVal {
     }
     add(made[n + 1])
     if len(out) == 0 { out.append(TextPart("", no_reg, false)) }  # it still counts as an output (rt_seen)
-    if len(out) < 3 and not any([q.is_int for q in out]) {
+    if len(out) < 3 {  # two calls cost less than the loop over so few parts
         for q in out {
-            g.rt("rt_out_str", none, [if q.r == no_reg { g.str(q.lit) } else { q.r }])
+            if q.is_int {
+                g.rt("rt_out_int", none, [q.r])
+            } else {
+                g.rt("rt_out_str", none, [if q.r == no_reg { g.str(q.lit) } else { q.r }])
+            }
         }
     } else {
         let regs, ints = part_regs(g, out)

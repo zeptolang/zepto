@@ -125,6 +125,7 @@ fn closure(g: NG, params: [(str, Type)], body: Block, ret: Type, decl_params: [P
         g.store(clo, 8 * (i + 1), g.vars[s.id])
     }
     let f = g.f
+    let known = g.known
     let b = g.b
     let vars = g.vars
     let is_var = g.is_var
@@ -150,6 +151,7 @@ fn closure(g: NG, params: [(str, Type)], body: Block, ret: Type, decl_params: [P
     g.block(body, no_reg)
     g.finish()
     g.f = f
+    g.known = known
     g.b = b
     g.vars = vars
     g.is_var = is_var
@@ -455,7 +457,7 @@ fn field_expr(g: NG, e: Expr, x: Expr, name: str, t: Type) -> NVal {
         fail(refuse(f"`.{name}` of {st.str()}"))
     }
     let i = field_index(st.sdecl!, name)
-    let v = g.load(g.expr(x).r, 8 * i, prune(st.sdecl!.fields[i].t!))
+    let v = g.field(g.expr(x).r, i, prune(st.sdecl!.fields[i].t!))
     if g.c.unwraps.get(k, false) { v = g.unwrap(v) }
     return own(g, e, br, v)
 }

@@ -180,10 +180,9 @@ static i64 count_byte(const u8 *s, i64 n, u8 c) {
 }
 
 // Where t (m bytes) begins in s, or -1: 16 places at a time by the first and the last byte of t.
-static i64 index_of(const u8 *s, i64 n, const u8 *t, i64 m) {
+static __attribute__((noinline)) i64 index_of_long(const u8 *s, i64 n, const u8 *t, i64 m) {
     if (m == 0) return 0;
     if (m > n) return -1;
-    if (m == 1) return find_byte(s, n, t[0]);
     v16 a = v_all(t[0]), z = v_all(t[m - 1]);
     i64 places = n - m + 1;
     for (i64 i = 0; i < places; i += 16) {
@@ -200,6 +199,11 @@ static i64 index_of(const u8 *s, i64 n, const u8 *t, i64 m) {
         }
     }
     return -1;
+}
+
+// One byte is what programs look for most: that is done where it is asked for.
+static inline i64 index_of(const u8 *s, i64 n, const u8 *t, i64 m) {
+    return m == 1 ? find_byte(s, n, t[0]) : index_of_long(s, n, t, m);
 }
 
 // Where t begins for the last time in s, or -1.
@@ -584,10 +588,12 @@ Str *strBack(Str *s, i64 i) {
     return &base[c];
 }
 
+_Noreturn void rt_bad_bound(i64 x) { failf("negative slice bound %d", x); }
+
 static i64 fix_bound(i64 n, i64 x, i64 k, i64 def, i64 low, i64 high) {
     if (k == NO_BOUND) return def;
     if (k == FROM_END) x = (i64)((u64)x + (u64)n);
-    else if (x < 0) failf("negative slice bound %d", x);
+    else if (x < 0) rt_bad_bound(x);
     if (x < low) x = low;
     return x > high ? high : x;
 }
@@ -605,10 +611,9 @@ void rt_bounds(i64 n, i64 a, i64 ka, i64 b, i64 kb, i64 step, i64 *lo, i64 *hi) 
     }
 }
 
-Str *strSlice(Str *s, i64 a, i64 ka, i64 b, i64 kb, i64 step) {
+__attribute__((noinline)) Str *slice_step(Str *s, i64 a, i64 ka, i64 b, i64 kb, i64 step) {
     i64 lo, hi;
     rt_bounds(s->len, a, ka, b, kb, step, &lo, &hi);
-    if (step == 1) return hi <= lo ? empty() : slice(s, lo, hi);
     if (step == -1 && ka == NO_BOUND && kb == NO_BOUND) { // reverse whole characters
         i64 n = s->len;
         if (n <= 1) return s;
@@ -654,6 +659,16 @@ Str *strSlice(Str *s, i64 a, i64 ka, i64 b, i64 kb, i64 step) {
     Str *res = str_buf(cnt, &q);
     for (i64 j = 0; j < cnt; j++) q[j] = s->p[(i64)((u64)lo + (u64)j * (u64)step)];
     return res;
+}
+
+__attribute__((noinline)) Str *slice_cut(Str *s, i64 lo, i64 hi) { return hi <= lo ? empty() : slice(s, lo, hi); }
+
+// Programs have it inlined (--release), and there little of the bounds is left: their kinds and the step are constants. So
+// what it calls is not static.
+Str *strSlice(Str *s, i64 a, i64 ka, i64 b, i64 kb, i64 step) {
+    if (__builtin_expect(step != 1, 0)) return slice_step(s, a, ka, b, kb, step);
+    i64 lo = bound1(s->len, a, ka, 0), hi = bound1(s->len, b, kb, s->len);
+    return slice_cut(s, lo, hi);
 }
 
 i64 strRuneLen(Str *s, i64 i) {
@@ -773,8 +788,7 @@ void rt_cat_forget(u8 *lo, u8 *hi) {
         if (cat_p[i] >= lo && cat_p[i] < hi) cat_p[i] = 0, cat_len[i] = cat_cap[i] = 0, cat_used[i] = 0;
 }
 
-static Str *cat_grow(Str **parts, i64 n, i64 len) { // the first part is long, len is the length of all
-    Str *a = parts[0];
+static inline __attribute__((always_inline)) Str *cat_grow(Str *a, Str **more, i64 n, i64 len) { // a is long, len is the length of a and the n others
     i64 al = a->len, i = -1, old = 0;
     for (i64 j = 0; j < NCAT; j++) {
         if (cat_p[j] == a->p && cat_len[j] == al) {
@@ -790,29 +804,28 @@ static Str *cat_grow(Str **parts, i64 n, i64 len) { // the first part is long, l
         cat_p[i] = p, cat_cap[i] = 2 * len;
     }
     u8 *q = cat_p[i] + al;
-    for (i64 k = 1; k < n; k++) {
-        copy_bytes(q, parts[k]->p, parts[k]->len);
-        q += parts[k]->len;
+    for (i64 k = 0; k < n; k++) {
+        copy_bytes(q, more[k]->p, more[k]->len);
+        q += more[k]->len;
     }
     cat_len[i] = len;
     cat_used[i] = ++cat_clock;
     return view_alloc(cat_p[i], len);
 }
 
+static __attribute__((noinline)) Str *cat_long(Str *a, Str *b) { return cat_grow(a, &b, 1, a->len + b->len); }
+
 // a + b
 Str *strCat(Str *a, Str *b) {
     i64 al = a->len, bl = b->len;
     if (bl == 0) return a;
     if (al == 0) return b;
-    if (al < 256) {
-        u8 *p;
-        Str *r = str_buf(al + bl, &p);
-        copy_bytes(p, a->p, al);
-        copy_bytes(p + al, b->p, bl);
-        return r;
-    }
-    Str *parts[2] = {a, b};
-    return cat_grow(parts, 2, al + bl);
+    if (al >= 256) return cat_long(a, b);
+    u8 *p;
+    Str *r = str_buf(al + bl, &p);
+    copy_bytes(p, a->p, al);
+    copy_bytes(p + al, b->p, bl);
+    return r;
 }
 
 // strConcatN joins the parts of an f-string.
@@ -835,7 +848,7 @@ Str *strCatN(Str **parts, i64 n) {
     if (parts[0]->len < 256) return strConcatN(parts, n);
     i64 len = 0;
     for (i64 i = 0; i < n; i++) len += parts[i]->len;
-    return len == parts[0]->len ? parts[0] : cat_grow(parts, n, len);
+    return len == parts[0]->len ? parts[0] : cat_grow(parts[0], parts + 1, n - 1, len);
 }
 
 // strings.Repeat's checks: the length of count copies of a string of len bytes.
@@ -974,15 +987,18 @@ i64 str_count(Str *s, Str *x) {
     return count_of(s->p, s->len, x->p, x->len);
 }
 
-// Small enough to be compiled into its callers (LTO): most tests end at the first byte.
+// Small enough to be compiled into programs (--release): most tests end at the first byte, or the last.
 i64 str_startswith(Str *s, Str *x) {
     i64 n = x->len;
     if (s->len < n) return 0;
     if (n == 0) return 1;
     return s->p[0] == x->p[0] && (n == 1 || rt_same_bytes(s->p, x->p, n));
 }
-i64 str_endswith(Str *s, Str *x) {
-    return s->len >= x->len && rt_same_bytes(s->p + s->len - x->len, x->p, x->len);
+i64 str_endswith(Str *s, Str *x) { // by its last byte
+    i64 n = x->len, at = s->len - n;
+    if (at < 0) return 0;
+    if (n == 0) return 1;
+    return s->p[s->len - 1] == x->p[n - 1] && (n == 1 || rt_same_bytes(s->p + at, x->p, n));
 }
 Str *str_removeprefix(Str *s, Str *x) { return str_startswith(s, x) ? slice(s, x->len, s->len) : s; }
 Str *str_removesuffix(Str *s, Str *x) { return str_endswith(s, x) ? slice(s, 0, s->len - x->len) : s; }
@@ -1004,9 +1020,16 @@ u64 *str_partition(Str *s, Str *sep) {
 
 // strings.Replace
 Str *str_replace_(Str *s, Str *old, Str *new, i64 n) {
-    if ((old->len == new->len && memcmp(old->p, new->p, old->len) == 0) || n == 0) return s;
-    i64 m = old->len == 0 ? rt_runecount(s) + 1 : count_of(s->p, s->len, old->p, old->len);
-    if (m == 0) return s;
+    if ((old->len == new->len && rt_same_bytes(old->p, new->p, old->len)) || n == 0) return s;
+    i64 first = 0, m;
+    if (old->len == 0) {
+        m = rt_runecount(s) + 1;
+    } else {
+        first = index_of(s->p, s->len, old->p, old->len);
+        if (first < 0) return s;
+        i64 rest = first + old->len;
+        m = n == 1 ? 1 : 1 + count_of(s->p + rest, s->len - rest, old->p, old->len);
+    }
     if (n < 0 || m < n) n = m;
     i64 len = s->len + n * (new->len - old->len);
     u8 *q;
@@ -1018,15 +1041,15 @@ Str *str_replace_(Str *s, Str *old, Str *new, i64 n) {
         if (old->len == 0) {
             if (i > 0 && start < s->len) j += decode(s->p + start, s->len - start, &rr);
         } else {
-            j += index_of(s->p + start, s->len - start, old->p, old->len);
+            j = i == 0 ? first : j + index_of(s->p + start, s->len - start, old->p, old->len);
         }
-        memcpy(q, s->p + start, j - start);
+        copy_bytes(q, s->p + start, j - start);
         q += j - start;
-        memcpy(q, new->p, new->len);
+        copy_bytes(q, new->p, new->len);
         q += new->len;
         start = j + old->len;
     }
-    memcpy(q, s->p + start, s->len - start);
+    copy_bytes(q, s->p + start, s->len - start);
     return r;
 }
 
@@ -1446,7 +1469,7 @@ Str *str_next_line(Str *s, i64 *at) {
 
 // --- stripping ---
 
-static i64 left_space_p(const u8 *p, i64 n) {
+static __attribute__((noinline)) i64 left_space_slow(const u8 *p, i64 n) {
     i64 i = 0;
     while (i < n) {
         u8 b = p[i];
@@ -1463,7 +1486,7 @@ static i64 left_space_p(const u8 *p, i64 n) {
     return i;
 }
 
-static i64 right_space_p(const u8 *p, i64 lo, i64 n) { // the end after trimming white space from p[lo:n]
+static __attribute__((noinline)) i64 right_space_slow(const u8 *p, i64 lo, i64 n) {
     while (n > lo) {
         u8 b = p[n - 1];
         if (b < 0x80) {
@@ -1479,7 +1502,16 @@ static i64 right_space_p(const u8 *p, i64 lo, i64 n) { // the end after trimming
     return n;
 }
 
+// Most texts have nothing to trim, which their first and last byte show.
 static inline bool no_space(u8 b) { return (u8)(b - 0x21) < 0x5F; } // ASCII, and no white space
+
+static inline i64 left_space_p(const u8 *p, i64 n) { // the start after trimming white space from p[0:n]
+    return n > 0 && no_space(p[0]) ? 0 : left_space_slow(p, n);
+}
+
+static inline i64 right_space_p(const u8 *p, i64 lo, i64 n) { // the end after trimming white space from p[lo:n]
+    return n > lo && no_space(p[n - 1]) ? n : right_space_slow(p, lo, n);
+}
 
 static __attribute__((noinline)) Str *strip_slow(Str *s) {
     i64 a = left_space_p(s->p, s->len);

@@ -448,7 +448,7 @@ fn place_of(g: NG, e: Expr) -> NPlace {
                     g.rt("table_after", none, [table_addr(g, held.table), held.row])
                 })
             }
-            return NPlace(() => g.load(xr, 8 * i, ft), (v: NVal) => g.store(xr, 8 * i, v.r))
+            return NPlace(() => g.field(xr, i, ft), (v: NVal) => g.store(xr, 8 * i, v.r))
         }
         Index(_, x, ie) => {
             let xt = g.vty(x)

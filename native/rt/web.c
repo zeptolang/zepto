@@ -1245,25 +1245,39 @@ static void finish_coro(Coro *co, bool run_next);
 
 static bool web_may_leave(void) { return coro_cur && !rt_seen; }
 
-static _Noreturn void web_leave(void) {
-    Coro *co = coro_cur;
-    co->left = true;
+// Goes back to attempt_once, which knows why from co. Nothing may be allocated here: there may be no memory, and without the
+// frame of the route nothing would catch that, so it would end the service.
+static _Noreturn void leave_route(void) {
     TryFrame *f = rt_route_frame;
     rt_fail_status = rt_fail_has = rt_caught_status = rt_caught_has = 0;
     rt_try_top = f->prev;
 #ifdef RT_ASAN
     __asan_handle_no_return();
 #endif
-    rt_unwind(f, S("hashing"));
+    static Str left; // not initialized here: the image has no relocations
+    left = (Str){4, (const u8 *)"left"};
+    rt_unwind(f, &left);
 }
 
-#define HASHES_WAIT "too many passwords wait to be checked at the moment"
+static _Noreturn void web_leave(void) {
+    coro_cur->left = true;
+    leave_route();
+}
+
+// The frame of the route is gone, or not there yet: this answer needs one of its own.
+static Answer *hashes_wait(void) {
+    TryFrame f;
+    if (rt_try_enter(&f)) return plain_500;
+    Answer *a = json_error(503, S("too many passwords wait to be checked at the moment"));
+    rt_try_leave(&f);
+    return a;
+}
 
 // Runs the route, again and again while a password has to be hashed first.
 static Answer *attempt(Coro *co, Route *r, Req *q) {
     if (!co->in_call) pw_run = rec_on == REC_PLAY ? 0 : &co->run; // a playback has the results, or hashes in place
     if (rec_on == REC_PLAY && rec_run) { // the runs that were thrown away do not count: it begins where the last one began
-        if (!play_again()) return json_error(503, S(HASHES_WAIT));
+        if (!play_again()) return hashes_wait();
         co->losses = rt_data_losses ? rt_data_losses() : 0;
     }
     for (;;) {
@@ -1272,7 +1286,7 @@ static Answer *attempt(Coro *co, Route *r, Req *q) {
         if (!co->left) return a;
         co->left = false;
         if (rec_run) rec_left(hashing >= HASH_MAX);
-        if (hashing >= HASH_MAX) return json_error(503, S(HASHES_WAIT));
+        if (hashing >= HASH_MAX) return hashes_wait();
         hashing++, co->hash_next = 0;
         if (hash_first) hash_last->hash_next = co;
         else hash_first = co, hashed_at = rt_now();
@@ -1299,7 +1313,11 @@ static void hash_slice(void) {
         Coro *co = hash_first;
         if (pw_step(co->run.job, HASH_ROUNDS)) {
             hash_first = co->hash_next, hashing--;
+#ifdef ZEPTO_RUNTIME_TESTS
+            rt_in_route = true, pw_finish(&co->run), rt_in_route = false; // it allocates nothing: rt_alloc would end the service here
+#else
             pw_finish(&co->run);
+#endif
             coro_enter(co);
             if (co->done) finish_coro(co, true);
         }
@@ -1576,13 +1594,7 @@ i64 web_events_begin(Req *q) {
 _Noreturn static void stream_end(Coro *co) {
     if (rec_run) rec_step(1 | co->stream_begun << 1 | co->stream_500 << 2);
     co->stream_ended = true;
-    TryFrame *f = rt_route_frame;
-    rt_fail_status = rt_fail_has = rt_caught_status = rt_caught_has = 0;
-    rt_try_top = f->prev;
-#ifdef RT_ASAN
-    __asan_handle_no_return();
-#endif
-    rt_unwind(f, S("stream ended"));
+    leave_route();
 }
 
 static bool stream_alive(Coro *co) {
@@ -3252,6 +3264,19 @@ static void time_next(Conn *c) {
 // The last answer waits until work has seen the end of the body, as its head may still change (splice_close).
 static bool held(Conn *c) { return c->hold && c->drain; }
 
+enum { IN_ONCE = 65536 };
+static u8 *in_tmp; // of on_read, which every connection goes through first; nothing in it is needed once work has begun
+
+// Bytes of the client that nobody reads would turn the close into a reset, which can take the answer from a client that has not
+// read it yet: true if there are some behind the last request.
+static bool leftover(Conn *c) { return !c->eof && sys_read(c->fd, in_tmp, IN_ONCE) > 0; }
+
+// The end of the 500 ms, or sooner if its file is needed: without a reset for what has come by now.
+static void end_linger(Conn *c) {
+    for (i64 k = 0; k < 64 && sys_read(c->fd, in_tmp, IN_ONCE) > 0; k++) {}
+    conn_close_ptr(c);
+}
+
 // Writes what can be written; false if the connection is finished and closed.
 static bool flush_conn(Conn *c) {
     if (!c || c->closed) return false;
@@ -3286,6 +3311,7 @@ static bool flush_conn(Conn *c) {
     if (c->poll_w) poll_conn(c, c->poll_r || !c->active, false, false); // on_read may have left it alone
     if (c->qhead || c->active) return true; // never close/linger while queued answers or active coroutine remain
     if (c->closing && c->drain && !c->eof) return true; // the rest of the body first
+    if (c->closing && !c->waitclose) c->waitclose = leftover(c); // remembered: this may be called again while c waits
     if (c->closing && c->waitclose) { // shut the writing side, read nothing more, close after 500 ms
         sc(210, 134, c->fd, 1, 0, 0, 0, 0);
         if (L) sc(21, 0, poll_fd, 2, c->fd, 0, 0, 0); // EPOLL_CTL_DEL
@@ -3295,6 +3321,8 @@ static bool flush_conn(Conn *c) {
             sc(0, 363, poll_fd, (i64)e, 2, 0, 0, 0);
         }
         c->linger = now_ms_() + 500, c->reading = false;
+        c->in = c->out = (Buf){0}, c->at = 0, c->body = 0; // many that wait must not take the memory from others
+        count_in(c);
         return false;
     }
     if (c->closing) {
@@ -3499,15 +3527,15 @@ static void on_read_active(Conn *c, bool err_hup) {
 
 static void on_more(void *c) { on_read_active(c, false); }
 
-enum { IN_ONCE = 65536 };
 static void on_read(void *p) {
     Conn *c = p;
     if (full(c) && !c->drain) { // flush_conn reads again when all is written
         poll_conn(c, false, true, false);
         return;
     }
-    static u8 *tmp; // not on the stack: what earlier calls have left there would stay alive in the part that is not written
-    if (!tmp && !(tmp = sys_mmap(IN_ONCE))) failc("out of memory");
+    // not on the stack: what earlier calls have left there would stay alive in the part that is not written
+    if (!in_tmp && !(in_tmp = sys_mmap(IN_ONCE))) failc("out of memory");
+    u8 *tmp = in_tmp;
     i64 total_read = 0;
     for (;;) {
         if (c->closed || c->active) return;
@@ -3747,11 +3775,22 @@ static void more_files(void) {
     sys_call(164, 195, L ? 7 : 8, (i64)want, 0, 0, 0, 0);
 }
 
+// No file is free for a new client: those that have their answer and only wait to be closed give theirs back. True if there were some.
+static bool give_way(void) {
+    bool any = false;
+    for (i64 i = nconns - 1; i >= 0; i--)
+        if (conns[i]->linger) end_linger(conns[i]), any = true;
+    return any;
+}
+
 static void accept_all(void) {
     for (;;) {
         i64 fd = L ? sc(242, 0, listen_fd, 0, 0, 0x800 | 0x80000, 0, 0) : sc(0, 30, listen_fd, 0, 0, 0, 0, 0);
         if (fd == -EINTR_) continue;
-        if (fd == -24 || fd == -23) listen_poll(false), listen_again = now_ms_() + 50; // EMFILE, ENFILE
+        if (fd == -24 || fd == -23) { // EMFILE, ENFILE
+            if (give_way()) continue;
+            listen_poll(false), listen_again = now_ms_() + 50;
+        }
         if (fd < 0) return;
         conn_new(fd);
     }
@@ -4104,7 +4143,8 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             if (i >= nconns) continue;
             Conn *c = conns[i];
             if (c->active || c->qhead) continue;
-            if (c->linger ? ms >= c->linger : now > (c->due ? c->due : c->deadline)) conn_close_ptr(c);
+            if (c->linger && ms >= c->linger) end_linger(c);
+            else if (!c->linger && now > (c->due ? c->due : c->deadline)) conn_close_ptr(c);
         }
     }
     sync_and_flush();

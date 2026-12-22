@@ -19,6 +19,8 @@ in memory). They need the LLVM of Homebrew on a Mac.
 - `fetch`: answers of a server, whole and in pieces, gzip, addresses. `dns`: answers of a name server.
 - `data`: a damaged data file, on the simulated disk of `native/rt/test_accept`; a child for each input, so it is slow.
 - `text`: links, escaping, CSV, dates, numbers, urls, string functions.
+- `base64`: both directions, the vector loops beside the plain ones, and what the decoder takes and refuses beside a slow decoder; it has no
+  corpus: `mkdir -p build/corpus/base64 && build/fuzz/fuzz_base64 -max_total_time=60 build/corpus/base64`.
 
 `fuzz/corpus.tar.xz` holds the inputs that the runs so far found interesting, reduced to those that together reach the same
 code. After a change of the runtime this takes a minute:

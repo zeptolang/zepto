@@ -30,6 +30,8 @@ struct NG {
     strs: {str: str} = {}
     made: [IrBlock] = []  # every block made; instructions name blocks by their number here
     f: Func = Func("")
+    known: LpFacts = LpFacts()  # what loops.zepto asks about the registers of f
+    facts: {str: LpFacts} = {}  # known of every function, by its name
     b: int = 0
     vars: {str: int} = {}
     is_var: {int} = set()
@@ -265,6 +267,8 @@ struct NG {
         self.f = Func(name)
         gen_func = name
         self.m.funcs.append(self.f)
+        self.known = LpFacts()
+        self.facts[name] = self.known
         self.enter(self.new_block())
         self.vars = {}
         self.is_var = set()
@@ -1235,6 +1239,13 @@ struct NG {
         return NVal(i.dst, t)
     }
 
+    # field is load of a field of a struct.
+    fn field(self, base: int, i: int, t: Type) -> NVal {
+        let v = self.load(base, 8 * i, t)
+        self.known.obj.append(v.r)
+        return v
+    }
+
     fn store(self, base: int, off: int, v: int) {
         self.emit(Ins("store", a=base, imm=off, c=v, size=8))
     }
@@ -1253,11 +1264,14 @@ struct NG {
         let dst = self.reg(et)  # Go allocates the result before the data pointer
         let i = Ins("load", dst, self.hdr(l, list_data_off), idx, size=elem_size(et))
         self.emit(i)
+        let k = prune(et).k
+        if k == KList or k == KStruct or k == KStr { self.known.ptr.append(dst) }
         return NVal(i.dst, et)
     }
 
     fn elem_store(self, l: int, idx: int, v: NVal, et: Type) {
         let data = self.hdr(l, list_data_off)
+        if scalar(et) { self.known.flat.append(data) }
         self.emit(Ins("store", a=data, b=idx, c=v.r, size=elem_size(et)))
     }
 

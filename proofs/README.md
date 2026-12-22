@@ -38,7 +38,7 @@ to understand it; no proof has to be read.
 | `meaning`, `meaning86` | the meaning that Lean gives to IR and machine code is that of the processor: 158,000 results. Every form that the decoders know occurs there, but not every result of each: `COVERAGE.md` (x86-64 by Rosetta; `--on linux` in the container) |
 | `dump`, `dump86` | `irdump` was built, for ARM64 and for x86-64: the added lines still find their places |
 | `known` | `zcheck` refuses what comes out of mistakes of the compiler that are known and not repaired (`tests/known/`; none today) |
-| `laws`, `laws86` | what is assumed about the runtime (each processor has its own file of it) and the marks of the generator holds in the programs of the test |
+| `laws`, `laws86` | what is assumed about the runtime (each processor has its own file of it) and the marks of the generator holds in the programs of the test; and that a loop without checks (`selfgen/loops.zepto`, which no theorem speaks of) does there what the loop does |
 
 By hand, after a change of the checker or its tests: `tests/rules.py` (without each rule of the checker a wrong pair in `Zepto/Cases.lean`,
 `CasesX86.lean` or `Example.lean` is accepted), `tests/planted.py`, `tests/planted_x86.py` (mistakes planted in the compiler are found),

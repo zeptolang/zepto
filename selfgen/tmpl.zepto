@@ -670,6 +670,7 @@ fn tcall(g: NG, n: TNode, a: [NVal], name: str) -> NVal? {
     if f == "copyStruct" {
         let x = arg(0)
         let st = prune(x.t)
+        word_by_word(g, st.sdecl!)
         let all_scalar = all([scalar(q.t!) for q in st.sdecl!.fields])
         return NVal(g.rt("copyWords", st, [x.r, g.konst(8 * max(len(st.sdecl!.fields), 1)), g.konst(kind_of(all_scalar))]), st)
     }

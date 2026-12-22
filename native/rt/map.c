@@ -162,7 +162,7 @@ static u64 hash_value(Desc *d, u64 v) {
         return mum(h, seed[1]);
     }
     case K_ENUM:
-        return hash_word(*(u64 *)v); // the number of the variant
+        return hash_word(*enum_block(v)); // the number of the variant
     }
     return hash_word(v);
 }

@@ -1,0 +1,231 @@
+# Lists as fields of structs: whatever a program does, every name of a list sees its changes. Each part has structs of its
+# own, because one use decides for a field in the whole program whether its list may lie inside the struct.
+
+struct Plain { xs: [int] = [], n: int = 0, names: [str] = [], flags: [bool] = [] }
+
+fn plain() {
+    let p = Plain()
+    let same = p.xs
+    same.append(1)
+    p.xs.append(2)
+    for i in range(20) {
+        p.xs += [i]
+    }
+    p.names += ["a", "b"]
+    p.flags.append(true)
+    print(p, len(same), same == p.xs)
+    same.clear()
+    p.names.insert(0, "c")
+    p.names.sort(reverse=true)
+    print(p, same)
+    let q = Plain([x * x for x in range(4)], 1, "x y z".split(), [true] * 3)
+    let r = Plain(q.xs[1:], 2, q.names + ["w"], q.flags.copy())
+    q.xs.pop(0)
+    q.names[0] = "?"
+    q.flags[0] = false
+    print(q, r)
+}
+
+# only the list lives on, not the struct
+fn part_of(n: int) -> [int] {
+    let p = Plain([i for i in range(n)], n)
+    return p.xs
+}
+
+struct Passed { xs: [int], n: int = 0 }
+
+fn passed() {
+    let l = [1]
+    let p = Passed(l)
+    l.append(2)
+    p.xs.append(3)
+    print(l, p)
+}
+
+struct Named { n: int = 0, xs: [int] = [] }
+
+fn named() {
+    let l = [1]
+    let p = Named(xs=l)
+    p.xs.append(3)
+    print(l, p)
+}
+
+struct Assigned { xs: [int] = [], n: int = 0 }
+
+fn assigned() {
+    let l = [1]
+    let p = Assigned()
+    p.xs = l
+    p.xs.append(2)
+    print(l, p)
+}
+
+struct Times { xs: [int] = [] }
+
+fn times() {
+    let p = Times([1, 2])
+    let old = p.xs
+    p.xs *= 2
+    p.xs.append(3)
+    print(old, p)
+}
+
+struct Swapped { xs: [int] = [], ys: [int] = [] }
+
+fn swapped() {
+    let p = Swapped([1], [2])
+    let x = p.xs
+    p.xs, p.ys = p.ys, p.xs
+    x.append(5)
+    print(p)
+}
+
+struct Copied { xs: [int] = [], n: int = 0 }
+
+fn copied() {
+    let p = Copied([1], 1)
+    let q = p.copy()
+    q.xs.append(2)
+    q.n = 5
+    print(p, q)
+}
+
+let shared: [int] = [1]
+struct Default { xs: [int] = shared }
+struct Inner { xs: [int] = [], n: int = 0 }
+let shared2: [int] = [1]
+enum Holder { V(s: Inner = Inner(shared2)), W }
+
+fn defaults() {
+    let p = Default()
+    p.xs.append(2)
+    print(shared)
+    match V() {
+        V(s) => s.xs.append(2)
+        W => {}
+    }
+    print(shared2)
+}
+
+struct Read { xs: [int] = [], n: int = 1 }
+struct Outer { r: Read, all: [Read] = [], rows: [[int]] = [] }
+
+fn json() {
+    let o: Outer = parse_json("{\"r\": {\"xs\": [1, 2]}, \"all\": [{\"n\": 3, \"xs\": []}], \"rows\": [[1], []]}")
+    o.r.xs.append(3)
+    o.all[0].xs.append(4)
+    o.all.append(Read([7]))
+    o.rows[1].append(5)
+    print(o, to_json(o))
+}
+
+struct Read2 { xs: [int] = [], n: int }
+
+fn json_value() {
+    let read: fn(str) -> Read2 = parse_json
+    let r = read("{\"xs\": [1, 2], \"n\": 2}")
+    r.xs.append(3)
+    print(r, Read2([4], 1))
+}
+
+struct Perhaps { xs: [int] = [] }
+
+# the value of `??` is a list that has a name already
+fn or_else(given: [int]?) {
+    let other = [1]
+    let a = Perhaps(given ?? other)
+    let none_: [int]? = none
+    let b = Perhaps(none_ ?? other)
+    a.xs.append(8)
+    b.xs.append(2)
+    print(a, b, given, other)
+}
+
+struct Made { xs: [int], n: int = 0 }
+let kept: [int] = [1]
+
+fn give() -> [int] {
+    return kept
+}
+
+fn choose(a: bool) {
+    let p = Made(give())
+    p.xs.append(2)
+    let q = Made(if a { kept } else { [] })
+    q.xs.append(3)
+    print(kept)
+}
+
+struct Popped { xs: [int] }
+
+fn popped() {
+    let rows = [[1], [2]]
+    let row = rows[1]
+    let p = Popped(rows.pop())
+    p.xs.append(3)
+    print(row, rows)
+}
+
+struct Tree { kids: [Tree] = [], name: str = "" }
+
+fn tree(n: int) -> Tree {
+    let t = Tree([], f"t{n}")
+    for i in range(n) {
+        t.kids.append(tree(i))
+    }
+    return t
+}
+
+fn count(t: Tree) -> int {
+    return 1 + sum([count(k) for k in t.kids])
+}
+
+struct Many {
+    a: [int] = []
+    b: [int] = []
+    c: [int] = []
+    d: [int] = []
+    e: [int] = []
+    f: [int] = []
+}
+
+fn main() {
+    plain()
+    let l = part_of(5)
+    let junk = [part_of(i % 7) for i in range(20000)]
+    print(l, len(junk), sum([len(j) for j in junk]))
+    passed()
+    named()
+    assigned()
+    times()
+    swapped()
+    copied()
+    defaults()
+    json()
+    json_value()
+    choose(true)
+    or_else([7])
+    popped()
+    print(count(tree(10)), tree(3))
+    let m = Many([1], [2], [3], [4], [5], [6])
+    m.f += m.a
+    m.a += m.f
+    print(m)
+    let ms = [Plain([i], i) for i in range(5)]
+    ms.sort(key=p => -p.n)
+    ms[0].xs += ms[1].xs
+    let first = ms[0]
+    let q = ms.pop(0)
+    q.xs.append(9)
+    print(first.xs, first == q, ms)
+    let grow = () => q.xs.append(10)
+    grow()
+    print(q)
+    try {
+        let bad = Plain([1], int("x"))
+        print(bad)
+    } catch e {
+        print(e)
+    }
+}

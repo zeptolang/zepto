@@ -94,7 +94,8 @@ int main(int argc, char **argv) {
         }
         model(mk, mv, t, t + n, n, rev);
         List of = *keys; // the sort takes the list of the keys with it
-        of.data = rt_alloc((u64)n * 8, 0), memcpy(of.data, keys->data, (size_t)n * 8);
+        of.data = rt_alloc((u64)n * 8, 0);
+        if (n) memcpy(of.data, keys->data, (size_t)n * 8);
         sortByKeys(vals, keys, ds[mode], rev);
         *keys = of;
         for (i64 i = 0; i < n; i++)

@@ -54,6 +54,8 @@ struct Code {
     ovf: [(int, int, int)] = []  # (word, line, file)
     bounds: [BoundStub] = []
     lines: [LineAt] = []
+    x17: int = 0  # the constant that x17 held at word x17_at, if that is not -1
+    x17_at: int = -1
 }
 
 let a64cond = [0, 1, 11, 13, 12, 10, 3, 2]  # eq ne lt le gt ge ult uge
@@ -330,6 +332,7 @@ fn compile_arm64(f: Func) -> Compiled {
     c.block_at = [0] * len(f.blocks)
     for bi, b in enumerate(f.blocks) {
         c.block_at[b.id] = len(c.w)
+        c.x17_at = -1  # others jump here
         let next = if bi + 1 < len(f.blocks) { f.blocks[bi + 1].id } else { -1 }
         for ins in b.ins {
             gen_ins(c, ins, next, save_at)
@@ -411,10 +414,19 @@ fn note_ovf(c: Code, i: Ins) {
     c.ovf.append((len(c.w), i.line, i.file))
 }
 
-# operand_b is the register of operand B, or x17 loaded with the immediate.
+# operand_b is the register of operand B, or x17 loaded with the immediate, if it does not hold it still.
 fn operand_b(c: Code, i: Ins) -> int {
     if i.b != -1 { return ru(c, i.b, 17) }
+    let n = len(c.w)
+    let same = c.x17_at >= 0 and c.x17 == i.imm and n - c.x17_at < 32
+    for k in range(if same { c.x17_at } else { n }, n) {
+        let w = c.w[k]  # nothing since then wrote to x17 (the lowest bits), and nothing was called
+        if w & 31 == 17 or w >> 26 == 37 or w >> 10 == 0x358FC0 { same = false }
+    }
+    if same { return 17 }
     mov_imm(c, 17, i.imm)
+    c.x17 = i.imm
+    c.x17_at = len(c.w)
     return 17
 }
 

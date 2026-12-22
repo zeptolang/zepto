@@ -6,9 +6,10 @@
 let tidy_near = 64  # how many instructions a search inside a block looks at
 
 fn tidy(f: Func) {
-    tidy_blocks(f)
+    tidy_blocks(f, true)
+    let uses = tidy_tests(f)
     let defs = count_defs(f)
-    let uses = count_uses(f)
+    tidy_values(f, defs, uses)
     for b in f.blocks {
         tidy_powers(b, defs, uses)
         tidy_copies(f, b, defs, uses)
@@ -121,18 +122,22 @@ fn tidy_copies(f: Func, b: IrBlock, defs: [int], uses: [int]) {
 
 # tidy_blocks drops the nops, leads every jump to where it ends, drops blocks that nobody reaches, joins a block to the
 # only one that jumps to it, and numbers the rest from 0.
-fn tidy_blocks(f: Func) {
+fn tidy_blocks(f: Func, nops: bool) {
     let n = len(f.blocks)
     if n == 0 { return }
-    let at: {int: int} = {}  # by the number of a block: its place
+    let top = 0
+    for b in f.blocks {
+        top = max(top, b.id)
+    }
+    let at = [-1] * (top + 1)  # by the number of a block: its place
     for k, b in enumerate(f.blocks) {
         at[b.id] = k
-        b.ins = [i for i in b.ins if i.op != "nop"]
+        if nops { b.ins = [i for i in b.ins if i.op != "nop"] }
     }
     let end = (id: int) => {
         let x = id
         let steps = 0
-        while steps < n and x in at {
+        while steps < n and x >= 0 and x <= top and at[x] >= 0 {
             let b = f.blocks[at[x]]
             if len(b.ins) != 1 or b.ins[0].op != "jmp" { break }
             x = b.ins[0].t
@@ -152,7 +157,7 @@ fn tidy_blocks(f: Func) {
         if last.e != -1 { last.e = end(last.e) }
         for s in [last.t, last.e] {
             if s == -1 { continue }
-            if not (s in at) { fail("native: jump to a block that is not in " + f.name) }
+            if s < 0 or s > top or at[s] < 0 { fail("native: jump to a block that is not in " + f.name) }
             let p = at[s]
             from[p] += 1
             if from[p] == 1 { todo.append(p) }
@@ -171,15 +176,14 @@ fn tidy_blocks(f: Func) {
         }
         out.append(b)
     }
-    let number: {int: int} = {}
     for k, b in enumerate(out) {
-        number[b.id] = k
+        at[b.id] = k
     }
     for k, b in enumerate(out) {
         b.id = k
         let last = b.ins[-1]
-        if last.t != -1 { last.t = number[last.t] }
-        if last.e != -1 { last.e = number[last.e] }
+        if last.t != -1 { last.t = at[last.t] }
+        if last.e != -1 { last.e = at[last.e] }
     }
     f.blocks = out
 }
@@ -198,5 +202,258 @@ fn tidy_loops(f: Func) {
         if calls { continue }
         b.ins.pop()
         b.ins.extend([copy_ins(i) for i in head])
+    }
+}
+
+# asks: the instruction is a branch that asks whether a register is 0.
+fn asks(i: Ins) -> bool {
+    return i.op == "br" and i.b == -1 and i.imm == 0 and i.cond < 2
+}
+
+# tidy_tests: `if a and b` stores each answer as 0 or 1, and a block of its own asks for it. Who jumps there from a branch on the same
+# register knows the answer, and who jumps there at all can ask by itself; then the comparison before the branch becomes the branch.
+# Gives how often each register is read then.
+fn tidy_tests(f: Func) -> [int] {
+    let some = true
+    let uses: [int] = []
+    while some {
+        some = false
+        let test = [-1] * len(f.blocks)  # by block: the register, if it does nothing but ask for it
+        for b in f.blocks {
+            if len(b.ins) == 1 and asks(b.ins[0]) {
+                test[b.id] = b.ins[0].a
+                some = true
+            }
+        }
+        if not some { break }
+        let to = (id: int, r: int, yes: bool) => {  # where a jump to this block ends when r is known
+            let x = id
+            for step in range(8) {
+                if test[x] != r { break }
+                let i = f.blocks[x].ins[0]
+                x = if (i.cond == 1) == yes { i.t } else { i.e }
+            }
+            return x
+        }
+        for b in f.blocks {
+            let last = b.ins[-1]
+            if last.op == "jmp" and test[last.t] >= 0 and last.t != b.id {
+                last = copy_ins(f.blocks[last.t].ins[0])
+                b.ins[len(b.ins) - 1] = last
+            }
+            if len(b.ins) > 1 and asks(last) {
+                last.t = to(last.t, last.a, last.cond == 1)
+                last.e = to(last.e, last.a, last.cond == 0)
+            }
+        }
+        tidy_blocks(f, false)
+        uses = count_uses(f)  # but for branches right behind the instruction that computes it
+        let ends: [IrBlock] = []
+        for b in f.blocks {
+            let n = len(b.ins)
+            if n < 2 or not asks(b.ins[n - 1]) { continue }
+            let d = b.ins[n - 2]
+            if d.dst != b.ins[n - 1].a or (d.op != "set" and d.op != "fset" and (d.op != "mov" or f.cls[d.a] == 1)) { continue }
+            uses[d.dst] -= 1
+            ends.append(b)
+        }
+        let still: [int] = []
+        some = false
+        for b in ends {
+            let br = b.ins[-1]
+            let d = b.ins[len(b.ins) - 2]
+            if uses[br.a] != 0 {
+                still.append(br.a)
+                continue
+            }
+            b.ins.pop()
+            b.ins.pop()
+            let n = copy_ins(d)
+            n.op = if d.op == "fset" { "fbr" } else { "br" }
+            n.dst = -1
+            n.t = if br.cond == 1 { br.t } else { br.e }
+            n.e = if br.cond == 1 { br.e } else { br.t }
+            if d.op == "mov" {
+                n.cond = 1
+                n.imm = 0
+                n.hdr = false
+            }
+            b.ins.append(n)
+            if len(b.ins) == 1 and asks(n) { some = true }  # now this block only asks, too
+        }
+        for r in still {
+            uses[r] += 1
+        }
+    }
+    return if len(uses) == 0 { count_uses(f) } else { uses }
+}
+
+# What tidy_values does with an instruction: below 10 the operands can change places, below 40 it only computes; then loads, checks, what
+# changes memory, calls.
+let value_ops = {"add": 1, "mul": 2, "and": 3, "or": 4, "xor": 5, "fadd": 6, "fmul": 7, "sub": 10, "shl": 11, "shr": 12, "sar": 13, "sdiv": 14,
+    "neg": 15, "not": 16, "min": 17, "max": 18, "set": 19, "fset": 20, "fsub": 21, "fdiv": 22, "fmin": 23, "fmax": 24, "fneg": 25, "fabs": 26,
+    "fsqrt": 27, "ffloor": 28, "fceil": 29, "itof": 30, "ftoi": 31, "fbits": 32, "bitsf": 33, "load": 40, "loadg": 41, "addv": 50, "mulv": 51, "subv": 52,
+    "negv": 53, "bound": 54, "store": 60, "storeg": 61, "call": 70, "callr": 70}
+
+struct Values {  # what is known, one entry for each instruction that was kept
+    ins: [Ins] = []
+    block: [int] = []
+    a: [int] = []  # which value its operands had
+    b: [int] = []
+    epoch: [int] = []
+    time: [int] = []
+}
+
+# tidy_values: an instruction that computes or loads what another one before it did is dropped, and its readers read the other one. Before it: in
+# its block, or in the blocks that lead to it alone. A load holds until something is stored (a header word: also then), and nothing holds over a
+# call, so that no value needs a better register than before. What checks is only dropped behind the same check in its own block. Then what
+# nobody reads goes.
+fn tidy_values(f: Func, defs: [int], uses: [int]) {
+    let nr = len(f.cls)
+    let nb = len(f.blocks)
+    let from = [0] * nb
+    let parent = [-1] * nb
+    from[0] = 2
+    for b in f.blocks {
+        let last = b.ins[-1]
+        for s in [last.t, last.e] {
+            if s != -1 {
+                from[s] += 1
+                parent[s] = b.id
+            }
+        }
+    }
+    let known = Values()
+    let place: {int: int} = {}  # by a number made of everything that must be the same: the entry in known
+    let last = [0] * nr  # when the register was computed
+    let repl = [-1] * nr
+    let mem_end = [0] * nb
+    let call_end = [0] * nb
+    let begin = [0] * nb  # when the block began, and when the last call before it was
+    let call_begin = [0] * nb
+    let dead = false
+    let now = -1
+    for bi, b in enumerate(f.blocks) {
+        now += 1
+        let start = now
+        let mem = now  # since when nothing was stored
+        let call = now  # since when nothing was called
+        if from[bi] != 1 or parent[bi] >= bi { parent[bi] = -1 }
+        if parent[bi] >= 0 {
+            mem = mem_end[parent[bi]]
+            call = call_end[parent[bi]]
+        }
+        begin[bi] = start
+        call_begin[bi] = call
+        for at, i in enumerate(b.ins) {
+            now += 1
+            if i.a >= 0 and repl[i.a] >= 0 { i.a = repl[i.a] }
+            if i.b >= 0 and repl[i.b] >= 0 { i.b = repl[i.b] }
+            let op = value_ops.get(i.op, 0)
+            if op >= 60 {
+                mem = now
+                if op == 70 { call = now }
+            } elif op > 0 {
+                let a = i.a
+                let y = i.b
+                if op < 10 or op == 50 or op == 51 {
+                    if y >= 0 and y < a { a, y = y, a }
+                }
+                # which value: a register that is computed once is its own number, one that changes has another number after each change
+                if a >= 0 and defs[a] != 1 { a = nr + max(last[a], start) * nr + a }
+                if y >= 0 and defs[y] != 1 { y = nr + max(last[y], start) * nr + y }
+                let epoch = if op >= 50 { max(start, call) } elif op >= 40 and not i.hdr { mem } else { call }
+                let key = (a + 1) * 1048583 + (y + 1) * 4099 + (i.imm & 0xffffff) * 512 + i.cond * 64 + op + epoch * 100003
+                let k = place.get(key, -1)
+                let same = false
+                if k >= 0 {
+                    let o = known.ins[k]
+                    if o.op == i.op and known.a[k] == a and known.b[k] == y and known.epoch[k] == epoch and o.imm == i.imm and o.cond == i.cond and o.size == i.size and o.hdr == i.hdr and o.sym == i.sym {
+                        same = (a >= nr or a < 0 or last[a] < known.time[k]) and (y >= nr or y < 0 or last[y] < known.time[k])
+                        if i.dst >= 0 and same { same = f.cls[o.dst] == f.cls[i.dst] }
+                        let x = bi
+                        let steps = 0
+                        while same and x != known.block[k] {
+                            x = parent[x]
+                            steps += 1
+                            if x < 0 or steps > 64 { same = false }
+                        }
+                    }
+                }
+                if same {
+                    let o = known.ins[k]
+                    if i.dst < 0 or defs[i.dst] == 1 {
+                        if i.a >= 0 { uses[i.a] -= 1 }
+                        if i.b >= 0 { uses[i.b] -= 1 }
+                        if i.dst >= 0 {
+                            repl[i.dst] = o.dst
+                            uses[o.dst] += uses[i.dst]
+                            uses[i.dst] = 0
+                            defs[i.dst] = 0
+                        }
+                        b.ins[at] = new_ins("nop")
+                        dead = true
+                        continue
+                    }
+                    if op == 40 or op == 41 {
+                        if i.a >= 0 { uses[i.a] -= 1 }
+                        if i.b >= 0 { uses[i.b] -= 1 }
+                        uses[o.dst] += 1
+                        b.ins[at] = Ins("mov", i.dst, o.dst, line=i.line, file=i.file)
+                    }
+                } elif i.dst < 0 or defs[i.dst] == 1 {
+                    place[key] = len(known.ins)
+                    known.ins.append(i)
+                    known.block.append(bi)
+                    known.a.append(a)
+                    known.b.append(y)
+                    known.epoch.append(epoch)
+                    known.time.append(now)
+                    if op < 50 and uses[i.dst] == 0 { dead = true }
+                }
+            }
+            if i.dst >= 0 { last[i.dst] = now }
+        }
+        mem_end[bi] = mem
+        call_end[bi] = call
+    }
+    if not dead { return }
+    # What nobody reads goes, unless a call would then find less than before in the registers: the collector looks there for all that the program
+    # still reads, in vain or not.
+    let read = [-1] * nr  # in which block it is read further down
+    for bi in range(nb - 1, -1, -1) {
+        let ins = f.blocks[bi].ins
+        let ends = (x: int, k: int) => {  # x is not read behind instruction k of this block, and there may have been a call since it was computed
+            if x < 0 or read[x] == bi { return false }
+            if defs[x] != 1 { return true }
+            for q in range(k - 1, max(last[x] - begin[bi], 0) - 1, -1) {
+                if value_ops.get(ins[q].op, 0) == 70 { return true }
+            }
+            return last[x] < call_begin[bi]
+        }
+        for k in range(len(ins) - 1, -1, -1) {
+            let i = ins[k]
+            if i.op == "nop" { continue }
+            if i.a >= 0 and repl[i.a] >= 0 { i.a = repl[i.a] }
+            if i.b >= 0 and repl[i.b] >= 0 { i.b = repl[i.b] }
+            if i.dst >= 0 and uses[i.dst] == 0 {
+                let op = value_ops.get(i.op, 0)
+                if (op > 0 and op < 50 or i.op == "const" or i.op == "mov") and not ends(i.a, k) and not ends(i.b, k) {
+                    if i.a >= 0 { uses[i.a] -= 1 }
+                    if i.b >= 0 { uses[i.b] -= 1 }
+                    defs[i.dst] -= 1
+                    ins[k] = new_ins("nop")
+                    continue
+                }
+            }
+            if i.c >= 0 and repl[i.c] >= 0 { i.c = repl[i.c] }
+            if i.a >= 0 { read[i.a] = bi }
+            if i.b >= 0 { read[i.b] = bi }
+            if i.c >= 0 { read[i.c] = bi }
+            for q in range(len(i.args)) {
+                if repl[i.args[q]] >= 0 { i.args[q] = repl[i.args[q]] }
+                read[i.args[q]] = bi
+            }
+        }
     }
 }

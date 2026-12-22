@@ -184,7 +184,8 @@ fn write_program(out: str, make: fn() -> str) {
         try {
             if begun and file_exists(out) { remove_file(out) }  # half a program is worse than none
         } catch e2 {}
-        eprint(f"zepto: cannot write the program to {out}: {e.removeprefix(out + ": ")}")
+        let at = out.rfind(".new-")  # release/zepto.sh makes OUT.new-123 and moves it to OUT
+        eprint(f"zepto: cannot write the program to {if at > 0 { out[:at] } else { out }}: {e.removeprefix(out + ": ")}")
         exit(2)
     }
 }

@@ -71,11 +71,9 @@ temp() {
 }
 
 # compile build|test PATH OUT: with the generator of the compiler itself, or through LLVM where that was asked for.
-# With last=exec it is the last thing to do, and takes the place of this shell.
-last=
 compile() {
-    if [ -n "$release" ]; then $last sh "$lib/llvm.sh" "$1" "$2" "$3" "$target"
-    else $last "$lib/zc" "$1" "$2" -o "$3" --target "$target" --rt "${ZEPTO_RT:-$lib/rt_${target#*/}.elf}" --tls "$lib/tls_${target#*/}.elf"
+    if [ -n "$release" ]; then sh "$lib/llvm.sh" "$1" "$2" "$3" "$target"
+    else "$lib/zc" "$1" "$2" -o "$3" --target "$target" --rt "${ZEPTO_RT:-$lib/rt_${target#*/}.elf}" --tls "$lib/tls_${target#*/}.elf"
     fi
 }
 
@@ -164,8 +162,10 @@ check | build | run)
             printf 'zepto: cannot write the program to %s: there is no folder %s, and it cannot be made\n' "$out" "${out%/*}" >&2
             exit 2
         fi
-        # zc writes the program itself, where it belongs, and nothing else is started: on macOS that would take longer
-        # than the compilation. zc gives everybody the right to run it; where the umask says otherwise, cp obeys it.
+        # The program is made beside its place and moved there whole: a build that is interrupted leaves no half program, two
+        # at once do not disturb each other, and a program that runs is not written over, for which macOS would kill it.
+        # Besides zc only mv is started: on macOS each program takes as long as a small compilation. zc gives everybody the
+        # right to run the program; where the umask says otherwise, cp obeys it.
         case $(umask) in 0022 | 022 | 0002 | 002 | 0000 | 0) ;; *)
             temp
             compile build "$file" "$tmp/prog" || exit
@@ -174,8 +174,6 @@ check | build | run)
                 { echo "zepto: cannot write the program to $out: ${log##*: }" >&2; exit 2; }
             exit ;;
         esac
-        [ -e "$out" ] || [ -L "$out" ] || { last=exec; compile build "$file" "$out"; }
-        # Never written over the old program: that one may be running, and macOS kills a program whose file was changed.
         new=$out.new-$$
         [ ! -e "$new" ] || { echo "zepto: cannot write the program to $out: $new is in the way" >&2; exit 2; }
         trap 'rm -f "$new"; exit 129' HUP; trap 'rm -f "$new"; exit 130' INT; trap 'rm -f "$new"; exit 143' TERM

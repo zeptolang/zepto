@@ -9,6 +9,7 @@ if [ -d "$dir" ]; then rm -r -- "${dir:?}"; fi
 mkdir -p "$dir/selfnative" "$dir/selfx86"
 if [ -n "$SRC" ]; then
     cp "$SRC"/selfnative/*.zepto "$dir/selfnative/" && cp "$SRC"/selfx86/*.zepto "$dir/selfx86/" || exit 1
+    if [ -f "$SRC/native/rt/rt_amd64.elf" ]; then cp "$SRC/native/rt/rt_amd64.elf" build/rt_amd64.elf || exit 1; fi
 else
     for f in $(git ls-tree --name-only "$ref" selfnative/ selfx86/ | grep '\.zepto$'); do git show "$ref:$f" > "$dir/$f" || exit 1; done
     git show "$ref:native/rt/rt_amd64.elf" > build/rt_amd64.elf || exit 1

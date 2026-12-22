@@ -195,7 +195,7 @@ bool jproc_wanted(void) {
 }
 
 bool jproc_start(void) {
-    P.pid = 0;
+    P.pid = 0, P.file = 0; // it has no file until jproc_open: without that the server writes itself
     if (!jproc_wanted()) return false;
     i64 m = rt_os == 0 ? sys_linux(222, 0, sizeof(Shared), 3, 0x21, -1, 0) : sys_darwin(197, 0, sizeof(Shared), 3, 0x1001, -1, 0);
     if (m < 0 && m > -4096) return false;

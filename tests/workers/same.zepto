@@ -182,8 +182,17 @@ fn empty(half: bool) { # half of the deletes are over, but stored nowhere, or al
     for n in [n for n in Node] { n.delete() }
 }
 
+fn cannot() { # one folder after the other; the file of most of them cannot be written
+    for i in range(3, len(args())) {
+        empty(false)
+        try { serve(port=int(args()[0]), data=args()[i]) } catch e { print("failed:", e.split(": ")[-1]) }
+        print(call("POST", "/set?n=8").status, call("POST", "/set?n=9").status)
+    }
+}
+
 fn main() {
     serve(port=int(args()[0]), data=args()[1], max_body=20000000)
+    if len(args()) > 2 and args()[2] == "cannot" { return cannot() }
     if len(args()) > 2 { # and now another folder: the tables must be empty for it
         if later == 0 { call("POST", "/set?n=5") }
         empty(later == 0)

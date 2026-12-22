@@ -16,11 +16,18 @@ BOX = tempfile.mkdtemp(prefix="same-"); running = set(); resource.setrlimit(reso
 
 class Different(Exception): pass
 
+def free_port(): # not one of those that the system gives to connections: another program could get it before ours listens
+    while True:
+        p = random.SystemRandom().randrange(10000, 32000)
+        with socket.socket() as s:
+            try: s.bind(("127.0.0.1", p)); return p
+            except OSError: pass
+
 class Server:
     def __init__(self, exe, folder, workers, more=(), **env):
         self.folder, self.file, self.flag, self.workers = folder, folder + "/tables.jsonl", folder + ".flag", workers
         if os.path.exists(self.flag): os.remove(self.flag) # nothing had to be stored any more
-        with socket.socket() as s: s.bind(("127.0.0.1", 0)); self.port = s.getsockname()[1]
+        self.port = free_port()
         self.out, self.err = open(folder + ".out", "ab"), open(folder + ".err", "ab")
         os.makedirs(folder, exist_ok=True); self.p = subprocess.Popen([BOX + "/" + exe, str(self.port), folder] + [*more], stdout=self.out, stderr=self.err,
                                   env={**os.environ, "ZEPTO_WORKERS": str(workers), "ZEPTO_TEST_FSYNC": self.flag, **{k: str(v) for k, v in env.items()}})
@@ -137,6 +144,24 @@ def second_folder(): # serve() again with another folder, on which the migrates 
                     if got != want: raise Different(f"{name}: there are {got}, not {want}")
                 if refused and [r["text"] for r in json.loads(x[0][-3][1])][-1:] != ["7"]: raise Different(f"{name}: what was answered after a serve() that was refused is not stored: {x[0][-3]}")
 
+def unwritable(): # serve() again, with folders that are taken and then have no file: no change may be answered as if it were stored
+    b, none, ro, more, c = (two("cannot") for _ in "12345"); both("the old data", c, lambda s: [s.run(*FIVE)], exe="old"); both("a file to read only", ro, lambda s: [s.run(*FIVE)])
+    if os.geteuid() == 0: raise Different("unwritable: this is no test: root can write everything")
+    for w in (0, 1): os.chmod(ro[w] + "/tables.jsonl", 0o400), os.chmod(none[w], 0o500), os.chmod(more[w], 0o500)
+    def go(w):
+        s = Server("new", b[w], w, more=["cannot", none[w], ro[w], more[w], c[w]]); out = [s.run(*FIVE)]
+        s.p.send_signal(signal.SIGTERM); end = time.time() + 40; s.c.close(); a = (0, "")
+        while s.p.poll() is None and time.time() < end and "from migrate" not in str(a[1]): time.sleep(.02); a = s.ask("GET", "/nodes")
+        out += [s.run(o("node", s="new", n=7))] + s.rows(); code = s.stop(); said = open(b[w] + ".out").read()
+        for x in (b, c): s = Server("new", x[w], w); out += s.rows(); s.stop()
+        return out, code, said, [lines(x[w] + "/tables.jsonl") for x in (b, ro, c)], os.listdir(none[w]) + os.listdir(more[w])
+    with ThreadPoolExecutor(2) as pool: x, y = pool.map(go, (0, 1))
+    for what, p, q in zip(("answers", "exit code", "output", "files", "the folder without a file"), x, y):
+        if p != q: raise Different(f"unwritable: {what}\n    without: {str(p)[-600:]}\n    with:    {str(q)[-600:]}\n    {open(b[1] + '.err').read()[-300:]}")
+    said = [l for l in x[2].splitlines() if l[:1].isdigit()]; names = [[r["name"] for r in json.loads(x[0][i][1])] if x[0][i][0] == 200 else x[0][i] for i in (2, 7, 12)]; five = ["p1", "p2", "p3", "p4", "p5"]
+    if said != ["500 503", "503 503", "503 503", "200 200"]: raise Different(f"unwritable: the changes were answered with {said}: {x[2]}")
+    if names[1] != five or names[2] != five + ["from migrate", "new"] or names[0] != names[2]: raise Different(f"unwritable: there are {names}")
+
 def anew(): # at which change is the file written anew, if lines are lost before, or the new file cannot take the place?
     def fill(s, k):
         def some(i): c = s.conn(); return [s.ask("POST", f"/set?n={n}", c=c)[0] for n in range(i, k, 16)]
@@ -197,7 +222,7 @@ def main():
     text = open(HERE + "/same.zepto").read(); old = "\n".join(l for l in text.split("\n") if not l.startswith("migrate "))
     def build(name, t): os.mkdir(f"{BOX}/{name}.src"); open(f"{BOX}/{name}.src/main.zepto", "w").write(t); subprocess.run([ZC, "build", f"{BOX}/{name}.src", "-o", f"{BOX}/{name}", "--rt", RT, "--tls", TLS], check=True)
     for name, t in (("new", text), ("old", old)): build(name, t)
-    lo, hi = map(int, SEEDS.split("-")); cases = [(f.__name__, f) for f in (first_search, migrated, after_serve, second_folder, half_stored, anew)] + [(f"seed {s}", lambda s=s: play(s)) for s in range(lo, hi + 1)]
+    lo, hi = map(int, SEEDS.split("-")); cases = [(f.__name__, f) for f in (first_search, migrated, after_serve, second_folder, unwritable, half_stored, anew)] + [(f"seed {s}", lambda s=s: play(s)) for s in range(lo, hi + 1)]
     cases = [c for c in cases if ONLY in c[0]]; bad = []
     def one(c):
         t = time.time()

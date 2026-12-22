@@ -848,6 +848,7 @@ void data_open(Str *dir) {
     Str *e = rt_try_enter(&f);
     if (e) {
         rt_fail_hook = 0, rt_fail_hook_frame = 0;
+        if (journal.fd < 0) journal.open = true; // the folder below was taken and has no file: nothing may be answered as if it were stored
         rt_arena_on = arena;
         rethrow(e);
     }
@@ -860,6 +861,8 @@ void data_open(Str *dir) {
         if (table_size(program->tables[i]) > 0) failf("rows were added to `%s` before serve() opened the data", program->tables[i]->name);
     data_close(); // a serve() that failed after it had opened its folder: that one is over. (One that is refused above changes nothing.)
     tables_empty();
+    journal.fd = -1; // until its file is open
+    journal.done = journal.given = journal.seq, journal.moved = false; // the journal process has no line for it, whatever a folder before has left
     Str *path = journal.path = path_join(dir, "tables.jsonl");
     if (jproc_wanted()) // descriptors 0 to 2 must not be the lock or the data: the journal process closes them
         for (i64 fd; (fd = open_file(S("/dev/null"), oflags(L_RDWR, D_RDWR))) >= 0;)
@@ -888,8 +891,7 @@ void data_open(Str *dir) {
         fail(rt_sprintf("cannot store the data: %s", e));
     }
     journal.size = journal.done_size = size;
-    journal.done = journal.given = journal.seq; // nothing waits for this disk yet, whatever a folder before has left
-    journal.broken = journal.moved = false;
+    journal.broken = false;
     journal.open = true;
     jproc_open(path, journal.fd, size, journal.seq);
     if (jproc_wanted() && !tables_share(journal.seq)) fail(S("there is not enough memory to share the tables"));

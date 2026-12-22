@@ -276,7 +276,7 @@ fn comp_sized(g: NG, val: Expr, cl: CompClause, et: Type) -> int {
         g.mov(own, r)
         return own
     }
-    let i = no_reg  # the number of a range
+    let i = no_reg  # the number of a range, if it is not k, and its step, if it is not 1: every register counts here
     let step = no_reg
     let n = no_reg
     let l = no_reg  # the list, and what enumerate counts from
@@ -285,9 +285,9 @@ fn comp_sized(g: NG, val: Expr, cl: CompClause, et: Type) -> int {
     if ranged {
         let a = g.operands(g.argv(src))
         let lo = if len(a) == 1 { g.konst(0) } else { a[0].r }
-        step = hold(if len(a) == 3 { a[2].r } else { g.konst(1) })
-        n = hold(g.rt("rangeCount", ty_int, [lo, if len(a) == 1 { a[0].r } else { a[1].r }, step]))
-        i = hold(lo)
+        if len(a) == 3 { step = hold(a[2].r) }
+        n = hold(g.rt("rangeCount", ty_int, [lo, if len(a) == 1 { a[0].r } else { a[1].r }, if len(a) == 3 { step } else { g.konst(1) }]))
+        if len(a) > 1 { i = hold(lo) }
     } elif numbered {
         let argv = g.argv(src)
         let a = g.operands(argv)
@@ -316,7 +316,7 @@ fn comp_sized(g: NG, val: Expr, cl: CompClause, et: Type) -> int {
     g.brc(2, k, if ranged { room } else { g.op("min", 0, g.list_len(l), room) }, 0, bd, full)
     g.enter(bd)
     if ranged {
-        g.assign_pat(pat, NVal(i, ty_int), true)
+        g.assign_pat(pat, NVal(if i == no_reg { k } else { i }, ty_int), true)
     } elif numbered {
         g.assign_pat(pat.subs[0], NVal(g.op("add", 0, k, off), ty_int), true)
         g.assign_pat(pat.subs[1], g.elem_load(l, k, lt), true)
@@ -331,7 +331,11 @@ fn comp_sized(g: NG, val: Expr, cl: CompClause, et: Type) -> int {
     g.jmp(next)
     g.enter(next)
     g.emit(Ins("add", k, k, imm=1))
-    if ranged { g.emit(Ins("add", i, i, step)) }
+    if step != no_reg {
+        g.emit(Ins("add", i, i, step))
+    } elif i != no_reg {
+        g.emit(Ins("add", i, i, imm=1))
+    }
     g.jmp(head)
     g.enter(full)
     if ranged {

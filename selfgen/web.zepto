@@ -392,7 +392,8 @@ fn bind_route(g: NG, i: int, r: RouteDecl, rf: FnDecl) {
                     fail(refuse(f"a route parameter `= {f!.name}`"))
                 }
             }
-            g.mov(v, g.call(fname!, t, call_args))
+            let given = g.call(fname!, t, call_args)
+            g.mov(v, if given != no_reg { given } else { g.konst(0) })  # it gives nothing: `k: void = staff`
             g.rt("web_inside", none, [q, g.konst(0)])
         } elif how == "upload" {
             let opt = if t.k == KOpt { 1 } else { 0 }

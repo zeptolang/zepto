@@ -287,6 +287,10 @@ fn partial_method(c: Checker, e: CallX, t: Type, name: str, np: Pos) -> Type {
             }
             return ty_void
         }
+        if row_field(c, e.args[0]) {
+            c.err(e.args[0].pos(), "take it out, change it and put it back: `let x = row.part`, `body.apply(x)`, `row.part = x`", "`apply` gets a copy: a part of a row is changed through the row")
+            return ty_void
+        }
         for a in s.fields {
             let b: Param? = none
             for f in to.sdecl!.fields {

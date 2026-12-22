@@ -1,0 +1,8 @@
+apply_part.zepto:7:17: error: `apply` gets a copy: a part of a row is changed through the row
+        body.apply(b.part)
+                    ^
+    help: take it out, change it and put it back: `let x = row.part`, `body.apply(x)`, `row.part = x`
+apply_part.zepto:8:23: error: `apply` gets a copy: a part of a row is changed through the row
+        body.apply(b.parts[0])
+                          ^
+    help: take it out, change it and put it back: `let x = row.part`, `body.apply(x)`, `row.part = x`

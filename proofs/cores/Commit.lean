@@ -65,6 +65,8 @@ structure CRules where
   gaveStays : Bool := true
   /-- 12: a run that changes nothing compares its clock with the time of the next version -/
   timeChecks : Bool := true
+  /-- 4 and 12: a run that has read the clock, moved forward and changed nothing: its time is not before that of its version -/
+  ownTime : Bool := true
   /-- 14: after stepping back every thing counts as changed -/
   backChanges : Bool := true
   /-- 8: answers wait until what they have seen is stored, also those of `fetch` and `send` (11) -/
@@ -164,6 +166,9 @@ def CConn.after (rules : CRules) (x : CConn R D X V L O) (w : Wait O) (r : R) (s
 
 def S.setConn (s : S R D X V L O) (c : Nat) (x : CConn R D X V L O) : S R D X V L O := { s with conns := s.conns.set c x }
 
+/-- Has a run on version `v` of generation `g` seen something that is lost now? -/
+def S.lost (s : S R D X V L O) (v g : Nat) : Bool := g != s.gen && s.ends.getD g 0 < v
+
 def S.verdict (s : S R D X V L O) (w : Wait O) : Verdict :=
   if w.free then .yes
   else if w.gen = s.gen then if w.k ≤ s.dur then .yes else .notYet
@@ -232,7 +237,7 @@ def step [Inhabited V] (p : CProg R X V L O) (rules : CRules) (s : S R D X V L O
         if !changing then if sec = 0 then some (s.setConn c { x with phase := .ready r l 0 true }) else none -- 2
         else if s.closing.isSome then none
         else some { s.setConn c { x with phase := .commits r l sec v g all clk (s.gave.foldl max 0) b } with closing := some c }
-      else if g ≠ s.gen then if sec = 0 then some (s.setConn c { x with phase := .ready r l 0 changing }) else none
+      else if s.lost v g then if sec = 0 then some (s.setConn c { x with phase := .ready r l 0 changing }) else none
       else if a.clock then
         let t := clk.getD 0
         some { s.setConn c { x with phase := .asks r l sec v g all t b } with gave := s.gave.modify x.worker (max t) }
@@ -252,11 +257,11 @@ def step [Inhabited V] (p : CProg R X V L O) (rules : CRules) (s : S R D X V L O
     let x ← s.conns[c]?
     match x.phase with
     | .asks r l sec v g known t b =>
-      if g ≠ s.gen then if sec = 0 then some (s.setConn c { x with phase := .ready r l 0 (!p.reads r) }) else none else
+      if s.lost v g then if sec = 0 then some (s.setConn c { x with phase := .ready r l 0 (!p.reads r) }) else none else
       if rules.closingWaits && s.closing.isSome then none else
       let s := if rules.gaveStays then s else { s with gave := s.gave.set x.worker 0 }
       let a := only p r l known t
-      if v = s.last ∨ !rules.timeChecks ∨ t ≤ s.time (v + 1) then
+      if (v = s.last ∨ !rules.timeChecks ∨ t ≤ s.time (v + 1)) ∧ (!rules.ownTime ∨ s.time v ≤ t) then
         let e : Exec R L O := ⟨(c, x.req, sec), r, l, t, false, a.out, a.next, b⟩
         some { s.setConn c (x.after rules ⟨e.id, a.out, false, v, s.gen, false⟩ r sec (p.reads r) a.next) with
           segs := modifyAt s.segs v (insertRead · e) }

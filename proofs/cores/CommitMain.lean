@@ -14,9 +14,11 @@ def mistakes (max : Nat) : List (IO Bool) := [
   ccase "12: the time given out is taken back" { gaveStays := false } 2 [(0, [.stamp 0]), (1, [.getNow])] { ticks := 1 } "CLOCK" max,
   ccase "12: the time of the next version is not looked at" { timeChecks := false } 2 [(0, [.stamp 0]), (1, [.sameNow])] { ticks := 1 } "CLOCK" max,
   ccase "12: the right of way and times that were only announced" { wayGave := false } 2 [(0, [.laterNow]), (1, [.getNow])] { ticks := 1 } "WAY" max,
+  ccase "4, 12: the clock was read before moving forward" { ownTime := false } 2 [(0, [.sameNow]), (1, [.stamp 1])] { ticks := 1, moves := 1 } "CLOCK" max,
   ccase "14: nothing counts as changed" { backChanges := false } 2 [(0, [.inc 0]), (1, [.sum])] { fails := 1 } "ORDER" max]
 
 def goods (max : Nat) : List (IO Bool) := [
+  ccase "good: moving forward with a clock" {} 2 [(0, [.sameNow]), (1, [.stamp 1, .getNow])] { ticks := 2, moves := 1, fails := 1 } "" max,
   ccase "good: two changes, a reader" {} 2 [(0, [.inc 0]), (1, [.inc 0]), (1, [.get])] { powers := 1 } "" max,
   ccase "good: moving forward" {} 2 [(0, [.sum]), (1, [.inc 0, .inc 1])] { moves := 2, fails := 1 } "" max,
   ccase "good: pipelining" {} 2 [(0, [.inc 0, .get, .inc 1]), (1, [.sum])] { fails := 1, powers := 1 } "" max,

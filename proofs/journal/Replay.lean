@@ -56,9 +56,9 @@ structure Run where
   doubt : List Nat := []
   found : List String := []
 
-/-- What a violation is put down to. After the first two nothing is promised (`Small.next`: a program that does not run, with a
-file that lies), not even with all fixes. -/
-def causes := #["the program was killed between a failed fsync and its repair", "a start ended itself because its fsync failed",
+/-- What a violation is put down to. After the first two nothing is promised, not even with all fixes: they are what `Repaired`
+(Model.lean) excludes. -/
+def causes := #["the program ended between a failed fsync and its repair", "a start ended itself because its fsync failed",
   "an fsync failed in tx_commit while other lines waited", "the old file came back", "a start without fsync",
   "a cut that no fsync has made last"]
 
@@ -84,13 +84,13 @@ def Run.step (fx : Fixes) (r : Run) (what : List String) (e : Array String) : Ex
         let c := if w == "start" then dataOpen fx l.length else dataOpenNew fx (s.disk.main.start ++ l)
         pure (if w == "start" then .start rs else .startNew rs, ← go c fun j => if j.isSome then "ok" else "exit")
       | none => do same "end" "exit" e[1]!; same "calls" "" e[0]!; same "file" s.disk.main.text e[3]!; return r
-    | ["power", f, o] => pure (.power (f.toList.map fun c => if c == 'd' then .done else if c == 't' then .torn else .bad) (o == "1"), "ok")
+    | ["power", f, o] => pure (.power (f.toList.map fun c => if c == 'd' then .done else if c == 't' then .torn else .bad) o.toNat!, "ok")
     | _ => throw "no such step"
   same "end" ends e[1]!
   let some s' := Journal.step fx s a | throw "the model does not accept the step"
   same "variables" (if s'.mem.isSome then s'.j.text else "-") e[2]!
   same "file" s'.disk.main.text e[3]!
-  same "old file" ((s'.disk.old.map File.text).getD "-") e[4]!
+  same "old files" (if s'.disk.old.isEmpty then "-" else " ".intercalate (s'.disk.old.map File.text)) e[4]!
   if what == ["sync"] && s'.mem.isSome then
     let lost (w : Wait Nat) := ends == "-1" && s'.j.lostFrom < w.no && w.no ≤ s'.j.lostTo
     same "answers" (",".intercalate (s.waiting.map fun w => s!"{w.no}{if lost w then "-" else "+"}")) e[5]!
@@ -104,7 +104,7 @@ def Run.step (fx : Fixes) (r : Run) (what : List String) (e : Array String) : Ex
   let ended := s'.mem.isNone
   let starts := what.head!.startsWith "start"
   let why := [ended && s'.disk.main.lies && !starts, ended && s'.disk.main.lies && starts,
-    what.head! == "commit" && calls.contains "sync-" && s.j.done < s.j.seq, what.getLast! == "1" && what.head! == "power",
+    what.head! == "commit" && calls.contains "sync-" && s.j.done < s.j.seq, what.head! == "power" && what.getLast! != "0",
     what == ["start"] && !ended && !s'.disk.main.pend.isEmpty && !fx.openSyncs, !fx.cutSyncs]
   let why := (r.why ++ (why.zipIdx.filter (·.1)).map (·.2)).mergeSort
   let doubt := if ended && s.mem.isSome then s.doubt ++ r.doubt else r.doubt
@@ -112,9 +112,10 @@ def Run.step (fx : Fixes) (r : Run) (what : List String) (e : Array String) : Ex
     (bad { ordered := r.ordered } (s, {})).map fun b => (b.splitOn ":").head!
   let kinds := if (s'.mem.getD []).any doubt.contains then "DOUBT" :: kinds else kinds
   let new := kinds.eraseDups.filter fun k => !r.found.any (·.startsWith k)
-  let cause (k : String) := match why.find? fun i => i < 2 || (k == "LOST") == (i < 5) with
+  let cause (k : String) := match why.find? fun i => if k == "LOST" then i < 5 else k == "BACK" && (i < 2 || i == 5) with
     | some i => causes[i]! | none => "for no known reason"
-  let say (k : String) := if k == "DOUBT" then "DOUBT, refused while the disk was in doubt, and there after a kill or power loss" else s!"{k}, {cause k}"
+  let say (k : String) := if k == "DOUBT" then "DOUBT, lost while the disk was in doubt, and there after a kill or power loss"
+    else s!"{k}, {cause k}"
   return { r with s := s', texts, why, doubt, found := r.found ++ new.map say }
 
 end Journal

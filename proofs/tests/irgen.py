@@ -488,12 +488,23 @@ def table(part=0, parts=1, target='darwin/arm64'):
         fn('i' + c, 'i', memory); to = fns[-1].name
         def through(g, to=to): p, x = g.reg('i'), g.reg('i'); g.ins('addr', p, sym=to); g.ins('callr', x, p, args=[0, 1]); g.ins('ret', a=x)
         fn('i' + c, 'i', through); fns[-1].needs = fns[-2]
+    def wide(g):  # more arguments on the stack than a short displacement reaches
+        h = g.reg('i'); g.ins('const', h, imm=1)
+        for v in g.params: g.ins('mul', h, h, imm=31); g.ins('add', h, h, v)
+        g.ins('ret', a=h)
+    fn('i' * 40, 'i', wide); to = fns[-1].name
+    def widely(g, to=to):
+        vs = [0, 1] + [g.reg('i') for _ in range(38)]
+        for k, v in enumerate(vs[2:]): g.ins('mul', v, k, imm=2 * k + 3)
+        x = g.reg('i'); g.ins('call', x, sym=to, args=vs); g.ins('ret', a=x)
+    fn('ii', 'i', widely); fns[-1].needs = fns.pop(-2)
     fn('i', 'i', many)
     big = fns.pop(); fns = fns[part::parts] + [big] * (part == 0)
     fns += [g.needs for g in fns if hasattr(g, 'needs') and g.needs not in fns]
     # the callers: 25 calls each
     calls = []
     for g in fns:
+        if g.np > 3: continue  # called by another
         if len(g.cls) > 4300: calls.append((g, (-12345678901,))); continue
         vals = [INTS if c == 'i' else FLOATS for c in g.cls[:g.np]]
         if g.np == 1: calls += [(g, (x,)) for x in vals[0]]

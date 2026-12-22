@@ -43,7 +43,7 @@ abbrev Claims := List (Nat × Cut)
 
 def ok (S T : Prog) (cs : Claims) (start : List (Nat × Nat) := []) : Bool :=
   let all : Cuts := cs.foldl (fun a (j, c) => a.set! j (some c)) (Array.replicate T.blocks.size none)
-  match accept S T all (T.blocks.size - 1) start with | .ok _ => true | .error _ => false
+  match accept S T all (T.blocks.size - 1) start all.stay with | .ok _ => true | .error _ => false
 
 /-- The pair is accepted, and both do the same. -/
 def good (S T : Prog) (cs : Claims) : Bool := ok S T cs && result S == result T && (result S).isSome

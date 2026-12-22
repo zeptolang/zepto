@@ -41,6 +41,7 @@ if [ "$src" = none ]; then echo "--  x86-64: no generator here"; else
     part dump86 env ZC="$zc" SRC="$src" OUT=build/irdump-x86 sh proofs/dump/build-x86.sh
     part programs86 $c --x86 tests examples self proofs/tests/planted &
     part numbers86 $c --x86 "$work"/ir86/*.ir &
+    if [ "$src" = . ] && arch -x86_64 /usr/bin/true 2> /dev/null; then wait; part meaning86 python3 proofs/tests/meaning_x86.py --zc "$zc" --on darwin --jobs "$jobs" & fi
 fi
 wait
 echo "$(($(date +%s) - start)) s"

@@ -4,12 +4,16 @@ usage: planted_x86.py [--zc build/zc] [--ref self-x86] [--jobs 2] [--random 300]
 
 Each mistake below goes into a copy of the compiler of the branch --ref; `irdump` is built from the copy and runs over the IR of the
 programs (PATH as for check.py; default: tests examples), `zcheck` looks at the result. It is found if a function is not accepted, or if
-the compiler itself stops. Needs build/rt_amd64.elf (proofs/dump/build-x86.sh). Exit status 1 if one is not found or does not fit the code."""
+the compiler itself stops. The modules of irgen.py come first, then the programs. ZCHECK: another checker. Needs build/rt_amd64.elf
+(proofs/dump/build-x86.sh). Exit status 1 if one is not found or does not fit the code."""
 import concurrent.futures, glob, os, shutil, subprocess, sys, tempfile
 
 here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.abspath(os.path.join(here, "..", ".."))
-ZCHECK = os.path.join(root, "proofs", ".lake", "build", "bin", "zcheck")
+sys.path.insert(0, here)
+import irgen
+
+ZCHECK = os.environ.get("ZCHECK") or os.path.join(root, "proofs", ".lake", "build", "bin", "zcheck")
 
 # name, file in selfx86/, the text (there once), what it becomes
 MISTAKES = [
@@ -86,7 +90,14 @@ def main():
     keep = subprocess.run([sys.executable, os.path.join(here, "check.py"), "--x86", "--zc", zc, "--keep", ir, "--random", opt["random"], *(paths or ["tests", "examples"])],
                           cwd=root, capture_output=True, text=True)
     if keep.returncode: sys.exit(f"without a mistake: {keep.stdout[-2000:]}{keep.stderr[-2000:]}")
-    modules = sorted(glob.glob(os.path.join(ir, "*.ir"))) + [os.path.abspath(p) for p in paths if p.endswith(".ir")]
+    texts = [(f"module{k}", irgen.module(k, "darwin/amd64")) for k in range(40)] + list(irgen.numbers("darwin/amd64"))
+    texts += [(f"table{k}", irgen.table(k, 40, "darwin/amd64")[0]) for k in range(40)] + [(f"wild{k}", irgen.wild(k, "darwin/amd64")) for k in range(200)]
+    for name, m in texts: open(os.path.join(tmp, name + ".ir"), "w").write(m)
+    modules = [os.path.join(tmp, name + ".ir") for name, _ in texts] + sorted(glob.glob(os.path.join(ir, "*.ir"))) + [os.path.abspath(p) for p in paths if p.endswith(".ir")]
+    chunks, size = [[]], 0
+    for m in modules:  # 2 MB of IR at once: the checker holds all of it
+        if chunks[-1] and size + os.path.getsize(m) > 2000000: chunks.append([]); size = 0
+        chunks[-1].append(m); size += os.path.getsize(m)
 
     def one(mistake):
         name, file, old, new = mistake
@@ -100,9 +111,9 @@ def main():
         r = subprocess.run(["sh", "proofs/dump/build-x86.sh"], cwd=root, capture_output=True, text=True, env=dict(os.environ, SRC=dir, OUT=dump, ZC=zc))
         if r.returncode: return name, "does not build: " + (r.stdout + r.stderr)[-300:], 0, ""
         crashed, bad, first = 0, 0, ""
-        for k in range(0, len(modules), 40):
+        for chunk in chunks:
             dumps = []
-            for m in modules[k:k + 40]:
+            for m in chunk:
                 out = os.path.join(dir, os.path.basename(m)[:-3] + ".dump")
                 try: r = subprocess.run([dump, m, out, rt], capture_output=True, text=True, timeout=300)
                 except subprocess.TimeoutExpired: crashed += 1; continue

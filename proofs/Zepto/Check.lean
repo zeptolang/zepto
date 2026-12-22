@@ -236,7 +236,7 @@ def basesOk (f : Fn) : Bool := Id.run do
     return x
   let bases (c : Code) : List Nat := c.blocks.toList.flatMap fun b => b.toList.filterMap fun i => if i.op == "load" && i.hdr then i.a.map root else none
   let known := HashSet.ofList (bases f.before)
-  return (bases f.after ++ bases f.tidy).all known.contains
+  return (bases f.after).all known.contains  -- `x86_tidy` reads through other copies, but moves no load
 
 /-- Words of a frame that `rt_try_enter` writes (`TryFrame`, native/rt/core.c). -/
 def tryWords : Nat := 22

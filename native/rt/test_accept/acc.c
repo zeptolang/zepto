@@ -193,7 +193,7 @@ static void nest(TableDecl *t, Row r, JNode *o) { // changes deep inside a row
         list_push((List *)*v, 1);
     } else if (is(o, "f", "city")) ((u64 *)r[10])[0] = json_conv(x, ss->args[0]);
     else if (is(o, "f", "zips")) list_push((List *)((u64 *)r[10])[1], (u64)json_int(x));
-    else if (is(o, "f", "floor")) ((u64 *)r[10])[2] = (u64)json_int(x); // row.addr.floor = x: no rule of a struct is checked here, also not by the Go build
+    else if (is(o, "f", "floor")) ((u64 *)r[10])[2] = (u64)json_int(x); // row.addr.floor = x: the end of the change checks the rule
     else failc("nest: what?");
 }
 static Str *rows_text(List *l) {
@@ -201,6 +201,7 @@ static Str *rows_text(List *l) {
     for (i64 i = 0; i < l->len; i++) buf_c(&b, i ? " " : ""), buf_str(&b, showInt((i64)((Row)list_get(l, i))[0]));
     return buf_done(&b);
 }
+static Str *tried(JNode *o);
 static Str *op(JNode *o) {
     if (is(o, "k", "add")) {
         TableDecl *t = tab(o);
@@ -239,6 +240,20 @@ static Str *op(JNode *o) {
         if (is(o, "k", "half")) failc("half");
         table_after(t, r);
         return S("ok");
+    }
+    if (is(o, "k", "inside")) { // a method of row.addr: it changes its own part, does anything else, also with its row, and goes on with its part
+        Row r = row_of(o);
+        u64 *self = (u64 *)r[10];
+        JNode *in = get(o, "in");
+        Buf b = {0};
+        table_before(T[1], r);
+        self[0] = json_conv(get(o, "x"), cold(T[0], 1));
+        if (get(o, "floor")) self[2] = (u64)num(o, "floor");
+        for (i64 i = 0; i < in->n; i++) buf_c(&b, i ? " & " : ""), buf_str(&b, get(in->list[i], "try") ? tried(in->list[i]) : op(in->list[i]));
+        if (get(o, "age")) r[5] = (u64)num(o, "age"); // nothing but a text of its part is changed, and the row is refused for another column
+        else list_push((List *)self[1], 77), self[2]++;
+        table_after(T[1], r);
+        return rt_sprintf("ok (%s)", buf_done(&b));
     }
     if (is(o, "k", "share")) { // two rows get the same list, which then changes: r1.tags = xs, r2.tags = xs, xs.append(x)
         Row r = row_of(o), q = table_get(T[1], num(o, "id2"));

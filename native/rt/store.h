@@ -31,6 +31,11 @@ bool store_clone(Desc *d, u64 v, u64 *out);
 // Whether v is still what it was when store_clone made `clone` of it. A text does not change, so none is read. When in doubt
 // (there is no memory to look) the answer is no.
 bool store_same(Desc *d, u64 v, u64 clone);
+// Whether two values that store_pack gave have the same in them, also the same order.
+bool store_alike(Desc *d, u64 v, u64 other);
+// Makes a list, map, set, struct or tuple of the program again what v is, in its place, because a method of it may go on.
+// Returns it, or v if `mine` is none of these.
+u64 store_put_back(Desc *d, u64 mine, u64 v);
 // The block of a value that store_pack gave, or 0 if it has none.
 void *store_block(Desc *d, u64 v);
 #endif

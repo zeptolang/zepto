@@ -755,21 +755,18 @@ i64 char_in(i64 c, i64 lo, i64 hi, i64 none) {
     return c < 0 ? none : 0;
 }
 
-List *strChars(Str *s) {
-    i64 rc = rt_runecount(s);
-    List *l = list_new(rc, 8, SCAN);
-    Str **a = l->data;
+// The texts of the characters of s in a, which has room for them: returns how many.
+static inline i64 chars_into(Str *s, Str **a, i64 room) {
     const u8 *p = s->p;
-    i64 n = s->len;
-    if (rc == n) {
-        if (n > 0 && __builtin_expect(!rt_str_tab.one[0].len, 0)) one_init();
-        for (i64 i = 0; i < n; i++) a[i] = &rt_str_tab.one[p[i]];
-        return l;
-    }
+    i64 n = s->len, k = 0, made = 0;
     StrPool pool = {0, 0};
-    i64 made = 0;
-    for (i64 i = 0, k = 0; i < n; k++) {
-        i64 m = p[i] < 0x80 ? 1 : wide_len(p + i, n - i);
+    if (__builtin_expect(!rt_str_tab.one[0].len, 0)) one_init();
+    for (i64 i = 0; i < n; k++) {
+        if (p[i] < 0x80) {
+            a[k] = &rt_str_tab.one[p[i++]];
+            continue;
+        }
+        i64 m = wide_len(p + i, n - i);
         if (m <= 2) {
             a[k] = m == 1 ? one_byte(p[i]) : two_byte(p + i);
         } else {
@@ -778,10 +775,31 @@ List *strChars(Str *s) {
             i64 at = wide_at(c);
             if (wide_tab[at].c == c) a[k] = wide_tab[at].s;
             else if (made < 256 + k / 32) a[k] = char_make(c), made++;
-            else a[k] = pool_slice(&pool, p, i, i + m, rc - k); // a text of very many characters: too many for the table
+            else a[k] = pool_slice(&pool, p, i, i + m, room - k); // a text of very many characters: too many for the table
         }
         i += m;
     }
+    return k;
+}
+
+List *strChars(Str *s) {
+    const u8 *p = s->p;
+    i64 n = s->len;
+    bool plain = ascii_len(p, n) == n;
+    List *l;
+    if (n <= 24) { // a word: one block with room for as many characters as it has bytes
+        l = rt_alloc(sizeof(List) + (u64)n * sizeof(Str *), SCAN);
+        l->len = l->cap = n, l->esz = 8, l->kind = SCAN, l->data = l + 1;
+    } else {
+        l = list_new(plain ? n : rt_runecount(s), 8, SCAN);
+    }
+    Str **a = l->data;
+    if (!plain) {
+        l->len = chars_into(s, a, l->cap);
+        return l;
+    }
+    if (__builtin_expect(!rt_str_tab.one[0].len, 0)) one_init();
+    for (i64 i = 0; i < n; i++) a[i] = &rt_str_tab.one[p[i]];
     return l;
 }
 

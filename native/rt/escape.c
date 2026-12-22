@@ -320,19 +320,23 @@ Big *bigNeg_at(BigPlace *to, Big *a) {
 }
 
 // --- lists ---
-// A list that does not leave its function: its head lies in the frame, and up to PLACE_LIST words of its elements. The place is
-// used again for the next list made there, with the memory that the last one had got; list_drop gives that back at the end.
-// cap is 0 before the first one.
+// A list that does not leave its function: its head lies in the frame, and up to PLACE_LIST words of its elements. list_drop gives
+// back what it holds; selfgen/escape.zepto calls it where nobody needs the list any more, also if there was none: cap is 0 then.
 typedef struct ListPlace { List l; u64 words[PLACE_LIST]; } ListPlace;
 _Static_assert(sizeof(ListPlace) == 13 * 8, "ESC_WORDS of selfgen/escape.zepto");
 void list_drop(List *l) {
-    if (l->cap && l->data != ((ListPlace *)l)->words) rt_free(l->data, l->cap * l->esz);
+    ListPlace *p = (ListPlace *)l;
+    if (!l->cap) return;
+    if (l->data != p->words) rt_free(l->data, l->cap * l->esz);
+    l->cap = 0, l->data = 0;
+    if (l->kind == SCAN) { // nor may the stack keep alive what the elements point to
+        u64 *w = p->words;
+        w[0] = w[1] = w[2] = w[3] = w[4] = w[5] = w[6] = w[7] = 0;
+    }
 }
 List *list_new_at(ListPlace *to, i64 len, i64 esz, int kind) {
     List *l = &to->l;
     i64 need = len * esz;
-    void *d = l->data;
-    if (__builtin_expect(l->cap != 0 && d != to->words, 0)) list_drop(l);
     l->len = len, l->esz = esz, l->kind = kind, l->data = to->words;
     if (__builtin_expect(need > (i64)sizeof to->words, 0)) {
         l->cap = 0; // rt_alloc can fail or collect

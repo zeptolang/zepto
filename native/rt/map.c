@@ -506,13 +506,18 @@ NOINLINE void map_drop_blocks(Map *m) {
     if (m->isize) rt_free(m->idx, m->isize * 4ull);
     if (m->cap > 4) rt_free(coded(m) ? m->es - m->cap : m->es, room_bytes(m, m->cap));
 }
+// Gives back what a map in the frame holds (cap is 0 if there is none), and the stack keeps nothing of it alive.
 void map_drop(Map *m) {
+    if (!m->cap) return;
     if (UNLIKELY(m->cap > 4)) map_drop_blocks(m);
+    m->cap = 0, m->es = 0, m->idx = 0, m->dead = 0;
+    if (m->kkind & m->vkind & ATOMIC) return;
+    u64 *w = ((MapPlace *)m)->words;
+    for (int i = 0; i < 12; i += 4) w[i] = w[i + 1] = w[i + 2] = w[i + 3] = 0;
 }
 Map *map_new_at(MapPlace *to, Desc *kd, i64 kkind, i64 vkind) {
     if (UNLIKELY(!seed[1])) make_seed();
     Map *m = &to->m;
-    map_drop(m);
     u8 how = (u8)how_of(kd);
     m->count = 0, m->n = m->cap = 0, m->es = to->words, m->idx = 0, m->dead = 0, m->kd = kd, m->tags = 0; // memset would be a call
     m->isize = 0, m->how = how, m->pair = 0, m->kkind = (u8)kkind, m->vkind = (u8)vkind;

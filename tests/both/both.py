@@ -18,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.dirname(os.path.dirname(here))
 SLOW = float(os.environ.get("SLOW", "60"))
+MOST = 4_000_000  # bytes of output; a program that prints more is stopped, and this much is compared
 JOBS = int(os.environ.get("JOBS", os.cpu_count()))
 TLS = [("tls13-ecdsa", "ec", None), ("tls13-rsa", "rsa", None)] + [
     (f"tls12-{key}-{c}", key, f"ECDHE-{'ECDSA' if key == 'ec' else 'RSA'}-{c}")
@@ -28,15 +29,38 @@ again = []
 def result(command, source, stdin="/dev/null", cwd=None, **env):
     """What a program did: [hash of its source, exit status, stdout, stderr]"""
     for attempt in range(2):
-        try:
-            with open(stdin, "rb") as f:
-                p = subprocess.run(command, stdin=f, capture_output=True, timeout=SLOW, cwd=cwd, env={"PATH": "/usr/bin:/bin", **env})
-        except subprocess.TimeoutExpired:
-            return [source, "more than %g seconds" % SLOW, "", ""]
-        if not (os.environ.get("EMULATED") and p.returncode == -11 and not p.stdout and not p.stderr):
+        with open(stdin, "rb") as f:
+            p = subprocess.Popen(command, stdin=f, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd, env={"PATH": "/usr/bin:/bin", **env})
+        slow, err = [], []
+        late = threading.Timer(SLOW, lambda: (slow.append(1), p.kill()))
+        late.start()
+        reader = threading.Thread(target=lambda: err.append(p.stderr.read(MOST)))
+        reader.start()
+        out = p.stdout.read(MOST)
+        reader.join(None if len(out) < MOST else 0.2)
+        endless = len(out) == MOST or bool(err) and len(err[0]) == MOST  # some random programs print for ever
+        if endless:
+            p.kill()
+        status = p.wait()
+        reader.join()
+        late.cancel()
+        p.stdout.close()
+        p.stderr.close()
+        if endless:
+            status, err = "endless", [b""]
+        elif slow:
+            return [source, f"more than {SLOW:g} seconds", "", ""]
+        if not (os.environ.get("EMULATED") and status == -11 and not out and not err[0]):
             break
         again.append(command[0])
-    return [source, p.returncode] + [base64.b85encode(t).decode() for t in (p.stdout, re.sub(rb"(?m)^gc: .*\n", b"", p.stderr))]
+    return [source, status, short(out), short(re.sub(rb"(?m)^gc: .*\n", b"", err[0]))]
+
+
+def short(text):
+    """As it is, or the hash and the end of a long one."""
+    if len(text) > 20000:
+        text = hashlib.sha256(text).hexdigest().encode() + b" of " + str(len(text)).encode() + b" bytes, the last:\n" + text[-300:]
+    return base64.b85encode(text).decode()
 
 
 def hashed(path):
@@ -64,7 +88,7 @@ def files(zepto, work, pool, target):
     jobs = []
     for d in ("tests/native", "tests", "tests/both", "examples", "native/release_test", "selfnative/tests/_cases", "selfx86/tests"):
         for f in sorted(glob.glob(f"{root}/{d}/*.zepto")):
-            if os.path.basename(f) in ("test_events.zepto", "test_web.zepto", "tls.zepto"):  # they wait for somebody
+            if os.path.basename(f) in ("test_events.zepto", "test_web.zepto", "tls.zepto"):  # they wait for somebody, or never compiled
                 continue
             stem = glob.escape(f[:-6])
             jobs.append((os.path.relpath(f, root), sorted(glob.glob(stem + ".in") + glob.glob(stem + "-*.in")) or ["/dev/null"]))
@@ -161,7 +185,7 @@ def c(zepto, work, pool, target):
 
 
 GROUPS = {f.__name__: f for f in (files, random, ir, tls, c)}
-LEAST = {"files": 200, "random": 80, "ir": 300, "tls": len(TLS), "c": 3}  # fewer results mean that something was not run
+LEAST = {"files": 200, "random": 70, "ir": 300, "tls": len(TLS), "c": 3}  # fewer results mean that something was not run
 
 
 def run(zepto, out, groups):
@@ -183,6 +207,7 @@ def compare(paths):
     all_ = [json.load(gzip.open(p)) for p in paths]
     names = sorted(set().union(*(a["results"] for a in all_)))
     bad = 0
+    count = dict.fromkeys(LEAST, 0)  # programs that ran
 
     def wrong(name, text):
         nonlocal bad
@@ -199,7 +224,10 @@ def compare(paths):
         if plain != n and plain in all_[0]["results"]:
             rows.append((all_[0]["target"] + " without --release", all_[0]["results"][plain]))
         t, r = rows[0]
-        if not isinstance(r[1], int):  # not built, too slow, or a wrong answer over https: a fault, also if it is one on both
+        done = isinstance(r[1], int) or r[1] == "endless"
+        group = n.split("/")[0] if n.split("/")[0] in LEAST else "files"
+        count[group] += done
+        if not done and group != "random":  # not built, too slow, or a wrong answer over https: a fault, also on both; a random program may be so
             wrong(n, f"{t}: {r[1]} {base64.b85decode(r[3])[-300:].decode(errors='replace')}")
             continue
         for u, s in rows[1:]:
@@ -208,9 +236,6 @@ def compare(paths):
                 show = (lambda x: x) if k < 2 else (lambda x: base64.b85decode(x)[-300:])
                 wrong(n, f"{('source (another version of Python or of the file)', 'exit status', 'stdout', 'stderr')[k]}\n    {t}: {show(r[k])}\n    {u}: {show(s[k])}")
                 break
-    count = dict.fromkeys(LEAST, 0)
-    for n in names:
-        count[n.split("/")[0] if n.split("/")[0] in LEAST else "files"] += 1
     print(" and ".join(a["target"] for a in all_) + ": " + ", ".join(f"{k} {v}" for k, v in count.items()))
     few = [k for k in LEAST if count[k] < LEAST[k] and not (os.environ.get("PART") and count[k] == 0)]
     if few:

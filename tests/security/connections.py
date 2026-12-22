@@ -672,7 +672,9 @@ def many_unfinished_after_a_change(s):
     """the same with a route that waits and then writes a row: its answer waits for the disk"""
     with answering(0.4) as slow:
         ks = [connect(s) for _ in range(240)]
-        for k in ks:
+        for i, k in enumerate(ks):
+            if i % 60 == 59:
+                time.sleep(0.05)  # a Mac lets 128 connections wait for the server that `fetch` asks, and refuses more
             push(k, b"POST /late_note?port=%d HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n" % slow.getsockname()[1] + HEAD
                  + b"Content-Length: 900000\r\n\r\n" + b"x" * 60000)
         said = s.parallel([lambda k=k: whole(k, 4) for k in ks])
@@ -882,7 +884,7 @@ def main():
                 while not stop.is_set():
                     peak[0] = max(peak[0], memory(s.proc.pid))
                     time.sleep(0.05)
-            w = threading.Thread(target=watch)
+            w = threading.Thread(target=watch, daemon=True)  # or it would keep a run alive whose case has raised an error
             w.start()
             k, want, *used = case(s)
             said = answer(k) if k and want else ""

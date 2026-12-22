@@ -5,7 +5,7 @@
 cd "$(dirname "$0")/../../.." || exit 1
 c=build/breaks missed=0 made=0
 mkdir -p "$c/native/rt" || exit 1
-cp -R native/rt/*.h native/rt/password.c native/rt/regex.c native/rt/test_regex native/rt/test_password "$c/native/rt/"
+cp -R native/rt/*.h native/rt/password.c native/rt/regex.c native/rt/test_regex native/rt/test_password native/rt/test_replay "$c/native/rt/"
 
 # whole part settings: without a change the test must pass
 whole() {

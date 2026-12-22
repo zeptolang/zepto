@@ -162,7 +162,9 @@ Str *rt_size_text(u64 bytes) {
 bool rt_limit_is_off(void) { return rt_limit >= NONE; }
 bool rt_is_no_memory(Str *msg) { return msg->len >= 13 && !memcmp(msg->p, "out of memory", 13); } // makes nothing: there may be no room
 
+Str *rt_limit_words; // a playback has other limits than this machine gives (record.c)
 Str *rt_limit_text(void) {
+    if (rt_limit_words) return rt_limit_words;
     if (setting) return rt_sprintf("ZEPTO_MEMORY=%c", setting);
     return rt_sprintf("%s: 75%% of the %s of this %c, unless ZEPTO_MEMORY sets another", rt_size_text(rt_limit), rt_size_text(whole), of_group ? "container" : "machine");
 }

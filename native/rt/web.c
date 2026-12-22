@@ -7,6 +7,7 @@
 #include "fetch.h"
 #include "limit.h"
 #include "password.h"
+#include "record.h"
 #include "rt.h"
 #include "strings.h"
 #include "sys.h"
@@ -790,6 +791,7 @@ struct RespQ {
     i64 size; // bytes, for Conn.queued
     bool close, waitclose, waits;
     struct Conn *conn; // respond_queued
+    i64 rec;           // record.c: the run that gave the answer
 };
 
 typedef struct Conn {
@@ -809,6 +811,7 @@ typedef struct Conn {
     bool reading; // a request has begun
     bool cont;   // 100 Continue was sent for the request being read
     i64 served;  // requests answered
+    i64 rec;     // record.c: the run whose answer is given next (respond_flags, queue_answer), or 0
     i64 t0;      // when the request being read began (0: none yet), for net/http's read timeouts
     i64 idle_at; // when the last answer was made
     i64 due;     // when the client has to have taken what is written, or 0 if it does not have to be waited for
@@ -914,6 +917,7 @@ struct Coro {
     i64 losses; // rt_data_losses() when the run began: data_gone
     bool sync_fetch; // waits in fetch: for the disk alone, not until its connection has sent the earlier answers
     WaitSlot slots[WAIT_MAX];
+    i64 rec, rec_now; // record.c: the number of the run; rec_run when it goes on
 };
 
 typedef struct LoopSaved {
@@ -1060,6 +1064,7 @@ static void queue_answer(Conn *c, Answer *a, i64 wait, i64 arena, bool head, boo
     RespQ *item = rt_alloc(sizeof(RespQ), SCAN);
     item->is_raw = false;
     item->a = a;
+    item->rec = c->rec, c->rec = 0;
     item->size = a->body->len + 512, c->queued += item->size;
     item->wait = wait;
     item->arena = arena;
@@ -1151,6 +1156,7 @@ static Answer *failed(Coro *co, Req *q, Str *msg) {
     }
     if (co->stream_begun) {
         Str *line = rt_sprintf("%s %s: %s\n", q->method, q->path, msg);
+        if (rec_run) rec_failed(msg);
         err_log(line);
         if (rt_route_trace) err_log(rt_route_trace);
         return co->in_call ? web_answer(200, S("text/event-stream"), buf_done(&co->call_stream), 0) : 0;
@@ -1165,10 +1171,12 @@ static Answer *failed(Coro *co, Req *q, Str *msg) {
         err = json_error(400, msg);
     } else {
         Str *line = rt_sprintf("%s %s: %s\n", q->method, q->path, msg);
+        if (rec_run) rec_failed(msg);
         err_log(line);
         if (rt_route_trace) err_log(rt_route_trace);
         err = json_error(500, S("internal error"));
     }
+    if (rec_run) rec_room();
     if (rt_tx_commit) err->wait = rt_tx_commit();
     return err;
 }
@@ -1202,6 +1210,7 @@ static Answer *attempt_once(Coro *co, Route *r, Req *q) {
             got->wire.p = rt_alloc((u64)got->wire.cap, ATOMIC);
             rt_arena_on = was;
         }
+        if (rec_run) rec_room();
         if (rt_tx_commit) got->wait = rt_tx_commit();
         a = got;
         rt_try_leave(&f);
@@ -1248,15 +1257,22 @@ static _Noreturn void web_leave(void) {
     rt_unwind(f, S("hashing"));
 }
 
+#define HASHES_WAIT "too many passwords wait to be checked at the moment"
+
 // Runs the route, again and again while a password has to be hashed first.
 static Answer *attempt(Coro *co, Route *r, Req *q) {
-    if (!co->in_call) pw_run = &co->run;
+    if (!co->in_call) pw_run = rec_on == REC_PLAY ? 0 : &co->run; // a playback has the results, or hashes in place
+    if (rec_on == REC_PLAY && rec_run) { // the runs that were thrown away do not count: it begins where the last one began
+        if (!play_again()) return json_error(503, S(HASHES_WAIT));
+        co->losses = rt_data_losses ? rt_data_losses() : 0;
+    }
     for (;;) {
         rt_seen = false, pw_again(&co->run);
         Answer *a = attempt_once(co, r, q);
         if (!co->left) return a;
         co->left = false;
-        if (hashing >= HASH_MAX) return json_error(503, S("too many passwords wait to be checked at the moment"));
+        if (rec_run) rec_left(hashing >= HASH_MAX);
+        if (hashing >= HASH_MAX) return json_error(503, S(HASHES_WAIT));
         hashing++, co->hash_next = 0;
         if (hash_first) hash_last->hash_next = co;
         else hash_first = co, hashed_at = rt_now();
@@ -1264,6 +1280,7 @@ static Answer *attempt(Coro *co, Route *r, Req *q) {
         do coro_yield(co);
         while (co->run.job && !co->cancel_now); // a client that goes away wakes it too, but the route runs to its end
         if (co->cancel_now) return 0;           // the service stops
+        if (rec_run) rec_again();
         co->losses = rt_data_losses ? rt_data_losses() : 0; // the next run reads the tables as they are then
         q->inside = false, q->node = 0, q->fnames = q->files = 0, q->req = 0; // the route may have changed what it was given
     }
@@ -1328,6 +1345,7 @@ static void coro_enter(Coro *co) {
 
     coro_cur = co;
     i64 ov = rt_stack_overflows;
+    if (co->rec) rec_enter(co->rec_now);
     void *to_sp = co->gc_stack.saved_sp;
     co->gc_stack.saved_sp = 0;
     rt_gc_set_stack(co->gc_stack.hi);
@@ -1343,6 +1361,7 @@ static void coro_enter(Coro *co) {
     if (rt_stack_overflows != ov) co->stack_dirty = true;
 
     coro_cur = 0;
+    if (co->rec) rec_leave();
     main_gc_stack.saved_sp = 0;
     rt_gc_set_stack(main_gc_stack.hi);
 
@@ -1368,6 +1387,7 @@ static void coro_yield(Coro *co) {
     u8 sp_probe;
     if ((u64)(co->stack_hi - &sp_probe) > CORO_KEEP) co->stack_dirty = true;
     co->suspended = true;
+    co->rec_now = rec_run;
     co->try_top = rt_try_top;
     co->route_frame = rt_route_frame;
     co->route_trace = rt_route_trace;
@@ -1554,6 +1574,7 @@ i64 web_events_begin(Req *q) {
 }
 
 _Noreturn static void stream_end(Coro *co) {
+    if (rec_run) rec_step(1 | co->stream_begun << 1 | co->stream_500 << 2);
     co->stream_ended = true;
     TryFrame *f = rt_route_frame;
     rt_fail_status = rt_fail_has = rt_caught_status = rt_caught_has = 0;
@@ -1695,9 +1716,18 @@ static void stream_step(Coro *co, const char *what, Str *payload, i64 sleep_ns) 
         failf("`%c` cannot run in the middle of a change to a row: compute the value first", what);
     if (data_gone(co)) { // before it stores or sends anything
         if (!co->stream_begun) co->stream_500 = true;
+        if (rec_run && rec_on == REC_PLAY) play_step(0); // that it ended here is in the recording
         stream_end(co);
     }
+    if (rec_run) rec_room();
     i64 seq = rt_tx_commit ? rt_tx_commit() : 0;
+    if (rec_run && rec_on == REC_PLAY) {
+        i64 r = play_step(payload);
+        co->stream_begun |= r >> 1 & 1, co->stream_500 |= r >> 2 & 1;
+        if (r & 1) stream_end(co);
+        return;
+    }
+    if (rec_run && payload) rec_sent(payload);
     if ((rt_data_sync && seq > last_synced) || (conn_alive(co->conn, co->conn_gen) && co->conn->qhead)) {
         co->wait_sync = true;
         co->sync_seq = seq;
@@ -1744,6 +1774,7 @@ static void stream_step(Coro *co, const char *what, Str *payload, i64 sleep_ns) 
         }
     }
     if (data_gone(co)) stream_end(co);
+    if (rec_run) rec_step(co->stream_begun << 1);
 }
 
 void send_(Str *data, Str *event) {
@@ -2167,6 +2198,9 @@ static i64 parse_resp_cl(Str *s) {
 
 // The answer to a request, as net/http writes it after the handler.
 static void respond_flags(Conn *c, bool head, bool http10, bool keep10, Answer *a, bool close) {
+    i64 rec = c->rec;
+    c->rec = 0;
+    if (rec) rec_answering(rec);
     if (a->status < 200 || a->status > 599) a = json_error(500, S("internal error"));
     // the headers of the handler: canonical keys, sorted
     Str *kbuf[16], *vbuf[16];
@@ -2378,10 +2412,12 @@ static void respond_flags(Conn *c, bool head, bool http10, bool keep10, Answer *
         buf_str(&b, body);
     }
     if (large) {
+        if (rec) rec_answer(rec, a->status, &(Str){b.n - c->out.n, b.p + c->out.n});
         c->out = b;
         a->body = 0; // words of old frames on the stacks can keep a for long, but not what is large
     } else {
         Str *all = buf_done(&b);
+        if (rec) rec_answer(rec, a->status, all);
         bool was = rt_arena_on;
         rt_arena_on = false; // the buffer of the connection outlives the request
         out_add(c, all);
@@ -2468,6 +2504,7 @@ static void route_over(Coro *co, Answer *a, i64 arena) {
         rt_arena_end(arena);
     } else if (a && conn_alive(co->conn, co->conn_gen)) {
         Conn *c = co->conn;
+        c->rec = co->rec;
         bool close = co->req_close || shutting;
         if ((!rt_data_sync || a->wait <= last_synced) && !c->qhead) {
             c->hold_at = c->out.n;
@@ -2501,6 +2538,7 @@ static _Noreturn void coro_main(void *arg) {
         rt_in_route = true;
         Answer *a = attempt(co, co->route, co->req);
         rt_in_route = false;
+        if (co->rec) rec_done(co->rec, 0, false);
         TryFrame f;
         if (!rt_try_enter(&f)) {
             Req *q = co->req; // nor the body of the request
@@ -2529,12 +2567,15 @@ static _Noreturn void coro_main(void *arg) {
         if (!msg) {
             ej->d->run();
             if (data_gone(co)) failc(DATA_GONE);
+            if (rec_run) rec_room();
             if (rt_tx_commit) rt_tx_commit();
             rt_try_leave(&f);
             rt_route_frame = saved;
+            if (co->rec) rec_done(co->rec, 0, true);
         } else {
             rt_route_frame = saved;
             if (rt_tx_undo) rt_tx_undo();
+            if (co->rec) rec_done(co->rec, msg, true);
             rt_reserve(msg->len < LARGE);
             struct Error e = {ej, msg};
             if (!(shutting && stop_expired)) tried(say_error, &e);
@@ -2777,6 +2818,7 @@ static void begin_route(void *x) {
 }
 
 // Reads one request from the connection's bytes and answers it. Returns false if more bytes are needed.
+static i64 web_rec(Conn *c, Req *q, Route *r, const u8 *p, i64 end, i64 n, i64 clen, bool isch, Body *body, bool *close); // webplay.h
 static bool serve_one(Conn *c) {
     const u8 *p = c->in.p + c->at;
     i64 n = c->in.n - c->at;
@@ -3081,6 +3123,8 @@ static bool serve_one(Conn *c) {
     bool req_head = eq_c(q->method, "HEAD");
     bool req_http10 = q->minor == 0;
     bool req_keep10 = req_http10 && go_has(header(q, "Connection"), "keep-alive");
+    if (rec_on && !isch) body.b.p = (u8 *)cl_body_p, body.b.n = cl_body_n;
+    i64 rec = c->rec = rec_on ? web_rec(c, q, r, p, end, n, clen, isch, &body, &close) : 0;
     Answer *a;
     if (!r) {
         if (allow) {
@@ -3118,7 +3162,8 @@ static bool serve_one(Conn *c) {
     i64 arena = (r->d->reads & ROUTE_READS) ? rt_arena_begin() : -1;
     struct Begin b = {q, isch && !q->big ? &body.b : 0, cl_body_p, isch || q->big ? 0 : cl_body_n, 0};
     rt_arena_on = arena >= 0;
-    Str *msg = tried(begin_route, &b);
+    Str *msg = rec_on == REC_PLAY ? play_unbegun(rec) : 0;
+    if (!msg) msg = tried(begin_route, &b);
     rt_arena_on = false;
     rt_arena_cur = -1;
     if (msg) { // no memory for the body: the route has not begun, and the next request can follow
@@ -3126,6 +3171,7 @@ static bool serve_one(Conn *c) {
         rt_reserve(true);
         err_log(rt_sprintf("%s %s: %s\n", q->method, q->path, msg));
         rt_reserve(false);
+        if (rec) rec_unbegun(rec, msg);
         rt_arena_end(arena); // msg can be in it
         if (c->qhead) {
             queue_answer(c, plain_500, 0, -1, req_head, req_http10, req_keep10, close, false, waits);
@@ -3139,6 +3185,7 @@ static bool serve_one(Conn *c) {
     Coro *co = b.co;
     co->arena = arena;
     co->arena_on = arena >= 0;
+    co->rec = co->rec_now = rec, c->rec = 0;
     co->conn = c;
     co->conn_gen = c->gen;
     co->route = r;
@@ -3165,7 +3212,8 @@ static void conn_make(void *p) {
     i64 fd = (i64)p;
     i64 one = 1;
     // SO_NOSIGPIPE: fails if the client has gone away already, and then the first write would end the program
-    if (!L && sc(0, 105, fd, 0xffff, 0x1022, (i64)&one, 4, 0) < 0) {
+    // (a request that is played back has no socket)
+    if (!L && fd >= 0 && sc(0, 105, fd, 0xffff, 0x1022, (i64)&one, 4, 0) < 0) {
         sclose(fd);
         return;
     }
@@ -3583,6 +3631,7 @@ static void last_words(Conn *c) {
 
 static void respond_queued(void *p) {
     RespQ *q = p;
+    q->conn->rec = q->rec;
     respond_flags(q->conn, q->head, q->http10, q->keep10, q->a, q->close);
 }
 
@@ -3631,6 +3680,7 @@ static void flush_queued(Conn *c, i64 synced, bool lost_pass, bool run_next) {
 static void sync_and_flush(void) {
     if (!rt_data_sync) return;
     i64 synced = rt_data_sync();
+    if (rec_on && synced != last_synced) rec_sync(synced == -1);
     if (synced == -1) {
         for (i64 i = nconns - 1; i >= 0; i--)
             if (i < nconns) flush_queued(conns[i], 0, true, false);
@@ -3804,6 +3854,8 @@ void make_dir(Str *path);
 
 static Routes *call_routes_src;
 
+#include "webplay.h"
+
 // serve_(port, data, max_body, host) with the routes and every blocks of the program
 void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *es) {
     if (rt_in_test) failc("serve() does not run in a test: reach the routes with call(method, path)");
@@ -3815,13 +3867,20 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
     more_files();
     listen_again = 0;
     listen_fd = -1, poll_fd = -1, sig_fd = -1;
+    if (rec_on) data = rec_serve(data);
     if (rt_data_open) rt_data_open(data);
     else make_dir(data);
+    if (rec_on) rec_opened();
     start_everys(es);
+    if (rec_on) rec_loop();
     flushOut();
     prepare_routes(rs);
     call_routes_src = rs;
     max_body = maxBody;
+    if (rec_on == REC_PLAY) {
+        web_play();
+        return;
+    }
     poll_fd = L ? sc(20, 0, 0x80000, 0, 0, 0, 0, 0) : sc(0, 362, 0, 0, 0, 0, 0, 0);
     listen_on(port, host);
     sigs();
@@ -3945,6 +4004,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
                 }
                 if (!shutting) {
                     shutting = true;
+                    if (rec_on) rec_stop();
                     stop_at_ns = rt_now() + 1000000000LL;
                     if (listen_fd >= 0) sclose(listen_fd), listen_fd = -1;
                     // End `-> Events` streams immediately on SIGTERM (runtime/web.go's closeStream)
@@ -4023,6 +4083,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
                         continue;
                     }
                     Coro *co = ej->active;
+                    co->rec = co->rec_now = rec_on ? rec_every(i) : 0;
                     co->every = ej;
                     ej->started_ns = now_ns;
                     ej->active = co;
@@ -4034,6 +4095,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
         hash_slice();
         // Sync journal writes and flush ready queued answers (and handle data_sync == -1)
         sync_and_flush();
+        if (rec_on) rec_turn(ncoros > 0);
         static u64 made;
         if (rt_made() - made > 1 << 20) made = rt_made(), stack_clear();
         // Check idle/read/linger timeouts (disabled while a route coroutine or queued answer is pending)
@@ -4056,6 +4118,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
     pw_may_leave = 0, pw_leave = 0;
     hash_first = hash_last = 0, hashing = 0;
     rt_gc_stack_del(&main_gc_stack);
+    if (rec_on) rec_loop_end();
     if (rt_data_close) rt_data_close();
 }
 

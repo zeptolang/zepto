@@ -38,6 +38,7 @@ Row table_row(TableDecl *t, i64 id);        // or 0; unlike table_get also befor
 void table_load(TableDecl *t, JNode *row);  // puts a row or replaces it; fails with "JSON: ..." if it is no row of t
 bool table_read(TableDecl *t, Parser *p, bool put); // the same for the text of a row, or only reads it; false: read it with json_value
 void table_drop(TableDecl *t, i64 id);      // deletes the row if it is there; the id is never used again
+void tables_empty(void);                    // no row is left, and what the program has changed belongs to no folder: the next one can be read
 void tables_opened(void);                   // from here on programs may use tables
 extern bool tables_migrating;               // rules are not checked while migrates run
 

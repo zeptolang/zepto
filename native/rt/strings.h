@@ -15,6 +15,16 @@ Str *strAt(Str *s, i64 i);
 i64 byteAt(Str *s, i64 i);
 Str *strBack(Str *s, i64 i);
 void rt_bounds(i64 n, i64 a, i64 ka, i64 b, i64 kb, i64 step, i64 *lo, i64 *hi);
+_Noreturn void rt_bad_bound(i64 x);
+
+// One bound of x[a:b] with the step 1, as rt_bounds has it; def is where the slice begins or ends without this bound.
+static inline i64 bound1(i64 n, i64 x, i64 k, i64 def) {
+    if (k == NO_BOUND) return def;
+    if (k == FROM_END) x = (i64)((u64)x + (u64)n);
+    else if (__builtin_expect(x < 0, 0)) rt_bad_bound(x);
+    if (x < 0) x = 0;
+    return x > n ? n : x;
+}
 Str *strSlice(Str *s, i64 a, i64 ka, i64 b, i64 kb, i64 step);
 List *strChars(Str *s);
 Str *strCat(Str *a, Str *b);

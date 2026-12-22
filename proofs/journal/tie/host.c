@@ -73,6 +73,7 @@ void *rt_alloc(u64 size, int kind) {
     if (b->n == b->cap) b->cap = b->cap ? b->cap * 2 : 1024, b->p = realloc(b->p, b->cap * sizeof *b->p);
     return b->p[b->n++] = calloc(1, size ? size : 1);
 }
+void rt_free_block(void *p, u64 size) { memset(p, 0xdb, size); } // nobody may still read it
 // The memory of the tables, if the runtime has a store for them: plain blocks, freed at the end of a run at the latest.
 static struct Blocks stored;
 #ifdef STORE

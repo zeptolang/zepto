@@ -14,7 +14,6 @@ READ = {
     **{f'{n}_at {i}': 'as without a place, and the place gets a copy' for n, k in (('bigAdd', 2), ('bigSub', 2), ('bigMul', 2), ('bigDiv', 2), ('bigMod', 2), ('bigNeg', 1)) for i in range(k)},
     'fmtStr 0': 'only called with places, then as fmtStr_at',
     'intBase 0': 'its message quotes the text, as a copy', 'strToInt 0': 'as intBase', 'strToIntBase 0': 'as intBase', 'showBig 0': 'divides a copy',
-    'strCat 0': 'only called with places, then as strCat_at', 'strCat 1': 'as argument 0',
     **{f'{n} 2': 'the descriptor of the elements' for n in ('listCount', 'listFind', 'listHas', 'listIndex', 'listRemove')},
     **{f'{n} 1': 'a key that is looked up; add_set of map.c copies a new one' for n in ('map_at', 'map_find', 'map_getOr', 'map_has', 'map_pop', 'map_popOr', 'map_setdefault', 'map_set', 'set_add', 'set_discard', 'set_remove')},
     **{f'{n} 1': 'an element that is only compared' for n in ('listCount', 'listFind', 'listHas', 'listIndex', 'listRemove')},

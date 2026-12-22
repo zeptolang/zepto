@@ -104,6 +104,18 @@ void *rt_alloc(u64 size, int kind) {
     }
     return p;
 }
+// Gone at once, so that the sanitizer sees who still reads it. What is no block of rt_alloc stays, as in gc.c: the data of a map
+// or a list in a row lies in the block of the row.
+int __sanitizer_get_ownership(const volatile void *p);
+void rt_free_block(void *p, u64 size) {
+    (void)size;
+#if __has_feature(address_sanitizer)
+    if (!__sanitizer_get_ownership(p)) return;
+    for (i64 i = nrequest; i-- > 0;)
+        if (request[i] == p) { request[i] = 0; break; }
+    free(p);
+#endif
+}
 
 // The memory of the tables (store.h). What is freed is gone at once, and what is retired is gone when the request is over, as
 // if a collection ran there and found no pointer to it.

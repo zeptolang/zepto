@@ -5,7 +5,9 @@ usage: laws.py [--x86] [--zc build/zc] [--irdump build/irdump] [--random 300] [-
 `zcheck` accepts what `optimize` made of a program under the laws of `Env` (Zepto/Term.lean): then the program must do the same with and
 without `optimize`, or a law does not hold in native/rt. So laws.zepto, random programs and the programs PATH are linked from the
 same IR once with `opt 0` and once with `opt 1` and run; and once more with a load at every place where the theorems assume that there is a
-header to read (`HeadersOk`): one through null ends the program. --x86: the same for x86-64, whose runtime is another file, with code of its own in map.c
+header to read (`HeadersOk`): one through null ends the program. A program that ends there anyway would show nothing: so each must do the same as
+the module that zc makes without fast loops (ZEPTO_LOOPS=0, selfgen/loops.zepto, which no theorem speaks of), and with copies that look whether
+the checks they leave out would have held (ZEPTO_LOOPS=check). --x86: the same for x86-64, whose runtime is another file, with code of its own in map.c
 (by Rosetta; without the early loads, the marks are the same). Also looked at, in the text of the code: functions that never return
 (`noret`), results narrower than 64 bits, where generated code stores, the places that COVERAGE.md names. Exit status 1 if anything is not as the proof says."""
 import concurrent.futures, glob, os, re, shutil, subprocess, sys, tempfile
@@ -38,8 +40,8 @@ def places():
     for f in sorted(glob.glob(os.path.join(root, "selfgen/*.zepto"))):
         n, want = len(re.findall(r"[.]hdr\(", open(f).read())), known.get(os.path.basename(f), 0)
         if n != want: out.append(f"{f}: {n} loads of a header, {want} were looked at: does one of them read something else than the length or the data pointer of a list, a string or a map?")
-        n, want = len(re.findall(r"hdr\s*=\s*true", open(f).read())), 2 if f.endswith("/gen.zepto") else 0
-        if n != want: out.append(f"{f}: {n} instructions are marked `hdr`, {want} are known (gen.zepto: hdr and unbox)")
+        n, want = len(re.findall(r"hdr\s*=\s*true", open(f).read())), {"gen.zepto": 2, "loops.zepto": 4}.get(os.path.basename(f), 0)
+        if n != want: out.append(f"{f}: {n} instructions are marked `hdr`, {want} are known (gen.zepto: hdr and unbox; loops.zepto: put_place, put_len, put_data)")
     words = int(re.search(r"def tryWords : Nat := (\d+)", read("proofs/Zepto/Statement.lean")).group(1))  # framesOk
     asm = read("native/rt/sys_arm64.h"); asm = asm[asm.index('ASM_FN("rt_try_enter")'):asm.index('ASM_FN("rt_unwind")')]
     size = max(int(k) + (16 if op == "stp" else 8) for op, k in re.findall(r"(stp|str) [^\[]*\[x0, #(\d+)\]", asm))
@@ -97,6 +99,9 @@ def early(text, claims):
     return "\n".join(out)
 
 
+def darwin86(text): return re.sub(r"^target .*$", "target darwin/amd64", text, flags=re.M)
+
+
 def run(zc, f, text, opt):
     """What the module does, linked with `opt 0` or `opt 1`: exit status, output, errors. A text: it cannot be linked."""
     open(f + ".ir", "w").write(re.sub(r"^opt 1$", f"opt {opt}", text, flags=re.M))
@@ -126,21 +131,29 @@ def main():
     zc, irdump = os.path.abspath(opt["zc"]), os.path.abspath(opt["irdump"])
     tmp = opt["keep"] or tempfile.mkdtemp(prefix="laws-")
     bad = places()
-    r = subprocess.run([sys.executable, os.path.join(here, "check.py"), "--zc", zc, "--irdump", irdump, "--keep", tmp, "--random", opt["random"],
-                        "--seed", opt["seed"], "proofs/tests/laws.zepto", *paths], cwd=root, capture_output=True, text=True)
-    if r.returncode: bad.append(f"check.py: {r.stdout[-500:]}{r.stderr[-500:]}")
+    for loops, d in ("", tmp), ("0", os.path.join(tmp, "loops0")), ("check", os.path.join(tmp, "loopscheck")):
+        r = subprocess.run([sys.executable, os.path.join(here, "check.py"), "--zc", zc, "--irdump", irdump, "--keep", d, "--random", opt["random"],
+                            "--seed", opt["seed"], "proofs/tests/laws.zepto", "proofs/tests/loops.zepto", *paths],
+                           cwd=root, capture_output=True, text=True, env={**os.environ, "ZEPTO_LOOPS": loops})
+        if r.returncode: bad.append(f"check.py, ZEPTO_LOOPS={loops}: {r.stdout[-500:]}{r.stderr[-500:]}")
     modules, syms = sorted(glob.glob(os.path.join(tmp, "*.ir"))), set()
 
     def one(ir):
         text, f = open(ir).read(), ir[:-3]
         syms.update(l.split()[11] for l in text.splitlines() if l.startswith("call "))
         if not re.search(r"^opt 1$", text, re.M): return [f"{ir}: no line `opt 1`"], 0, 0
-        if x86: text = re.sub(r"^target .*$", "target darwin/amd64", text, flags=re.M)
+        if x86: text = darwin86(text)
         more, n = with_early(ir) if not x86 else (None, 0)
         plain, fast = run(zc, f + "-0", text, 0), run(zc, f + "-1", text, 1)
         loads = run(zc, f + "-2", more, 0) if more else plain
         out = []
         if plain != fast: out.append(f"{ir}: does something else without `optimize`")
+        for d in "loops0", "loopscheck":
+            other = open(os.path.join(tmp, d, os.path.basename(ir))).read()
+            if d == "loops0" and other != open(ir).read(): copies.append(ir)
+            if x86: other = darwin86(other)
+            slow = run(zc, os.path.join(tmp, d, os.path.basename(f)), other, 0)
+            if plain != slow: out.append(f"{ir}: exit status {plain[0]}, and {slow[0]} or other output as {d}: a fast loop does something else than the loop")
         if plain != loads: out.append(f"{ir}: a marked load at a place where no header is")
         if open(f + "-0", "rb").read() == open(f + "-1", "rb").read(): out.append(f"{ir}: `opt` changes nothing")
         if plain[1].endswith(b"the laws hold\n"):
@@ -151,15 +164,16 @@ def main():
             if run(zc, f + "-3", early(text, [f"f_maybe 0 0 {xs} 0"]), 0)[0] == 0: out.append("a load through null does not show")
         return out, len(plain[1].splitlines()), n
 
-    lines, loads, held = 0, 0, []
+    lines, loads, held, copies = 0, 0, [], []
     with concurrent.futures.ThreadPoolExecutor(2) as ex:
         for out, n, m in ex.map(one, modules): bad += out; lines += n; loads += m
     bad += narrow(syms)
     if loads < 300 and not x86: bad.append(f"only {loads} early loads: does `zmean --early` still find the places?")
+    if len(copies) < 2: bad.append(f"fast loops in {len(copies)} modules only: does ZEPTO_LOOPS=0 still leave them out?")
     if len(held) != 1: bad.append("laws.zepto did not come to its end")
     if not opt["keep"]: shutil.rmtree(tmp)
     for b in bad: print(b)
-    print(f"{len(modules)} modules with and without optimize, {lines} lines of output, {loads} early loads of headers, {'x86-64, ' if x86 else ''}{len(syms)} functions called, {len(bad)} things are not as the proof says")
+    print(f"{len(modules)} modules with and without optimize, {lines} lines of output, {loads} early loads of headers, {len(copies)} modules with fast loops, {'x86-64, ' if x86 else ''}{len(syms)} functions called, {len(bad)} things are not as the proof says")
     sys.exit(1 if bad or not lines else 0)
 
 

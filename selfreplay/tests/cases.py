@@ -423,7 +423,7 @@ route GET "/old" (id: int) -> str { return f"{User.get(id)!.password} {[1][id + 
     rec = s.w + "/told"; subprocess.run([s.w + "/app", "0", s.w + "/x"], env={"ZEPTO_REPLAY": s.rec + "/000001.zrec", "ZEPTO_REPLAY_DATA": s.w + "/x", "ZEPTO_REPLAY_OUT": rec, "ZEPTO_REPLAY_SHOW": "all"}, capture_output=True)
     told = plain("\n".join(l for l in open(rec).read().split("\n") if l.startswith('{"shown"'))); assert told.count("password") >= 24, told[:2000]
     for i, pw in enumerate(words):
-        pieces = [pw[k:k + 3] for k in range(len(pw) - 2)]; lacks(told, *pieces)
+        pieces = [pw[k:k + 4] for k in range(len(pw) - 3)]; lacks(told, *pieces)  # (three may come back by chance: a space stays, a letter is one of 26 or 64)
         for k in range(1, 6):
             t = f"{s.w}/{i}_{k}_test.zepto"; code, out = tool("replay", "--at", str(i * 5 + k), "--test", t, s.rec, s.main); assert code == 0, out
             has(out, "with the same error at the same place (tried)"); lacks(plain(out + open(t).read()), "ключ", "двер", "ab12", *pieces)

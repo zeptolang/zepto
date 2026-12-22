@@ -33,6 +33,7 @@ typedef struct Parts Parts;
 Parts *parts_of(Desc *row, i64 ncols, const u64 *r); // or 0 if there is no memory
 Parts *parts_keep(Parts *x);
 void parts_drop(Parts *x);
+Parts *parts_share(Parts *x, Parts *around); // x, or around if that is the same: many levels need only one
 void parts_roots(Parts *x); // for the collector
 // What has been put into the row r since x was made becomes a copy, in the columns whose packed values before and now
 // differ; now is 0 for all.

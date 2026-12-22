@@ -1010,7 +1010,7 @@ static Wrong settle(Table *t, Rec *k) {
 // is refused, the row goes back to here, or to the end of this change.
 static void begin_inside(Table *t, Rec *k) {
     i64 ncols = t->d->ncols;
-    Parts *held = change_room() ? parts_of(t->d->row, ncols, k->r) : 0;
+    Parts *held = change_room() ? parts_share(parts_of(t->d->row, ncols, k->r), k->parts) : 0;
     if (!held || !pack_row(t, k->r, k->was, k->gave, k->spare)) {
         parts_drop(held);
         no_memory();

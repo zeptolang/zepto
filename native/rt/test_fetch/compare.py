@@ -1,9 +1,9 @@
-"""fetch of a Go-built program against fetch.c, over real connections on 127.0.0.1 and ::1.
+"""fetch of Zepto 0.2.6, which was Go's net/http, against fetch.c, over real connections on 127.0.0.1 and ::1.
 
     python3 compare.py GO_PROGRAM HARNESS [--random N] [--seed S]
 
-GO_PROGRAM is prog.zepto built through Go, HARNESS is harness.c (or, with --native, prog.zepto
-compiled by `zepto build --native`, once the generator calls fetch_). Both get the same requests. A server in
+GO_PROGRAM is prog.zepto built by the frozen zepto-026, HARNESS is harness.c (or, with --native, prog.zepto
+built by the compiler of this repository). Both get the same requests. A server in
 this file records the bytes of every request and gives the answer that the case prescribes, in pieces and
 slowly where the case says so. What must be the same: status, type, headers, body, the text of an error
 and the request as it was received. Ports of this side differ by nature and are written as PORT.

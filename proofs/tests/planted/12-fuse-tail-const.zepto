@@ -1,0 +1,13 @@
+# a constant between the update of the map and the loop that uses it
+fn run(m: {int: int}, k: int) {
+    m[k] = m.get(k, 0) + 1
+    let lim = 5
+    while m[k] < 8 {
+        print(lim)
+        m[k] = m[k] + 1
+    }
+}
+
+fn main() {
+    run({1: 4}, 1)
+}

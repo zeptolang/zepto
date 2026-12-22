@@ -3,9 +3,10 @@
 # DIR/self/ (the files of self/), DIR/selfnative/ and DIR/selfgen/. A folder is one program and Zepto has
 # no imports, so the three parts are copied side by side; the `main` of self/ and of selfnative/ become
 # `self_main` and `selfnative_main` (selfgen/main.zepto calls the first for check, typed, ...). Nothing
-# else is changed. Then, if ZEPTO is given (a zepto binary), builds it: ZEPTO build --native DIR -o OUT (VIA=go: ZEPTO build).
+# else is changed. Then, if ZEPTO is given (a zepto binary), builds it: ZEPTO build DIR -o OUT.
 #   selfgen/build.sh [DIR]                      only the sources
-#   ZEPTO=build/zepto OUT=build/zc selfgen/build.sh
+#   ZEPTO=build/zepto/bin/zepto OUT=build/zc selfgen/build.sh
+export LC_ALL=C  # the order of `*` is in the texts of selftools/pack.sh
 cd "$(dirname "$0")/.." || exit 2
 dir=${1:-build/zc-src}
 case "$dir" in build/*) ;; *) echo "build.sh: the folder must be under build/" >&2; exit 2 ;; esac
@@ -22,8 +23,4 @@ cp selfll/*.zepto "$dir/selfll/"  # the release build through LLVM (selfll/llgen
 cp selfx86/*.zepto "$dir/selfx86/"  # the generator for x86-64
 cp selfreplay/*.zepto "$dir/selfreplay/"  # zepto replay and zepto diff
 sh selftools/pack.sh "$dir/selftools"  # spec, explore, test --hostile, with the texts they carry
-if [ -n "$ZEPTO" ] && [ "$VIA" = go ]; then  # VIA=go: through the Go backend of zepto (for work on the generator)
-    "$ZEPTO" build "$dir" -o "${OUT:-build/zc}" || exit 1
-elif [ -n "$ZEPTO" ]; then
-    "$ZEPTO" build --native "$dir" -o "${OUT:-build/zc}" || exit 1
-fi
+[ -z "$ZEPTO" ] || "$ZEPTO" build "$dir" -o "${OUT:-build/zc}"

@@ -1,11 +1,11 @@
 #!/bin/sh
-# table.c against the Go build: random scripts of operations, every answer must be the same.
-#   run.sh path/to/zepto [seeds=5] [lines=400]        (zepto 0.2.3 or later: a row shares nothing with what is stored into it)
+# table.c against the tables of the last compiler written in Go: random scripts of operations, every answer must be the same.
+#   run.sh path/to/zepto-026 [seeds=5] [lines=400]        (0.2.6, in the container: since 0.2.7 a program has table.c itself)
 zepto=$(cd "$(dirname "$1")" && pwd)/$(basename "$1") seeds=${2:-5} lines=${3:-400}
 cd "$(dirname "$0")" || exit 1
 t=$(mktemp -d) && trap 'rm -rf "$t"' EXIT
 mkdir "$t/ref" && cp ref.zepto "$t/ref/main.zepto"
-CFLAGS="-std=c11 -O2 -ffreestanding -fno-builtin-printf -fPIC -fvisibility=hidden -ffixed-x18 -ffp-contract=off -fno-stack-protector -fno-omit-frame-pointer -fno-math-errno -Wall -Wextra -Werror"
+CFLAGS="-std=c11 -O2 -ffreestanding -fno-builtin-printf -fPIC -fvisibility=hidden -ffixed-x18 -ffp-contract=off -fno-stack-protector -fno-omit-frame-pointer -fno-math-errno -Wall -Wextra -Werror -DSTORE_POISON"
 for f in ../*.c harness.c; do gcc $CFLAGS -c "$f" -o "$t/$(basename "$f" .c).o" & done
 wait
 gcc -o "$t/harness" "$t"/*.o || exit 1

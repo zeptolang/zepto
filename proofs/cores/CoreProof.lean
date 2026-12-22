@@ -110,7 +110,7 @@ theorem Serial.still {a : List (Exec R L O)} {d m : D} (h : Serial p d a m) (hc 
   | nil => exact h
   | cons e a ih =>
     obtain ⟨_, _, h3, h4⟩ := h
-    have h5 : (p.sect e.r e.l d e.t).new = none := by have := hc e (by simp); rw [this] at h3; simpa using h3
+    have h5 : (p.sect e.r e.l d e.clk).new = none := by have := hc e (by simp); rw [this] at h3; simpa using h3
     rw [h5] at h4
     exact ih h4 fun e' he' => hc e' (by simp [he'])
 
@@ -140,7 +140,7 @@ theorem SerialOk.move {d₀ : D} {s s' : C R D L O} (n : Nums s) (i : SerialOk p
       · simp at hg
     · rw [hs]; exact fun g hg => i.still g (List.mem_of_mem_take hg)
   cases h
-  case saw c x r l sec k₀ b k g t pre post o nx free must hx hp hg hs hb h1 h2 ha hf =>
+  case saw c x r l sec k₀ b k g t late pre post o nx free must hx hp hg hs hb h1 h2 h3' h4' ha hf =>
     obtain ⟨h3, h4⟩ := i.front hg hs
     constructor
     · intro j g' hg'
@@ -148,7 +148,7 @@ theorem SerialOk.move {d₀ : D} {s s' : C R D L O} (n : Nums s) (i : SerialOk p
       obtain ⟨g₀, hg₀, hd⟩ : ∃ g₀, s.segs[j]? = some g₀ ∧ g₀.d = g'.d := by split at hg' <;> grind
       rw [← hd]
       rcases upTo_saw (s' := { s.setConn c (x.went ⟨(c, x.req, sec), o, free, k, s.gen, false⟩ r sec must nx) with
-        segs := modifyAt s.segs k fun g => { g with reads := pre ++ ⟨(c, x.req, sec), r, l, t, false, o, nx, b⟩ :: post } }) hg hs rfl j with ⟨_, hu⟩ | ⟨_, m, hm, hu⟩
+        segs := modifyAt s.segs k fun g => { g with reads := pre ++ ⟨(c, x.req, sec), r, l, t, false, o, nx, b, late⟩ :: post } }) hg hs rfl j with ⟨_, hu⟩ | ⟨_, m, hm, hu⟩
       · rw [hu]; exact i.at_ j g₀ hg₀
       · have h5 := i.at_ j g₀ hg₀
         rw [hm, Serial.append] at h5
@@ -171,16 +171,16 @@ theorem SerialOk.move {d₀ : D} {s s' : C R D L O} (n : Nums s) (i : SerialOk p
         · subst he; rfl
         · exact this e (by simp [he])
       · exact i.still g' (List.mem_of_getElem? hj) e he
-  case commit c x r l sec k₀ b g t d o nx must hx hp hg h1 ha =>
+  case commit c x r l sec k₀ b g t late d o nx must hx hp hg h1 h2' h4' ha =>
     have hl : s.segs.length = s.last + 1 := by have := n.ne; simp only [C.last]; omega
     constructor
     · intro j g' hg'
       rcases upTo_snoc (s' := { s.setConn c (x.went ⟨(c, x.req, sec), o, false, s.last + 1, s.gen, false⟩ r sec must nx) with
-        segs := s.segs ++ [⟨d, some ⟨(c, x.req, sec), r, l, t, true, o, nx, b⟩, [], none⟩] }) n.ne rfl j with ⟨hj, hu⟩ | ⟨hj, hu⟩
+        segs := s.segs ++ [⟨d, some ⟨(c, x.req, sec), r, l, t, true, o, nx, b, late⟩, [], none⟩] }) n.ne rfl j with ⟨hj, hu⟩ | ⟨hj, hu⟩
       · rw [hu]; simp only [List.getElem?_append_left (show j < s.segs.length by omega)] at hg'
         exact i.at_ j g' hg'
       · simp only [List.getElem?_append_right (show s.segs.length ≤ j by omega)] at hg'
-        have : g' = ⟨d, some ⟨(c, x.req, sec), r, l, t, true, o, nx, b⟩, [], none⟩ := by grind
+        have : g' = ⟨d, some ⟨(c, x.req, sec), r, l, t, true, o, nx, b, late⟩, [], none⟩ := by grind
         subst this
         rw [hu, Serial.append]
         have := i.at_ _ g hg
@@ -205,10 +205,10 @@ theorem clock_move {s s' : C R D L O} (i : s.order.Pairwise fun a b => a.t ≤ b
     rw [this, List.pairwise_append] at i
     exact i.1
   cases h
-  case saw c x r l sec k₀ b k g t pre post o nx free must hx hp hg hs hb h1 h2 ha hf =>
+  case saw c x r l sec k₀ b k g t late pre post o nx free must hx hp hg hs hb h1 h2 h3' h4' ha hf =>
     rw [order_front hg hs] at i
     rcases upTo_saw (s' := { s.setConn c (x.went ⟨(c, x.req, sec), o, free, k, s.gen, false⟩ r sec must nx) with
-        segs := modifyAt s.segs k fun g => { g with reads := pre ++ ⟨(c, x.req, sec), r, l, t, false, o, nx, b⟩ :: post } }) hg hs rfl
+        segs := modifyAt s.segs k fun g => { g with reads := pre ++ ⟨(c, x.req, sec), r, l, t, false, o, nx, b, late⟩ :: post } }) hg hs rfl
         (max k s.last) with ⟨_, _⟩ | ⟨_, m, hm, hu⟩
     · omega
     · rw [upTo_last s (by omega), order_front hg hs, List.append_cancel_left_eq] at hm
@@ -216,7 +216,7 @@ theorem clock_move {s s' : C R D L O} (i : s.order.Pairwise fun a b => a.t ≤ b
       rw [hu]
       simp only [List.pairwise_append, List.pairwise_cons] at i ⊢
       grind
-  case commit c x r l sec k₀ b g t d o nx must hx hp hg h1 ha =>
+  case commit c x r l sec k₀ b g t late d o nx must hx hp hg h1 h2' h4' ha =>
     show (flat (_ ++ _)).Pairwise _
     rw [flat_append, List.pairwise_append]
     refine ⟨i, by simp [flat, Seg.execs], ?_⟩
@@ -227,5 +227,49 @@ theorem clock_move {s s' : C R D L O} (i : s.order.Pairwise fun a b => a.t ≤ b
   case back => exact cut _ s.cur rfl
   case restart m h => exact cut _ m rfl
   all_goals exact i
+
+/-- A step takes sections away from the end, or puts one in. -/
+theorem Move.order {s s' : C R D L O} (h : Move p s s') : (∀ e ∈ s'.order, e ∈ s.order) ∨
+    ∃ (c : Nat) (x : Conn R L O) (r : R) (l : L) (sec k : Nat) (b : List Id) (e : Exec R L O), s.conns[c]? = some x ∧ x.phase = .snap r l sec k b ∧ e.id = (c, x.req, sec) ∧ e.r = r ∧ e.before = b ∧ (e.t ≤ s.now ∧ e.clk ≤ s.now) ∧ s'.now = s.now ∧
+      ∀ a ∈ s'.order, a ∈ s.order ∨ a = e := by
+  have cut : ∀ (s' : C R D L O) m, s'.segs = s.segs.take (m + 1) → ∀ e ∈ s'.order, e ∈ s.order := by
+    intro s' m hs e he
+    have := upTo_cut hs s'.last
+    rw [upTo_last s' (Nat.le_refl _)] at this
+    rw [this] at he
+    exact order_sub _ e he
+  cases h
+  case saw c x r l sec k₀ b k g t late pre post o nx free must hx hp hg hs hb h1 h2 h3 h4' ha hf =>
+    refine .inr ⟨c, x, r, l, sec, k₀, b, ⟨(c, x.req, sec), r, l, t, false, o, nx, b, late⟩, hx, hp, rfl, rfl, rfl, ⟨h3, h4'⟩, rfl, ?_⟩
+    rcases upTo_saw (s' := { s.setConn c (x.went ⟨(c, x.req, sec), o, free, k, s.gen, false⟩ r sec must nx) with
+        segs := modifyAt s.segs k fun g => { g with reads := pre ++ ⟨(c, x.req, sec), r, l, t, false, o, nx, b, late⟩ :: post } }) hg hs rfl
+        (max k s.last) with ⟨_, _⟩ | ⟨_, m, hm, hu⟩
+    · omega
+    · rw [upTo_last s (by omega)] at hm
+      rw [upTo_last _ (by simp only [C.last, length_modifyAt]; omega)] at hu
+      intro a ha
+      rw [hu] at ha
+      rw [hm]
+      simp only [List.mem_append, List.mem_cons] at ha ⊢
+      grind
+  case commit c x r l sec k₀ b g t late d o nx must hx hp hg h1 h2 h4' ha =>
+    refine .inr ⟨c, x, r, l, sec, k₀, b, ⟨(c, x.req, sec), r, l, t, true, o, nx, b, late⟩, hx, hp, rfl, rfl, rfl, ⟨h2, h4'⟩, rfl, ?_⟩
+    intro a ha
+    change a ∈ flat (_ ++ _) at ha
+    rw [flat_append] at ha
+    simpa [flat, Seg.execs, C.order] using ha
+  case back => exact .inl (cut _ s.cur rfl)
+  case restart m h => exact .inl (cut _ m rfl)
+  all_goals exact .inl fun _ h => h
+
+theorem ahead_move {s s' : C R D L O} (i : ∀ e ∈ s.order, e.t ≤ s.now ∧ e.clk ≤ s.now) (h : Move p s s') : ∀ e ∈ s'.order, e.t ≤ s'.now ∧ e.clk ≤ s'.now := by
+  rcases h.order with h1 | ⟨c, x, r, l, sec, k, b, e, _, _, _, _, _, h2, h3, h4⟩
+  · have : s.now ≤ s'.now := by cases h <;> simp [C.setConn, *]
+    exact fun e he => ⟨Nat.le_trans (i e (h1 e he)).1 this, Nat.le_trans (i e (h1 e he)).2 this⟩
+  · intro a ha
+    rw [h3]
+    rcases h4 a ha with h | h
+    · exact i a h
+    · exact h ▸ h2
 
 end Cores

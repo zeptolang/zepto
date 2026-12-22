@@ -1,0 +1,13 @@
+# a variable is set aside, gets another list and then its old one back, all in one block
+fn both(cur: [int], other: [int]) -> int {
+    let old = cur
+    let a = len(cur)
+    cur = other
+    let b = len(cur)
+    cur = old
+    return a * 100 + b * 10 + len(cur)
+}
+
+fn main() {
+    print(both([1, 2], [1, 2, 3, 4, 5]))
+}

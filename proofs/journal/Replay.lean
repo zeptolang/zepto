@@ -16,10 +16,11 @@ def Sys.text : Sys Nat → String
 def cellsText : List (Cell Nat) → List String
   | [] => []
   | .line t :: r => toString t :: cellsText r
-  | .half :: r => match cellsText r with | "h" :: r => "h" :: r | r => "h" :: r
+  | .half :: r => match cellsText r with | "h" :: r => "h" :: r | "b" :: r => "b" :: r | r => "h" :: r
+  | .bad :: r => "b" :: cellsText r
 
 def FOp.text : FOp Nat → String
-  | .app (.line t) => s!"+{t}" | .app .half => "+h" | .cut n => s!"-{n}"
+  | .app (.line t) => s!"+{t}" | .app .half => "+h" | .app .bad => "+b" | .cut n => s!"-{n}"
 
 def File.text (f : File Nat) : String :=
   let b (x : Bool) := if x then "1" else "0"
@@ -31,12 +32,6 @@ def J.text (j : J) : String :=
 def result (w : String) : Option Res :=
   if w.endsWith "+" then some .ok else if w.endsWith "-" then some (.no false) else if w.endsWith "/" then some (.no true) else none
 
-/-- `Sys.on` takes a file for honest again after a cut to the length of `base` or less. That is wrong if `base` ends with a
-piece that was cut off before: then a line that an fsync has forgotten stands in its place. -/
-def wronglyHonest (f : File Nat) : Sys Nat → Bool
-  | .cut n => f.lies && n ≤ f.base.length && !(f.cells.take n).isPrefixOf f.base
-  | _ => false
-
 /-- The system calls of the trace beside those of the model: `!` stands for a kill before the call. What the code returns. -/
 def follow (killed : Bool) (show' : α → String) : Code Nat α → Disk Nat → List String → Except String String
   | .ret a, _, [] => .ok (show' a)
@@ -46,7 +41,7 @@ def follow (killed : Bool) (show' : α → String) : Code Nat α → Disk Nat �
     if w == s.text ++ "!" then .ok "killed" else
     match result w with
     | some r => if (w.dropEnd 1).toString != s.text then .error s!"the model calls {s.text}, the C code {w}"
-      else if r == .ok && wronglyHonest d.main s then .error "LIES" else follow killed show' (k (r == .ok)) (s.on d r) ws
+      else follow killed show' (k (r == .ok)) (s.on d r) ws
     | none => .error s!"the model calls {s.text}, the C code {w}"
 
 structure Run where
@@ -61,9 +56,9 @@ structure Run where
   doubt : List Nat := []
   found : List String := []
 
-/-- What a violation is put down to. After the first two nothing is promised (`Small.next`: a program that does not run, with a
-file that lies), not even with all fixes. -/
-def causes := #["the program was killed between a failed fsync and its repair", "a start ended itself because its fsync failed",
+/-- What a violation is put down to. After the first two nothing is promised, not even with all fixes: they are what `Repaired`
+(Model.lean) excludes. -/
+def causes := #["the program ended between a failed fsync and its repair", "a start ended itself because its fsync failed",
   "an fsync failed in tx_commit while other lines waited", "the old file came back", "a start without fsync",
   "a cut that no fsync has made last"]
 
@@ -82,18 +77,20 @@ def Run.step (fx : Fixes) (r : Run) (what : List String) (e : Array String) : Ex
       pure (Act.commit t.toNat! rs, ← go (journalWrite fx s.j t.toNat!) (toString ·.2))
     | ["compact"] => pure (.compact rs, ← go (Journal.compact fx s.j h) fun j => if j.isSome then "ok" else "exit")
     | ["sync"] => pure (.sync rs, ← go (dataSync fx s.j) (toString ·.2))
-    | ["start"] => match read s.disk.main.cells with
-      | some l => pure (.start rs, ← go (dataOpen (T := Nat) fx l.length) fun j => if j.isSome then "ok" else "exit")
-      | none => do same "end" "exit" e[1]!; same "calls" "" e[0]!; same "file" s.disk.main.text e[3]!; return r
     | ["read"] => pure (.read, "ok")
     | ["kill"] => pure (.kill, "ok")
-    | ["power", f, o] => pure (.power (f.toList.map fun c => if c == 'd' then .done else .torn) (o == "1"), "ok")
+    | [w] => if w != "start" && w != "startNew" then throw "no such step" else match read s.disk.main.cells with
+      | some l =>
+        let c := if w == "start" then dataOpen fx l.length else dataOpenNew fx (s.disk.main.start ++ l)
+        pure (if w == "start" then .start rs else .startNew rs, ← go c fun j => if j.isSome then "ok" else "exit")
+      | none => do same "end" "exit" e[1]!; same "calls" "" e[0]!; same "file" s.disk.main.text e[3]!; return r
+    | ["power", f, o] => pure (.power (f.toList.map fun c => if c == 'd' then .done else if c == 't' then .torn else .bad) o.toNat!, "ok")
     | _ => throw "no such step"
   same "end" ends e[1]!
   let some s' := Journal.step fx s a | throw "the model does not accept the step"
   same "variables" (if s'.mem.isSome then s'.j.text else "-") e[2]!
   same "file" s'.disk.main.text e[3]!
-  same "old file" ((s'.disk.old.map File.text).getD "-") e[4]!
+  same "old files" (if s'.disk.old.isEmpty then "-" else " ".intercalate (s'.disk.old.map File.text)) e[4]!
   if what == ["sync"] && s'.mem.isSome then
     let lost (w : Wait Nat) := ends == "-1" && s'.j.lostFrom < w.no && w.no ≤ s'.j.lostTo
     same "answers" (",".intercalate (s.waiting.map fun w => s!"{w.no}{if lost w then "-" else "+"}")) e[5]!
@@ -105,8 +102,9 @@ def Run.step (fx : Fixes) (r : Run) (what : List String) (e : Array String) : Ex
     | none => throw s!"tables: the model has the changes {h}, which never were together"
   -- what is wrong, also if both agree; each kind once in a run
   let ended := s'.mem.isNone
-  let why := [ended && s'.disk.main.lies && what != ["start"], ended && s'.disk.main.lies && what == ["start"],
-    what.head! == "commit" && calls.contains "sync-" && s.j.done < s.j.seq, what.getLast! == "1" && what.head! == "power",
+  let starts := what.head!.startsWith "start"
+  let why := [ended && s'.disk.main.lies && !starts, ended && s'.disk.main.lies && starts,
+    what.head! == "commit" && calls.contains "sync-" && s.j.done < s.j.seq, what.head! == "power" && what.getLast! != "0",
     what == ["start"] && !ended && !s'.disk.main.pend.isEmpty && !fx.openSyncs, !fx.cutSyncs]
   let why := (r.why ++ (why.zipIdx.filter (·.1)).map (·.2)).mergeSort
   let doubt := if ended && s.mem.isSome then s.doubt ++ r.doubt else r.doubt
@@ -114,9 +112,10 @@ def Run.step (fx : Fixes) (r : Run) (what : List String) (e : Array String) : Ex
     (bad { ordered := r.ordered } (s, {})).map fun b => (b.splitOn ":").head!
   let kinds := if (s'.mem.getD []).any doubt.contains then "DOUBT" :: kinds else kinds
   let new := kinds.eraseDups.filter fun k => !r.found.any (·.startsWith k)
-  let cause (k : String) := match why.find? fun i => i < 2 || (k == "LOST") == (i < 5) with
+  let cause (k : String) := match why.find? fun i => if k == "LOST" then i < 5 else k == "BACK" && (i < 2 || i == 5) with
     | some i => causes[i]! | none => "for no known reason"
-  let say (k : String) := if k == "DOUBT" then "DOUBT, refused while the disk was in doubt, and there after a kill or power loss" else s!"{k}, {cause k}"
+  let say (k : String) := if k == "DOUBT" then "DOUBT, lost while the disk was in doubt, and there after a kill or power loss"
+    else s!"{k}, {cause k}"
   return { r with s := s', texts, why, doubt, found := r.found ++ new.map say }
 
 end Journal

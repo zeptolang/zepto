@@ -2,7 +2,7 @@
 """Programs of the own generator for x86-64 against those of the own generator for ARM64, and against the release build for
 x86-64 with REL=1: output, exit status and error text (with the lines "    at ...") byte for byte. On a Mac; programs for Linux run in the
 container (x86-64 there through the emulator of its kernel).
-usage: [TARGETS=darwin,linux] [REL=1 RT=DIR [LL=another ll.sh]] [JOBS=6] same.py ZC WORKDIR tests|models[:K/N]|postbench|random:N:SEED|FILE.zepto...
+usage: [TARGETS=darwin,linux] [REL=1 RT=DIR [LL=another ll.sh]] [JOBS=6] same.py path/to/zepto WORKDIR tests|models[:K/N]|postbench|random:N:SEED|FILE.zepto...
 Every program runs with its .in (a FILE.zepto also with FILE-*.in) or nothing; models with up to INPUTS (6) inputs.
 On the Mac a program that takes more than GB (3) gigabytes is stopped by wt/bin/memcap and counts as `too slow`, as after SLOW (20) seconds. A long run
 at low priority: `memcap -g 6 taskpolicy -c background env GB=0 SLOW=120 same.py ...`, for a memcap per program starts too slowly there.
@@ -14,7 +14,8 @@ from concurrent.futures import ThreadPoolExecutor
 here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.dirname(os.path.dirname(here))
 top = os.path.dirname(os.path.dirname(root))  # the folder that holds wt, zepto-bench and langbench
-zc, work = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
+zepto, work = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
+zc = os.path.dirname(os.path.dirname(os.path.realpath(zepto))) + '/lib/zepto/zc'  # it builds for darwin/amd64 too
 targets = os.environ.get('TARGETS', 'darwin,linux').split(',')
 rel = os.environ.get('REL')
 LL = os.environ.get('LL', root + '/native/release_test/ll.sh')
@@ -111,7 +112,7 @@ def one(job):
             continue
         exes = {'own': f'{base}.amd64'}
         if rel:
-            r = subprocess.run(['sh', LL, zc, f, f'{base}.rel'], env={**os.environ, 'TARGET': system + '/amd64', 'ZEPTO_RT': root + '/native/rt/rt_arm64.elf'}, capture_output=True, text=True, errors='replace')
+            r = subprocess.run(['sh', LL, zepto, f, f'{base}.rel'], env={**os.environ, 'TARGET': system + '/amd64', 'ZEPTO_RT': root + '/native/rt/rt_arm64.elf'}, capture_output=True, text=True, errors='replace')
             if r.returncode: out.append((system, 'RELEASE NOT BUILT', r.stderr[-300:], 0))
             else: exes['release'] = f'{base}.rel'
         state, d, runs = 'same', '', 0
@@ -137,7 +138,7 @@ if 'linux' in targets:
     threading.Thread(target=reader, daemon=True).start()
 if rel:  # the runtime once, not in several processes at the same time
     for s in targets:
-        subprocess.run(['sh', LL, zc, root + '/tests/native/consts.zepto', f'{work}/first-{s}'], env={**os.environ, 'TARGET': s + '/amd64', 'ZEPTO_RT': root + '/native/rt/rt_arm64.elf'}, check=True)
+        subprocess.run(['sh', LL, zepto, root + '/tests/native/consts.zepto', f'{work}/first-{s}'], env={**os.environ, 'TARGET': s + '/amd64', 'ZEPTO_RT': root + '/native/rt/rt_arm64.elf'}, check=True)
 t = time.time()
 with ThreadPoolExecutor(JOBS) as ex: results = list(ex.map(one, enumerate(jobs)))
 bad = 0

@@ -1,16 +1,11 @@
-"""Writes entity.h, the named references of HTML for html.c, from Go's html/entity.go:
-    python3 native/rt/entity.py $(go env GOROOT)/src/html/entity.go > native/rt/entity.h
+"""Writes entity.h, the named references of HTML for html.c, from the list that Python has:
+    python3 native/rt/entity.py > native/rt/entity.h
 Only what address() needs is kept of each value: ASCII characters as they are, any other character
 as 0x80. The names are sorted and front-coded: a byte with the length of the prefix shared with the
 name before, the rest of the name, then 0 (one character of value 0x80), 1 c (one character c) or
 2 c d (two characters)."""
-import re, sys
-src = open(sys.argv[1]).read()
-ents = {}
-for n, c in re.findall(r'^\s*"([A-Za-z0-9;]+)":\s*\'\\[uU]([0-9A-Fa-f]+)\',', src, re.M):
-    ents[n] = [int(c, 16)]
-for n, a, b in re.findall(r'^\s*"([A-Za-z0-9;]+)":\s*\{\'\\[uU]([0-9A-Fa-f]+)\', \'\\[uU]([0-9A-Fa-f]+)\'\},', src, re.M):
-    ents[n] = [int(a, 16), int(b, 16)]
+from html.entities import html5
+ents = {n: [ord(c) for c in text] for n, text in html5.items() if n not in ("nGt;", "nLt;")}  # Go's list, the first source, has all but these two
 out, prev = bytearray(), b""
 for n in sorted(ents):
     nb = n.encode()

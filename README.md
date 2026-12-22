@@ -68,7 +68,7 @@ zepto run examples/polls 8000 data
 
 The last line starts a web service on port 8000 that keeps its tables in the folder `data`.
 
-Nothing else has to be installed, except for `zepto build --release`: on a Mac clang 17 or newer (`xcode-select --install`), on Linux clang and lld 18 or newer (`apt install clang lld`). Tested with clang 18 (Ubuntu 24.04) to 22. The files for x86-64 were tested on an emulated processor only.
+Nothing else has to be installed, except for `zepto build --release`: on a Mac clang 17 or newer (`xcode-select --install`), on Linux clang and lld 18 or newer (`apt install clang lld`). Tested with clang 18 (Ubuntu 24.04) to 22. On x86-64 the tests of the language and of services pass on a real processor; the long tests ran on an emulated one only.
 
 The compiler takes about 20 ms for `examples/shop.zepto` on an Apple processor, the whole command `zepto build` less than 0.2 seconds, and with `--release` 1 to 5 seconds. The first build with `--release` takes some seconds more, because it compiles the runtime once and keeps it in `~/.cache/zepto`. There is no Zepto for Intel Macs or Windows.
 
@@ -162,9 +162,9 @@ Best of seven runs, seconds, the same algorithms in three languages (Go 1.27, GC
 | `release/` | the command `zepto`, and how a release is made |
 | [SPEC-ops.md](SPEC-ops.md), [SPEC-python.md](SPEC-python.md) | running a service; known differences from Python |
 
-The files `*.go` and the folder `runtime/` are the first version of the compiler, which was written in Go. Nothing uses it any more, and it will be removed.
+Zepto was first written in Go. That source is in the history of this repository, last in version 0.2.7; comments that name files such as `runtime/web.go` mean it, and so do the headers of the tables `native/rt/unitab.h`, `unicase.h` and `errno.h`, which programs of that time made. Some tests compare with it: they take the last compiler of that kind, 0.2.6, from the variable `ZEPTO_REF`, and are not part of `tests/run.sh`.
 
-The compiler is built by an earlier Zepto. `release/bootstrap.sh` downloads the published one that `release/SEED` names, checks its SHA-256 sum, and builds this source with it, then with the result, until two in a row are the same bytes. It needs Python 3 and patch:
+The compiler is built by an earlier Zepto. `release/bootstrap.sh` downloads the published one that `release/SEED` names, checks its SHA-256 sum, and builds this source with it, then with the result, until two in a row are the same bytes. It needs Python 3, curl and patch:
 
 ```
 release/bootstrap.sh

@@ -13,7 +13,7 @@ t=$(mktemp -d) && trap 'rm -r "$t"' EXIT
 bad=0
 fail() { echo "FAIL $*"; bad=1; }
 msg="fatal error: stack overflow (the calls are nested deeper than the stack of 1 GB allows)"
-for p in endless in_try deep_print; do "$zepto" build --native "$here/$p.zepto" -o "$t/$p" || fail "build $p"; done
+for p in endless in_try deep_print; do "$zepto" build "$here/$p.zepto" -o "$t/$p" || fail "build $p"; done
 
 "$t/endless" > "$t/out" 2> "$t/err"; s=$?
 [ $s = 2 ] || fail "endless: exit status $s"

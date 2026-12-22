@@ -195,7 +195,7 @@ def main():
             s = Server([build("lost", LOST, hooked)]).start()
             c(s.get("/add/kept").status == 200, "a row that is stored")
             open(flag, "w").close()
-            c(s.get("/add/lost").status == 500, "a row that the disk does not take")
+            c(s.get("/add/lost").status == 0, "a row that the disk does not take and does not give back: no answer")
             c('"lost"' in open(f"{s.dir}/tables.jsonl").read(), "its line stands in the file still: the runtime obeys ZEPTO_TEST_CUT")
             got = s.get("/see").text
             c(got == "kept", "the lost row is not read back, though its line could not be cut off", got)

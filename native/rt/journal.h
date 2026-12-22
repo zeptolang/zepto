@@ -36,6 +36,7 @@ i64 table_last(TableDecl *t);               // the highest id that was ever used
 void table_set_last(TableDecl *t, i64 id);  // raises it, never lowers it
 Row table_row(TableDecl *t, i64 id);        // or 0; unlike table_get also before serve() has opened the data
 void table_load(TableDecl *t, JNode *row);  // puts a row or replaces it; fails with "JSON: ..." if it is no row of t
+bool table_read(TableDecl *t, Parser *p, bool put); // the same for the text of a row, or only reads it; false: read it with json_value
 void table_drop(TableDecl *t, i64 id);      // deletes the row if it is there; the id is never used again
 void tables_opened(void);                   // from here on programs may use tables
 extern bool tables_migrating;               // rules are not checked while migrates run

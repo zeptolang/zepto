@@ -10,7 +10,7 @@
 #include "sys.h"
 
 enum { E_NAMETOOLONG_L = 36, E_NAMETOOLONG_D = 63 }; // Linux/macOS errno values
-enum { S_IFMT_ = 0xF000, S_IFDIR_ = 0x4000, MAX_RW = 1 << 30 };
+enum { S_IFMT_ = 0xF000, S_IFDIR_ = 0x4000, S_IFREG_ = 0x8000, MAX_RW = 1 << 30 };
 
 // The text of an errno as Go's syscall.Errno.Error gives it.
 static Str *errno_text(i64 e) {
@@ -101,6 +101,8 @@ Str *read_file(Str *path) {
     if (rec_run && replayed(REC_READ, path, 0, &known)) return (Str *)known;
     const char *p = cpath(path);
     if (!p) path_fail(path, E_INVAL);
+    u32 mode;
+    if (rt_in_route && !rt_seen && sys_stat(p, true, &mode) == 0 && (mode & S_IFMT_) != S_IFREG_) rt_seen = true; // what a pipe gives is gone
     i64 fd = sys_open(p, oflags(L_CLOEXEC, D_CLOEXEC), 0);
     if (fd < 0) path_fail(path, -fd);
     i64 cap = 512, n = 0;
@@ -131,6 +133,7 @@ Str *read_file(Str *path) {
 static void write_to(Str *path, Str *text, i64 flags) {
     const char *p = cpath(path);
     if (!p) path_fail(path, E_INVAL);
+    rt_seen = true;
     i64 fd = sys_open(p, flags, 0644);
     if (fd < 0) path_fail(path, -fd);
     const u8 *q = text->p;
@@ -288,6 +291,7 @@ static i64 mkdir_all(Str *path, i64 perm, Str **bad) {
 
 void make_dirs(Str *path, i64 mode) { // of the data; make_dir is for programs
     rec_path = 0;
+    rt_seen = true;
     Str *bad = path;
     i64 e = mkdir_all(path, mode, &bad);
     if (e) path_fail(bad, e);
@@ -308,6 +312,7 @@ void remove_file(Str *path) {
     if (rec_run && replayed(REC_REMOVE, path, 0, &known)) return;
     const char *p = cpath(path);
     if (!p) path_fail(path, E_INVAL);
+    rt_seen = true;
     i64 e = sys_unlink(p), e1 = e == 0 ? 0 : sys_rmdir(p);
     if (e1 == 0) {
         if (rec_run) rec_file_put(REC_REMOVE, path, 0, 0, 0);
@@ -322,6 +327,7 @@ void make_executable(Str *path) {
     if (rec_run && replayed(REC_CHMOD, path, 0, &known)) return;
     const char *p = cpath(path);
     if (!p) path_fail(path, E_INVAL);
+    rt_seen = true;
     i64 r = sys_chmod(p, 0755);
     if (r < 0) path_fail(path, -r);
     if (rec_run) rec_file_put(REC_CHMOD, path, 0, 0, 0);

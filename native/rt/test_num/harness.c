@@ -1,6 +1,6 @@
-// Checks native/rt/big.c and float.c against the answers of gen.go, read from stdin:
+// Checks native/rt/big.c and float.c against the answers of Go in cases.gz, read from stdin:
 //
-//	go run gen.go | ./harness        compare every case, exit 1 on any mismatch
+//	gzip -dc cases.gz | ./harness    compare every case, exit 1 on any mismatch
 //	./harness perf                   time a few common operations
 //
 // The first part is a hosted stand-in for the rest of the runtime (memory, strings, errors).
@@ -201,7 +201,7 @@ static int hexval(char c) {
     return -1;
 }
 
-// "-" followed by the hex of the bytes (gen.go's sx); returns the bytes in a malloc'd buffer.
+// "-" followed by the hex of the bytes (as the cases write it); returns the bytes in a malloc'd buffer.
 static unsigned char *unhex(const char *s, size_t *n) {
     if (*s == '-') s++;
     size_t len = strlen(s) / 2;

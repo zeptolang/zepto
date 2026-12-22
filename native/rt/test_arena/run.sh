@@ -3,4 +3,5 @@
 cd "$(dirname "$0")" || exit 1
 t=$(mktemp -d) || exit 1
 trap 'rm -rf "$t"' EXIT
-gcc -std=c11 -O1 -DZEPTO_RT_VISIBLE -ffixed-x18 -fno-builtin -I.. -c ../gc.c -o "$t/gc.o" && gcc -std=c11 -O1 -DZEPTO_RT_VISIBLE -I.. harness.c "$t/gc.o" -o "$t/h" && "$t/h"
+for f in gc store; do gcc -std=c11 -O1 -DZEPTO_RT_VISIBLE -ffixed-x18 -fno-builtin -I.. -c ../$f.c -o "$t/$f.o" || exit 1; done
+gcc -std=c11 -O1 -DZEPTO_RT_VISIBLE -I.. harness.c "$t/gc.o" "$t/store.o" -o "$t/h" && "$t/h"

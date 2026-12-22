@@ -22,4 +22,4 @@ IFS=' '
 set -- $FLAGS "$@"
 IFS='|'
 exec_list=$list
-cc "$@" -I"$here/.." -I"$here" -o "$out" "$here/$src" "$t/map.c" ${gc:+"$gc"} $exec_list -lm
+cc "$@" -I"$here/.." -I"$here" -o "$out" "$here/$src" "$t/map.c" ${gc:+"$gc"} ${gc:+"$here/../store.c"} $exec_list -lm

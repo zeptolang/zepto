@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """zepto replay and zepto diff from the outside: what they say about small services, one case for each fault that a review
 found. ZEPTO_ZC and ZEPTO_RT name the compiler and the runtime.  cases.py [NAME...]"""
-import concurrent.futures, http.client, http.server, json, os, re, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time, urllib.parse
+import concurrent.futures, http.client, http.server, json, os, re, resource, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time, urllib.parse
 
 zc, rt = os.environ["ZEPTO_ZC"], os.environ["ZEPTO_RT"]
 sh = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "replay.sh")
@@ -501,6 +501,103 @@ def unlisted():  # a folder that can be written but not listed any more: the rec
         finally: os.chmod(s.rec, 0o700)
     has(open(s.w + "/err").read(), "recording stopped: ", "the program goes on without it")
 
+HOARD = '''table Row { text: str }
+let kept: [str] = []
+fn hoard() -> int {
+    let xs: [str] = []
+    while true { xs.append(str(len(xs)) * 200) }
+    return len(xs)
+}
+route POST "/big" () -> int {
+    Row.add(text="big")
+    return hoard()
+}
+route GET "/caught" () -> str { try { return str(hoard()) } catch e { return f"no: {e[:13]}" } }
+route GET "/rows" () -> int { return len(Row) }
+route POST "/keep" (kb: int) -> int {
+    let s = "k" * (kb * 1024)
+    let t = now_ms()
+    kept.append(s)
+    return len(kept) + t % 2
+}
+route GET "/wait" () -> Events {
+    sleep(1)
+    send(str(len(kept)))
+}
+''' + "\nfn main() { serve(port=int(args()[0]), data=args()[1], max_body=6000000) }\n"
+
+def memory():  # a request over the limit fails in the playback too, the machine is not filled, and diff sees a program that needs less
+    s = Service("memory", HOARD, {"ZEPTO_MEMORY": "64M"})
+    with s:
+        for _ in range(2): assert s.ask("POST", "/big")[0] == 500 and s.ask("GET", "/caught") == (200, "no: out of memory") and s.ask("GET", "/rows") == (200, "0")
+    code, out = tool("replay", s.rec, s.main); assert code == 0, out
+    has(out, "2 x 500", "2 x 200", "error: out of memory: one request may hold 16 MB, a quarter of the limit (ZEPTO_MEMORY=64M)", "main.zepto:5", "main.zepto:10"); lacks(out, "DIFFERENT", "NOT ALL", "enough memory")
+    code, out = tool("replay", "--at", "2", s.rec, s.main); assert code == 0, out; has(out, "answered 200: no: out of memory", "it caught: out of memory: one request may hold")
+    for run in "1", "2":
+        t = f"{s.w}/m{run}_test.zepto"; code, out = tool("replay", "--test", t, "--at", run, s.rec, s.main); assert code == 0 and not os.path.exists(t), out; has(out, "the limit of the service")
+    code, out = tool("diff", s.main, s.main, s.rec); assert code == 0, out
+    code, out = tool("diff", s.main, s.other(("while true { xs.append", "while len(xs) < 9 { xs.append")), s.rec); assert code == 1, out; has(out, "POST /big", "500", "200"); lacks(out, "NOT JUDGED")
+    code, out = tool("replay", s.rec, s.other(("    return hoard()\n", "    return 7\n"))); assert code == 0, out; has(out, "There was enough memory in the playback", "this program needs less")
+
+def crowded():  # a global holds nearly all of the memory, and so many requests wait that there is no stack for the next one: its route cannot begin
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE); resource.setrlimit(resource.RLIMIT_NOFILE, (max(soft, 4096 if hard < 0 else min(4096, hard)), hard))
+    s = Service("crowded", HOARD, {"ZEPTO_MEMORY": "64M"}, mb=500); got = {}; cs = []
+    with s:
+        for kb in 12000, 3000, 300:
+            while s.ask("POST", f"/keep?kb={kb}")[0] == 200: pass
+        for _ in range(1200):
+            c = socket.create_connection(("127.0.0.1", s.port), 10); c.settimeout(20); c.sendall(b"GET /wait HTTP/1.1\r\nHost: x\r\n\r\n"); cs.append(c)
+        for c in cs:
+            try: st = int(c.recv(12)[9:] or 0) or "closed"
+            except OSError: st = "closed"
+            got[st] = got.get(st, 0) + 1; c.close()
+        assert s.ask("GET", "/rows") == (200, "0")
+    assert got.get(200) and got.get(500), got
+    subprocess.run([s.w + "/app"], env={"ZEPTO_REPLAY": s.rec + "/000001.zrec", "ZEPTO_REPLAY_DATA": s.w + "/d", "ZEPTO_REPLAY_OUT": s.w + "/o"}, capture_output=True, timeout=60)
+    bad = [l["failed"] for l in map(json.loads, open(s.w + "/o", encoding="utf-8")) if "had not begun" in l.get("why", "")]; assert bad, got
+    code, out = tool("replay", s.rec, s.main); assert code == 0, out[-900:]; has(out, "error: out of memory"); lacks(out, "DIFFERENT", "NOT ALL")
+    code, out = tool("replay", "--at", str(bad[0]), s.rec, s.main); assert code == 0, out[-900:]; has(out, "GET /wait", "the route had not begun", "answered 500")
+    code, out = tool("diff", s.main, s.main, s.rec); assert code in (0, 3), out[-900:]; lacks(out, "different")
+
+def hashed():  # routes that are thrown away while their password is hashed beside others: once in the report, with the values of their last run
+    s = Service("hashed", '''table User { name: str unique, hash: str, token: str }
+table Step { what: str }
+route POST "/user" (name: str, password: str) -> str {
+    let n = Step.add(what="user").id
+    let t = random_token(9)
+    if User.find(name=name) != none { fail(409, f"taken at {n}") }
+    User.add(name=name, hash=hash_password(password), token=t)
+    return f"{n} {t} {now_ms()} {random_token(3)}"
+}
+route POST "/login" (name: str, password: str) -> str {
+    let u = User.find(name=name) ?? fail(401, f"nobody at {len(Step)}")
+    if not check_password(password, u.hash) { fail(401, f"no at {len(Step)}") }
+    return f"{u.token} {Step.add(what="login").id}"
+}
+''' + MAIN)
+    got = []
+    with s:
+        def user(i): got.append(s.ask("POST", f"/user?name=u{i % 5}&password=Pass-{i % 5}")); got.append(s.ask("POST", f"/login?name=u{i % 5}&password=Pass-{i % 4}"))
+        ts = [threading.Thread(target=user, args=(i,)) for i in range(10)]
+        for t in ts: t.start()
+        for t in ts: t.join()
+    assert sorted(st for st, _ in got).count(200) >= 9 and not any(st >= 500 for st, _ in got), got
+    code, out = tool("replay", s.rec, s.main); assert code == 0, out; has(out, "Every answer and every stored row is the one of the recording", "20 requests", "5 x 200, 5 x 409"); lacks(out, "Pass-")
+    code, out = tool("diff", s.main, s.main, s.rec); assert code == 0, out
+    code, out = tool("diff", s.main, s.other(('    let n = Step.add(what="user").id\n', '    let n = Step.add(what="user").id + 1\n')), s.rec); assert code == 1, out; has(out, "POST /user"); lacks(out, "NOT JUDGED", "Pass-")
+
+def refused():  # more than 256 passwords wait: 503 there, and 503 in the playback; those that waited when the service was killed are told
+    s = Service("refused", '''table User { name: str unique, hash: str }
+route POST "/user" (name: str, password: str) -> int { return User.add(name=name, hash=hash_password(password)).id }
+''' + MAIN); cs = []
+    with s:
+        for i in range(300):
+            c = socket.create_connection(("127.0.0.1", s.port), 10); c.settimeout(10); c.sendall(f"POST /user?name=a{i}&password=secret{i} HTTP/1.1\r\nHost: x\r\n\r\n".encode()); cs.append(c)
+        assert b" 503 " in cs[-1].recv(100); time.sleep(0.5); s.p.kill()
+    for c in cs: c.close()
+    code, out = tool("replay", s.rec, s.main); assert code == 0, out; has(out, "x 503", "x 200", "x no answer"); lacks(out, "DIFFERENT", "x 500")
+    code, out = tool("diff", s.main, s.main, s.rec); assert code in (0, 3), out; lacks(out, "DIFFERENT")
+
 VAULT = {"db_password": "kT7-vault-pw", "passphrase": "Horse-9-staple", "api_key": "AKq83nxJ20fKz81LmQpe77Yt"}
 class Up(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -510,7 +607,7 @@ class Up(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 up = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Up); upstream = up.server_address[1]; threading.Thread(target=up.serve_forever, daemon=True).start()
 
-ALL = [rows, killed, tests, secrets, passwords, bodies, files, limit, folder, endless, later, everys, exported, itself, pauses, pruned, places, open_stream, kept, forms, holes, two, live, first_env, asked, chain, nested, shapes, letters, ends, more, bounded, unread, unlisted]
+ALL = [rows, killed, tests, secrets, passwords, bodies, files, limit, folder, endless, later, everys, exported, itself, pauses, pruned, places, open_stream, kept, forms, holes, two, live, first_env, asked, chain, nested, shapes, letters, ends, more, bounded, unread, unlisted, memory, crowded, hashed, refused]
 def one(f):
     for k in range(8):
         try: f(); return None

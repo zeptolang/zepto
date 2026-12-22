@@ -1,15 +1,13 @@
 """Random differential test of JSON, files, and dates, CSV, sha256 and quote_url: random input for a
-Zepto program that runs every case it reads (fuzz_json.zepto, fuzz_files.zepto, fuzz_misc.zepto),
-built through Go and natively; both outputs
-must be the same, line by line. In the dev container from the working copy:
+Zepto program that runs every case it reads (fuzz_json.zepto, fuzz_files.zepto, fuzz_misc.zepto), built by
+the compiler under test and by the frozen reference (reference.py); both outputs must be the same, line by
+line. In the dev container or on a Mac, from the working copy:
 
-    python3 tests/native/fuzz.py ZEPTO json|files|misc [N [SEED]]
+    ZEPTO_REF=path/to/zepto-026 python3 tests/native/fuzz.py ZEPTO json|files|misc [N [SEED]]
 
-N cases (default 20000). The reference is the Go build of build/zepto-next if it exists (see
-ref.sh), else of ZEPTO. On a Mac (python3 tests/native/fuzz.py build/zepto json) both programs are
-built for macOS in the dev container (bin/dx; ZEPTO is then the Linux compiler) and run on the Mac.
-The last line is FUZZ OK or FUZZ FAILED."""
-import os, random, shutil, subprocess, sys, tempfile
+N cases (default 20000). The last line is FUZZ OK or FUZZ FAILED."""
+import os, random, shutil, subprocess, sys
+import reference
 
 here = os.path.dirname(os.path.abspath(__file__))
 
@@ -152,21 +150,6 @@ def misc_cases(r, n):
 
 # --- running ---
 
-def find_dx():
-    """bin/dx of the night's folder: $ZEPTO_DX, else the nearest bin/dx above this clone, wherever it lies."""
-    if os.environ.get("ZEPTO_DX"): return os.environ["ZEPTO_DX"]
-    d = here
-    while True:
-        if os.path.isfile(os.path.join(d, "bin", "dx")) and not os.path.isfile(os.path.join(d, "go.mod")): return os.path.join(d, "bin", "dx")
-        if os.path.dirname(d) == d: sys.exit("FUZZ FAILED: no bin/dx above %s; set ZEPTO_DX" % here)
-        d = os.path.dirname(d)
-
-def build(cmd, out, env=()):
-    if sys.platform == "darwin":  # build in the container, for macOS
-        cmd = [find_dx(), "env"] + list(env) + cmd
-    p = subprocess.run(cmd + ["-o", out], capture_output=True, text=True, cwd=os.path.dirname(out))
-    if p.returncode != 0: sys.exit("FUZZ FAILED: %s\n%s" % (" ".join(cmd), p.stderr))
-
 def run(exe, data, cwd):
     os.makedirs(cwd)
     p = subprocess.run([exe], input=data, capture_output=True, cwd=cwd, timeout=1200)
@@ -178,16 +161,13 @@ def main():
     zepto = os.path.abspath(a[0])
     n = int(a[2]) if len(a) > 2 else 20000
     seed = int(a[3]) if len(a) > 3 else 1
-    ref = os.path.join(os.path.dirname(zepto), "zepto-next")
-    if not os.path.exists(ref): ref = zepto
     r = random.Random(seed)
     cases = {"json": json_cases, "files": file_cases, "misc": misc_cases}[a[1]](r, n)
     data = ("\n".join(cases) + "\n").encode()
     prog = os.path.join(here, "fuzz_%s.zepto" % a[1])
-    t = tempfile.mkdtemp(dir=os.path.dirname(zepto))
+    t = reference.temp()
     try:
-        build([zepto, "build", "--native", prog], t + "/nat", ["ZEPTO_TARGET=darwin/arm64"])
-        build([ref, "build", prog], t + "/ref", ["GOOS=darwin", "GOARCH=arm64"])
+        reference.both(zepto, prog, t + "/nat", t + "/ref")
         want, got = run(t + "/ref", data, t + "/rw"), run(t + "/nat", data, t + "/nw")
     finally:
         shutil.rmtree(t, ignore_errors=True)

@@ -2,6 +2,7 @@
 // runtime/web.go that programs without routes use. Dates follow Go's time package: the proleptic
 // Gregorian calendar, UTC, and time.Unix's arithmetic, which wraps around for huge numbers.
 #include "desc.h"
+#include "password.h"
 #include "record.h"
 #include "rt.h"
 #include "strings.h"
@@ -438,13 +439,19 @@ Str *random_token_(i64 n) {
     Str *known = rec_run ? rec_token(n) : 0;
     if (known) return known;
     u8 *q;
-    Str *out = str_buf(n, &q);
+    Str *out = pw_token(n);
+    if (out) {
+        if (rec_run) rec_text(REC_TOKEN, out); // (the run before this one, which had made it, does not count)
+        return out;
+    }
+    out = str_buf(n, &q);
     u8 b[64];
     for (i64 len = 0; len < n;) {
         random_bytes(b, 64);
         for (int i = 0; i < 64; i++)
             if (b[i] < 248 && len < n) q[len++] = (u8)letters[b[i] % 62]; // 248 = 4 * 62: every letter is equally likely
     }
+    pw_keep_token(out);
     if (rec_run) rec_text(REC_TOKEN, out);
     return out;
 }

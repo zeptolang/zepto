@@ -1,14 +1,14 @@
 #!/bin/sh
-# Tests native/rt/big.c and native/rt/float.c against Go (math/big, strconv, runtime/rt.go).
-# Run it in the dev container from the working copy:   bin/heavy sh native/rt/test_num/run.sh
-# NUM_SCALE (default 1) multiplies the number of cases, NUM_SEED (default 1) picks them, and
+# Tests native/rt/big.c and native/rt/float.c against Go (math/big, strconv, and the runtime of Zepto 0.2.6), on Linux
+# ARM64 with GCC:   sh native/rt/test_num/run.sh
+# cases.gz has the answers of Go 1.27 to cases of the old generator (test_num/gen.go in the history, -scale 0.01). In 39
+# of them, at the end, the message of an error is Zepto's own (pow with three arguments, big of a text): the 31 that a
+# program can ask are the same in Zepto 0.2.6.
 # NUM_COVER=1 also lists the lines of big.c and float.c that no case reaches (gcov).
 # The last line is NUM OK or NUM FAILED.
 cd "$(dirname "$0")" || exit 1
 t=$(mktemp -d) || exit 1
 trap 'rm -rf "$t"' EXIT
-scale=${NUM_SCALE:-1}
-seed=${NUM_SEED:-1}
 status=0
 start=$(date +%s)
 elapsed() { echo "($(($(date +%s) - start)) s)"; }
@@ -52,10 +52,9 @@ else
     failed "cannot link a shared object"
 fi
 
-# 3. The hosted harness and the Go reference.
+# 3. The hosted harness.
 gcc -std=c11 -O2 -Wall -Wextra -Werror -DZEPTO_RT_VISIBLE -c harness.c -o "$t/harness.o" &&
     gcc -o "$t/harness" "$t/harness.o" "$t/big.o" "$t/float.o" -lm || failed "cannot build the harness"
-go build -o "$t/gen" gen.go || failed "cannot build gen.go"
 
 # The harness must notice wrong answers: five wrong cases.
 if [ $status -eq 0 ]; then
@@ -69,11 +68,11 @@ fi
 
 # 4. Every case, byte for byte.
 if [ $status -eq 0 ]; then
-    echo "== cases (seed $seed, scale $scale) $(elapsed)"
-    "$t/gen" -seed "$seed" -scale "$scale" | "$t/harness" || failed "mismatches"
+    echo "== cases $(elapsed)"
+    gzip -dc cases.gz | "$t/harness" || failed "mismatches"
 fi
 
-# 5. Fewer cases again, with the address and undefined-behaviour sanitizers.
+# 5. The same, with the address and undefined-behaviour sanitizers.
 if [ $status -eq 0 ]; then
     echo "== sanitizers $(elapsed)"
     SAN="-fsanitize=address,undefined -fno-sanitize-recover=all -g"
@@ -84,7 +83,7 @@ if [ $status -eq 0 ]; then
         gcc $SAN -o "$t/san-harness" "$t/san-harness.o" "$t/san-big.o" "$t/san-float.o" -lm ||
         failed "cannot build the sanitizer harness"
     if [ $status -eq 0 ]; then
-        "$t/gen" -seed $((seed + 1)) -scale 0.05 | ASAN_OPTIONS=detect_leaks=0 "$t/san-harness" ||
+        gzip -dc cases.gz | ASAN_OPTIONS=detect_leaks=0 "$t/san-harness" ||
             failed "sanitizer run"
     fi
 fi
@@ -99,7 +98,7 @@ if [ "${NUM_COVER:-0}" = 1 ] && [ $status -eq 0 ]; then
     done
     gcc -std=c11 -O2 -DZEPTO_RT_VISIBLE -c harness.c -o "$t/cov/harness.o" &&
         gcc --coverage -o "$t/cov/harness" "$t/cov/harness.o" "$t/cov/big.o" "$t/cov/float.o" -lm || failed "coverage build"
-    "$t/gen" -seed "$seed" -scale "$scale" | "$t/cov/harness" >/dev/null
+    gzip -dc cases.gz | "$t/cov/harness" >/dev/null
     (cd "$t/cov" && gcov -o . "$src/big.c" "$src/float.c" >/dev/null 2>&1)
     for f in big float; do
         echo "$f.c: lines never run:"

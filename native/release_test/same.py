@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Compares release builds with the own generator on a Mac: output, exit status, stderr with the lines "    at ..." (a
-program whose stderr differs only in these counts as "LINES"; LINES=0 does not look at them).
-usage: [TARGET=linux/amd64] RT=DIR same.py zepto WORKDIR tests|models|FILE.zepto... [VARIANT...]      variants: ll lto c (default: ll)
+program whose stderr differs only in these counts as "LINES"; LINES=0 does not look at them). Exit status 1 if any
+differs or is not built.
+usage: [TARGET=linux/amd64] RT=DIR same.py zepto WORKDIR tests|models|FILE.zepto... [VARIANT...]      variants: ll lto (default: ll)
 Every program runs with its .in (a FILE.zepto also with FILE-*.in) or nothing; models are the programs that models wrote, with up to INPUTS (12) inputs.
 Exit status 1 if a program differs, or with CHECK=1 if something is not proved.
 """
@@ -12,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.dirname(os.path.dirname(here))
 bench = os.path.dirname(os.path.dirname(root))  # the folder that holds wt, zepto-bench and langbench
-VARIANTS = {'ll': {'LTO': '0'}, 'lto': {'LTO': '1'}, 'c': {'VIA': 'c', 'LTO': '0'}}  # through C with LTO does not link on a Mac: cgen.go names the runtime by asm labels
+VARIANTS = {'ll': {'LTO': '0'}, 'lto': {'LTO': '1'}}
 zepto, work = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
 variants = [a for a in sys.argv[3:] if a in VARIANTS] or ['ll']
 jobs = []
@@ -81,7 +82,7 @@ def run(prog, inp):
         return ('TIMEOUT',), timeout
     p = argparse.Namespace(stdout=r[0], stderr=r[1], returncode=r[2])
     err = re.sub(rb'(?m)^gc: .*\n', b'', p.stderr)
-    if os.environ.get('LINES') == '0' or '.c' == os.path.splitext(prog)[1]: err = plain(err)
+    if os.environ.get('LINES') == '0': err = plain(err)
     return (p.stdout, p.returncode, err), time.time() - t
 
 def plain(err): return re.sub(rb'(?m)^    (at .*|\.\.\. \d+ more calls)\n', b'', err)
@@ -98,7 +99,7 @@ def one(job):
         b = subprocess.run(['sh', here + '/ll.sh', zepto, f, out], env={**os.environ, **VARIANTS[v]}, capture_output=True, text=True, errors='replace')
         took = time.time() - t
         if b.returncode:
-            refused = 'native:' in b.stderr or 'exists only for ARM64' in b.stderr or not os.path.exists(out + '.native')  # fetch on x86-64
+            refused = 'not supported yet' in b.stderr or not os.path.exists(out + '.native')
             res[v] = ('refused' if refused else 'NOT BUILT', b.stderr.strip()[-300:], took, 0, 0, 0)
             continue
         told = [l for l in b.stderr.split('\n') if l.startswith('llcheck:')]  # CHECK=1: what could not be proved
@@ -114,7 +115,6 @@ def one(job):
             y, ty = run(out, i)
             done += 1
             own_t, rel_t = own_t + tx, rel_t + ty
-            if v == 'c' and x != ('TIMEOUT',): x = x[:2] + (plain(x[2]),)
             traced += x != ('TIMEOUT',) and b'    at ' in x[2]
             if x != y and y != ('TIMEOUT',) and x[:2] == y[:2] and plain(x[2]) == plain(y[2]):
                 lines, d = lines + 1, f'{os.path.basename(i)}:\n{x[2].decode(errors="replace")[:700]}---\n{y[2].decode(errors="replace")[:700]}'

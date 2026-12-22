@@ -38,7 +38,10 @@ enum { REC_READ = 1, REC_WRITE_FILE, REC_APPEND, REC_EXISTS, REC_ISDIR, REC_LIST
 bool rec_file(int op, Str *path, Str *text, u64 *result);   // played back: true, and the result (or it fails as it did then)
 void rec_file_put(int op, Str *path, i64 e, Str *text, u64 result); // e: an errno, or 0
 _Noreturn void rec_path_fail(Str *path, i64 e); // files.c: fails as the functions of files do
-Response *rec_fetch(Str *url, Str *method, Str *body, void *headers, f64 timeout);
+Response *rec_fetch(Str *url, Str *method, Str *body, void *headers, f64 timeout, bool public);
+Str *rec_memory(Str *why, Str **trace);   // fail(): a run found no memory. Played back: the text and the trace of then
+void rec_room(void);                      // played back: a run that had failed so by now fails here
+
 
 // --- the data file (journal.c) ---
 
@@ -59,6 +62,9 @@ i64 rec_every(i64 i);
 void rec_enter(i64 now);          // a coroutine goes on
 void rec_leave(void);
 void rec_done(i64 rec, Str *why, bool every); // the code of the program has ended
+void rec_unbegun(i64 rec, Str *why); // there was no memory to begin its route
+void rec_left(bool full);         // the route is thrown away and runs again when its password is hashed; full: too many wait
+void rec_again(void);
 void rec_date(i64 *s);            // the second in a Date header
 void rec_answering(i64 rec);
 void rec_answer(i64 rec, i64 status, Str *wire);
@@ -81,10 +87,23 @@ void play_next(PlayStep *s);
 extern void (*play_yield)(void);  // suspends the coroutine that runs; web.c sets it
 bool play_ready(i64 rec);         // what the suspended run waits for is there
 bool play_unsynced(i64 rec, bool answer); // the recorded one did not wait for the disk here
+bool play_again(void);            // before a route runs: waits until its last run began. false: too many waited then
+Str *play_unbegun(i64 rec);       // why the route did not begin, or 0
 i64 play_step(Str *payload);      // instead of waiting in send() and sleep(): the flags of rec_step
 void play_req_info(i64 rec, Str *method, Str *path, Str *route);
 _Noreturn void play_differs(i64 rec, Str *what);
 
 bool rec_fault(u64 addr); // core.c: a write into the recording failed (SIGBUS); true: go on
 u64 rec_hash(const u8 *p, i64 n);
+#ifdef ZEPTO_RUNTIME_TESTS
+Str *env_(Str *name);
+// A switch of the tests. A recording does not know of it, only of what it did.
+static inline Str *test_switch(Str *name) {
+    i64 run = rec_run;
+    rec_run = 0;
+    Str *v = rec_on == REC_PLAY ? 0 : env_(name);
+    rec_run = run;
+    return v;
+}
+#endif
 #endif

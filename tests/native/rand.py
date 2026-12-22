@@ -1,10 +1,9 @@
-"""Random programs for the differential test of the native backend.
+"""Random programs for the differential test of the compiler.
 
-usage: rand.py ZEPTO N [--noopt] [--ref ZEPTO2] [--seed S] [--bundle K] [--jobs J] [--keep DIR] [--print I]
+usage: ZEPTO_REF=path/to/zepto-026 rand.py ZEPTO N [--noopt] [--seed S] [--bundle K] [--jobs J] [--keep DIR] [--print I]
 
-Makes N random programs from the seed, built only from what the finished stages of the native backend
-translate, and compares the Go build with the native build of each (stdout, exit status, error message).
-Building through Go takes a quarter of a second, so K programs (default 50) share one file: every
+Makes N random programs from the seed and compares what each prints when it is built by ZEPTO and by the frozen reference
+(stdout, exit status, stderr; see diff.py). The reference takes a quarter of a second for a build, so K programs (default 50) share one file: every
 program is a set of functions and globals with its own prefix, and the file's main runs them one after
 the other, each in its own try. When a file differs, its programs are run again one by one, each as a
 file of its own (then an uncaught error ends the process), and the first that differs is shown and,
@@ -530,7 +529,7 @@ class Gen:
         """An optional list, string, map or struct that is none on some runs, narrowed inside and outside a
         loop (if, and, continue, break, while, match, ??, !), in a function value called both with none and
         with a value; and guards of an index, a divisor and a variant inside loops. These are the facts on
-        one path that native/opt.go must not carry to another (tests/native/opt_facts.zepto)."""
+        one path that selfnative/opt.zepto must not carry to another (tests/native/opt_facts.zepto)."""
         r = self.r
         e = self.emit
         t, a, b = r.choice([("[int]", self.expr("[int]", 3), "len(o) + o[0]"), ("str", self.expr("str", 3), "len(o) + len(o.upper())"),
@@ -820,7 +819,7 @@ def main():
     if len(argv) < 2:
         sys.exit(__doc__)
     zepto, n = os.path.abspath(argv[0]), int(argv[1])
-    seed, k, jobs, keep, show, ref = "1", 50, 3, None, None, os.environ.get("ZEPTO_REF")
+    seed, k, jobs, keep, show = "1", 50, 3, None, None
     i = 2
     while i < len(argv):
         if argv[i] == "--seed": seed = argv[i + 1]
@@ -828,16 +827,14 @@ def main():
         elif argv[i] == "--jobs": jobs = int(argv[i + 1])
         elif argv[i] == "--keep": keep = argv[i + 1]
         elif argv[i] == "--print": show = int(argv[i + 1])
-        elif argv[i] == "--ref": ref = argv[i + 1]
         elif argv[i] == "--noopt": zdiff.NOOPT = True; i -= 1
         i += 2
     if show is not None:
         print(program(seed, show, ""), end="")
         return
-    ctx = zdiff.context(zepto, 1, [], [], None, jobs, ref)
-    tmp = tempfile.mkdtemp(dir=os.path.dirname(zepto))
+    ctx = zdiff.context(zepto, 1, [], [], None, jobs)
+    tmp = tempfile.mkdtemp(dir=ctx["tmp"])
     count = zdiff.collections.Counter()
-    why = zdiff.collections.Counter()
     failed = []
 
     def split(out):  # what each program of a file printed, by the "== N" lines of its main
@@ -886,7 +883,6 @@ def main():
         for done, res in enumerate(ex.map(check, groups)):
             for ids, kind, detail in res:
                 count[kind] += len(ids)
-                if kind == "unsupported": why[detail] += len(ids)
                 if kind == "different": failed.append((ids, detail))
                 if kind == "known": print("KNOWN %s: programs %s of seed %s" % (detail or "difference", ids, seed), flush=True)
             if (done + 1) % 100 == 0:
@@ -898,9 +894,8 @@ def main():
             os.makedirs(keep, exist_ok=True)
             open(os.path.join(keep, "seed%s-%d.zepto" % (seed, ids[0])), "w").write(program(seed, ids[0], ""))
     if len(failed) > 5: print("... and %d more: %s" % (len(failed) - 5, " ".join(str(ids[0]) for ids, _ in failed[5:60])))
-    if why: print("unsupported because:", ", ".join("%s (%d)" % kv for kv in why.most_common(8)))
-    print("random programs %d (seed %s, %d per file): same %d, different %d, unsupported %d, refused %d, reference broken %d" % (
-        n, seed, k, count["same"], count["different"], count["unsupported"], count["refused"], count["reference broken"]))
+    print("random programs %d (seed %s, %d per file): same %d, different %d, refused %d, reference broken %d" % (
+        n, seed, k, count["same"], count["different"], count["refused"], count["reference broken"]))
     if count["known"]: print("known differences (see KNOWN in diff.py): %d" % count["known"])
     print("RANDOM OK" if not failed and count["same"] > 0 else "RANDOM FAILED")
     sys.exit(1 if failed or count["same"] == 0 else 0)

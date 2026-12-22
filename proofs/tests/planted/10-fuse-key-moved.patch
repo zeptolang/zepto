@@ -1,0 +1,10 @@
+--- a/selfnative/opt.zepto
++++ b/selfnative/opt.zepto
+@@ -289,7 +289,6 @@
+                             let in_m = u.a in m_eq
+                             let in_k = u.a in k_eq
+                             m_eq.discard(u.dst)
+-                            k_eq.discard(u.dst)
+                             if in_m { m_eq.add(u.dst) }
+                             if in_k { k_eq.add(u.dst) }
+                         } elif u.op == "fbits" and k_flt != -1 and u.a == k_flt {

@@ -22,7 +22,6 @@ usage:
   zepto replay --at RUN RECORDING [PATH]      show this run instead
   zepto replay --test FILE RECORDING [PATH]   also write a test that fails in the same way
   zepto diff OLD NEW RECORDING                run two versions of a program on one recording and compare them
-  zepto diff [--json] OLD NEW                 what the sources of two versions tell, without running them
 A service records when it is started with ZEPTO_RECORD=FOLDER. RECORDING is that folder or one log in it.
 END
     exit 2
@@ -46,7 +45,7 @@ logs() {
         [ -f "$f" ] || continue
         [ $(wc -c < "$f") -ge 32 ] || continue # killed when it had just created it
         # (The name of the format, as in native/rt/record.c.)
-        [ "$(head -c 8 "$f" | LC_ALL=C tr -d '\000')" = ZREC0004 ] || { : > "$tmp/unread"; echo "zepto $cmd: $shown/${f##*/} is not played: its head is damaged, or another version of Zepto recorded it" >&2; continue; }
+        [ "$(head -c 8 "$f" | LC_ALL=C tr -d '\000')" = ZREC0005 ] || { : > "$tmp/unread"; echo "zepto $cmd: $shown/${f##*/} is not played: its head is damaged, or another version of Zepto recorded it" >&2; continue; }
         if [ -z "$(first "$f")" ]; then
             [ "$(tail -c +33 "$f" | LC_ALL=C tr -d '\000' | head -c 1 | wc -c)" -gt 0 ] || continue # killed before it wrote anything
             : > "$tmp/unread"; echo "zepto $cmd: $shown/${f##*/} is not played: its beginning is lost" >&2; continue
@@ -244,7 +243,8 @@ try() { # [all]
 words=
 try; code=$?
 if [ $code = 2 ]; then
-    echo 'A test cannot do what this run did: tests call routes, not `every`, and see an event stream only as a whole.'
+    echo 'A test cannot do what this run did: tests call routes, not `every`, see an event stream only as a whole, and have the'
+    echo 'memory of this machine, not the limit of the service.'
     exit 0
 fi
 if [ $code -gt 2 ]; then

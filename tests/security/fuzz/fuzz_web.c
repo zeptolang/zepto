@@ -151,9 +151,18 @@ static i64 next_piece(void) {
     return 1 + (pieces >> 8) % (1u << 2 * cut);
 }
 
+// The counters of what clients have sent (count_in) are the sums over the connections.
+static void check_counters(void) {
+    i64 sum = 0, few = 0, waits = 0, whole = 0;
+    for (i64 i = 0; i < nconns; i++)
+        if (conns[i]->kept_in) *(conns[i]->kept_in == &behind ? &waits : conns[i]->kept_in == &little ? &few : &sum) += conns[i]->kept, whole += conns[i]->whole;
+    if (sum != unfinished || few != little || waits != behind || whole != bodies) host_bug("a counter of what clients have sent is wrong");
+}
+
 static i64 poll_client(void *events, i64 max, i64 ms) {
     (void)max;
     EpollEvent *e = events;
+    check_counters();
     if (++turns > 4 * client.n + 4000) host_bug("the loop of the server spins");
     if (turns == 1) return e->events = 1, e->data = TAG_LISTEN, 1;
     if (client.closed) { // SIGTERM, once: serve ends
@@ -192,6 +201,7 @@ static void run(const u8 *p, i64 n, int how, bool ends, bool slow, u8 **out, i64
     Str *msg = host_run(serve, 0);
     if (msg) fprintf(stderr, "serve failed: %.*s\n", (int)msg->len, msg->p), host_bug("serve failed");
     if (host_peak > (u64)200 << 20) host_bug("more than 200 MB for one client");
+    if (unfinished || little || behind) host_bug("something is counted when all clients are gone");
     for (i64 i = 0; i + 34 < client.nout; i++) // the time may differ
         if (memcmp(client.out + i, "\r\nDate: ", 8) == 0) memset(client.out + i + 8, 'D', 25);
     *out = client.out, *nout = client.nout;
@@ -205,6 +215,9 @@ int LLVMFuzzerTestOneInput(const u8 *data, size_t size) {
     i64 na, nb;
     run(copy, (i64)size - 1, -1, o & 8, false, &a, &na);
     run(copy, (i64)size - 1, o & 7, o & 8, o & 16, &b, &nb);
+#ifdef CROWD // with so little room, the way the bytes come decides who gets a 503
+    na = nb = 0;
+#endif
     if (na != nb || memcmp(a, b, na)) {
         fprintf(stderr, "--- at once\n%.*s\n--- in pieces\n%.*s\n---\n", (int)na, a, (int)nb, b);
         host_bug("the answers depend on how the request arrives");

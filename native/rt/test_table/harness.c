@@ -84,10 +84,10 @@ static void set(TableDecl *t, Str *id, i64 col, u64 v) { Row r = need(t, id); ta
 static List *some(Words *w, i64 from) { List *l = list_new(0, 8, ATOMIC); for (i64 i = from; i < w->n; i++) list_push(l, (u64)num(w->w[i])); return l; }
 
 static void show_rows(Buf *b, TableDecl *t) {
-    i64 pos = 0;
+    i64 pos = 0, n = 0;
     buf_c(b, "[");
     for (Row r; (r = table_next(t, &pos));) {
-        buf_c(b, pos > 1 ? ", (" : "(");
+        buf_c(b, n++ ? ", (" : "(");
         for (i64 c = 0; c < t->ncols; c++) {
             if (c) buf_c(b, ", ");
             if (t->row->args[2 + 2 * c] == P) buf_str(b, rt_show(Text, *(u64 *)r[c]));
@@ -184,8 +184,7 @@ extern bool rt_arena_on;
 static bool arena_mode; // routes run in the memory of a request
 static i64 wiped;
 static void line(const u8 *p, i64 n) {
-    static u8 *from;
-    if (arena_mode) rt_arena_on = true, from = rt_alloc(8, SCAN), rt_arena_on = false;
+    i64 arena = arena_mode ? rt_arena_begin() : -1;
     TryFrame f;
     Str *e = rt_try_enter(&f);
     i64 status = 200;
@@ -202,13 +201,7 @@ static void line(const u8 *p, i64 n) {
         rt_try_leave(&f);
     }
     printf("    > %ld %.*s\n", (long)status, (int)e->len, (const char *)e->p);
-    if (arena_mode) { // the memory of the request is gone after the answer
-        rt_arena_on = true;
-        u8 *to = rt_alloc(8, SCAN);
-        rt_arena_on = false;
-        // more than this may reach into another chunk, and what lies between two chunks is not ours
-        if (to > from && to - from < 1 << 15) memset(from, 0xEE, to - from), wiped++;
-    }
+    if (arena >= 0) rt_arena_end(arena), wiped++; // the memory of the request is gone after the answer
 }
 
 int main(int argc, char **argv) {

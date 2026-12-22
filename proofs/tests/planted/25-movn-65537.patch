@@ -1,0 +1,11 @@
+--- a/selfnative/arm64.zepto
++++ b/selfnative/arm64.zepto
+@@ -70,7 +70,7 @@
+ }
+ 
+ fn mov_imm(c: Code, rd: int, v: int) {
+-    if v < 0 and v >= -65536 {
++    if v < 0 and v >= -65537 {
+         emit(c, x_movn(rd, ~v & 0xffff))
+         return
+     }

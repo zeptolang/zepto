@@ -319,12 +319,60 @@ i64 pw_check(PwJob *j) {
     return j->ok & (diff == 0);
 }
 
+// --- what the runs of a request have found out (password.h) ---
+
+PwRun *pw_run;
+bool (*pw_may_leave)(void);
+void (*pw_leave)(void);
+
+static bool same(Str *a, Str *b) { return a == b || (a && b && a->len == b->len && memcmp(a->p, b->p, (size_t)a->len) == 0); }
+
+void pw_again(PwRun *r) { r->at = 0; }
+
+// The next call that the run before has made too, or 0 if this one is new.
+static PwKept *next_kept(void) { return pw_run && pw_run->at < pw_run->n ? &pw_run->kept[pw_run->at] : 0; }
+
+static PwKept *keep(i64 kind, Str *p, Str *hash) {
+    if (!pw_run->kept) pw_run->kept = rt_alloc(PW_KEPT * sizeof(PwKept), SCAN);
+    PwKept *k = &pw_run->kept[pw_run->n++];
+    k->kind = kind, k->p = p, k->hash = hash;
+    return k;
+}
+
+static void other_way(void) { pw_run->n = pw_run->at = PW_KEPT; } // from here on nothing is known and nothing is kept
+
+static u64 pw_result(PwKept *k, PwJob *j) { return k->kind == PW_HASH ? (u64)pw_hash(j) : (u64)pw_check(j); }
+
+void pw_finish(PwRun *r) {
+    PwKept *k = &r->kept[r->n - 1];
+    k->result = pw_result(k, r->job);
+    r->job = 0;
+}
+
+static PwJob *begin(i64 kind, Str *p, Str *hash) { // no hash, such as of an unknown user: the same work, and not ok
+    return kind == PW_CHECK && hash ? pw_begin_check(p, hash) : pw_begin_hash(p);
+}
+
+static u64 password(i64 kind, Str *p, Str *hash) {
+    PwKept here = {kind, p, hash, 0}, *k = next_kept();
+    if (k && k->kind == kind && same(k->p, p) && same(k->hash, hash)) return pw_run->at++, k->result;
+    if (k) other_way();
+    if (pw_run && pw_run->n < PW_KEPT && pw_may_leave()) {
+        keep(kind, p, hash);
+        pw_run->job = begin(kind, p, hash);
+        pw_leave();
+        __builtin_unreachable();
+    }
+    PwJob *j = begin(kind, p, hash);
+    pw_step(j, j->left);
+    return pw_result(&here, j);
+}
+
+// (A recording gets the result from every run of a route: only the last one counts.)
 Str *hash_password_(Str *p) {
     Str *h = rec_run ? rec_known(REC_HASH) : 0;
     if (h) return h;
-    PwJob *j = pw_begin_hash(p);
-    pw_step(j, j->left);
-    h = pw_hash(j);
+    h = (Str *)password(PW_HASH, p, 0);
     if (rec_run) rec_text(REC_HASH, h);
     return h;
 }
@@ -332,9 +380,19 @@ Str *hash_password_(Str *p) {
 i64 check_password_(Str *p, Str *hash) {
     Str *known = rec_run ? rec_known(REC_CHECK) : 0;
     if (known) return known->p[0] == '1';
-    PwJob *j = hash ? pw_begin_check(p, hash) : pw_begin_hash(p); // no hash, such as of an unknown user: the same work, and not ok
-    pw_step(j, j->left);
-    i64 ok = pw_check(j);
+    i64 ok = (i64)password(PW_CHECK, p, hash);
     if (rec_run) rec_text(REC_CHECK, ok ? S("1") : S("0"));
     return ok;
+}
+
+Str *pw_token(i64 n) {
+    PwKept *k = next_kept();
+    if (!k) return 0;
+    if (k->kind == PW_TOKEN && k->p->len == n) return pw_run->at++, k->p;
+    other_way();
+    return 0;
+}
+
+void pw_keep_token(Str *t) {
+    if (pw_run && pw_run->n < PW_KEPT) keep(PW_TOKEN, t, 0), pw_run->at++;
 }

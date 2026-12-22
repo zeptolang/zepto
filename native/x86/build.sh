@@ -5,6 +5,7 @@
 #   native/x86/build.sh [OUT]        LLVM=dir of clang, llvm-*   LLD=ld.lld   RT_DIR=another folder of sources
 # The same sources and tools give the same bytes.
 set -e
+export LC_ALL=C # the order of `*` and sort is in the image
 here=$(cd "$(dirname "$0")" && pwd)
 out=${1:-$here/../rt/rt_amd64.elf}
 case $out in /*) ;; *) out=$PWD/$out ;; esac

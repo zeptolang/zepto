@@ -1,0 +1,11 @@
+--- a/selfnative/opt.zepto
++++ b/selfnative/opt.zepto
+@@ -386,7 +386,7 @@
+                 prefix.append(Ins("br", a=p, b=-1, imm=0, cond=1, t=hit_id, e=miss_id, line=get_ins.line, file=get_ins.file))
+                 cur.ins = prefix
+                 out_blocks.append(cur)
+-                let at_ins = Ins("call", dst=-1, sym="map_at", args=[get_ins.args[0], get_ins.args[1]], line=get_ins.line, file=get_ins.file)
++                let at_ins = Ins("call", dst=-1, sym="map_at", args=[get_ins.args[0], get_ins.args[1]], line=set_ins.line, file=get_ins.file)
+                 let dead_ins = Ins("dead", line=get_ins.line, file=get_ins.file)
+                 out_blocks.append(IrBlock(miss_id, [at_ins, dead_ins]))
+                 let hit_ins: [Ins] = [Ins("load", dst=get_ins.dst, a=p, b=-1, imm=0, size=8, hdr=false, line=get_ins.line, file=get_ins.file)]

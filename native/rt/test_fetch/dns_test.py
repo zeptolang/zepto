@@ -3,7 +3,7 @@
     python3 dns_test.py HARNESS [--random N] [--go GOCHECK]
 
 The name in the question says what the server does (Zone.answer). The expected outcomes of the cases by hand
-stand here; with --go (gocheck dns, Linux) Go's own resolver answers the same names too, and its
+stand here; with --go (the frozen gocheck, Linux) Go's own resolver answers the same names too, and its
 addresses and errors must be the same. The last line is DNS OK or DNS FAILED."""
 import collections, os, random, re, socket, struct, subprocess, sys, tempfile, threading, time
 

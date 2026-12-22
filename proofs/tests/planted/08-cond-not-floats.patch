@@ -1,0 +1,21 @@
+--- a/selfnative/opt.zepto
++++ b/selfnative/opt.zepto
+@@ -227,15 +227,11 @@
+                 continue
+             }
+             if br.cond != 1 and br.cond != 0 { continue }
+-            let t = br.t
+-            let e = br.e
+-            if br.cond == 0 {  # branch if the comparison is false
+-                t, e = e, t
+-            }
+             let nb = copy_ins(st)
+             nb.dst = -1
+-            nb.t = t
+-            nb.e = e
++            nb.t = br.t
++            nb.e = br.e
++            if br.cond == 0 { nb.cond = cond_not(st.cond) }  # branch if the comparison is false
+             nb.op = if st.op == "fset" { "fbr" } else { "br" }
+             b.ins[i + 1] = nb
+             b.ins[i] = new_ins("nop")

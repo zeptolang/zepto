@@ -6,6 +6,7 @@
 # The blob is one position-independent image with no relocations and no libc. The compiler copies it
 # into every program and calls its functions by the addresses in its symbol table.
 set -e
+export LC_ALL=C # the order of `*` is in the blob
 out=rt_arm64.elf hooks=
 [ -z "$HOOKS" ] || { out=$(realpath -m "$HOOKS") hooks=-DZEPTO_RUNTIME_TESTS; mkdir -p "$(dirname "$out")"; }
 cd "$(dirname "$0")"

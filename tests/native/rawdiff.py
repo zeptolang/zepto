@@ -1,6 +1,6 @@
 """The reviewer's differential test on raw sockets (copied from the review of native-web; run it with rawdiff.sh).
     python3 rawdiff.py SBIN NAME N SEED
-SBIN/NAME.ref is the Go build, SBIN/NAME.nat the native build of svc/NAME.zepto. N requests are made
+SBIN/NAME.ref is the service rv/NAME.zepto built by the frozen reference, SBIN/NAME.nat built by the compiler under test. N requests are made
 from the routes of the service (table SPECS below), sent to both servers in the same order, and the
 answers compared byte for byte except the Date header. Modes: plain, pipelined, slow (bytes in pieces
 with pauses), cut (half a request, then the writing side closed), HEAD, Expect: 100-continue, HTTP/1.0,
@@ -67,6 +67,8 @@ FLOATS = ["0", "0.5", "1.0", "1", "-0.0", "1e-3", "nan", "inf", "-inf", "1e400",
 STRS = ["a", "abc", "abcdef", "abcdefg", "", "%C3%A9t%C3%A9", "%FF", "%E2%82%AC%E2%82%AC", "a+b", "a%20b", "%00", "%zz", "x%2Fy", "low", "mid", "high", "HIGH",
         "2026-05-01", "2026-02-30", "2026-05-01T12:30", "2026-05-01T12:30:59Z", "2026-13-01", "javascript:alert(1)", "JAVASCRIPT%3Ax", "%26%23106%3Bavascript:1",
         "http://x.y/%3Cz%3E", "mailto:a@b", "tel:+1", "%3Cb%3E%26%22%27", "&lt;", "a;b", "fixed", "%F0%9F%98%80", "%ED%A0%80", "..", "/", "data:x", "sms:1;x"]
+# In a path "..", a leading "/", a backslash and %00 are refused with 404 since 0.2.7, unlike the reference: tests/security/rules.py
+PATHS = [s for s in STRS if s not in ("..", "/", "%00")]
 BOOLS = ["true", "false", "1", "0", "on", "True", "", "yes"]
 ASCII = "abcdefghijklmnopqrstuvwxyz0123456789"
 
@@ -139,7 +141,7 @@ def multipart(fields, files):
 def r1():
     c = rng.randint(0, 5)
     if c == 0: return "GET", "/i/%s/%s%s" % (pick(INTS), pick(INTS), q("k=" + pick(INTS), "f=" + pick(FLOATS), "on=" + pick(BOOLS))), None, ""
-    if c == 1: return "GET", "/s/%s%s" % (pick(STRS) or "x", q("lvl=" + pick(STRS), "d=" + pick(STRS), "t=" + pick(STRS), "opt=" + pick(STRS))), None, ""
+    if c == 1: return "GET", "/s/%s%s" % (pick(PATHS) or "x", q("lvl=" + pick(STRS), "d=" + pick(STRS), "t=" + pick(STRS), "opt=" + pick(STRS))), None, ""
     if c == 2: return "GET", "/f" + q("x=" + pick(FLOATS), "y=" + pick(FLOATS)), None, ""
     if c == 3: return pick(["GET", "POST", "DELETE", "PUT", "HEAD"]), "/m/" + pick(["fixed", "1", "0", "-1", "x", "%66ixed", "9007199254740992", ""]), None, ""
     return "GET", "/q" + q("a=" + pick(STRS), "b=" + pick(STRS), "a=" + pick(STRS)), None, ""
@@ -350,7 +352,8 @@ def main():
         return outs
     if NAME not in ("r7_state", "r6_errors"):  # order-dependent state: answers of concurrent requests need not agree
         ra, na = many(ref.port), many(nat.port)
-        d = sum(1 for x, y in zip(ra, na) if x != y)
+        # PATCH /profile of r8_auth answers with one value that all clients share: it depends on the order, 0.2.6 differs from itself too
+        d = sum(1 for r, x, y in zip(reqs, ra, na) if x != y and not (NAME == "r8_auth" and r.startswith(b"PATCH /profile") and x[:15] == y[:15]))
         print("1000 connections at once: %d answers differ, %d native answers empty" % (d, sum(1 for y in na if not y)))
         bad += d
     # SIGTERM under load: 40 requests in flight (half sent slowly), then the signal
@@ -389,9 +392,11 @@ def main():
         for l in list(difflib.unified_diff(re_.decode(errors="replace").splitlines(), ne.decode(errors="replace").splitlines(), lineterm=""))[:12]: print("  ", l)
     if rc != nc or ro != no or re_ != ne: bad += 1
     print("RAWDIFF OK" if bad == 0 else "RAWDIFF FAILED")
+    return 1 if bad else 0
 
 try:
-    main()
+    status = main()
 finally:
     for sv in list(SERVERS):
         if sv.alive(): sv.p.kill()
+sys.exit(status)

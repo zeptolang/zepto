@@ -10,6 +10,7 @@
 # file, else nothing is written. The files are in build/release/: one archive for each target and SHA256SUMS. The same
 # checkout gives the same bytes, whichever Zepto and system it started from.
 set -e
+export LC_ALL=C # one order of `*` and sort everywhere: it is in the files
 cd "$(dirname "$0")/.."
 say() { printf '%s\n' "$*"; }
 die() { printf 'release/build.sh: %s\n' "$*" >&2; exit 1; }

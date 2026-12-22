@@ -38,8 +38,9 @@ struct RpLine {
     missing: int = -1
     what: str = ""
     differs: int = -1
-    held: int = 0  # what the recording does not have: 1 a password of the request, 2 its body, 4 one in the environment
+    held: int = 0  # what the recording does not have: 1 a password of the request, 2 its body, 4 one in the environment, 8 rows with one, 16 where a request ran out of memory
     made: int = -1
+    memory: int = -1
     end: int = -9  # the last request; -1: there was none
     unanswered: int = 0
     cut: int = -1
@@ -75,6 +76,8 @@ struct RpRun {
     gap: str = ""  # why the recording ends there although the program went on
     other: bool = false  # it answered or stored something else than when it was recorded
     made: [str] = []  # tokens that it made
+    short: [str] = []  # the errors with which it ran out of memory, caught or not
+    told: bool = false  # it had enough in the playback, and was ended where the recorded run had none
 }
 
 struct RpReport {
@@ -153,6 +156,9 @@ fn rp_read(path: str) -> RpReport {
             if l.gap == 1 { r.early = l.what } else { r.without.append(l.what) }
         } elif l.made >= 0 {
             run(l.made).made.append(l.text)
+        } elif l.memory >= 0 {
+            run(l.memory).short.append(l.why)
+            if l.is != 0 { run(l.memory).told = true }
         } elif l.missing >= 0 {
             run(l.missing).missing.append(l.what)
         } elif l.differs >= 0 {

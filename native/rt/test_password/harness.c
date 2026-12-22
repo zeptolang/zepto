@@ -1,4 +1,4 @@
-// Checks native/rt/password.c against the cases of gen.go (stdin), makes hashes for Go to check, and measures:
+// Checks native/rt/password.c against the cases of cases.gz (stdin), makes hashes for Python to check, and measures:
 //
 //	harness check <cases     harness make N SEED     harness bench
 #include "../password.c"

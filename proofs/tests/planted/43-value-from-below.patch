@@ -1,0 +1,27 @@
+--- a/selfnative/regalloc.zepto
++++ b/selfnative/regalloc.zepto
+@@ -272,7 +272,6 @@ fn allocate(f: Func, pools: Pools) -> Alloc {
+     let start = [1 << 30] * n
+     let end = [-2] * n
+     let wishes = len(pools.want) > 0
+-    let into = [false] * n  # there before the first instruction of the block where its interval starts
+     let fresh = [false] * n  # with wishes: computed where its interval starts, by an instruction that does not read it
+     let touch = (r: int, p: int) => {
+         if p < start[r] { start[r] = p }
+@@ -284,7 +283,6 @@ fn allocate(f: Func, pools: Pools) -> Alloc {
+     pos = 0
+     for b in f.blocks {
+         for r in bit_members(live_in[b.id]) {
+-            if start[r] > first[b.id] { into[r] = true }
+             touch(r, first[b.id])
+         }
+         for r in bit_members(live_out[b.id]) {
+@@ -344,7 +342,7 @@ fn allocate(f: Func, pools: Pools) -> Alloc {
+             nslots += 1
+             continue
+         }
+-        let k = bisect_left(calls, if into[r] { start[r] } else { start[r] + 1 })  # the first call that it must survive
++        let k = bisect_left(calls, start[r] + 1)  # the first call after the start
+         ivs.append(Interval(r, start[r], end[r], must_call[r] or (k < len(calls) and calls[k] < end[r]), touched[r]))
+     }
+     ivs.sort(key=iv => if fresh[iv.r] { iv.start * 2 + 1 } else { iv.start * 2 })

@@ -1,0 +1,11 @@
+--- a/selfnative/arm64.zepto
++++ b/selfnative/arm64.zepto
+@@ -593,7 +593,7 @@
+             let idx = ru(c, i.b, 17)
+             emit(c, x_memr(reg, rt, base, idx, i.size != 1))
+         } else {
+-            mem(c, imm, rt, base, i.imm, if i.size == 1 { 1 } else { 8 })
++            mem(c, imm, rt, base, i.imm, 8)
+         }
+         if op == "load" { wd(c, v, rt) }
+     } elif op == "loadg" or op == "storeg" {

@@ -21,10 +21,10 @@ def ask(port, path):
 
 zepto = os.path.abspath(sys.argv[1])
 svc = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web", "overflow", "endless.zepto")
-t = tempfile.mkdtemp(dir=os.path.dirname(zepto))
+t = tempfile.mkdtemp()
 ok = True
 try:
-    subprocess.run([zepto, "build", "--native", svc, "-o", t + "/s"], check=True)
+    subprocess.run([zepto, "build", svc, "-o", t + "/s"], check=True)
     s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
     err = open(t + "/err", "wb+")
     p = subprocess.Popen([t + "/s", str(port), t + "/data"], stdout=subprocess.PIPE, stderr=err)

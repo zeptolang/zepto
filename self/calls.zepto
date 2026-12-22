@@ -154,9 +154,9 @@ fn call(c: Checker, p: Pos, callee: Expr, args: [Expr], named: [NamedArg], want:
                 # sorted(row.parts), enumerate, zip, min and the like hand on what is in the list they get, and a
                 # function they are given may change it: then they get a copy of the part of the row.
                 let given = e.args + [n.x for n in e.named]
-                if carries(t) or any([fn_typed(c, a) for a in given]) {
+                if changeable(t) or any([fn_typed(c, a) for a in given]) {
                     for a in given {
-                        if row_field(c, a) and holds_parts(c.types_at.get(expr_key(a))) {
+                        if row_field(c, a) and hands_on(c.types_at.get(expr_key(a))) {
                             c.borrowed.pop(expr_key(a))
                         }
                     }

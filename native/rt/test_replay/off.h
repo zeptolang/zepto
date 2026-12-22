@@ -20,5 +20,6 @@ void rec_env_put(Str *name, Str *v) { (void)name, (void)v; __builtin_trap(); }
 List *rec_args(void) REC_OFF
 bool rec_file(int op, Str *path, Str *text, u64 *result) { (void)op, (void)path, (void)text, (void)result; __builtin_trap(); }
 void rec_file_put(int op, Str *path, i64 e, Str *text, u64 result) { (void)op, (void)path, (void)e, (void)text, (void)result; __builtin_trap(); }
-Response *rec_fetch(Str *url, Str *method, Str *body, void *headers, f64 timeout) { (void)url, (void)method, (void)body, (void)headers, (void)timeout; __builtin_trap(); }
+Response *rec_fetch(Str *url, Str *method, Str *body, void *headers, f64 timeout, bool public) { (void)url, (void)method, (void)body, (void)headers, (void)timeout, (void)public; __builtin_trap(); }
+Str *rec_memory(Str *why, Str **trace) { (void)why, (void)trace; __builtin_trap(); }
 void rec_bytes(u8 *p, i64 n) { (void)p, (void)n; __builtin_trap(); }

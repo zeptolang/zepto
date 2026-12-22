@@ -89,6 +89,9 @@ fn rp_differs(r: RpReport) {
         print("place, so what follows from these rows is different here. That need not be an error of the program.")
     } elif r.held & 2 != 0 {
         print("The body of this request was too large for the recording, so another one stands in its place. ZEPTO_RECORD_MB sets the limit.")
+    } elif r.held & 16 != 0 {
+        print("This request, or one before it, ran out of memory. A recording does not have where exactly, so a program that goes on after")
+        print("such an error, or that changes a global around it, may go another way here. That need not be an error of the program.")
     } else {
         print("Here the program does something else than the recorded one. Is this its source, unchanged? `zepto diff` compares two versions.")
         if r.held & 4 != 0 { print("(Or it uses a password from the environment: the recording has another text in its place.)") }
@@ -146,6 +149,12 @@ fn rp_show(p: RpProgram, r: RpReport, no: int, st: RpState) {
     if x.why != "" {
         print(f"error: {x.why}")
         print(x.trace.rstrip())
+    } elif len(x.short) > 0 {
+        print(f"it caught: {x.short[0]}")
+    }
+    if x.told {
+        print("(There was enough memory in the playback. The run was ended because it is recorded that it ran out here, or before: others may")
+        print("have held the rest then. Or this program needs less than the recorded one: `zepto diff` compares two versions.)")
     }
     let by: {str: [int]} = {}
     for t, id in x.saw {
@@ -546,6 +555,7 @@ fn replay_command(a: [str]) -> int {
     if len(a) < 7 { return rp_usage() }
     let x = r.runs.get(no)
     if x == none or x.every >= 0 or x.route == "" or x.head == "" or len(x.parts) > 0 { return 4 }  # nothing that a test can call
+    if len(x.short) > 0 or x.why.startswith("out of memory") { return 4 }  # a test would take all that this machine may give
     let text, why = rp_test(p, x, st, len(a) > 7)
     write_file(a[6], text)
     # For the script: the words that the test has to end with, the place of the error, and the words for people.

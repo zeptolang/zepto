@@ -1,0 +1,13 @@
+# between reading m[k] and writing it a function value makes the map grow, so that its slots move
+fn update(m: {int: int}, k: int, f: fn(int) -> int) {
+    m[k] = m.get(k, 0) + f(k)
+}
+
+fn main() {
+    let m = {1: 10}
+    update(m, 1, k => {
+        for i in range(100, 400) { m[i] = i }
+        return k
+    })
+    print(m[1], len(m))
+}

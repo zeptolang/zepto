@@ -1,4 +1,4 @@
-# Text forms of tokens and trees, the same as `zepto emit --tokens` and `zepto emit --ast` print.
+# Text forms of tokens and trees, the same as `emit --tokens` and `emit --ast` of Zepto 0.2.6 printed.
 
 # quote writes a string in double quotes with \\ \" \n \t \r and \xHH for other control bytes.
 fn quote(s: str) -> str {

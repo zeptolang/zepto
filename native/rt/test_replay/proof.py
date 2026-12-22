@@ -117,6 +117,32 @@ def middle_requests(port, rnd):
     out = [(4, B.format_raw_http("POST", f"/pay/k{i % 25}", {"Content-Type": "text/plain"}, os.urandom(rnd.randrange(100, 9000)).hex().encode())) for i in range(60)]
     return out + [(6, js("GET", f"/live/l{i}")) for i in range(6)] + [(5, js("DELETE", "/old")), (20, js("GET", "/sum"))]
 
+def hard_requests(port, rnd):
+    js = lambda m, p, b=None: B.format_raw_http(m, p, {"Content-Type": "application/json"} if b is not None else {}, json.dumps(b).encode() if b is not None else b"")
+    who = lambda i: {"name": f"u{i}", "password": f"Pass word{i}!"}
+    ways = ["list", "huge", "plus", "map", "clock", "tokens", "rows"]
+    out = [(2, js("GET", f"/much/{w}")) for w in ways] + [(2, js("POST", f"/much/{w}")) for w in ways] + [(1, js("GET", f"/caught/{w}")) for w in ways] + [(1, js("GET", f"/again/{w}")) for w in ways]
+    out += [(3, js("GET", "/live")), (40, js("GET", "/seen")), (8, js("POST", "/keep?kb=9000")), (12, js("POST", "/keep?kb=1500")), (4, js("POST", "/forget"))]
+    out += [(6, js("POST", "/numbers", [7] * n)) for n in (10, 100000, 1200000)]
+    out += [(3, js("POST", "/signup", who(i))) for i in range(12)] + [(3, js("POST", "/login", who(i))) for i in range(12)] + [(2, js("POST", "/login", {"name": f"u{i}", "password": "wrong"})) for i in range(4)] + [(2, js("POST", "/counted", who(1)))]
+    return out
+
+def crowd(port, reqs, answers, n):
+    """So many new users at once that more than 256 wait to be hashed: the others get 503."""
+    raws = [B.format_raw_http("POST", "/signup", {"Content-Type": "application/json"}, json.dumps({"name": f"crowd {uid()}", "password": "of the crowd"}).encode()) for _ in range(n)]; ss = []
+    for i in range(n):
+        try: s = socket.create_connection(("127.0.0.1", port), 5)
+        except OSError: break
+        u = uid(); ss.append((s, u)); owner[u] = f"crowd {u}"
+        try: s.sendall(tagged(raws[i % len(raws)], u))
+        except OSError: pass
+    for s, u in ss:
+        s.settimeout(15)
+        try: a = read_answer(s.makefile("rb"), False)
+        except (OSError, ValueError): a = None
+        if a is not None: answers[u] = a
+        s.close()
+
 def service_requests(sc, port, rnd):
     ctx, _ = B.run_setup(port, sc, A.rows, False)
     out = [(w, raw) for w, _, raw in B.expand_load_requests(sc, ctx)]
@@ -188,7 +214,7 @@ def one_try(name):
     res = {"name": name, "answers": 0, "runs": 0, "streams": 0, "s500": 0, "processes": 0, "logs": 0, "bad": [], "data_same": 0, "data_prefix": 0, "unsent": 0}
     srv = None
     try:
-        torture = name in ("torture", "middle")
+        torture = name in ("torture", "middle", "hard")
         src = f"{here}/{name}" if torture else f"{A.bench}/services/{name}/src"
         sc = {} if torture else json.load(open(f"{A.bench}/services/{name}/scenario.json"))
         app = w + "/app"
@@ -201,9 +227,10 @@ def one_try(name):
         elif "mock_server" in sc: up, url = B.start_mock_server(sc["mock_server"])
         port, data, rec = B.pick_free_port(), w + "/data", w + "/rec"
         args = [app, str(port), data] + ([url] if url else [])
-        # (s01 changes a global: without its first logs it cannot be played back exactly, a limit that zepto replay tells about)
-        mb = 4000 if name == "s01-load" else 8 if name == "middle" else A.mb
+        # (s01 and hard change globals: without their first logs they cannot be played back exactly, a limit that zepto replay tells about)
+        mb = 4000 if name in ("s01-load", "hard") else 8 if name == "middle" else A.mb
         env = dict(os.environ, ZEPTO_RECORD=rec, PASSWORD_MIN_LENGTH="8", SERVICE_PASSWORD="Env-Pass-9", ZEPTO_RECORD_MB=str(mb), **{k: str(v) for k, v in sc.get("env", {}).items()})
+        if name == "hard": env["ZEPTO_MEMORY"] = "64M"
         if url and sc.get("mock_server", {}).get("env"): env[sc["mock_server"]["env"]] = url
         answers, reqs, left = {}, None, []
         for r in range(A.rounds):
@@ -212,9 +239,10 @@ def one_try(name):
                 try: socket.create_connection(("127.0.0.1", port), 1).close(); break
                 except OSError: time.sleep(0.01)
                 if srv.poll() is not None: break
-            if reqs is None: reqs = (torture_requests if name == "torture" else middle_requests)(port, rnd) if torture else service_requests(sc, port, rnd)
+            if reqs is None: reqs = {"torture": torture_requests, "middle": middle_requests, "hard": hard_requests}[name](port, rnd) if torture else service_requests(sc, port, rnd)
             until = [time.time() + A.seconds * rnd.uniform(0.6, 1.4)]
             ts = [threading.Thread(target=client, args=(port, reqs, until, answers, rnd.random())) for _ in range(6)]
+            if name == "hard" and r % 2: ts.append(threading.Thread(target=crowd, args=(port, reqs, answers, 330)))
             for t in ts: t.start()
             time.sleep(max(0, until[0] - time.time() - 0.05))
             sig = signal.SIGTERM if r % 3 == 2 else signal.SIGKILL
@@ -241,9 +269,10 @@ def one_try(name):
                     m = re.search(r"\r\nX-Req: (\d+)", l["head"])
                     if m: who[l["shown"]] = int(m.group(1))
                 elif "answer" in l:
-                    res["runs"] += 1; res["s500"] += l["status"] == 500
+                    res["runs"] += 1; res["s500"] += l["status"] == 500; res["s503"] = res.get("s503", 0) + (l["status"] == 503)
                     if l["answer"] in who: seen[who[l["answer"]]] = l["text"]
                     res["unsent"] += not l["sent"]
+                elif "failed" in l: res["unbegun"] = res.get("unbegun", 0) + ("had not begun" in l.get("why", "")); res["memory"] = res.get("memory", 0) + l.get("why", "").startswith("out of memory")
                 elif "sent" in l and "text" in l: sent.setdefault(l["sent"], []).append(l["text"])
             for run, parts in sent.items():
                 if run in who: seen[who[run]] = parts
@@ -256,7 +285,7 @@ def one_try(name):
             elif len(logs) == 1 and lines and lines[-1].get("end", 0) < lines[-1].get("first", 0): res["begun"] += 1 # killed when it had just begun this log, and those before it are gone
             else: res["bad"].append(f"log {logs[0]}: no data file to compare: played {os.path.exists(a)}, recorded {os.path.exists(b)}")
         for i, logs in enumerate(g): # from the middle of a process: what older runs stored comes from the recording
-            for no in logs[1:] if name != "s01-load" else []:
+            for no in logs[1:] if name not in ("s01-load", "hard") else []:
                 out = f"{w}/out{i}"
                 p = play(app, rec, no, f"{w}/played{i}", out)
                 last = json.loads(open(out, encoding="utf-8").read().strip().split("\n")[-1])
@@ -270,7 +299,7 @@ def one_try(name):
             t = seen.get(u)
             if t is None and pruned and u < first.get(owner[u], 1 << 60): res["gone"] = res.get("gone", 0) + 1; continue
             if t is None:
-                if raw.startswith((b"HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain", b"HTTP/1.1 431", b"HTTP/1.1 505", b"HTTP/1.1 501", b"HTTP/1.1 417")): continue # refused by the server, no run
+                if raw.startswith((b"HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain", b"HTTP/1.1 431", b"HTTP/1.1 505", b"HTTP/1.1 501", b"HTTP/1.1 417")) or raw.startswith(b"HTTP/1.1 503") and b"too many large requests" in raw: continue # refused by the server, no run
                 res["bad"].append(f"request {u}: an answer without a run: {raw[:80]!r}"); continue
             if isinstance(t, list):
                 body = b"".join(re.findall(rb"[0-9a-f]+\r\n((?:event: [^\n]*\n)?data: .*?\n\n)\r\n", raw.split(b"\r\n\r\n", 1)[1], re.S))
@@ -290,7 +319,7 @@ def one_try(name):
     elif not A.keep: shutil.rmtree(w)
     return res
 
-names = sorted(d for d in os.listdir(A.bench + "/services") if os.path.isdir(f"{A.bench}/services/{d}")) + ["torture", "middle"]
+names = sorted(d for d in os.listdir(A.bench + "/services") if os.path.isdir(f"{A.bench}/services/{d}")) + ["torture", "middle", "hard"]
 if A.only: names = [n for n in names if any(n.startswith(x) for x in A.only.split(","))]
 if __name__ == "__main__":
     t0 = time.time(); bad = 0; tot = {}

@@ -1,6 +1,6 @@
 # The checked program becomes the intermediate representation (a Module of selfnative/ir.zepto): the
 # generator of nativegen.go, nativedata.go and nativeobj.go, step by step, so that the text of the module
-# is the same as `zepto build --native --emit-ir` writes. It reads the tree of self/ and what the checker
+# is the same as the compiler in Go wrote (0.2.6). It reads the tree of self/ and what the checker
 # noted next to it (types, conversions, the arguments of calls; see BIG-self.md). What the generator in Go
 # refuses is refused with the same message: "native: X is not supported yet".
 
@@ -52,6 +52,8 @@ struct NG {
     conv_over: {str: [(str, Type)]} = {}  # conversions that self/ does not keep: of the operands of pow(a, b)
     tops: {str} = set()  # functions and methods at the top, by fn_key
     gids: {str} = set()  # the ids of global variables
+    marks: bool = false  # the program says when it may change a global variable (marks_globals)
+    reads: {str} = set()  # the places where it certainly does not (global_reads)
     fn_syms: {str: Sym} = {}  # the Sym of a function declared inside another, by fn_key
     table_syms: {str: str} = {}  # TableDecl data symbols, by table name
     schema_seen: {str} = set()  # named types already recorded in schema_types
@@ -568,6 +570,7 @@ struct NG {
     }
 
     fn store_global(self, off: int, v: int) {
+        if self.marks { self.rt("rt_mark", none, []) }
         self.emit(Ins("storeg", a=v, sym="bss", imm=off))
     }
 
@@ -914,6 +917,7 @@ struct NG {
         let r = self.vars.get(sym.id)
         if off != none {
             self.has_value(sym.id, sym.name)
+            if self.marks and not n_immutable(sym.t) and pos_key(p) not in self.reads { self.rt("rt_mark", none, []) }
             let i = Ins("loadg", self.reg(vt), sym="bss", imm=off)
             self.emit(i)
             v = NVal(i.dst, vt)

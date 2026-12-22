@@ -1,0 +1,278 @@
+# The service of tests/memory/model.py and churn.py: rows with values of every kind, changed in every way, and global
+# variables that keep what was read out of rows that have changed since.
+
+struct Part {
+    name: str
+    qty: int
+    marks: [str] = []
+
+    fn mark(self, t: str) {
+        self.marks.append(t)
+        self.qty += 1
+    }
+
+    fn touch(self, d: Doc, t: str) { # changes the row that it is a part of, in the middle of its own change
+        self.marks.append(t)
+        d.tags.append(t)
+    }
+
+    fn there_and_back(self, d: Doc, n: int) { # the second change begins while the row holds another text of the same length
+        if len(self.marks) == 0 { return }
+        let was = self.marks[0]
+        self.marks[0] = "#" * len(was)
+        d.parts[n].marks[0] = was
+    }
+
+    fn nothing(self, t: str) {
+        self.marks.append(t)
+        self.marks.pop()
+    }
+}
+
+enum State { New, Named(str), Pair(int, [str]) }
+
+table Team {
+    name: str unique
+    note: str = ""
+}
+
+table Doc {
+    key: str unique
+    team_id: Team.id cascade
+    owner: int
+    title: str
+    opt: str?
+    tags: [str] = []
+    by: {str: [int]} = {}
+    parts: [Part] = []
+    seen: {str} = set()
+    state: State = New
+    total: big = big(0)
+    flags: [bool] = []
+    pair: (int, [int]) = (0, [])
+    maybe: [int?] = []
+    tally: {str: int} = {}
+    nums: [int] = []
+    ints: {int: int} = {}
+    unique(team_id, title)
+}
+
+struct Op { k: str, id: int = 0, n: int = 0, m: int = 0, s: str = "", t: str = "" }
+
+let kept: [str] = []
+let held: [Doc] = []
+
+fn doc(id: int) -> Doc {
+    return Doc.get(id) ?? fail(404, "no such doc")
+}
+
+# Another row every time that it is called: a change has to ask for its row one time.
+let asked = 0
+
+fn next_doc(id: int) -> Doc {
+    asked += 1
+    return Doc.get(id + asked % 2) ?? fail(404, "no such doc")
+}
+
+fn number(d: Doc?) -> str {
+    return if d == none { " none" } else { f" {d.id}" }
+}
+
+fn one(o: Op) -> str {
+    let k = o.k
+    if k == "team" { return str(Team.add(name=o.s, note=o.t).id) }
+    if k == "team name" { Team.get(o.id)!.name = o.s }
+    if k == "team note" { Team.get(o.id)!.note = o.t * o.n }
+    if k == "team gone" { Team.get(o.id)!.delete() }
+    if k == "doc" { return str(Doc.add(key=o.s, team_id=o.id, owner=o.n, title=o.t, tags=[o.s, o.t], parts=[Part(o.t, o.n)]).id) }
+    if k == "gone" { doc(o.id).delete() }
+    if k == "key" { doc(o.id).key = o.s }
+    if k == "owner" { doc(o.id).owner = o.n }
+    if k == "move" { doc(o.id).team_id = o.n }
+    if k == "title" { doc(o.id).title = o.t }
+    if k == "opt" { doc(o.id).opt = if o.n == 0 { none } else { o.s * o.n } }
+    if k == "tag" { doc(o.id).tags.append(o.s) }
+    if k == "tag at" { doc(o.id).tags[o.n] = o.s * o.m }
+    if k == "tags" { doc(o.id).tags = [f"{o.s}{i}" for i in range(o.n)] }
+    if k == "same tag" { doc(o.id).tags[o.n] = doc(o.id).tags[o.n] }
+    if k == "swap" {
+        let d = doc(o.id)
+        d.tags[0], d.tags[o.n] = d.tags[o.n], d.tags[0]
+    }
+    if k == "reverse" { doc(o.id).tags.reverse() }
+    if k == "touch" { doc(o.id).parts[o.n].touch(doc(o.id), o.s) }
+    if k == "nothing" { doc(o.id).parts[o.n].nothing(o.s) }
+    if k == "there" { doc(o.id).parts[o.n].there_and_back(doc(o.id), o.n) }
+    if k == "tally" { doc(o.id).tally[o.s] = o.n }
+    if k == "num" { doc(o.id).nums.append(o.n) }
+    if k == "num at" { doc(o.id).nums[o.n] = o.m }
+    if k == "num pop" { return str(doc(o.id).nums.pop()) }
+    if k == "int" { doc(o.id).ints[o.n] = o.m }
+    if k == "int pop" { return str(doc(o.id).ints.pop(o.n)) }
+    if k == "by at" { doc(o.id).by[o.s][0] = o.n }
+    if k == "part swap" {
+        let d = doc(o.id)
+        d.parts[0], d.parts[o.n] = d.parts[o.n], d.parts[0]
+    }
+    if k == "flag" { doc(o.id).flags.append(o.n % 2 == 0) }
+    if k == "flag at" { doc(o.id).flags[o.n] = o.m % 2 == 0 }
+    if k == "pair" { doc(o.id).pair = (o.n, [o.m, o.n]) }
+    if k == "maybe" { doc(o.id).maybe.append(if o.n == 0 { none } else { o.n }) }
+    if k == "maybe at" { doc(o.id).maybe[o.n] = if o.m == 0 { none } else { o.m } }
+    if k == "by again" {
+        let d = doc(o.id)
+        d.by[o.s] = d.by.pop(o.s)
+    }
+    if k == "untag" { return doc(o.id).tags.pop() }
+    if k == "sort" { doc(o.id).tags.sort() }
+    if k == "by" { doc(o.id).by[o.s] = [o.n] }
+    if k == "by more" { doc(o.id).by[o.s].append(o.n) }
+    if k == "by less" { return str(doc(o.id).by.pop(o.s)) }
+    if k == "part" { doc(o.id).parts.append(Part(o.s, o.n, [o.t])) }
+    if k == "part qty" { doc(o.id).parts[o.n].qty += o.m }
+    if k == "part mark" { doc(o.id).parts[o.n].mark(o.s) }
+    if k == "part gone" { return doc(o.id).parts.pop(o.n).name }
+    if k == "see" { doc(o.id).seen.add(o.s) }
+    if k == "see more" { doc(o.id).seen |= {o.s, o.t} }
+    if k == "see all" {
+        let more: {str} = set()
+        more |= doc(o.id).seen
+        more |= {o.t}
+        doc(o.id).seen = more
+    }
+    if k == "see none" { doc(o.id).seen.clear() }
+    if k == "tags more" { doc(o.id).tags += [o.s, o.t] }
+    if k == "tags none" { doc(o.id).tags.clear() }
+    if k == "by join" { doc(o.id).by.update({o.s: [o.n], o.t: [o.m, o.n]}) }
+    if k == "by none" { doc(o.id).by = {} }
+    if k == "next tag" { next_doc(o.id).tags.append(o.s) }
+    if k == "next mark" { next_doc(o.id).parts[0].marks += [o.s] }
+    if k == "next by" { next_doc(o.id).by[o.s] = [o.n] }
+    if k == "next see" { next_doc(o.id).seen |= {o.s} }
+    if k == "next qty" { next_doc(o.id).parts[0].qty += o.m }
+    if k == "next owner" { next_doc(o.id).owner += o.m }
+    if k == "unsee" { doc(o.id).seen.remove(o.s) }
+    if k == "state" { doc(o.id).state = if o.n == 0 { New } elif o.n == 1 { Named(o.s) } else { Pair(o.m, [o.s, o.t]) } }
+    if k == "total" { doc(o.id).total = doc(o.id).total * big(1000000007) + big(o.n) }
+    if k == "keep" {
+        kept.append(doc(o.id).title)
+        kept.append(doc(o.id).opt ?? "-")
+        kept.extend(doc(o.id).tags)
+        while len(kept) > 200 { kept.pop(0) }
+    }
+    if k == "by many" {
+        let d = doc(o.id)
+        for i in range(o.n * 9) { d.by[f"{o.s}{i}"] = [i] }
+    }
+    if k == "by has" {
+        let d = doc(o.id)
+        return str([f"{o.s}{i}" in d.by for i in range(o.n * 9)])
+    }
+    if k == "hold" { held.append(doc(o.id)) }
+    if k == "empty" { for d in Doc.all() { d.delete() } }
+    if k == "bad doc" { return str(Doc.add(key=o.s, team_id=1000000, owner=o.n, title=o.t).id) }
+    if k == "find" { return str([d.id for d in Doc.all(owner=o.n)]) + number(Doc.find(key=o.s)) + number(Doc.find(team_id=o.id, title=o.t)) }
+    if k == "count" { return str([len(Doc), len(Team), len(Doc.all(team_id=o.id))]) }
+    if k == "fail" { fail(418, "undone") }
+    return "ok"
+}
+
+fn careful(o: Op) -> str {
+    try {
+        return one(o)
+    } catch e {
+        return "caught " + e
+    }
+}
+
+route GET "/health" () -> str {
+    return "ok"
+}
+
+route POST "/run" (body: [Op]) -> [str] {
+    return [if o.k.startswith("try ") { careful(Op(o.k[4:], o.id, o.n, o.m, o.s, o.t)) } else { one(o) } for o in body]
+}
+
+route GET "/docs" () -> [Doc] {
+    return [d for d in Doc]
+}
+
+route GET "/teams" () -> [Team] {
+    return [t for t in Team]
+}
+
+route GET "/kept" () -> [str] {
+    return kept
+}
+
+# Rows that a global variable has: as they are now, as they were when they were deleted, or, if the route that added them
+# has failed, as they were added.
+route GET "/held" () -> [(int, str, [str], {str: [int]})] {
+    return [(d.id, d.title, d.tags, d.by) for d in held]
+}
+
+# n changes of random size in one request, for churn.py: the rows stay as many as they are.
+route POST "/churn" (n: int, seed: int, rows: int) -> int {
+    let x = seed
+    for i in range(n) {
+        x = (x * 1103515245 + 12345) % 2147483648
+        let id = x // 7 % rows + 1
+        let d = Doc.get(id)!
+        let size = x // 65536 % 97
+        match i % 8 {
+            0 => { d.title = f"title {i} {seed} " + "x" * size }
+            1 => { d.tags = [f"tag {j}" for j in range(size % 13)] }
+            2 => { d.parts.append(Part("p" * size, i)) }
+            3 => { if len(d.parts) > 3 { d.parts = [] } }
+            4 => { d.by[f"k{size % 20}"] = [i, size] }
+            5 => { if len(d.by) > 9 { d.by = {} } }
+            6 => { d.opt = "o" * (size * size) }
+            _ => { d.owner = size }
+        }
+    }
+    return len(Doc)
+}
+
+# Many changes of one row in one request, which take no memory from the heap.
+route POST "/again" (id: int, times: int, way: int) -> int {
+    let d = doc(id)
+    for i in range(times) {
+        match way {
+            0 => { d.owner += 1 }
+            1 => { d.tags[i % len(d.tags)] = "same" }
+            _ => { d.title = "one title of twenty bytes" }
+        }
+    }
+    return d.owner
+}
+
+# The bytes of the values in the rows, 8 for a number or a pointer.
+route GET "/size" () -> int {
+    let n = 0
+    for d in Doc {
+        n += 80 + len(d.key) + len(d.title) + len(d.opt ?? "")
+        for t in d.tags { n += 8 + len(t) }
+        for p in d.parts { n += 24 + len(p.name) }
+        for l in d.by.values() { n += 16 + 8 * len(l) }
+    }
+    return n
+}
+
+# Deletes the row and adds one: ids grow, the number of rows stays.
+route POST "/turnover" (n: int) -> int {
+    let first = Doc.find(owner=-1) ?? [d for d in Doc][0]
+    let id = first.id
+    for i in range(n) {
+        while Doc.get(id) == none { id += 1 }
+        let old = Doc.get(id)!
+        let team = old.team_id
+        old.delete()
+        Doc.add(key=f"new {id}", team_id=team, owner=i, title=f"new {id}", tags=["a", "b", "c" * (i % 50)])
+        id += 1
+    }
+    return len(Doc)
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

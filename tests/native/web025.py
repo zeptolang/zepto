@@ -5,11 +5,11 @@
 - 400 bad query string deferred to first query param or route entry
 - 400 for ENAMETOOLONG and NUL byte in file paths inside routes (vs 500 for missing dir)
 
-Usage: python3 tests/native/web025.py build/zepto
+Usage: ZEPTO_REF=path/to/zepto-026 python3 tests/native/web025.py path/to/zepto     (the frozen reference: reference.py)
 """
-import hashlib, os, re, shutil, sys, tempfile
+import hashlib, os, shutil, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import webdiff
+import reference, webdiff
 
 def req(method, path, body=b"", headers=None):
     hs = ["Host: example", "Connection: close"]
@@ -23,10 +23,10 @@ def req(method, path, body=b"", headers=None):
 def main():
     zepto = os.path.abspath(sys.argv[1])
     svc = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web", "params025.zepto")
-    t = tempfile.mkdtemp(dir=os.path.dirname(zepto))
+    t = reference.temp()
     bad = 0
     try:
-        webdiff.build_both(zepto, zepto, svc, t)
+        webdiff.build_both(zepto, svc, t)
         servers = [webdiff.Server(t + "/ref", t + "/rw"), webdiff.Server(t + "/nat", t + "/nw")]
         ann = {"Authorization": "Bearer ann"}
         bob = {"Authorization": "Bearer bob"}
@@ -92,11 +92,10 @@ def main():
             ("delete ann + semicolon query -> 400", req("DELETE", "/items/1?a=1;b=2", headers=ann), 400),
             ("qfirst bad query -> 400", req("GET", "/qfirst?a=%zz"), 400),
             ("qfirst ok", req("GET", "/qfirst?a=5&b=hi"), 200),
-            # (d) 400 for ENAMETOOLONG / NUL byte in file name inside route, vs 500 missing dir
+            # (d) 400 for ENAMETOOLONG in file name inside route, vs 500 missing dir. A NUL byte in a path is refused with 404 since
+            # 0.2.7, unlike the reference: tests/security/rules.py
             ("file long name -> 400", req("GET", "/file/" + "a" * 300), 400),
-            ("file nul byte -> 400", req("GET", "/file/a%00b"), 400),
             ("file try long name -> 200 caught", req("GET", "/file_try/" + "a" * 300), 200),
-            ("file try nul byte -> 200 caught", req("GET", "/file_try/a%00b"), 200),
             ("file missing dir -> 500", req("GET", "/lost"), 500),
             # (e) `= f` default evaluation order & inside=true (F1 regressions 1a/1b/1c)
             ("f default plain fail -> 500", req("GET", "/def_plain"), 500),

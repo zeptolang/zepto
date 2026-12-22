@@ -1,0 +1,128 @@
+# A service whose requests run out of memory in every way, or are thrown away and run again while a password is hashed.
+# Arguments: port, data folder. Started with ZEPTO_MEMORY=64M, so that one request may have 16 MB.
+
+table User { name: str unique, hash: str, seen: int = 0 }
+table Step { what: str, at: int }
+
+struct Login { name: str(1..40), password: str(1..100) }
+
+let kept: [str] = []
+let logins = 0
+
+fn hoard(n: int) -> int {                  # never ends
+    let xs: [str] = []
+    while true { xs.append(str(n) * 200) }
+    return len(xs)
+}
+
+fn much(way: str) -> int {
+    if way == "list" { return hoard(12345) }
+    if way == "huge" { return len("x" * 1000000000000) }
+    if way == "plus" {
+        let s = "x"
+        while true { s = s + s }
+    }
+    if way == "map" {
+        let m: {int: str} = {}
+        let n = 0
+        while true {
+            m[n] = str(n) * 9
+            n += 1
+        }
+    }
+    if way == "clock" {                    # looks at the clock all the time while it fills the memory
+        let seen: [str] = []
+        let t = now_ms()
+        while now_ms() < t + 600000 { seen.append(str(now_ms()) * 40) }
+    }
+    if way == "tokens" {
+        let all: [str] = []
+        while true { all.append(random_token(30000)) }
+    }
+    if way == "rows" {
+        while true { Step.add(what="y" * 5000, at=now_ms()) }
+    }
+    return 0
+}
+
+route GET "/health" () -> str { return "ok" }
+
+route GET "/much/{way}" (way: str) -> int { return much(way) }
+
+route POST "/much/{way}" (way: str) -> int {    # the row must be gone
+    Step.add(what=way, at=now_ms())
+    return much(way)
+}
+
+route GET "/caught/{way}" (way: str) -> str {   # goes on after the error, and runs into it a second time
+    let said = ""
+    for i in range(2) {
+        try { much(way) } catch e { said += f"{i}: {e[:13]} at {now()}; " }
+    }
+    return said + str(len(Step))
+}
+
+route GET "/again/{way}" (way: str) -> int {    # raises the error that it caught
+    try { return much(way) } catch e { fail(e) }
+}
+
+route GET "/live" () -> Events {
+    for i in range(6) {
+        Step.add(what="live", at=now_ms())
+        send(f"{i} {len(Step)}")
+        sleep(0.01)
+        if i == 4 { hoard(i) }
+    }
+}
+
+route POST "/keep" (kb: int) -> int {
+    let s = "k" * (kb * 1024)
+    let t = now_ms()                       # (a playback may find memory for s and fail only here: before a global changes)
+    kept.append(s)
+    return len(kept) + t % 2
+}
+
+route POST "/forget" () -> int {
+    let n = len(kept)
+    kept.clear()
+    for s in Step.all()[:50] { s.delete() }
+    return n
+}
+
+route POST "/numbers" (body: [int]) -> int { return len(body) }
+
+route POST "/signup" (body: Login) -> 201 str {  # a row, a token and the clock before the hash: thrown away, and made again
+    let s = Step.add(what="signup", at=now_ms())
+    let word = random_token(12)
+    if User.find(name=body.name) != none { fail(409, f"taken after {s.id}") }
+    let u = User.add(name=body.name, hash=hash_password(body.password))
+    return f"{u.id} {s.id} {word} {random_token(5)} {now_ms()} {env("HOME")}"
+}
+
+route POST "/login" (body: Login) -> str {       # two hashes, one after the other
+    let u = User.find(name=body.name)
+    if u == none { fail(401, f"nobody after {len(Step)}") }
+    if not check_password(body.password, u!.hash) { fail(401, f"no, after {len(Step)}") }
+    u!.seen += 1
+    if u!.seen % 3 == 0 { u!.hash = hash_password(body.password) }
+    return f"{random_token(8)} {u!.seen} {len(Step)}"
+}
+
+route POST "/counted" (body: Login) -> str {     # has changed a global: hashes at once, while all others wait
+    logins += 1
+    return f"{logins} {hash_password(body.password)}"
+}
+
+route GET "/seen" () -> str {
+    return f"{len(Step)} {len(kept)} {logins} {[f"{u.name} {u.seen}" for u in User]}"
+}
+
+let turn = 0
+
+every 0.15 {
+    turn += 1
+    Step.add(what="every", at=now_ms())
+    if turn % 4 == 0 { hoard(turn) }
+}
+
+fn main() { serve(port=int(args()[0]), data=args()[1], max_body=6000000) }

@@ -161,6 +161,7 @@ fn op(o: Op) -> str {
             r.tags = xs
             q.tags = xs
             xs.append(text(o.x))
+            r.by[text(o.x)] = [7]
         }
         "del" => {
             if o.t == "Team" { Team.get(o.id)!.delete() }

@@ -1,0 +1,14 @@
+# a float changed in the body and read after the error
+fn spend(xs: [float]) -> float {
+    let sum = 0.5
+    try {
+        for i in range(10) { sum += xs[i] }
+    } catch e {
+        print(e)
+    }
+    return sum
+}
+
+fn main() {
+    print(spend([1.0, 2.0, 4.0]))
+}

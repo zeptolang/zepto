@@ -20,6 +20,7 @@
 #include "record.h"
 #include "files.h"
 #include "journal.h"
+#include "limit.h"
 #include "strings.h"
 #include "sys.h"
 #include "table.h"
@@ -47,7 +48,7 @@ void map_set(void *m, u64 k, u64 v);
 i64 map_next(void *m, i64 i, i64 n);
 u64 map_key(void *m, i64 j);
 u64 map_val(void *m, i64 j);
-Response *fetch_now(Str *url, Str *method, Str *body, void *headers, f64 timeout);
+Response *fetch_now(Str *url, Str *method, Str *body, void *headers, f64 timeout, bool public);
 
 i64 rec_on, rec_run;
 bool rec_no_compact, rec_opening;
@@ -55,13 +56,14 @@ bool rec_no_compact, rec_opening;
 enum {
     K_HEAD = 1, K_ARGS, K_TIME, /* REC_TOKEN 4 */ K_BYTES = 5, /* REC_HASH 6, REC_CHECK 7, REC_STDIN 8 */
     K_ENV = 9, K_FILE, K_ASK, K_GOT, K_SENT, K_STEP, K_IOFAIL, K_IOFAIL_SERVER, K_SHA, K_WROTE, K_GAP, K_NEXT /* the log is full, another one follows */,
+    K_MEMORY /* the run found no memory */, K_UNBEGUN /* there was none even to begin it */, K_LEFT /* it was thrown away until its password is hashed */, K_AGAIN,
     K_REQ = 32, K_EVERY, K_ANSWER, K_DONE, K_SYNC, K_LOST, K_STOP, K_BASE, K_SERVE, K_LOOP_END, K_FOREIGN, K_EXIT,
 };
 
-enum { HELD_PASSWORD = 1, HELD_BODY = 2, HELD_ENV = 4, HELD_ROWS = 8 };
+enum { HELD_PASSWORD = 1, HELD_BODY = 2, HELD_ENV = 4, HELD_ROWS = 8, HELD_MEMORY = 16 };
 enum { WIN = 256 << 10, PLAIN = 32, KS = 256 };
 static i64 io_calls;
-static const char MAGIC[] = "ZREC0004";
+static const char MAGIC[] = "ZREC0005";
 
 // --- small things ---
 
@@ -182,9 +184,10 @@ static i64 number_of(Str *name) { // 000012.zrec, 000012.tables; or 0
     return n;
 }
 
-// The runtime's own strings go to the heap, not into the memory of the request that runs.
-#define HEAP_BEGIN bool arena_was = rt_arena_on; rt_arena_on = false
-#define HEAP_END rt_arena_on = arena_was
+// The runtime's own strings go to the heap, not into the memory of the request that runs, and what the recorder needs for them
+// (little) does not fail because the program has used up its limit. Nothing is made between begin() and end().
+#define HEAP_BEGIN bool arena_was = rt_arena_on; rt_arena_on = false, rt_reserve(true)
+#define HEAP_END rt_arena_on = arena_was, rt_reserve(false)
 
 // --- writing ---
 
@@ -196,7 +199,7 @@ static struct {
     Cipher c;
     u32 mask_key[8];     // never stored
     i64 masked;          // passwords masked so far
-    i64 secret_runs[64]; // runs whose requests held one, at their number modulo 64
+    i64 secret_runs[1024]; // runs whose requests held one, at their number modulo 1024: so many wait at most for a hash
     bool secret_env;     // an environment variable held one
     u8 *zeros;
     u8 *map, *hold;      // the window of the file that is written, and an earlier one that holds the start of the frame
@@ -937,7 +940,11 @@ static struct {
     u8 *held;      // by run, bits of HELD_: what the recording does not have of its request
     bool rows_off; // the data file cannot be the recorded one any more
     bool held_env; // a password stood in the environment
+    bool short_of; // a run has run out of memory
     i64 *made;     // tokens that were made up, by run
+    i64 *again;    // by run: the event at which its last attempt begins (K_AGAIN), or 0
+    u8 *left;      // by run: 1 it waits for its password to be hashed, 2 too many did, so the server answered
+    u64 all, one;  // the limits for memory of this machine
     i64 ms, reads, same, date;
     i64 out;       // the report
     u8 *want;      // by run: the kind of event that it waits for
@@ -1080,7 +1087,7 @@ static void read_log(const u8 *f, i64 n, bool follows) {
             continue;
         }
         i64 run = cur;
-        if (kind == K_REQ || kind == K_EVERY || kind == K_GOT || kind == K_STEP || kind == K_DONE || kind == K_FOREIGN) run = cur = (i64)rnum(&in) + 1;
+        if (kind == K_REQ || kind == K_EVERY || kind == K_GOT || kind == K_STEP || kind == K_DONE || kind == K_FOREIGN || kind == K_AGAIN || kind == K_LEFT || kind == K_UNBEGUN || kind == K_MEMORY) run = cur = (i64)rnum(&in) + 1;
         else if (kind == K_ANSWER) run = (i64)rnum(&in) + 1;
         else if (kind == K_EXIT) run = 1;
         else if (kind == K_LOOP_END) run = 0, cur = 1;
@@ -1150,6 +1157,7 @@ static bool shown(i64 rec) { // with everything there is to say about it; and wi
     return pl.show_all;
 }
 
+static void limits(void);
 static void play_start(Str *log) {
     rec_on = REC_PLAY;
     Str *mode = env_(S("ZEPTO_REPLAY_MODE")), *out = env_(S("ZEPTO_REPLAY_OUT")), *k = env_(S("ZEPTO_REPLAY_KEY")), *show = env_(S("ZEPTO_REPLAY_SHOW"));
@@ -1224,19 +1232,25 @@ static void play_start(Str *log) {
     else if (lost) pl.hole = rt_sprintf("a log between %d and %d is missing or cannot be read; log %d by itself, given instead of the folder, plays what is behind it", pl.nos[nfiles - 1], lost, lost);
     else if (pl.full && !begun && !pl.damaged) pl.hole = rt_sprintf("the log that followed %d is missing or cannot be read", pl.nos[nfiles - 1]);
     i64 nr = pl.nruns + 2;
-    pl.head = sys_mmap(8 * (u64)nr), pl.ans = sys_mmap(8 * (u64)nr), pl.made = sys_mmap(8 * (u64)nr), pl.answered = sys_mmap((u64)nr), pl.finished = sys_mmap((u64)nr), pl.held = sys_mmap((u64)nr), pl.want = sys_mmap((u64)nr);
+    pl.head = sys_mmap(8 * (u64)nr), pl.ans = sys_mmap(8 * (u64)nr), pl.made = sys_mmap(8 * (u64)nr), pl.again = sys_mmap(8 * (u64)nr), pl.left = sys_mmap((u64)nr), pl.answered = sys_mmap((u64)nr), pl.finished = sys_mmap((u64)nr), pl.held = sys_mmap((u64)nr), pl.want = sys_mmap((u64)nr);
     pl.kept = sys_mmap(65536 * sizeof(struct Kept));
     i64 *last = sys_mmap(8 * (u64)nr);
     for (i64 i = 1; i < pl.nev; i++) {
         Ev *e = &pl.ev[i];
         In in = in_of(e);
         if (e->kind == K_TIME) e->ms = (i64)rnum(&in);
-        if (e->kind == K_REQ || e->kind == K_EVERY || e->kind == K_GOT || e->kind == K_STEP) rnum(&in), e->ms = (i64)rnum(&in);
+        if (e->kind == K_REQ || e->kind == K_EVERY || e->kind == K_GOT || e->kind == K_STEP || e->kind == K_AGAIN) rnum(&in), e->ms = (i64)rnum(&in);
         if (e->kind == K_ANSWER) {
             pl.ans[e->run] = i;
             continue;
         }
-        if (e->kind == K_DONE || e->kind == K_EXIT) pl.finished[e->run] = 1;
+        if (e->kind == K_DONE || e->kind == K_EXIT || e->kind == K_UNBEGUN) pl.finished[e->run] = 1;
+        if (e->kind == K_LEFT || e->kind == K_AGAIN) { // what it did before does not count (password.h). Its variables of the environment are known all the same.
+            for (i64 k = pl.head[e->run]; k; k = pl.ev[k].next) pl.ev[k].used = true;
+            pl.head[e->run] = last[e->run] = 0;
+            if (e->kind == K_AGAIN) pl.again[e->run] = i, pl.left[e->run] = 0;
+            else rnum(&in), pl.left[e->run] = rnum(&in) ? 2 : 1;
+        }
         if (e->kind == K_ENV) {
             Str *name = rstr(&in);
             if (in.p < in.e && env_secret(name, rstr(&in))) pl.held_env = true;
@@ -1256,13 +1270,15 @@ static void play_start(Str *log) {
                 if (n <= in.e - in.p) keep(in.p, n);
             }
         }
-        if (!e->run || e->kind == K_REQ || e->kind == K_EVERY || (e->kind == K_FOREIGN && e->run - 1 >= pl.first)) continue;
+        if (!e->run || e->kind == K_REQ || e->kind == K_EVERY || e->kind == K_LEFT || e->kind == K_AGAIN || (e->kind == K_FOREIGN && e->run - 1 >= pl.first)) continue;
         if (last[e->run]) pl.ev[last[e->run]].next = i;
         else pl.head[e->run] = i;
         last[e->run] = i;
     }
     pl.end = pl.nev;
-    rec_run = 1;
+    rt_limit_look();
+    pl.all = rt_limit, pl.one = rt_limit_one;
+    rec_run = 1, limits();
     Buf b = {0};
     buf_c(&b, "{");
     say_num(&b, "begins", pl.first), say_num(&b, "log", pl.log);
@@ -1273,7 +1289,7 @@ static void play_start(Str *log) {
 _Noreturn void play_differs(i64 rec, Str *what) {
     Buf b = {0};
     buf_c(&b, "{");
-    say_num(&b, "differs", rec - 1), say_num(&b, "held", pl.held ? pl.held[rec] | (pl.held_env ? HELD_ENV : 0) | (pl.rows_off ? HELD_ROWS : 0) : 0), say_str(&b, "what", what);
+    say_num(&b, "differs", rec - 1), say_num(&b, "held", pl.held ? pl.held[rec] | (pl.held_env ? HELD_ENV : 0) | (pl.rows_off ? HELD_ROWS : 0) | (pl.short_of ? HELD_MEMORY : 0) : 0), say_str(&b, "what", what);
     buf_c(&b, "}");
     say(&b);
     flushOut();
@@ -1298,6 +1314,7 @@ static const char *kind_name(int k) {
     case K_IOFAIL: return "could not write the data file";
     case K_WROTE: return "stored rows";
     case K_GAP: return "used a text that is too large for a recording";
+    case K_MEMORY: return "ran out of memory";
     case K_DONE: return "ended";
     }
     return "went on";
@@ -1324,7 +1341,7 @@ static _Noreturn void cut(Str *why) {
 }
 
 static bool turns_to(int k) { // does an event of this kind say what the server went on with?
-    return k == K_REQ || k == K_EVERY || k == K_GOT || k == K_STEP || k == K_SYNC || k == K_LOST || k == K_STOP || k == K_SERVE || k == K_LOOP_END;
+    return k == K_REQ || k == K_EVERY || k == K_GOT || k == K_STEP || k == K_AGAIN || k == K_SYNC || k == K_LOST || k == K_STOP || k == K_SERVE || k == K_LOOP_END;
 }
 
 // Another program may ask for more than the recorded one. That is the end of the recording only if nothing else went on after
@@ -1352,6 +1369,105 @@ static void cut_loose(void) {
     for (;;) play_yield(); // it never goes on
 }
 
+// MEMORY. Where a run is told that there is no more depends on when a collection runs and on what others hold. A recording
+// has only that it happened, and between which of the values that the run asked for. Played back, the run gets the limits that it
+// had then, and nobody else has any. So it fails at about the same place; if it does not, then at the next value that it asks for,
+// or before its changes are stored. For a run that ends with the error (500, everything undone) this is exact.
+static Ev *short_of_memory(void) { // the event, if this run has still to fail so; else 0
+    if (!rec_run) return 0;
+    Ev *e = peek();
+    if (!pl.loose) return e && e->kind == K_MEMORY ? e : 0;
+    for (; e; e = e->next ? &pl.ev[e->next] : 0)
+        if (!e->used && e->kind == K_MEMORY) return e;
+    return 0;
+}
+
+static void limits(void) {
+    Ev *e = short_of_memory();
+    u64 all = pl.loose ? pl.all : (u64)1 << 60, one = pl.loose ? pl.one : all; // another program may take without end
+    if (e) {
+        In in = in_of(e);
+        rnum(&in);
+        u64 a = rnum(&in), o = rnum(&in);
+        if (!pl.loose) all = a < pl.all ? a : pl.all;
+        one = o < pl.one ? o : pl.one;
+    }
+    rt_limit = all, rt_limit_one = one, rt_limit_grow = all - all / 8;
+}
+
+static void used_up(Ev *e) { // not in loose mode
+    if (e->kind == K_MEMORY) { // it may have failed a few calls for the clock earlier or later than then: they count on from there
+        In in = in_of(e);
+        rnum(&in), rnum(&in), rnum(&in);
+        pl.same = (i64)rnum(&in);
+    }
+    pl.head[rec_run] = e->next;
+    limits();
+}
+
+static bool told; // the run did not run out of memory by itself: the recording says so
+static _Noreturn void no_memory(Ev *e) { // fail() asks rec_memory for the rest
+    In in = in_of(e);
+    told = true;
+    for (int i = 0; i < 4; i++) rnum(&in);
+    fail(rstr(&in));
+}
+
+void rec_room(void) {
+    if (rec_on != REC_PLAY || pl.loose) return;
+    Ev *e = short_of_memory();
+    if (e) no_memory(e);
+}
+
+static void fact(const char *what, i64 is, const char *k1, Str *s1, const char *k2, Str *s2, const char *k3, Str *s3);
+Str *rec_memory(Str *why, Str **trace) {
+    if (rec_on == REC_WRITE) {
+        if (!begin(K_MEMORY)) return why;
+        Small b = {0};
+        num(&b, (u64)rec_run - 1), num(&b, rt_limit), num(&b, rt_limit_one), num(&b, (u64)w.same), put_small(&b);
+        put_str(why);
+        if (trace) put_str(*trace);
+        end();
+        return why;
+    }
+    if (rec_on != REC_PLAY) return why;
+    Ev *e = short_of_memory();
+    if (!e) {
+        if (pl.loose) return why;
+        if (!peek() && !pl.finished[rec_run]) cut(0);
+        play_differs(rec_run, S("the playback ran out of memory here; when it was recorded there was enough"));
+    }
+    if (pl.loose) e->used = true, limits();
+    else used_up(e), pl.short_of = true;
+    In in = in_of(e);
+    for (int i = 0; i < 4; i++) rnum(&in);
+    why = rstr(&in);
+    if (trace && in.p < in.e) *trace = rstr(&in);
+    if (!pl.loose && shown(rec_run)) fact("memory", told, "why", why, 0, 0, 0, 0);
+    told = false;
+    return why;
+}
+
+// The server had no memory to begin a route: 500, and none of its code ran.
+void rec_unbegun(i64 rec, Str *why) {
+    if (rec_on == REC_WRITE && begin(K_UNBEGUN)) {
+        Small b = {0};
+        num(&b, (u64)rec - 1), put_small(&b), put_str(why);
+        end();
+    }
+}
+Str *play_unbegun(i64 rec) {
+    Ev *e = rec > 0 && pl.head[rec] ? &pl.ev[pl.head[rec]] : 0;
+    if (!e || e->kind != K_UNBEGUN) return 0;
+    In in = in_of(e);
+    rnum(&in);
+    Str *why = rstr(&in);
+    rec_run = rec;
+    rec_failed(rt_cat(why, S(" (the route had not begun)")));
+    rec_run = 0;
+    return why;
+}
+
 static Ev *next_of(int kind) { // loose mode; 0: none
     for (i64 i = pl.head[rec_run]; i; i = pl.ev[i].next)
         if (!pl.ev[i].used && pl.ev[i].kind == kind) return pl.ev[i].used = true, &pl.ev[i];
@@ -1364,7 +1480,9 @@ static Ev *take(int kind) {
     if (!rec_run) return 0;
     if (!pl.loose) {
         Ev *e = peek();
-        if (e && e->kind == kind) return pl.head[rec_run] = e->next, e;
+        if (e && e->kind == K_MEMORY && kind != K_DONE) no_memory(e);
+        while (e && e->kind == K_MEMORY) used_up(e), e = peek(); // (a program that raises the error again leaves more than one)
+        if (e && e->kind == kind) return used_up(e), e;
         if (!e) {
             if (kind != K_DONE && !pl.finished[rec_run]) cut(0);
             return 0;
@@ -1432,7 +1550,12 @@ void rec_time(i64 *s, i64 *ns) {
         }
     } else {
         Ev *e = peek();
-        if (turns(e)) pl.head[rec_run] = e->next, pl.ms = e->ms;
+        if (e && e->kind == K_MEMORY) { // a loop that waits for the clock and fills the memory
+            In in = in_of(e);
+            rnum(&in), rnum(&in), rnum(&in);
+            if (pl.same >= (i64)rnum(&in)) no_memory(e);
+        }
+        if (turns(e)) used_up(e), pl.ms = e->ms;
     }
     *s = pl.ms / 1000, *ns = pl.ms % 1000 * 1000000;
 }
@@ -1530,7 +1653,7 @@ Str *rec_token(i64 n) {
 // saw a password keep what sha256 gave them.
 Str *rec_sha(Str *s, Str *sum) {
     if (rec_on == REC_WRITE) {
-        if (!sum || (w.secret_runs[rec_run % 64] != rec_run && !w.secret_env) || !begin(K_SHA)) return 0;
+        if (!sum || (w.secret_runs[rec_run % 1024] != rec_run && !w.secret_env) || !begin(K_SHA)) return 0;
         Small b = {0};
         num(&b, (u64)s->len), put_small(&b), put_str(sum);
         end();
@@ -1542,7 +1665,7 @@ Str *rec_sha(Str *s, Str *sum) {
         In in = in_of(e);
         if (!e->used && e->kind == K_SHA && (i64)rnum(&in) == s->len) {
             if (pl.loose) e->used = true;
-            else pl.head[rec_run] = e->next;
+            else used_up(e);
             return rstr(&in);
         }
         if (!pl.loose) break;
@@ -1595,18 +1718,18 @@ void rec_env_put(Str *name, Str *v) {
     for (i64 i = 0; i < w.nenvs; i++)
         if (w.envs[i] == h) return;
     if (w.nenvs < 64) w.envs[w.nenvs++] = h;
+    if (v && env_secret(name, v)) {
+        u8 *q; // (str_new shares texts of one character)
+        HEAP_BEGIN;
+        Str *m = str_buf(v->len, &q);
+        HEAP_END;
+        memcpy(q, v->p, (size_t)v->len);
+        mask(q, v->len, ' '), w.secret_env = true;
+        v = m;
+    }
     if (!begin(K_ENV)) return;
     put_str(name);
-    if (v) {
-        if (env_secret(name, v)) {
-            u8 *q; // (str_new shares texts of one character)
-            Str *m = str_buf(v->len, &q);
-            memcpy(q, v->p, (size_t)v->len);
-            mask(q, v->len, ' '), w.secret_env = true;
-            v = m;
-        }
-        put_str(v);
-    }
+    if (v) put_str(v);
     end();
 }
 
@@ -1617,7 +1740,7 @@ bool rec_env(Str *name, Str **v) {
     if (e && e->kind == K_ENV) { // asked for the first time, or for the first time in this log
         In in = in_of(e);
         if (strEq(rstr(&in), name)) {
-            e->used = true, pl.head[rec_run] = e->next;
+            e->used = true, used_up(e);
             if (in.p < in.e) *v = rstr(&in);
             return true;
         }
@@ -1667,7 +1790,10 @@ void rec_file_put(int op, Str *path, i64 e, Str *text, u64 result) {
     bool there = text && !e && !(foreign() && (op == REC_WRITE_FILE || op == REC_APPEND)) && seen_before(h); // a player never has the text of a run that is not in this log
     bool in_log = text && !there && op != REC_WRITE_FILE && op != REC_APPEND;
     if (in_log && text->len > w.limit / 2) { // the playback ends here
-        if (begin(K_GAP)) put_str(rt_sprintf("the file %s (%d bytes) was too large for the recording", path, text->len)), end();
+        HEAP_BEGIN;
+        Str *why = rt_sprintf("the file %s (%d bytes) was too large for the recording", path, text->len);
+        HEAP_END;
+        if (begin(K_GAP)) put_str(why), end();
         return;
     }
     if (!begin(K_FILE)) return;
@@ -1789,6 +1915,8 @@ static Ev *wait_for(int kind) {
     } else {
         for (i64 i = pl.head[rec_run]; i && !e; i = pl.ev[i].next)
             if (!pl.ev[i].used && pl.ev[i].kind == kind) e = &pl.ev[i];
+        Ev *m = e ? 0 : short_of_memory();
+        if (m) no_memory(m);
         if (!e && kind == K_GOT) return 0;
     }
     if (rec_run > 1) {
@@ -1802,7 +1930,7 @@ static Ev *wait_for(int kind) {
         pl.ms = e->ms, pl.same = 0;
     }
     if (pl.loose) e->used = true;
-    else pl.head[rec_run] = e->next;
+    else used_up(e);
     io_calls = 0;
     return e;
 }
@@ -1897,16 +2025,16 @@ static bool begin_got(i64 run, bool ok) {
     return true;
 }
 
-static __attribute__((noinline)) Str *try_fetch(Response **r, Str *url, Str *method, Str *body, void *headers, f64 timeout) {
+static __attribute__((noinline)) Str *try_fetch(Response **r, Str *url, Str *method, Str *body, void *headers, f64 timeout, bool public) {
     TryFrame f;
     Str *e = rt_try_enter(&f);
     if (e) return e;
-    *r = fetch_now(url, method, body, headers, timeout);
+    *r = fetch_now(url, method, body, headers, timeout, public);
     rt_try_leave(&f);
     return 0;
 }
 
-Response *rec_fetch(Str *url, Str *method, Str *body, void *headers, f64 timeout) {
+Response *rec_fetch(Str *url, Str *method, Str *body, void *headers, f64 timeout, bool public) {
     if (rec_on == REC_PLAY) return play_fetch(url, method, body);
     i64 run = rec_run;
     if (begin(K_ASK)) {
@@ -1916,7 +2044,7 @@ Response *rec_fetch(Str *url, Str *method, Str *body, void *headers, f64 timeout
     }
     rec_run = 0; // the clock of TLS, and other runs meanwhile
     Response *r = 0;
-    Str *e = try_fetch(&r, url, method, body, headers, timeout);
+    Str *e = try_fetch(&r, url, method, body, headers, timeout, public);
     rec_run = rec_on ? run : 0;
     if (e) {
         if (begin_got(run, false)) put_str(e), end();
@@ -1957,7 +2085,7 @@ i64 rec_io(i64 r) {
     In in = in_of(e);
     i64 failed = -(i64)rnum(&in);
     if ((i64)rnum(&in) != io_calls) return r;
-    pl.head[rec_run] = e->next;
+    used_up(e);
     return failed;
 }
 
@@ -2000,6 +2128,7 @@ void rec_loop(void) {
     if (rec_on == REC_WRITE) w.pro_on = false, w.runs = 1, w.first = 1, w.serving = true;
     event(K_SERVE, 0, false);
     rec_run = 0;
+    if (rec_on == REC_PLAY) limits();
 }
 
 void rec_loop_end(void) {
@@ -2007,6 +2136,7 @@ void rec_loop_end(void) {
     if (rec_on == REC_WRITE) w.serving = false;
     if (rec_on == REC_PLAY) play_end();
     if (rec_on) rec_run = 1;
+    if (rec_on == REC_PLAY) limits();
 }
 
 // --- requests ---
@@ -2016,21 +2146,30 @@ i64 rec_req(u64 conn, const u8 *head, i64 nhead, const u8 *body, i64 nbody, i64 
     if (w.full) return rec_abort(S("the file cannot be written any more")), 0;
     i64 run = w.runs++, ms = server_ms();
     if (nbody > w.limit / 2) nbody = 0, flags |= REC_UNKEPT;
-    HEAP_BEGIN;
-    u8 few[2048], *t = nhead + nbody <= (i64)sizeof few ? few : rt_alloc(nhead + nbody, ATOMIC);
-    memcpy(t, head, (size_t)nhead);
-    if (nbody) memcpy(t + nhead, body, (size_t)nbody);
-    HEAP_END;
-    i64 masked = w.masked;
-    if (next_secret(t, nhead, 0) < nhead) mask_head(t, nhead);
-    if (nbody && next_secret(t + nhead, nbody, 0) < nbody) mask_body(t + nhead, nbody);
-    if (w.masked != masked) w.secret_runs[(run + 1) % 64] = run + 1, flags |= REC_MASKED;
-    if (!begin(K_REQ)) return 0;
-    Small b = {0};
-    num(&b, (u64)run), num(&b, (u64)ms), num(&b, conn), num(&b, (u64)flags), num(&b, (u64)nhead), num(&b, (u64)nbody), put_small(&b);
-    put(t, nhead + nbody);
-    end();
-    return run + 1;
+    // Only what holds a password is copied, and never into the heap: the program would run into its limit earlier than without us.
+    i64 masked = w.masked, n = nhead + nbody;
+    u8 few[2048], *t = 0;
+    if (next_secret(head, nhead, 0) < nhead || (nbody && next_secret(body, nbody, 0) < nbody)) {
+        if (n > 1 << 20) rt_limit_look();
+        if (nbody && n > (i64)sizeof few && rt_held + (u64)n > rt_limit + rt_limit / 8) nbody = 0, n = nhead, flags |= REC_UNKEPT;
+        t = n <= (i64)sizeof few ? few : sys_mmap((u64)n);
+        if (!t) return rec_abort(S("there is no memory for a request")), 0;
+        memcpy(t, head, (size_t)nhead);
+        if (nbody) memcpy(t + nhead, body, (size_t)nbody);
+        if (next_secret(t, nhead, 0) < nhead) mask_head(t, nhead);
+        if (nbody && next_secret(t + nhead, nbody, 0) < nbody) mask_body(t + nhead, nbody);
+        head = t, body = t + nhead;
+    }
+    if (w.masked != masked) w.secret_runs[(run + 1) % 1024] = run + 1, flags |= REC_MASKED;
+    bool ok = begin(K_REQ);
+    if (ok) {
+        Small b = {0};
+        num(&b, (u64)run), num(&b, (u64)ms), num(&b, conn), num(&b, (u64)flags), num(&b, (u64)nhead), num(&b, (u64)nbody), put_small(&b);
+        put(head, nhead), put(body, nbody);
+        end();
+    }
+    if (t && t != few) sys_munmap(t, (u64)n);
+    return ok ? run + 1 : 0;
 }
 
 i64 rec_every(i64 i) {
@@ -2045,9 +2184,40 @@ i64 rec_every(i64 i) {
 
 void rec_enter(i64 now) {
     if (rec_on) rec_run = now, io_calls = 0;
+    if (rec_on == REC_PLAY) limits();
 }
 
-void rec_leave(void) { rec_run = io_calls = 0; } // the calls of the server are counted from here: data_sync comes next
+void rec_leave(void) { // the calls of the server are counted from here: data_sync comes next
+    rec_run = io_calls = 0;
+    if (rec_on == REC_PLAY) limits();
+}
+
+// A route is thrown away until its password is hashed, and runs again from its start (password.h).
+void rec_left(bool full) {
+    if (!begin(K_LEFT)) return;
+    Small b = {0};
+    num(&b, (u64)rec_run - 1), num(&b, full), put_small(&b);
+    end();
+}
+void rec_again(void) {
+    io_calls = 0;
+    if (rec_on != REC_WRITE) return;
+    i64 ms = server_ms();
+    if (!begin(K_AGAIN)) return;
+    Small b = {0};
+    num(&b, (u64)rec_run - 1), num(&b, (u64)ms), put_small(&b);
+    end();
+}
+bool play_again(void) {
+    i64 run = rec_run;
+    if (pl.left[run] == 2) return false;
+    if (!pl.left[run] && !pl.again[run]) return true;
+    pl.want[run] = K_AGAIN;
+    while (pl.left[run] || pl.at < pl.again[run]) play_yield(); // for ever, if the recording ends while it waits
+    pl.want[run] = 0;
+    if (pl.data && !pl.show_all && shown(run)) copy_file(pl.data, rt_sprintf("%s.before-%d", pl.data, run - 1), -1);
+    return true;
+}
 
 void rec_done(i64 rec, Str *why, bool every) {
     if (rec_on == REC_WRITE && begin(K_DONE)) {
@@ -2067,6 +2237,7 @@ void rec_done(i64 rec, Str *why, bool every) {
         }
     }
     rec_run = 0;
+    if (rec_on == REC_PLAY) limits();
 }
 
 void rec_date(i64 *s) {
@@ -2197,6 +2368,7 @@ void play_next(PlayStep *s) {
         case K_EVERY:
         case K_GOT:
         case K_STEP:
+        case K_AGAIN:
             pl.ms = e->ms, pl.reads = 0, pl.same = 0, pl.sent_n = 0;
             if (!known) continue;
             rnum(&in), rnum(&in);

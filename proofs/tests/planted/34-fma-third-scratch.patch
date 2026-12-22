@@ -1,0 +1,11 @@
+--- a/selfnative/arm64.zepto
++++ b/selfnative/arm64.zepto
+@@ -545,7 +545,7 @@
+     } elif op in a64fma {
+         let a = ru(c, i.a, 29)
+         let b = ru(c, i.b, 30)
+-        let x = ru(c, i.c, 31)
++        let x = ru(c, i.c, 30)
+         let d = rd(c, i.dst, 31)
+         emit(c, x_rrrr(a64fma[op], d, a, b, x))
+         wd(c, i.dst, d)

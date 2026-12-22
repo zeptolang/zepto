@@ -64,7 +64,9 @@ static void play_request(PlayStep *s) {
         if (clen > most) clen = most;
         for (i64 k = s->nbody; k < clen; k++) buf_add(&in, (const u8 *)"x", 1);
     }
+    i64 before = nconns;
     conn_new(-1);
+    if (nconns == before) fail(S("out of memory"));
     Conn *c = conns[nconns - 1];
     c->in = in, c->served = 1, c->body_wait = true;
     play_flags = s->flags, play_no = s->run;
@@ -84,7 +86,7 @@ static void play_sync(void) {
 static bool play_stuck(void) { // does something wait for a sync that the recording does not know?
     for (i64 i = 0; i < nconns; i++)
         for (RespQ *q = conns[i]->qhead; q; q = q->next)
-            if (!q->is_raw && play_unsynced(q->a->rec, true)) return true;
+            if (!q->is_raw && play_unsynced(q->rec, true)) return true;
     for (Coro *co = coro_all; co; co = co->next)
         if (co->wait_sync && play_unsynced(co->rec, false)) return true;
     return false;

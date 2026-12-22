@@ -1,21 +1,17 @@
-"""Differential test for native `zc backup` / `zc repair` vs Go 0.2.6 `zepto backup` / `zepto repair`.
+"""Differential test of `zepto backup` and `zepto repair` against the frozen reference (tests/native/reference.py).
 
-usage:
-    python3 selfgen/tests/backup_diff.py path/to/zepto path/to/zc [--store path/to/store]
+usage (Linux container or macOS host):
+    ZEPTO_REF=path/to/zepto-026 python3 selfgen/tests/backup_diff.py path/to/zepto
 
-Runs 45+ scenarios comparing exit code, stdout, stderr, copied files, and repaired files
-(modulo the fresh random 16-hex-char epoch in the header) byte-for-byte between Go zepto
-and native zc, plus a large 5,000-line journal test, a live concurrent writer stress test,
-and (when --store is given) live running Zepto web-service backups and damaged-file recovery.
+Compares exit code, stdout, stderr, copied files, and repaired files (modulo the fresh random 16-hex-char epoch in the
+header) byte for byte on more than 100 journals and paths, with a large 5,000-line journal, then copies a journal while
+another thread writes it. tests/web/test_backup.py does the same with running services.
 """
-import json, os, re, shutil, stat, subprocess, sys, tempfile, threading, time
-from pathlib import Path
+import json, os, re, shutil, subprocess, sys, threading, time
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "tests", "native"))
+import reference
 
 EPOCH_RE = re.compile(rb'"file": "[0-9a-f]{16}"')
-
-
-def run(cmd, cwd=None, env=None, timeout=60):
-    return subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, timeout=timeout)
 
 
 def norm_epoch(data):
@@ -28,23 +24,17 @@ def norm_epoch(data):
 
 
 def main():
-    args = sys.argv[1:]
-    store_bin = None
-    pos = []
-    i = 0
-    while i < len(args):
-        if args[i] == "--store" and i + 1 < len(args):
-            store_bin = os.path.abspath(args[i + 1])
-            i += 2
-        else:
-            pos.append(args[i])
-            i += 1
-    if len(pos) != 2:
+    if len(sys.argv) != 2:
         sys.exit(__doc__)
-    zepto = os.path.abspath(pos[0])
-    zc = os.path.abspath(pos[1])
+    zepto = os.path.abspath(sys.argv[1])
 
-    work = tempfile.mkdtemp(prefix="backup-diff-")
+    def ref(args, cwd=None):
+        return reference.run(args, cwd=cwd, env={"PWD": cwd} if cwd else {})
+
+    def new(args, cwd=None):
+        return subprocess.run([zepto] + args, cwd=cwd, env=dict(os.environ, PWD=cwd) if cwd else None, capture_output=True, timeout=60)
+
+    work = reference.temp()
     passed = 0
     failed = []
 
@@ -56,19 +46,19 @@ def main():
             failed.append(f"{name}: {detail}")
             print(f"FAIL {name}: {detail}", flush=True)
 
-    def same_proc(name, p_go, p_zc, replace_pairs=()):
-        out_g, err_g = p_go.stdout, p_go.stderr
-        out_z, err_z = p_zc.stdout, p_zc.stderr
+    def same_proc(name, p_ref, p_new, replace_pairs=()):
+        out_g, err_g = p_ref.stdout, p_ref.stderr
+        out_z, err_z = p_new.stdout, p_new.stderr
         for a, b in replace_pairs:
             out_z = out_z.replace(b, a)
             err_z = err_z.replace(b, a)
-        cond = (p_go.returncode == p_zc.returncode and out_g == out_z and err_g == err_z)
+        cond = (p_ref.returncode == p_new.returncode and out_g == out_z and err_g == err_z)
         detail = ""
         if not cond:
             detail = (
-                f"rc go={p_go.returncode} zc={p_zc.returncode}\n"
-                f"  go out={out_g!r}\n  zc out={out_z!r}\n"
-                f"  go err={err_g!r}\n  zc err={err_z!r}"
+                f"rc reference={p_ref.returncode} new={p_new.returncode}\n"
+                f"  reference out={out_g!r}\n  new out={out_z!r}\n"
+                f"  reference err={err_g!r}\n  new err={err_z!r}"
             )
         ok(name, cond, detail)
 
@@ -86,8 +76,8 @@ def main():
         open(fz, "wb").write(content)
 
         # 1. backup
-        pg = run([zepto, "backup", dg, bg])
-        pz = run([zc, "backup", dz, bz])
+        pg = ref(["backup", dg, bg])
+        pz = new(["backup", dz, bz])
         repl = [
             (dg.encode(), dz.encode()),
             (bg.encode(), bz.encode()),
@@ -98,13 +88,13 @@ def main():
         tz = os.path.join(bz, "tables.jsonl")
         if os.path.exists(tg) or os.path.exists(tz):
             same_copy = os.path.exists(tg) and os.path.exists(tz) and open(tg, "rb").read() == open(tz, "rb").read()
-            ok(f"backup-bytes:{name}", same_copy, f"exists go={os.path.exists(tg)} zc={os.path.exists(tz)}")
+            ok(f"backup-bytes:{name}", same_copy, f"exists reference={os.path.exists(tg)} new={os.path.exists(tz)}")
         # Original file untouched
         ok(f"backup-orig:{name}", open(fz, "rb").read() == content, "source modified")
 
         # 2. repair
-        rg = run([zepto, "repair", dg])
-        rz = run([zc, "repair", dz])
+        rg = ref(["repair", dg])
+        rz = new(["repair", dz])
         same_proc(f"repair:{name}", rg, rz, [(dg.encode(), dz.encode())])
         rep_g = fg + ".repaired"
         rep_z = fz + ".repaired"
@@ -114,7 +104,7 @@ def main():
                 bg_data = open(rep_g, "rb").read()
                 bz_data = open(rep_z, "rb").read()
                 eq = norm_epoch(bg_data) == norm_epoch(bz_data)
-                ok(f"repair-bytes:{name}", eq, f"go={bg_data[:120]!r} zc={bz_data[:120]!r}")
+                ok(f"repair-bytes:{name}", eq, f"reference={bg_data[:120]!r} new={bz_data[:120]!r}")
                 # If header had "file": "<hex>" and starts with ["zepto-data", epoch must have changed
                 g_lines = bg_data.split(b"\n", 1)
                 z_lines = bz_data.split(b"\n", 1)
@@ -122,7 +112,7 @@ def main():
                 if len(z_lines) == 2 and z_lines[0].startswith(b'["zepto-data"') and re.search(rb'"file": "[0-9a-f]*"', orig_lines[0]):
                     ok(f"repair-epoch:{name}", bool(EPOCH_RE.search(z_lines[0])) and z_lines[0] != orig_lines[0], f"head={z_lines[0]!r}")
             else:
-                ok(f"repair-bytes:{name}", False, f"exists go={os.path.exists(rep_g)} zc={os.path.exists(rep_z)}")
+                ok(f"repair-bytes:{name}", False, f"exists reference={os.path.exists(rep_g)} new={os.path.exists(rep_z)}")
         ok(f"repair-orig:{name}", open(fz, "rb").read() == content, "source modified by repair")
 
     try:
@@ -134,9 +124,10 @@ def main():
             ["backup", "a", "b", "c"],
             ["repair", "a", "b"],
             ["repair", "--apply", "a"],
-            ["backup", "--help"],
-        ]):
-            same_proc(f"cli:{idx}:{' '.join(argv)}", run([zepto] + argv), run([zc] + argv))
+        ]):  # both show their usage; 0.2.7 has one for all commands and says before it what is wrong
+            r, n = ref(argv), new(argv)
+            ok(f"cli:{idx}:{' '.join(argv)}", (r.returncode, n.returncode, r.stdout, n.stdout) == (2, 2, b"", b"") and b"usage:\n" in r.stderr
+               and re.match(rb"zepto: `zepto (backup|repair)` takes [^\n]*\n\nusage:\n", n.stderr), f"status {r.returncode} and {n.returncode}, {n.stderr[:200]!r}")
 
         # === 2. Valid & edge-case journals ===
         hdr = b'["zepto-data", 2, {"file": "0123456789abcdef", "tables": {"Item": [["id", "int"], ["name", "str"]]}, "migrated": []}]\n'
@@ -249,21 +240,21 @@ def main():
         os.makedirs(ex_g); os.makedirs(ex_z)
         open(os.path.join(ex_g, "tables.jsonl"), "wb").write(b"KEEP")
         open(os.path.join(ex_z, "tables.jsonl"), "wb").write(b"KEEP")
-        same_proc("refuse_overwrite_file", run([zepto, "backup", good, ex_g]), run([zc, "backup", good, ex_z]), [(ex_g.encode(), ex_z.encode())])
+        same_proc("refuse_overwrite_file", ref(["backup", good, ex_g]), new(["backup", good, ex_z]), [(ex_g.encode(), ex_z.encode())])
         ok("refuse_overwrite_untouched", open(os.path.join(ex_z, "tables.jsonl"), "rb").read() == b"KEEP", "overwritten!")
 
         # 3b. Refused overwrite when DEST/tables.jsonl is a directory
         exd_g, exd_z = os.path.join(work, "exd_g"), os.path.join(work, "exd_z")
         os.makedirs(os.path.join(exd_g, "tables.jsonl"))
         os.makedirs(os.path.join(exd_z, "tables.jsonl"))
-        same_proc("refuse_overwrite_dir", run([zepto, "backup", good, exd_g]), run([zc, "backup", good, exd_z]), [(exd_g.encode(), exd_z.encode())])
+        same_proc("refuse_overwrite_dir", ref(["backup", good, exd_g]), new(["backup", good, exd_z]), [(exd_g.encode(), exd_z.encode())])
 
         # 3b2. Dangling symlink at DEST/tables.jsonl must be refused without following outside DEST
         dsym_dst = os.path.join(work, "dangling_dest")
         dsym_out = os.path.join(work, "outside_must_not_exist")
         os.makedirs(dsym_dst)
         os.symlink(dsym_out, os.path.join(dsym_dst, "tables.jsonl"))
-        p_dsym = run([zc, "backup", good, dsym_dst])
+        p_dsym = new(["backup", good, dsym_dst])
         ok(
             "dangling_symlink_dest_refused",
             p_dsym.returncode == 2
@@ -285,8 +276,7 @@ def main():
             ("same_both_rel", ".", "../good_src", good),
             ("same_both_rel_empty", ".", "../empty_same", empty_same),
         ]:
-            env = dict(os.environ, PWD=cwd) if cwd else None
-            same_proc(f"same_folder:{label}", run([zepto, "backup", a, b], cwd=cwd, env=env), run([zc, "backup", a, b], cwd=cwd, env=env))
+            same_proc(f"same_folder:{label}", ref(["backup", a, b], cwd=cwd), new(["backup", a, b], cwd=cwd))
 
         # 3d. DEST inside DATA (DATA/inner)
         in_g, in_z = os.path.join(work, "in_g"), os.path.join(work, "in_z")
@@ -295,8 +285,8 @@ def main():
         open(os.path.join(in_z, "tables.jsonl"), "wb").write(good_data)
         same_proc(
             "dest_inside_data",
-            run([zepto, "backup", in_g, os.path.join(in_g, "inner")]),
-            run([zc, "backup", in_z, os.path.join(in_z, "inner")]),
+            ref(["backup", in_g, os.path.join(in_g, "inner")]),
+            new(["backup", in_z, os.path.join(in_z, "inner")]),
             [(in_g.encode(), in_z.encode())],
         )
         ok("dest_inside_data_bytes", open(os.path.join(in_z, "inner", "tables.jsonl"), "rb").read() == good_data)
@@ -306,29 +296,29 @@ def main():
         os.makedirs(ne_g); os.makedirs(ne_z)
         open(os.path.join(ne_g, "notes.txt"), "wb").write(b"hi")
         open(os.path.join(ne_z, "notes.txt"), "wb").write(b"hi")
-        same_proc("nonempty_dest", run([zepto, "backup", good, ne_g]), run([zc, "backup", good, ne_z]), [(ne_g.encode(), ne_z.encode())])
+        same_proc("nonempty_dest", ref(["backup", good, ne_g]), new(["backup", good, ne_z]), [(ne_g.encode(), ne_z.encode())])
         ok("nonempty_dest_kept", open(os.path.join(ne_z, "notes.txt"), "rb").read() == b"hi")
 
         # 3f. Missing DATA dir & empty DATA dir
         miss = os.path.join(work, "does_not_exist")
-        same_proc("missing_backup", run([zepto, "backup", miss, os.path.join(work, "mb_g")]), run([zc, "backup", miss, os.path.join(work, "mb_z")]))
-        same_proc("missing_repair", run([zepto, "repair", miss]), run([zc, "repair", miss]))
+        same_proc("missing_backup", ref(["backup", miss, os.path.join(work, "mb_g")]), new(["backup", miss, os.path.join(work, "mb_z")]))
+        same_proc("missing_repair", ref(["repair", miss]), new(["repair", miss]))
         emp = os.path.join(work, "empty_data")
         os.makedirs(emp)
-        same_proc("empty_dir_backup", run([zepto, "backup", emp, os.path.join(work, "eb_g")]), run([zc, "backup", emp, os.path.join(work, "eb_z")]))
-        same_proc("empty_dir_repair", run([zepto, "repair", emp]), run([zc, "repair", emp]))
+        same_proc("empty_dir_backup", ref(["backup", emp, os.path.join(work, "eb_g")]), new(["backup", emp, os.path.join(work, "eb_z")]))
+        same_proc("empty_dir_repair", ref(["repair", emp]), new(["repair", emp]))
 
         # 3g. DEST is a regular file, and DEST parent is a regular file
         rfile = os.path.join(work, "regular_file")
         open(rfile, "wb").write(b"x")
-        same_proc("dest_is_file", run([zepto, "backup", good, rfile]), run([zc, "backup", good, rfile]))
-        same_proc("dest_parent_is_file", run([zepto, "backup", good, os.path.join(rfile, "sub")]), run([zc, "backup", good, os.path.join(rfile, "sub")]))
+        same_proc("dest_is_file", ref(["backup", good, rfile]), new(["backup", good, rfile]))
+        same_proc("dest_parent_is_file", ref(["backup", good, os.path.join(rfile, "sub")]), new(["backup", good, os.path.join(rfile, "sub")]))
 
         # 3h. DATA/tables.jsonl is a directory
         isdir = os.path.join(work, "tables_is_dir")
         os.makedirs(os.path.join(isdir, "tables.jsonl"))
-        same_proc("tables_is_dir_backup", run([zepto, "backup", isdir, os.path.join(work, "td_g")]), run([zc, "backup", isdir, os.path.join(work, "td_z")]))
-        same_proc("tables_is_dir_repair", run([zepto, "repair", isdir]), run([zc, "repair", isdir]))
+        same_proc("tables_is_dir_backup", ref(["backup", isdir, os.path.join(work, "td_g")]), new(["backup", isdir, os.path.join(work, "td_z")]))
+        same_proc("tables_is_dir_repair", ref(["repair", isdir]), new(["repair", isdir]))
 
         # 3i. Unreadable tables.jsonl (skip if root)
         if os.geteuid() != 0:
@@ -338,19 +328,18 @@ def main():
             open(uf, "wb").write(good_data)
             os.chmod(uf, 0)
             try:
-                same_proc("unreadable_backup", run([zepto, "backup", unr, os.path.join(work, "ub_g")]), run([zc, "backup", unr, os.path.join(work, "ub_z")]))
-                same_proc("unreadable_repair", run([zepto, "repair", unr]), run([zc, "repair", unr]))
+                same_proc("unreadable_backup", ref(["backup", unr, os.path.join(work, "ub_g")]), new(["backup", unr, os.path.join(work, "ub_z")]))
+                same_proc("unreadable_repair", ref(["repair", unr]), new(["repair", unr]))
             finally:
                 os.chmod(uf, 0o600)
 
         # 3j. Relative paths ("", ".") in cwd
-        env_cwd = dict(os.environ, PWD=good)
-        same_proc("rel_repair_empty", run([zepto, "repair", ""], cwd=good, env=env_cwd), run([zc, "repair", ""], cwd=good, env=env_cwd))
-        same_proc("rel_repair_dot", run([zepto, "repair", "."], cwd=good, env=env_cwd), run([zc, "repair", "."], cwd=good, env=env_cwd))
+        same_proc("rel_repair_empty", ref(["repair", ""], cwd=good), new(["repair", ""], cwd=good))
+        same_proc("rel_repair_dot", ref(["repair", "."], cwd=good), new(["repair", "."], cwd=good))
         same_proc(
             "rel_backup_empty",
-            run([zepto, "backup", "", "rel_g"], cwd=good, env=env_cwd),
-            run([zc, "backup", "", "rel_z"], cwd=good, env=env_cwd),
+            ref(["backup", "", "rel_g"], cwd=good),
+            new(["backup", "", "rel_z"], cwd=good),
             [(b"rel_g", b"rel_z")],
         )
 
@@ -359,15 +348,15 @@ def main():
         os.makedirs(repdir)
         rf = os.path.join(repdir, "tables.jsonl")
         open(rf, "wb").write(hdr + b'[["Item", {"id": 1}]]\n[["Item", {"id": 2, "x":\n[["Item", {"id": 3}]]\n')
-        r1 = run([zc, "repair", repdir])
+        r1 = new(["repair", repdir])
         rep1 = open(rf + ".repaired", "rb").read()
-        r2 = run([zc, "repair", repdir])
+        r2 = new(["repair", repdir])
         rep2 = open(rf + ".repaired", "rb").read()
         ok("repeat_repair_rc", r1.returncode == 0 and r2.returncode == 0 and r1.stdout == r2.stdout)
         ok("repeat_repair_distinct_epoch", rep1.split(b"\n")[0] != rep2.split(b"\n")[0] and rep1.split(b"\n")[1:] == rep2.split(b"\n")[1:])
         os.rename(rf, rf + ".damaged")
         os.rename(rf + ".repaired", rf)
-        r3 = run([zc, "repair", repdir])
+        r3 = new(["repair", repdir])
         ok("post_repair_clean", r3.returncode == 0 and b"all 3 lines can be read; nothing to repair" in r3.stdout and not os.path.exists(rf + ".repaired"))
 
         # === 4b. Pre-existing read-only file, directory, or dangling symlink at tables.jsonl.repaired ===
@@ -382,7 +371,7 @@ def main():
             open(ro_rep, "wb").write(b"KEEP_ME")
             os.chmod(ro_rep, 0o444)
             try:
-                p_ro = run([zc, "repair", ro_dir])
+                p_ro = new(["repair", ro_dir])
                 ok(
                     "repair_preserves_readonly_repaired",
                     p_ro.returncode == 1
@@ -400,7 +389,7 @@ def main():
         dir_rep_root = os.path.join(work, "rep_isdir")
         os.makedirs(os.path.join(dir_rep_root, "tables.jsonl.repaired"))
         open(os.path.join(dir_rep_root, "tables.jsonl"), "wb").write(bad_journal)
-        p_rdir = run([zc, "repair", dir_rep_root])
+        p_rdir = new(["repair", dir_rep_root])
         ok(
             "repair_preserves_dir_repaired",
             p_rdir.returncode == 1
@@ -417,7 +406,7 @@ def main():
         open(os.path.join(sym_rep_root, "tables.jsonl"), "wb").write(bad_journal)
         sym_rep = os.path.join(sym_rep_root, "tables.jsonl.repaired")
         os.symlink(sym_rep_out, sym_rep)
-        p_rsym = run([zc, "repair", sym_rep_root])
+        p_rsym = new(["repair", sym_rep_root])
         ok(
             "repair_preserves_dangling_symlink",
             p_rsym.returncode == 1
@@ -437,7 +426,7 @@ def main():
         big_lines.append(b'[["Item", {"id": 5001, "part')
         compare_journal("large_5000_damaged", b"".join(big_lines))
 
-        # === 6. Live concurrent writer during native `zc backup` ===
+        # === 6. Live concurrent writer during `zepto backup` ===
         live_dir = os.path.join(work, "live_writer")
         os.makedirs(live_dir)
         live_file = os.path.join(live_dir, "tables.jsonl")
@@ -472,7 +461,7 @@ def main():
             time.sleep(0.005)
             before = committed[0]
             dst = os.path.join(work, f"live_copy_{idx}")
-            p = run([zc, "backup", live_dir, dst])
+            p = new(["backup", live_dir, dst])
             live_copies.append((dst, before, p))
         stop_w.set()
         t.join()
@@ -487,72 +476,13 @@ def main():
             ends_nl = raw == b"" or raw.endswith(b"\n")
             ls = [l for l in raw.split(b"\n") if l]
             valid_json = all(isinstance(json.loads(l), list) for l in ls)
-            rep_chk = run([zc, "repair", dst])
+            rep_chk = new(["repair", dst])
             ok(
                 f"live_backup_{idx}",
                 files == ["tables.jsonl"] and ends_nl and valid_json and len(ls) >= before + 1 and rep_chk.returncode == 0 and b"nothing to repair" in rep_chk.stdout,
                 f"files={files} ends_nl={ends_nl} valid={valid_json} lines={len(ls)} before={before} rep={rep_chk.stdout!r}",
             )
 
-        # === 7. Optional live compiled Zepto web service (--store) ===
-        if store_bin:
-            sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "tests", "web")))
-            from webtest import Server
-            s = Server([store_bin]).start()
-            try:
-                s.post("/items", json={"name": "counter"})
-                for k in range(15):
-                    s.post("/items", json={"name": f"it{k}"})
-                    s.post("/inc/1")
-                dst = os.path.join(work, "svc_copy")
-                p = run([zc, "backup", s.dir, dst])
-                ok("svc_live_backup", p.returncode == 0 and p.stdout.startswith(b"copied "), f"rc={p.returncode} err={p.stderr!r}")
-                # Verify backed up data starts a clean service with exact same state (in its own thread: webtest names log by thread)
-                expected_items = s.get("/items").json()
-                s.stop()
-                got_box = []
-                def read_copy():
-                    c = Server([store_bin])
-                    shutil.rmtree(c.dir)
-                    c.dir = dst
-                    c.start()
-                    got_box.append(c.get("/items").json())
-                    c.stop()
-                    c.log.close()
-                    os.unlink(c.log.name)
-                tc = threading.Thread(target=read_copy)
-                tc.start()
-                tc.join()
-                got_items = got_box[0]
-                ok("svc_live_backup_state", got_items == expected_items, f"got {len(got_items)} vs {len(expected_items)}")
-                # Damage the stopped service journal, refuse backup, repair with zc, restart service
-                sf = Path(s.dir, "tables.jsonl")
-                lines = sf.read_bytes().split(b"\n")
-                row = next(i for i, l in enumerate(lines) if i > 2 and l.startswith(b'[["Item", {"id": '))
-                lost = json.loads(lines[row])[0][1]
-                lines[row] = lines[row][: len(lines[row]) // 2]
-                damaged = b"\n".join(lines) + b'[["Item", {"id": 99, "na'
-                sf.write_bytes(damaged)
-                p_ref = run([zc, "backup", s.dir, os.path.join(work, "svc_damaged_bak")])
-                ok("svc_damaged_backup_refused", p_ref.returncode == 1 and f"line {row + 1} cannot be read".encode() in p_ref.stderr)
-                p_rep = run([zc, "repair", s.dir])
-                ok(
-                    "svc_repair_ok",
-                    p_rep.returncode == 0
-                    and f"left out line {row + 1}: ".encode() in p_rep.stdout
-                    and f"it seems to change: Item {lost['id']}".encode() in p_rep.stdout
-                    and b"was not written completely" in p_rep.stdout
-                    and sf.read_bytes() == damaged,
-                    repr(p_rep.stdout),
-                )
-                os.rename(sf, str(sf) + ".damaged")
-                os.rename(str(sf) + ".repaired", sf)
-                s.start()
-                now = {it["id"]: it for it in s.get("/items").json()}
-                s.stop()
-                ok("svc_repaired_runs", (lost["id"] not in now or now[lost["id"]] != lost) and len(now) >= len(expected_items) - 1)
-            finally:
-                s.close()
     finally:
         shutil.rmtree(work, ignore_errors=True)
 

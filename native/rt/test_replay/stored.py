@@ -7,7 +7,7 @@ import argparse, json, os, shutil, subprocess, sys, tempfile
 P = argparse.ArgumentParser(); P.add_argument("--zc", required=True); P.add_argument("--hooks", required=True); P.add_argument("--rounds", type=int, default=2); A = P.parse_args()
 rt = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); tests = os.path.join(rt, "..", "..", "tests", "native"); w = tempfile.mkdtemp(prefix="replay-stored-"); bad = []
 zc, hooks = os.path.abspath(A.zc), os.path.abspath(A.hooks); tls = ["--tls", rt + "/tls_arm64.elf"]
-with open(w + "/zepto", "w") as f: f.write(f'#!/bin/sh\nunset ZEPTO_RECORD\nexec "{zc}" build "$3" -o "$5" --rt "{hooks}" --tls "{rt}/tls_arm64.elf"\n')
+with open(w + "/zepto", "w") as f: f.write(f'#!/bin/sh\nunset ZEPTO_RECORD\nexec "{zc}" build "$2" -o "$4" --rt "{hooks}" --tls "{rt}/tls_arm64.elf"\n')
 os.chmod(w + "/zepto", 0o755); subprocess.run([zc, "build", tests + "/fetch_stored.zepto", "-o", w + "/app", "--rt", rt + "/rt_arm64.elf", *tls], check=True)
 cuts = "ZEPTO_TEST_CUT" in open(rt + "/journal.c").read()  # then one more round, in which what was refused cannot even be cut off
 for n in range(A.rounds + cuts):

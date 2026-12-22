@@ -1,0 +1,8 @@
+fn less(a: float, b: float) -> str { return if a < b { "less" } else { "not less" } }
+
+fn at_most(a: float, b: float) -> bool { return a <= b }
+
+fn main() {
+    let nan = inf - inf
+    print(less(nan, 1.0), less(1.0, nan), at_most(nan, 1.0), less(1.0, 2.0))
+}

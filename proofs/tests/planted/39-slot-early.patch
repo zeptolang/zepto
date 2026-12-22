@@ -1,0 +1,27 @@
+--- a/selfnative/regalloc.zepto
++++ b/selfnative/regalloc.zepto
+@@ -358,6 +358,7 @@
+     }
+     let lowest = (iv: Interval) => if iv.call { 2 } elif iv.arg { 1 } else { 0 }
+     let active: [Interval] = []
++    let slot_end: {int: int} = {}
+     for iv in ivs {
+         # Give back the registers of intervals that are over.
+         let still: [Interval] = []
+@@ -405,9 +406,16 @@
+             home[victim.r] = ~nslots
+             nslots += 1
+             active[vi] = iv
++            continue
++        }
++        let spare = [s for s in slot_end.keys() if slot_end[s] <= iv.start + 1]
++        if len(spare) > 0 {
++            home[iv.r] = ~spare[0]
++            slot_end[spare[0]] = iv.end
+             continue
+         }
+         home[iv.r] = ~nslots
++        slot_end[nslots] = iv.end
+         nslots += 1
+     }
+     return Alloc(home, nslots, used)

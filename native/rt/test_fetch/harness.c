@@ -7,6 +7,7 @@
 //   harness dns RESOLV HOSTS NAME..  the addresses of names; -t SECONDS before the names
 //   harness many PORT,.. SLOW QUICK    routes as a service runs them: a stack and an arena each, one loop
 //   harness fakes                    fake_fetch: the lines of fakes.zepto
+//   harness public HOSTS WORD..      `+URL` fetches with public=true, `-URL` without; an address: whether fetch refuses it
 //   harness loop URL COUNT           the time of COUNT fetches one after the other
 //
 // Memory: every case or route has an arena. Built with -DASAN each block is a malloc of its own that is
@@ -28,8 +29,21 @@
 #include <sys/epoll.h>
 #endif
 
+// 9.9.9.9 stands for a public address: a connection to it goes to this computer. To any other that is not of this computer
+// there is none, also when what should refuse it in fetch.c is broken: nothing leaves this computer.
+#include "fetch.h"
+static i64 test_connect(i64 fd, NetAddr *a, i64 port);
+#define net_connect test_connect
 #include "../fetch.c"
 #include "../test_replay/off.h"
+#undef net_connect
+static i64 test_connect(i64 fd, NetAddr *a, i64 port) {
+    NetAddr here = {.ip = {127, 0, 0, 1}};
+    static const u8 one[16] = {[15] = 1}, any[16];
+    if (!a->v6 && memcmp(a->ip, "\x09\x09\x09\x09", 4) == 0) a = &here;
+    if (a->v6 ? memcmp(a->ip, one, 16) && memcmp(a->ip, any, 16) : a->ip[0] != 127 && memcmp(a->ip, any, 4)) return rt_os ? -51 : -101; // ENETUNREACH
+    return net_connect(fd, a, port);
+}
 
 #ifdef __APPLE__
 i64 rt_os = 1;
@@ -55,6 +69,7 @@ typedef struct Arena {
 static Arena *cur, *freed;
 static u64 allocated;
 bool rt_arena_on;
+bool rt_seen; // core.c
 
 static Arena *arena_take(void) {
     Arena *a = freed;
@@ -667,6 +682,25 @@ static void test_safeurl(void) {
     }
 }
 
+static void test_public(int n, char **v) {
+    dns_hosts = v[0];
+    for (volatile int i = 1; i < n; i++) {
+        cur = arena_take(), rt_arena_on = true;
+        if (v[i][0] == '+' || v[i][0] == '-') {
+            jmp_buf j;
+            try_top = &j;
+            if (setjmp(j) == 0) printf("%s %lld\n", v[i], (long long)fetch_(str_c(v[i] + 1), S("GET"), S(""), new_headers(), 5, v[i][0] == '+')->status);
+            else printf("%s ERR %.*s\n", v[i], (int)caught->len, caught->p);
+            try_top = 0;
+        } else {
+            NetAddr a;
+            if (net_parse_ip((u8 *)v[i], (i64)strlen(v[i]), &a) != 1) printf("%s ?\n", v[i]);
+            else printf("%s %s\n", v[i], net_refused(&a, false) ? "never" : net_refused(&a, true) ? "inner" : "public");
+        }
+        arena_give(cur);
+    }
+}
+
 static void test_waitbounds(void) {
     i64 t0 = rt_now();
     FdWait w[WAIT_MAX + 4];
@@ -695,6 +729,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(what, "wire")) test_wire();
     else if (!strcmp(what, "safeurl")) test_safeurl();
     else if (!strcmp(what, "waitbounds")) test_waitbounds();
+    else if (!strcmp(what, "public") && argc > 3) test_public(argc - 2, argv + 2);
     else if (!strcmp(what, "dns") && argc > 4) names(argc - 2, argv + 2);
     else if (!strcmp(what, "many") && argc == 5) {
         for (char *p = argv[2], *s; (s = strsep(&p, ",")) && nports < 64;) ports[nports++] = atoi(s);

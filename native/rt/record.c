@@ -2293,6 +2293,16 @@ void rec_again(void) {
     num(&b, (u64)rec_run - 1), num(&b, (u64)ms), put_small(&b);
     end();
 }
+
+static void copy_before(i64 run) { // the tables as the run finds them. With a frame of its own: a route has none yet, or none any more
+    if (!pl.data || pl.show_all) return;
+    TryFrame f;
+    Str *e = rt_try_enter(&f);
+    if (e) play_die(e);
+    copy_file(pl.data, rt_sprintf("%s.before-%d", pl.data, run - 1), -1);
+    rt_try_leave(&f);
+}
+
 bool play_again(void) {
     i64 run = rec_run;
     if (pl.left[run] == 2) return false;
@@ -2300,7 +2310,7 @@ bool play_again(void) {
     pl.want[run] = K_AGAIN;
     while (pl.left[run] || pl.at < pl.again[run]) play_yield(); // for ever, if the recording ends while it waits
     pl.want[run] = 0;
-    if (pl.data && !pl.show_all && shown(run)) copy_file(pl.data, rt_sprintf("%s.before-%d", pl.data, run - 1), -1);
+    if (shown(run)) copy_before(run);
     return true;
 }
 
@@ -2509,7 +2519,7 @@ void play_req_info(i64 rec, Str *method, Str *path, Str *route) {
     i64 flags = (i64)rnum(&in), nhead = (i64)rnum(&in), nbody = (i64)rnum(&in);
     say_num("shown", rec - 1), say_num("flags", flags), say_bytes("head", in.p, nhead), say_bytes("body", in.p + nhead, nbody);
     say();
-    if (pl.data && !pl.show_all) copy_file(pl.data, rt_sprintf("%s.before-%d", pl.data, rec - 1), -1);
+    copy_before(rec);
 }
 
 static void play_end(void) {

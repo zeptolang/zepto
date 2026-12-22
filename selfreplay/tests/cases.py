@@ -52,6 +52,21 @@ def rows():  # the same answers, other rows
     code, out = tool("replay", s.rec, s.main); assert code == 0, out; has(out, "Every answer and every stored row is the one of the recording")
     code, out = tool("replay", s.rec, s.other(("Note.add(text=text)", 'Note.add(text=text + "!")'))); assert code == 3, out; has(out, "stores other rows")
 
+def hashes():  # more passwords than may wait: 503, or the prepared 500 if there is no memory for that answer; and streams whose clients leave
+    s = Service("hashes", 'route POST "/login" (password: str) -> int { return len(hash_password(password)) }\n'
+                'route GET "/ev" () -> Events { while true { sleep(0.02) } }' + MAIN)
+    with s:
+        for _ in range(3):
+            k = socket.create_connection(("127.0.0.1", s.port), 20); k.sendall(b"GET /ev HTTP/1.1\r\nHost: a\r\n\r\n"); k.recv(100); k.close()
+        ks = [socket.create_connection(("127.0.0.1", s.port), 60) for _ in range(300)]
+        for i, k in enumerate(ks): k.sendall(b"POST /login?password=%d HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\n\r\n" % i)
+        got = [k.recv(12)[-3:].decode() for k in ks]; full = got.count(REFUSED); [k.close() for k in ks]
+    assert got.count("200") >= 256 and full and full + got.count("200") == 300, {x: got.count(x) for x in set(got)}
+    code, out = tool("replay", s.rec, s.main); assert code == 0, out; has(out, f"{full} x {REFUSED}", "Every answer" if REFUSED == "503" else "it is recorded that it ran out"); lacks(out, "DIFFERENT")
+    if REFUSED == "503": code, out = tool("diff", s.main, s.main, s.rec); assert code == 0, out
+
+REFUSED = os.environ.get("REFUSED", "503")
+
 def killed():  # the end of the recording is no failure of the request that was running
     # (tokens of 16: of so many short ones one may be a word of the report, "when", and the report hides it)
     s = Service("killed", 'route POST "/slow" () -> int {\n    let k = 0\n    for i in range(500000000) {\n        k += len(random_token(16))\n        if i % 1000 == 0 { write_file("out.txt", str(i)) }\n    }\n    return k\n}\nroute GET "/" () -> int { return 1 }\n' + MAIN)
@@ -759,7 +774,7 @@ def interrupted():  # Ctrl-C and TERM at any moment: no folder with a copy of th
     while running() and time.time() < end: time.sleep(0.2)
     assert not running(), running()
 
-ALL = [near, cuts, interrupted, rows, killed, tests, secrets, passwords, bodies, files, limit, folder, endless, later, everys, exported, itself, pauses, pruned, places, open_stream, kept, forms, holes, two, overtaken, live, first_env, asked, chain, nested, shapes, letters, ends, more, bounded, unread, unlisted, memory, unwritten, filling, crowded, hashed, refused]
+ALL = [near, cuts, interrupted, hashes, rows, killed, tests, secrets, passwords, bodies, files, limit, folder, endless, later, everys, exported, itself, pauses, pruned, places, open_stream, kept, forms, holes, two, overtaken, live, first_env, asked, chain, nested, shapes, letters, ends, more, bounded, unread, unlisted, memory, unwritten, filling, crowded, hashed, refused]
 def one(f):
     for k in range(8):
         try: f(); return None

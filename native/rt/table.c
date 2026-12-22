@@ -298,7 +298,7 @@ static u64 value_keep(Desc *d, u64 v) { return copy_val(d, v, true); }
 enum { H_SAVED, H_NOTED, H_WAS, HEAD }; // the transaction that has saved and noted it; what it was before the change that goes on
 #define HEADER(r) ((r) - HEAD)
 
-static Row row_new(i64 ncols) { return (u64 *)rt_alloc(8 * (HEAD + ncols), SCAN) + HEAD; }
+static Row row_new(TableDecl *d) { return (u64 *)rt_alloc(8 * (HEAD + d->ncols + d->nmoves), SCAN) + HEAD; }
 
 // --- indexes ---
 
@@ -1064,7 +1064,7 @@ Row table_add(TableDecl *d, Row fresh) {
         rt_arena_on = was;
         refuse(rt_caught_has ? rt_caught_status : -1, err);
     }
-    r = row_new(d->ncols);
+    r = row_new(d);
     memcpy(r, fresh, 8 * d->ncols);
     r[0] = (u64)(last + 1);
     own(t, r, was);
@@ -1095,7 +1095,7 @@ Row table_add(TableDecl *d, Row fresh) {
 }
 
 static Row copy_of(Table *t, Row r) {
-    Row c = row_new(t->d->ncols);
+    Row c = row_new(t->d);
     memcpy(c, r, 8 * t->d->ncols);
     own(t, c, false); // what stands in a row is kept already
     return c;
@@ -1379,7 +1379,7 @@ void table_set_last(TableDecl *d, i64 id) {
 
 void table_load(TableDecl *d, JNode *row) {
     Table *t = d->table;
-    Row r = row_new(d->ncols);
+    Row r = row_new(d);
     for (i64 c = 0; c < d->ncols; c++) {
         Str *name = d->cols[c].name;
         Desc *type = field_desc(d->row, c);

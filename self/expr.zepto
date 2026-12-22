@@ -729,7 +729,11 @@ fn lambda(c: Checker, p: Pos, params: [Param], rt: TypeExpr?, body: Block, want:
             unify(ret, ty_void)
         } else {
             let ok, val = c.tail(body.stmts[-1])
-            if not (ok and val and not c.silent(body.stmts[-1])) and not returns_value(body) { unify(ret, ty_void) }
+            let never = match body.stmts[-1] {  # `x => fail("stop")` fits every result
+                ExprS(_, x) => c.gone(x)
+                _ => false
+            }
+            if not (ok and val and not c.silent(body.stmts[-1])) and not returns_value(body) and not never { unify(ret, ty_void) }
         }
     }
     c.body(body, ret, "this function")

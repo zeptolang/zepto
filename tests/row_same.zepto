@@ -25,7 +25,7 @@ fn next_no(j: Job) -> int {
     return j.no
 }
 
-# Another change that comes in between: the element is not where it was.
+# Another change that comes in between. What it adds at the end moves nothing: boxes[-1] is still the one that was the last.
 fn ask(j: Job) -> int {
     j.boxes.append(Box(n=100))
     return 1
@@ -86,4 +86,66 @@ fn main() {
         }
     }
     print(j.last)
+    cards()
+    moved()
+}
+
+struct Column { name: str, cards: [str] = [], weight: float = inf }
+
+table Board {
+    columns: [Column] = []
+    stacks: [[int]] = []
+    grid: [[Box]] = []
+    named: {str: Column} = {}
+}
+
+# Moves from one element to another one: the elements themselves stay where they are.
+fn cards() {
+    let b = Board.add(columns=[Column("todo", ["x", "y"]), Column("done")], stacks=[[3, 2, 1], [], []], grid=[[Box(1)], [Box(2), Box(3)]])
+    b.columns[1].cards.append(b.columns[0].cards.pop(0))
+    b.columns[-1].cards.append(b.columns[0].cards.pop())
+    b.stacks[2].append(b.stacks[0].pop())
+    b.grid[0].append(b.grid[1].pop(0))
+    b.columns[0].name += str(len(b.columns[1].cards))
+    print(b.columns, b.stacks, b.grid)
+}
+
+fn put(b: Board, f: fn(Board)) -> int {
+    f(b)
+    return 10
+}
+
+# Whatever may put another element at the place of the one that was chosen ends with an error, and nothing changes in a wrong one.
+fn moved() {
+    let ways: [(str, fn(Board))] = [
+        ("pop", b => { b.grid.pop(0) }),
+        ("insert", b => { b.grid.insert(0, [Box(7)]) }),
+        ("reverse", b => { b.grid.reverse() }),
+        ("sort", b => { b.grid.sort(key=x => -x[0].n) }),
+        ("assign", b => { b.grid = [[Box(8)], [Box(9)]] }),
+        ("element", b => { b.grid[0] = [Box(8)] }),
+        ("two", b => { b.grid[0], b.grid[1] = b.grid[1], b.grid[0] }),
+        ("inner pop", b => { b.grid[0].pop(0) }),
+        ("append", b => { b.grid.append([Box(9)]) }),
+        ("inner append", b => { b.grid[0].append(Box(9)) }),
+        ("number", b => { b.grid[0][0].n += 1 }),
+        ("numbers", b => { b.grid[0][0].xs.insert(0, 1) }),
+        ("other column", b => { b.columns = [] }),
+    ]
+    for name, way in ways {
+        let b = Board.add(grid=[[Box(1), Box(2)], [Box(3)]], columns=[Column("a")])
+        try {
+            b.grid[0].append(Box(put(b, way)))
+            print(name, "| list:", [[x.n for x in xs] for xs in b.grid], end=" ")
+        } catch e {
+            print(name, "| list:", if e.startswith("elements of the list moved") { "moved" } else { e }, end=" ")
+        }
+        let c = Board.add(grid=[[Box(1), Box(2)], [Box(3)]], columns=[Column("a")])
+        try {
+            c.grid[0][-1].n += put(c, way)
+            print("| element:", [[x.n for x in xs] for xs in c.grid])
+        } catch e {
+            print("| element:", if e.startswith("elements of the list moved") { "moved" } else { e })
+        }
+    }
 }

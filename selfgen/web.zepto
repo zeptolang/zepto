@@ -608,7 +608,13 @@ fn partial_call(g: NG, x: Expr, name: str, args: [Expr]) -> NVal {
     }
     if name == "apply" {
         let to = g.vty(argv[1]).sdecl!
-        if to.table { g.rt("table_before", none, [table_addr(g, to), a[1].r]) }
+        if to.table {
+            g.rt("table_before", none, [table_addr(g, to), a[1].r])
+            for fd in s.fields {
+                let j = field_index(to, fd.name)
+                note_move(g, a[1].r, to, j, none, to.fields[j].t!)
+            }
+        }
         for i, fd in enumerate(s.fields) {
             let j = field_index(to, fd.name)
             let at = prune(fd.t!)

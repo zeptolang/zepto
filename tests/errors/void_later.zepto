@@ -12,6 +12,11 @@ fn main() {
     }
     let sort = g => sorted([2, 1], key=g)
     let all = g => map(g, [1])
+    let text = g => to_json(g(1))
+    let either = g => {
+        let m = {}
+        return m.get("a", g(1))
+    }
     let say = x => print(x)
     give(say)
     list(say)
@@ -20,4 +25,6 @@ fn main() {
     kept(say)
     sort(say)
     all(say)
+    text(say)
+    either(say)
 }

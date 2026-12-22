@@ -600,11 +600,11 @@ def many_unfinished_behind(s):
 
 
 def many_unfinished_idle(s):
-    """2,200 clients that have their answer and have sent only the first byte of what comes next take no room from others"""
+    """2,200 clients that have their answer and have sent only the first bytes of what comes next take no room from others"""
     ks = []
     for _ in range(2200):  # each sends at once: a busy Mac may have no port for the next one for a while, and after 10 s without a word the service closes
         ks.append(connect(s))
-        push(ks[-1], b"GET /health HTTP/1.1\r\nHost: x\r\nX: %s\r\n\r\nG" % (b"a" * 3000))
+        push(ks[-1], b"GET /health HTTP/1.1\r\nHost: x\r\nX: %s\r\n\r\nGET " % (b"a" * 3000))
     if bad := [a for a in (answer(k) for k in ks) if a != "200"]:
         return None, f"{len(bad)} without an answer"
     bad = not_200(statuses(s, [20000, 900000]))
@@ -629,6 +629,27 @@ def many_unfinished_rests(s):
     return None, "; ".join(wrong)
 
 
+def answering(delay):
+    """a server that answers each request after so many seconds; without a number never. Returns its socket"""
+    slow, kept = socket.create_server(("127.0.0.1", 0), backlog=1000), []
+
+    def one(k):
+        time.sleep(delay)
+        k.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        k.close()
+
+    def take():
+        try:
+            while True:
+                kept.append(slow.accept()[0])
+                if delay is not None:
+                    threading.Thread(target=one, args=(kept.pop(),), daemon=True).start()
+        except OSError:
+            pass
+    threading.Thread(target=take, daemon=True).start()
+    return slow
+
+
 def many_unfinished_after_a_wait(s):
     """what came behind a route that waited is an unfinished request when that ends, also if its client sends nothing more"""
     ks = []
@@ -645,6 +666,89 @@ def many_unfinished_after_a_wait(s):
     streams = sum(a.count(b"data: e") == 3 for a in said)
     wrong = [f"{streams} of {len(ks)} streams are whole"] * (streams != len(ks)) + [f"only {refused} of {len(ks)} are refused"] * (refused < 200)
     return None, "; ".join(wrong)
+
+
+def many_unfinished_after_a_change(s):
+    """the same with a route that waits and then writes a row: its answer waits for the disk"""
+    with answering(0.4) as slow:
+        ks = [connect(s) for _ in range(240)]
+        for k in ks:
+            push(k, b"POST /late_note?port=%d HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n" % slow.getsockname()[1] + HEAD
+                 + b"Content-Length: 900000\r\n\r\n" + b"x" * 60000)
+        said = s.parallel([lambda k=k: whole(k, 1.5) for k in ks])
+    for k in ks:
+        k.close()
+    refused, saved = sum(a.endswith(REFUSED) for a in said), sum(b"\r\n\r\nsaved" in a for a in said)
+    return None, "; ".join([f"{saved} of {len(ks)} are saved"] * (saved != len(ks)) + [f"only {refused} of {len(ks)} are refused"] * (refused < 80))
+
+
+def many_unfinished_all_together(s):
+    """whole requests whose routes wait, 64 KB behind each, and small ones that do not end: all at once they do not end the service"""
+    with answering(None) as slow:
+        port, ks, small = slow.getsockname()[1], [connect(s) for _ in range(300)], []
+        for k in ks:
+            push(k, b"POST /late?port=%d HTTP/1.1\r\nHost: x\r\nContent-Length: 200000\r\n\r\n" % port + b"x" * 200000, 3)
+        for k in ks:
+            push(k, HEAD + b"Content-Length: 900000\r\n\r\n" + b"x" * 65000, 0.2)
+        for _ in range(600):
+            small.append(connect(s))
+            push(small[-1], b"GET /health HTTP/1.1\r\nX: " + b"a" * 8300, 1)
+        refused = sum(a.endswith(REFUSED) for a in s.parallel([lambda k=k: whole(k, 0.5) for k in small]))
+        bad = not_200(statuses(s, [1000, 15000]))
+        for k in ks + small:
+            k.close()
+    return None, "; ".join([f"in one piece: {bad}"] * bool(bad) + [f"only {refused} of 600 small ones are refused"] * (refused < 60))
+
+
+def many_unfinished_and_full_tables(s):
+    """tables that take no more rows leave room for uploads"""
+    row, n = request("POST", "/note", [], b"x" * 15000), 0
+    while ask(s.port, row, 10)[1][9:12] == b"200":
+        n += 1
+    sizes = [1000, 20000, 100000, 900000]
+    bad = not_200(statuses(s, sizes)), not_200(statuses(s, sizes, True))
+    return None, "; ".join([f"{n} rows only"] * (n < 2000) + [f"refused, in one piece and apart: {bad}"] * any(bad)), 0  # filling them takes its time
+
+
+def many_unfinished_and_a_large_heap(s):
+    """With much alive in the heap a collection takes long: a refused request does not cost one."""
+    ask(s.port, request("GET", "/grow?n=200000"), 20)
+    with answering(None) as slow:
+        ks = []
+        for n in [900000] * 60 + [15000] * 300:
+            ks.append(connect(s))
+            push(ks[-1], b"POST /late?port=%d HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n" % (slow.getsockname()[1], n) + b"x" * n, 3)
+        before, got = cpu(s.proc.pid), []
+        for _ in range(300):
+            k = connect(s)
+            push(k, HEAD + b"Content-Length: 900000\r\n\r\n")
+            got.append(answer(k, 0.2))
+            k.close()
+        used = (cpu(s.proc.pid) - before) / len(got) * 1000
+        for k in ks:
+            k.close()
+    return None, "; ".join([f"answers: {set(got)}"] * (set(got) != {"503"}) + [f"{used:.1f} ms of processor time for each"] * (used > 1))
+
+
+def many_unfinished_and_read_away(s):
+    """a chunked body over max_body is being read away: it gets its 413 even if there is no room for anything at all"""
+    k = connect(s)
+    push(k, CHUNKED + b"%x\r\n" % 2300000 + b"x" * 2300000 + b"\r\n5;" + b"a" * 2000)  # and a part of the next size line
+    ks = [connect(s) for _ in range(900)]
+    for x in ks:
+        push(x, HEAD + b"X: " + b"a" * 16000, 1)
+    for n in 3900, 900, 200, 50, 50:  # the last gaps
+        for _ in range(20):
+            ks.append(connect(s))
+            push(ks[-1], b"GET /" + b"a" * n, 1)
+    time.sleep(0.2)
+    for piece in b"a" * 100, b"b\r\nxxxxx\r\n", b"0\r\n\r\n":
+        push(k, piece, 1)
+        time.sleep(0.05)
+    got = answer(k)
+    for x in ks + [k]:
+        x.close()
+    return None, f"{got}, not 413" if got != "413" else ""
 
 
 def many_unfinished_behind_an_error(s):
@@ -746,7 +850,8 @@ CASES = [tiny_after_long_line, tiny_chunked_after_long_head, one_byte_chunks, ch
          long_body_while_fetch_waits, gone_before_accept, long_body_ends_early,
          next_body_behind_held_answer, body_behind_events, many_unfinished_bodies, many_unfinished_chunks, many_unfinished_heads,
          many_unfinished_starts, many_unfinished_small, many_unfinished_promises, many_unfinished_and_others, many_unfinished_behind,
-         many_unfinished_idle, many_unfinished_rests, many_unfinished_after_a_wait, many_unfinished_behind_an_error,
+         many_unfinished_idle, many_unfinished_rests, many_unfinished_after_a_wait, many_unfinished_after_a_change, many_unfinished_behind_an_error,
+         many_unfinished_all_together, many_unfinished_and_full_tables, many_unfinished_and_a_large_heap, many_unfinished_and_read_away,
          many_unfinished_whole_ones, many_unfinished_over_the_eighth,
          more_than_files, soft_limit_of_files]
 

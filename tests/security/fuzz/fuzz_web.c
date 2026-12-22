@@ -153,10 +153,10 @@ static i64 next_piece(void) {
 
 // The counters of what clients have sent (count_in) are the sums over the connections.
 static void check_counters(void) {
-    i64 sum = 0, waits = 0;
+    i64 sum = 0, waits = 0, whole = 0;
     for (i64 i = 0; i < nconns; i++)
-        if (conns[i]->kept_in) *(conns[i]->kept_in == &behind ? &waits : &sum) += conns[i]->kept;
-    if (sum != unfinished || waits != behind) host_bug("a counter of what clients have sent is wrong");
+        if (conns[i]->kept_in) *(conns[i]->kept_in == &behind ? &waits : &sum) += conns[i]->kept, whole += conns[i]->whole;
+    if (sum != unfinished || waits != behind || whole != bodies) host_bug("a counter of what clients have sent is wrong");
 }
 
 static i64 poll_client(void *events, i64 max, i64 ms) {

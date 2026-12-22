@@ -40,6 +40,18 @@ route POST "/late" (port: int) -> str {
     return "late"
 }
 
+route POST "/late_note" (port: int) -> str {
+    let r = fetch(f"http://127.0.0.1:{port}/", timeout=20.0)
+    Note.add(text="late")
+    return "saved"
+}
+
+let cache: {str: [int]} = {}
+route GET "/grow" (n: int) -> int {
+    for _ in range(n) { cache[f"k{len(cache)}"] = [1, 2, 3] }
+    return len(cache)
+}
+
 route GET "/events" -> Events {
     for i in range(3) {
         send("e")

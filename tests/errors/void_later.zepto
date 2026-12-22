@@ -27,4 +27,5 @@ fn main() {
     all(say)
     text(say)
     either(say)
+    print(to_json(print(4)))
 }

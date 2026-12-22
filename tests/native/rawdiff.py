@@ -69,9 +69,10 @@ def same(ref, nat):
     return ref == nat or a != ref and a == b and (b != b"" or b != nat)
 
 def cut(ref, nat):
-    """The reset has taken a part of the answers of 0.2.6 from the client: what has come agrees with native, more cannot be said."""
-    a = RESET.sub(b"", ref)
-    return a != ref and nat != b"" and RESET.sub(b"", nat).startswith(a)
+    """The reset has taken a part of the answers of 0.2.6 from the client: what has come agrees with native, more cannot be said.
+    A whole answer more from native is a difference."""
+    a, b = RESET.sub(b"", ref), RESET.sub(b"", nat)
+    return a != ref and nat != b"" and b.startswith(a) and not b[len(a):].startswith(b"HTTP/1.")
 
 # ---- values ----
 INTS = ["0", "1", "-1", "7", "42", "100", "101", "-5", "5", "6", "-6", "9007199254740991", "9007199254740992", "-9007199254740992", "1e3", "5.0", "+3", "0x10", "", " 1", "abc", "99999999999999999999", "007", "1_000"]

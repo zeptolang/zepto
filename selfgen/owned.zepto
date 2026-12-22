@@ -1,0 +1,487 @@
+# Which lists may lie with their header inside a struct: a step on the module, right after it is made.
+#
+# lower treats every field that find_embedded (embed.zepto) lets through as if its list lay in the struct, and notes the
+# instructions that depend on it. settle asks two things about each of these fields, here, where every hidden variable,
+# the order of everything and every jump can be seen, and turns the fields for which one answer is no into plain ones:
+#
+# 1. Is every list that a constructor copies into the struct (list_put) OWNED there? Afterwards two headers would lead to
+#    the same elements, and the one that grows gives them back to the heap: nobody may ever use the old one again.
+# 2. Does a list of the field stay QUIET, so that nobody keeps it who does not hold the struct? Its address keeps the
+#    whole struct alive, with all it leads to. (Not asked if the struct holds nothing else but numbers.)
+#
+# The registers of a function that are joined by `mov` are a class; what is said is said of classes, by one of them.
+#   a TAKE    an instruction after which somebody else may hold the list of a register: it is stored, returned, or given
+#             to a function that takes it. A function of the runtime takes every argument unless own_rules says otherwise.
+#   QUIET     a class without a take.
+#   OWNED     a class in which every list was new, or OWNED by the caller who gave it, and of which nothing is read
+#             after a take, neither the list nor an address of its elements. If a constructor is the only take, the register
+#             that it was given may be read again: it then gets the new address of the list (`again`).
+#   MOVED     a parameter that every call gives something OWNED.
+#   FRESH     a function that returns only what is OWNED.
+# All of them are taken for true until something speaks against them; then everything that relied on them is asked again.
+# What is left holds: a list in an OWNED class is new when it comes, and stays so with every step of the program.
+
+# How the runtime treats a list that it is given. First the result: N always a new list, - anything else. Then one sign
+# per argument: . read or changed, but not kept and not the result, k taken. (Tested: native/release_test/ownrules.py.)
+let own_rules_text = """
+list_new N... | list_copy N. | listConcat N.. | listRepeat N.. | listSlice N...... | rangeList N... | enumerate N.. | reversed N. | sorted N.k. | zip2 N.. | zip3 N...
+map_keys Nk | map_values Nk. | mapItems Nk | strChars Nk | str_split Nk | str_split_ Nkk | str_split__ Nkk. | str_splitlines Nk | str_bytes Nk | read_lines_ N
+list_put -.k | list_new_at -.... | list_push -.k | list_pop -. | list_popFront -. | list_popAt -.. | list_insert -..k | list_extend -.. | list_clear -. | list_reverse -.
+listRemove -.kk | listHas -.kk | listFind -.kk | listIndex -.kk | listCount -.kk | sortList -.k. | sortByKeys -..k. | bestByKeys -..k | best -..k | bestOr -..kk
+heappush -.kk | heappop -.k | heapify -.k | sumInt -. | sumFloat -. | sumFloatFrom -.. | sumBig -. | anyOf -. | allOf -. | setFrom -.k. | str_join -k. | joinHtml -. | bytes_ -.
+rt_show -k. | rt_eq -k.. | rt_cmp -k.. | json_write -k..
+"""
+
+let OWN_QUIET = 0
+let OWN_OWNED = 1
+let OWN_MOVED = 2
+let OWN_FRESH = 3
+
+let OWN_DEF = 0  # where a register stands in an instruction: dst, a, b, c, or argument n - OWN_ARG
+let OWN_A = 1
+let OWN_B = 2
+let OWN_C = 3
+let OWN_ARG = 4
+let OWN_DATA = 16  # rt.h: struct List, the address of the elements
+
+struct OwnFact {
+    kind: int
+    fn_: int
+    x: int  # QUIET, OWNED: a class; MOVED: the number of a parameter
+    holds: bool = true
+    for_: [int] = []  # the facts that relied on this one
+    again: bool = false
+}
+
+struct OwnFn {
+    f: Func
+    ins: [Ins] = []
+    ends: [int] = []  # of every block: the instruction behind its last one
+    up: [int] = []  # of every register: another one of its class, or itself
+    head: [int] = []  # of every class: its last place in `at`, `slot`, `next`; -1 if there is none
+    at: [int] = []  # the instruction
+    slot: [int] = []
+    next: [int] = []  # the place before this one
+    enters: [int] = []  # calls that can come back a second time, with an error
+}
+
+struct Owning {
+    m: Module
+    rules: {str: str} = {}
+    known: {str: int} = {}  # functions of the module
+    fns: {int: OwnFn} = {}
+    facts: [OwnFact] = []
+    index: {int: int} = {}
+    todo: [int] = []
+    calls: {int: [(int, int)]} = {}  # who calls a function: function, instruction
+    valued: {str} = set()  # functions that are called in another way than by their name
+    counted: bool = false
+}
+
+fn own_root(s: OwnFn, r: int) -> int {
+    let x = r
+    while s.up[x] != x {
+        s.up[x] = s.up[s.up[x]]
+        x = s.up[x]
+    }
+    return x
+}
+
+fn own_place(s: OwnFn, r: int, at: int, slot: int) {
+    let c = own_root(s, r)
+    s.next.append(s.head[c])
+    s.head[c] = len(s.at)
+    s.at.append(at)
+    s.slot.append(slot)
+}
+
+fn own_fn(o: Owning, k: int) -> OwnFn {
+    if k in o.fns { return o.fns[k] }
+    let f = o.m.funcs[k]
+    let s = OwnFn(f, up=range(len(f.cls)), head=[-1] * len(f.cls))
+    for b in f.blocks {
+        for i in b.ins {
+            s.ins.append(i)
+            if i.op == "mov" {
+                let x = own_root(s, i.a)
+                s.up[x] = own_root(s, i.dst)
+            }
+        }
+        s.ends.append(len(s.ins))
+    }
+    for n, i in enumerate(s.ins) {
+        if i.dst != -1 { own_place(s, i.dst, n, OWN_DEF) }
+        if i.a != -1 { own_place(s, i.a, n, OWN_A) }
+        if i.b != -1 { own_place(s, i.b, n, OWN_B) }
+        if i.c != -1 { own_place(s, i.c, n, OWN_C) }
+        for j, r in enumerate(i.args) { own_place(s, r, n, OWN_ARG + j) }
+        if i.op == "call" and i.sym == "rt_try_enter" { s.enters.append(n) }
+    }
+    o.fns[k] = s
+    return s
+}
+
+# own_number is the number of a fact; a new one is taken for true.
+fn own_number(o: Owning, kind: int, k: int, x: int) -> int {
+    let key = ((k << 24) | x) << 2 | kind
+    let n = o.index.get(key) ?? len(o.facts)
+    if n == len(o.facts) {
+        o.index[key] = n
+        o.facts.append(OwnFact(kind, k, x))
+        o.todo.append(n)
+    }
+    return n
+}
+
+# own_ask says whether a fact holds as far as is known, and notes that fact `by` relies on it.
+fn own_ask(o: Owning, kind: int, k: int, x: int, by: int) -> bool {
+    let f = o.facts[own_number(o, kind, k, x)]
+    if f.holds { f.for_.append(by) }
+    return f.holds
+}
+
+# own_class is own_ask for the class of register r of function k.
+fn own_class(o: Owning, kind: int, k: int, r: int, by: int) -> bool {
+    return own_ask(o, kind, k, own_root(own_fn(o, k), r), by)
+}
+
+fn own_solve(o: Owning) {
+    while len(o.todo) > 0 {
+        let n = o.todo.pop()
+        let f = o.facts[n]
+        if not f.holds { continue }
+        let yes = match f.kind {
+            0 => own_quiet(o, f, n)
+            1 => own_owned(o, f, n)
+            2 => own_moved(o, f, n)
+            _ => own_fresh(o, f, n)
+        }
+        if not yes {
+            f.holds = false
+            o.todo.extend(f.for_)
+        }
+    }
+}
+
+# own_takes says whether somebody else may hold the list of a register after instruction i, where it stands at `slot`.
+fn own_takes(o: Owning, i: Ins, slot: int, by: int) -> bool {
+    match i.op {
+        "mov" | "br" | "set" => return false
+        "load" => return slot != OWN_A
+        "store" => return slot != OWN_A
+        "call" => {
+            let j = slot - OWN_ARG
+            let k = o.known.get(i.sym)
+            if k != none { return not own_class(o, OWN_QUIET, k, o.m.funcs[k].params[j], by) }
+            let r = o.rules.get(i.sym) ?? ""
+            return j + 1 >= len(r) or r[j + 1] != "."
+        }
+        _ => return true
+    }
+}
+
+fn own_quiet(o: Owning, f: OwnFact, by: int) -> bool {
+    let s = own_fn(o, f.fn_)
+    let p = s.head[f.x]
+    while p >= 0 {
+        if s.slot[p] != OWN_DEF and own_takes(o, s.ins[s.at[p]], s.slot[p], by) { return false }
+        p = s.next[p]
+    }
+    return true
+}
+
+fn own_owned(o: Owning, f: OwnFact, by: int) -> bool {
+    let s = own_fn(o, f.fn_)
+    for j, r in enumerate(s.f.params) {
+        if own_root(s, r) == f.x and not own_ask(o, OWN_MOVED, f.fn_, j, by) { return false }
+    }
+    let takes: [int] = []
+    let classes = [f.x]  # and those with addresses of the elements
+    let n = 0
+    while n < len(classes) {
+        let p = s.head[classes[n]]
+        while p >= 0 {
+            let i = s.ins[s.at[p]]
+            let slot = s.slot[p]
+            let inner = -1
+            if n > 0 {
+                if slot == OWN_DEF or i.op == "mov" or (i.op == "load" or i.op == "store") and slot == OWN_A {
+                } elif i.op == "add" or i.op == "addv" {
+                    inner = i.dst
+                } else {
+                    return false
+                }
+            } elif slot == OWN_DEF {
+                if i.op == "call" {
+                    let k = o.known.get(i.sym)
+                    if k != none {
+                        if not own_ask(o, OWN_FRESH, k, 0, by) { return false }
+                    } elif not (o.rules.get(i.sym) ?? "-").startswith("N") {
+                        return false
+                    }
+                } elif i.op != "mov" and i.op != "const" {
+                    return false
+                }
+            } elif i.op == "load" and slot == OWN_A and (i.imm == OWN_DATA or i.b != -1) {
+                inner = i.dst
+            } elif own_takes(o, i, slot, by) {
+                takes.append(s.at[p])
+            }
+            if inner != -1 and own_root(s, inner) not in classes { classes.append(own_root(s, inner)) }
+            p = s.next[p]
+        }
+        n += 1
+    }
+    if len(takes) == 0 { return true }
+    let i = s.ins[takes[0]]
+    let given = if len(takes) == 1 and i.op == "call" and i.sym == "list_put" { i.args[1] } else { -1 }
+    let left = own_unread(s, classes, takes, given)
+    f.again = left == 1
+    return left < 2
+}
+
+# own_unread is 0 if no register of the classes is read after one of the instructions `takes`, or in a `catch`; 1 if only
+# `given` is, the register whose list the only one of them takes; 2 otherwise.
+fn own_unread(s: OwnFn, classes: [int], takes: [int], given: int) -> int {
+    let bit: {int: int} = {}  # of every register of the classes
+    let reads: {int: int} = {}  # what an instruction reads of them
+    let writes: {int: int} = {}
+    let slots: {int: int} = {}
+    for c in classes {
+        let p = s.head[c]
+        while p >= 0 {
+            let n = s.at[p]
+            let i = s.ins[n]
+            let r = match s.slot[p] {
+                0 => i.dst
+                1 => i.a
+                2 => i.b
+                3 => i.c
+                _ => i.args[s.slot[p] - OWN_ARG]
+            }
+            if r not in bit {
+                if len(bit) == 62 { return 2 }
+                bit[r] = 1 << len(bit)
+            }
+            if s.slot[p] == OWN_DEF {
+                writes[n] = bit[r]
+            } else {
+                reads[n] = (reads.get(n) ?? 0) | bit[r]
+                slots[n] = (slots.get(n) ?? 0) + 1
+            }
+            p = s.next[p]
+        }
+    }
+    for n in takes {
+        if slots[n] > 1 { return 2 }
+    }
+    let places = sorted(set(list(reads.keys()) + list(writes.keys())), reverse=true)
+    # what a block reads before it writes it, and what it writes
+    let blocks = len(s.ends)
+    let gen = [0] * blocks
+    let kill = [0] * blocks
+    let at: [[int]] = [[] for _ in range(blocks)]  # the places in a block, the last one first
+    let b = blocks - 1
+    for n in places {
+        while b > 0 and n < s.ends[b - 1] { b -= 1 }
+        let w = writes.get(n) ?? 0
+        gen[b] = gen[b] & ~w | (reads.get(n) ?? 0)
+        kill[b] |= w
+        at[b].append(n)
+    }
+    let live = gen.copy()  # at the start of a block
+    let again = any([x != 0 for x in gen])
+    while again {
+        again = false
+        for k in range(blocks - 1, -1, -1) {
+            let x = gen[k] | own_out(s, live, k) & ~kill[k]
+            if x != live[k] {
+                live[k] = x
+                again = true
+            }
+        }
+    }
+    let left = 0
+    for n in takes + s.enters {
+        let k = 0
+        while n >= s.ends[k] { k += 1 }
+        let x = own_out(s, live, k)
+        for q in at[k] {
+            if q <= n { break }
+            x = x & ~(writes.get(q) ?? 0) | (reads.get(q) ?? 0)
+        }
+        left |= x & ~(writes.get(n) ?? 0)
+    }
+    if left == 0 { return 0 }
+    if given == -1 or left != bit[given] { return 2 }
+    # The constructor must not get the same list once more: is there a way back to it on which nothing is put into `given`?
+    let n = takes[0]
+    let home = 0
+    while n >= s.ends[home] { home += 1 }
+    if any([q > n and (writes.get(q) ?? 0) & left != 0 for q in at[home]]) { return 1 }
+    let seen = [false] * blocks
+    let ways = own_next(s, home)
+    while len(ways) > 0 {
+        let k = ways.pop()
+        if k == home {
+            if not any([q < n and (writes.get(q) ?? 0) & left != 0 for q in at[home]]) { return 2 }
+        } elif not seen[k] {
+            seen[k] = true
+            if kill[k] & left == 0 { ways.extend(own_next(s, k)) }
+        }
+    }
+    return 1
+}
+
+# own_next are the blocks after block k.
+fn own_next(s: OwnFn, k: int) -> [int] {
+    let i = s.ins[s.ends[k] - 1]
+    return [x for x in [i.t, i.e] if x >= 0]
+}
+
+# own_out is what is read after block k.
+fn own_out(s: OwnFn, live: [int], k: int) -> int {
+    let i = s.ins[s.ends[k] - 1]
+    return (if i.t >= 0 { live[i.t] } else { 0 }) | (if i.e >= 0 { live[i.e] } else { 0 })
+}
+
+fn own_moved(o: Owning, f: OwnFact, by: int) -> bool {
+    own_calls(o)
+    if o.m.funcs[f.fn_].name in o.valued { return false }
+    for c in o.calls.get(f.fn_) ?? [] {
+        if not own_class(o, OWN_OWNED, c.0, own_fn(o, c.0).ins[c.1].args[f.x], by) { return false }
+    }
+    return true
+}
+
+fn own_calls(o: Owning) {
+    if o.counted { return }
+    o.counted = true
+    o.valued = set([o.m.main_fn, o.m.init_fn])
+    for r in o.m.data_rel { o.valued.add(r.sym) }
+    for k, f in enumerate(o.m.funcs) {
+        let n = 0
+        for b in f.blocks {
+            for i in b.ins {
+                if i.op == "addr" {
+                    o.valued.add(i.sym)
+                } elif i.op == "call" {
+                    let to = o.known.get(i.sym)
+                    if to != none { o.calls.setdefault(to, []).append((k, n)) }
+                }
+                n += 1
+            }
+        }
+    }
+}
+
+fn own_fresh(o: Owning, f: OwnFact, by: int) -> bool {
+    for i in own_fn(o, f.fn_).ins {
+        if i.op == "ret" and i.a != -1 and not own_class(o, OWN_OWNED, f.fn_, i.a, by) { return false }
+    }
+    return true
+}
+
+# settle decides which fields lie inside, and gives the instructions that lower noted their final form.
+fn settle(g: NG) {
+    let e = g.embedded
+    if len(e.at) == 0 { return }
+    let o = Owning(g.m)
+    for l in own_rules_text.split("\n") {
+        for r in l.split(" | ") {
+            let p = r.split(" ")
+            if len(p) == 2 { o.rules[p[0]] = p[1] }
+        }
+    }
+    for k, f in enumerate(g.m.funcs) { o.known[f.name] = k }
+    let heavy = {field_key(s, i) for s in g.c.prog.structs for i in range(len(s.fields)) if any([j != i and not scalar(f.t!) for j, f in enumerate(s.fields)])}
+    let asked: [(str, int)] = []  # a field and the number of a fact
+    let puts: [(ListPut, int)] = []
+    for p in e.puts {
+        let k = o.known.get(p.f.name)
+        if k != none and len(p.call.args) == 2 {
+            let n = own_number(o, OWN_OWNED, k, own_root(own_fn(o, k), p.call.args[1]))
+            asked.append((p.key, n))
+            puts.append((p, n))
+        }
+    }
+    for u in e.uses {
+        let k = o.known.get(u.f.name)
+        if k != none and u.key in heavy { asked.append((u.key, own_number(o, OWN_QUIET, k, own_root(own_fn(o, k), u.i.dst)))) }
+    }
+    own_solve(o)
+    for x in puts {
+        let p = x.0
+        p.again = o.facts[x.1].again
+    }
+    place_fields(g, {x.0 for x in asked if not o.facts[x.1].holds})
+}
+
+# place_fields gives the lists their places in the structs, but not those of the fields in `plain`.
+fn place_fields(g: NG, plain: {str}) {
+    let e = g.embedded
+    let number: {str: int} = {}
+    let old = e.at
+    e.at = {}
+    e.words = {}
+    for s in g.c.prog.structs {
+        let words = max(len(s.fields), 1)
+        for i in range(len(s.fields)) {
+            let k = field_key(s, i)
+            if k not in old { continue }
+            number[k] = i
+            if k in plain or words + header_words > max_words { continue }
+            e.at[k] = 8 * words
+            words += header_words
+        }
+        e.words[s.name] = words
+    }
+    for u in e.uses {
+        let at = e.at.get(u.key)
+        if at != none {
+            u.i.imm = at
+        } else {
+            u.i.op = "load"
+            u.i.imm = 8 * number[u.key]
+            u.i.size = 8
+        }
+    }
+    let changed: {str: [ListPut]} = {}  # by block, in the order of the instructions
+    for p in e.puts {
+        let at = e.at.get(p.key)
+        let made = len(p.call.args) == 4  # list_new_at(at, length, size, kind), or list_put(at, from)
+        if at != none {
+            p.at.imm = at
+            if made or not p.again { continue }
+        } else {
+            p.again = false
+            p.at.op = ""
+            if made {  # a list of its own
+                p.call.sym = "list_new"
+                p.call.dst = p.at.dst
+                p.call.args = p.call.args[1:]
+            } else {  # the field gets the list itself
+                p.kept.c = p.call.args[1]
+                p.call.op = ""
+            }
+        }
+        changed.setdefault(f"{p.f.name} {p.block.id}", []).append(p)
+    }
+    for x in e.sizes {
+        let i = x.1
+        i.imm = 8 * e.words[x.0]
+    }
+    for puts in changed.values() {
+        let b = puts[0].block
+        let ins: [Ins] = []
+        let n = 0
+        for i in b.ins {
+            if i.op != "" { ins.append(i) }
+            if n < len(puts) and i == puts[n].kept {
+                if puts[n].again { ins.append(Ins("mov", puts[n].call.args[1], i.c, line=i.line, file=i.file)) }  # the new address
+                n += 1
+            }
+        }
+        b.ins = ins
+    }
+}

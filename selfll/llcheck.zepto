@@ -291,13 +291,15 @@ struct LLCheck {
             if i.b == -1 {
                 self.need(g, g.tmp(f"icmp ne i64 {base}, 0"), at, "the base is none", base)
                 self.block(g, g.tmp(f"add i64 {base}, {i.imm}"), size, i.op == "store", at, "the object")
+                if i.op == "load" and size == 8 {  # also where no fact says which variant it is: in the last part of a `|`
+                    let low = g.tmp("and i64 " + g.tmp(f"add i64 {base}, {i.imm}") + ", 7")
+                    self.need(g, g.tmp(f"icmp eq i64 {low}, 0"), at, "the number in the address of the enum is another one", low)
+                }
                 if i.op == "load" and i.imm > 0 {
                     for f in [f for f in s.facts] {
                         if f.0 == llf_v and f.2 == i.a {
                             let tag = g.tmp("load i64, ptr " + g.tmp("inttoptr i64 " + g.tmp(f"and i64 {base}, -8") + " to ptr") + ", align 8")
                             self.need(g, g.tmp(f"icmp eq i64 {tag}, {f.3}"), at, "the enum has another variant", tag)
-                            let low = g.tmp("and i64 " + g.tmp(f"add i64 {base}, {i.imm}") + ", 7")
-                            self.need(g, g.tmp(f"icmp eq i64 {low}, 0"), at, "the number in the address of the enum is another one", low)
                         }
                     }
                 }
@@ -365,6 +367,10 @@ struct LLCheck {
         if is_term(i.op) { return }
         self.now.step(i)
         if i.dst != -1 and i.dst in self.flags { g.p(f"  store volatile i1 true, ptr %set{i.dst}, align 1\n") }
+        if i.op == "call" and i.sym == "rt_alloc" {
+            let low = g.tmp(f"and i64 {g.get(i.dst)}, 7")
+            self.need(g, g.tmp(f"icmp eq i64 {low}, 0"), f"{g.f.name} b{b.id} i{k} ({i.op})", "a new block does not lie on 8 bytes", low)
+        }
         if i.dst != -1 and i.dst in self.valid { self.base(g, i.dst, f"{g.f.name} b{b.id} i{k} ({i.op})") }
     }
 

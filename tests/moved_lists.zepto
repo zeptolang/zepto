@@ -1,0 +1,212 @@
+# A list goes into a struct with its header if nobody uses the old one afterwards (selfgen/owned.zepto). Here every struct has
+# one place where that is not so, or only just so, and every list grows through one name and is read through the other.
+struct Two { a: [int], b: [int] }
+struct One { a: [int] }
+struct Loop { a: [int] }
+struct Fresh { a: [int] }
+struct Param { a: [int] }
+struct Same { a: [int] }
+struct Global { a: [int] }
+struct Caught { a: [int] }
+struct Pushed { a: [int] }
+struct Stored { a: [int] }
+struct Captured { a: [int] }
+struct Again { a: [int] }
+struct Other { a: [int] }
+struct Loaded { a: [int] }
+struct Element { a: [int] }
+struct Deep { a: [int] }
+struct Early { a: [int] }
+struct Swapped { a: [int] }
+struct Walked { a: [int], n: int }
+struct Named { a: [int], name: str }
+struct Kept { a: [int], name: str }
+
+let global = [1]
+
+fn grow(xs: [int], x: int) {
+    for _ in range(20) { xs.append(x) }
+}
+fn two(x: [int], y: [int]) -> Two { return Two(x, y) }
+fn one(x: [int], y: [int]) -> One {
+    let s = One(x)
+    grow(y, 2)
+    return s
+}
+fn param(x: [int]) -> Param { return Param(x) }
+fn same(x: [int]) -> [int] { return x }
+fn from_global() -> [int] { return global }
+fn deep(x: [int], n: int) -> Deep {
+    if n == 0 { return Deep(x) }
+    let s = deep(x, n - 1)
+    if n == 2 { grow(x, n) }
+    return s
+}
+fn early(x: [int], stop: bool) -> Early {
+    if stop { return Early(x) }
+    grow(x, 3)
+    return Early(x)
+}
+fn numbers(n: int) -> [int] {
+    let out: [int] = []
+    for i in range(n) { out.append(i) }
+    return out
+}
+fn give(k: Kept) -> [int] { return k.a }
+
+fn caught() {
+    let v = [1]
+    let all: [Caught] = []
+    try {
+        let s = Caught(v)
+        all.append(s)
+        grow(s.a, 2)
+        fail("stop")
+    } catch _ {
+        grow(v, 3)
+        print("caught", v)
+    }
+    print("caught", all)
+}
+
+fn test_two() {
+    let v = [1]
+    let t = two(v, v)
+    grow(t.a, 2)
+    print("two", t)
+}
+fn test_one() {
+    let v = [1]
+    let o = one(v, v)
+    print("one", o)
+}
+fn test_loop() {
+    let v = [1]
+    let loops: [Loop] = []
+    for i in range(3) {
+        let s = Loop(v)
+        grow(s.a, i)
+        loops.append(s)
+    }
+    print("loop", loops)
+}
+fn test_fresh() {
+    let fresh: [Fresh] = []
+    for i in range(3) {  # another list each time, and read after it was given
+        let w = [i]
+        let s = Fresh(w)
+        grow(s.a, i)
+        w.append(100 + len(w))
+        fresh.append(s)
+    }
+    print("fresh", fresh)
+}
+fn test_param() {
+    let v = [1]
+    let p = param(v)
+    grow(v, 2)
+    print("param", p, v)
+}
+fn test_same() {
+    let v = [1]
+    let s = Same(same(v))
+    grow(v, 2)
+    print("same", s)
+}
+fn test_global() {
+    let s = Global(from_global())
+    grow(global, 2)
+    print("global", s)
+}
+fn test_pushed() {
+    let v = [1]
+    let m: [[int]] = []
+    m.append(v)
+    let s = Pushed(v)
+    grow(m[0], 2)
+    print("pushed", s)
+}
+fn test_stored() {
+    let v = [1]
+    let pair = (v, 1)
+    let s = Stored(v)
+    grow(pair.0, 2)
+    print("stored", s)
+}
+fn test_captured() {
+    let v = [1]
+    let f = () => grow(v, 2)
+    let s = Captured(v)
+    f()
+    print("captured", s)
+}
+fn test_again() {
+    let v = [1]
+    let s = Again(v)
+    grow(v, 2)
+    grow(s.a, 3)
+    v.append(4)
+    print("again", s, v, s.a == v)
+}
+fn test_other() {
+    let v = [1]
+    let w = v
+    let s = Other(v)
+    grow(w, 2)
+    print("other", s)
+    let l = Loaded(s.a)
+    grow(s.a, 3)
+    print("loaded", l)
+}
+fn test_element() {
+    let m = [[1], [2]]
+    let s = Element(m[0])
+    grow(m[0], 3)
+    print("element", s)
+}
+fn test_swapped() {
+    let x = [1]
+    let y = [2]
+    x, y = y, x
+    let s = Swapped(x)
+    let t = Swapped(y)
+    grow(x, 3)
+    grow(t.a, 4)
+    print("swapped", s, t, x, y)
+}
+fn test_walked() {
+    let sum = 0
+    let long = numbers(5)
+    for q in long {
+        let s = Walked(long, q)
+        sum += len(s.a) + q
+    }
+    print("walked", sum)
+}
+
+fn main() {
+    test_two()
+    test_one()
+    test_loop()
+    test_fresh()
+    test_param()
+    test_same()
+    test_global()
+    caught()
+    test_pushed()
+    test_stored()
+    test_captured()
+    test_again()
+    test_other()
+    test_element()
+    print("deep", deep([1], 3))
+    print("early", early([1], true), early([1], false))
+    test_swapped()
+    test_walked()
+    let names = [Named(numbers(n), f"n{n}") for n in range(4)]
+    for n in names { grow(n.a, len(n.name)) }
+    print("named", names)
+    let given = [give(Kept(numbers(n), "k")) for n in range(3)]
+    for g in given { grow(g, 7) }
+    print("kept", given)
+}

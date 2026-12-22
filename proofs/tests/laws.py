@@ -28,7 +28,7 @@ def places():
         if not re.search(r"^(?:\w+ )*_Noreturn (?:\w+ )*void " + s + r"\([^;]*\{", c, re.M): out.append(f"native/rt: {s} is no _Noreturn function any more")
     # law hdr_store: a list is written through elem_store or a literal, everything else goes to a new object, a box or a global
     # Which file calls how often what writes into memory: `Ins("store"`, `store(`, `elem_store(`, `storeg`, without the functions of these names.
-    # (embed.zepto: the fields of a new struct; the headers behind them are written by list_put and list_put_empty)
+    # (embed.zepto: the fields of a new struct; the headers behind them are written by list_put and list_new_at)
     known = {"data.zepto": 9, "embed.zepto": 2, "gen.zepto": 5, "ncalls.zepto": 2, "obj.zepto": 3, "tables.zepto": 5, "test.zepto": 4, "web.zepto": 6}
     for f in sorted(glob.glob(os.path.join(root, "selfgen/*.zepto"))):
         n, want = len(re.findall(r'Ins\("storeg?"|[.](?:elem_)?store\(', open(f).read())), known.get(os.path.basename(f), 0)

@@ -11,16 +11,20 @@ void *rt_box(u64 word) {
     return p;
 }
 
-List *list_new(i64 len, i64 esz, int kind) {
-    List *l = rt_alloc(sizeof(List), SCAN);
+// The header lies inside a new struct (selfgen/embed.zepto), whose block is zeroed.
+void list_new_at(List *l, i64 len, i64 esz, int kind) {
     l->len = l->cap = len, l->esz = esz, l->kind = kind;
     if (len > 0) l->data = rt_alloc(len * esz, kind);
+}
+
+List *list_new(i64 len, i64 esz, int kind) {
+    List *l = rt_alloc(sizeof(List), SCAN);
+    list_new_at(l, len, esz, kind);
     return l;
 }
 
-// The header of a list that lies inside a new struct (selfgen/embed.zepto). Nobody uses `from` afterwards.
+// The same for a list that exists: nobody uses `from` afterwards.
 void list_put(List *at, List *from) { *at = *from; }
-void list_put_empty(List *at, i64 esz, int kind) { *at = (List){.esz = (int)esz, .kind = kind}; }
 
 static __attribute__((noinline)) void grow(List *l, i64 need) {
     if (need <= l->cap) return;

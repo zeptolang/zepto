@@ -185,7 +185,7 @@ typedef struct Disk {
 } Disk;
 static Disk *D;
 static struct { i64 file, pos; bool open; } fds[64];
-enum { F_NONE, F_KILL, F_KILL_AFTER, F_ERR, F_SHORT, F_EINTR, F_FULL, F_FSYNCS, F_ALL, F_FSYNC_TRUNC, F_PAIR };
+enum { F_NONE, F_KILL, F_KILL_AFTER, F_ERR, F_SHORT, F_EINTR, F_FULL, F_FSYNCS, F_ALL, F_FSYNC_TRUNC, F_FOUR };
 static i64 fault, fault_at = -1, fault_errno;
 static bool counting;
 
@@ -213,9 +213,9 @@ i64 sim_call(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f_) {
     if (n == 278) { for (i64 i = 0; i < b; i++) ((u8 *)a)[i] = (u8)(i * 37 + 11); return b; }
     i64 half = -1;
     bool after = false;
-    bool stores = n == 64 || n == 46 || n == 82; // write, cut, fsync: number fault_at of these fails, and the one fault_errno later
+    bool stores = n == 64 || n == 46 || n == 82; // write, cut, fsync: from number fault_at on these fail as the bits of fault_errno say
     if (counting && stores) D->stores++;
-    if (counting && stores && fault == F_PAIR && (D->stores == fault_at || D->stores == fault_at + fault_errno)) {
+    if (counting && stores && fault == F_FOUR && D->stores >= fault_at && D->stores < fault_at + 4 && fault_errno >> (D->stores - fault_at) & 1) {
         D->calls++, D->last_call = n;
         if (n == 64) do_write(&D->f[fds[a].file], fds[a].pos, (const u8 *)b, c / 3, true);
         // Linux says once that an fsync has failed. After that it takes what was not stored for stored.
@@ -411,8 +411,8 @@ static bool forgotten(void) { // are there lines in the file that the disk does 
 }
 static void serve(i64 from, i64 to, bool quick) {
     for (i64 i = from; i < to;) {
-        i64 turn = 1 + (i * 7 + 3) % 3, n = 0, after[3];
-        Answer a[3];
+        i64 turn = 1 + (i * i + i / 3) % 4, n = 0, after[4]; // one to four transactions share an fsync
+        Answer a[4];
         for (; n < turn && i < to; i++, n++) {
             i64 before = D->current;
             acc_route(str_c(lines[i]), &a[n]);
@@ -492,7 +492,7 @@ static void reset_disk(void) {
     D->nsteps = D->nbytes = D->calls = D->nstates = D->confirmed = D->current = D->ntext = D->opened_ok = D->stores = D->floor = D->lost = D->trying = 0, D->report[0] = D->said[0] = 0;
 }
 static i64 bad;
-static struct { const char *name; i64 runs, opened, behind, known, flight; } tally[16];
+static struct { const char *name; i64 runs, opened, behind, known, flight; } tally[24];
 
 static void crash_all(i64 step) { // every step-th call; SIM_FROM=0..step-1: which of them, for several processes side by side
     i64 first_call = getenv("SIM_FROM") ? atoi(getenv("SIM_FROM")) : 0;
@@ -500,9 +500,9 @@ static void crash_all(i64 step) { // every step-th call; SIM_FROM=0..step-1: whi
         {"killed before or in the middle of a call", F_KILL, 0}, {"killed after a call", F_KILL_AFTER, 0}, {"one call gives EIO", F_ERR, 5},
         {"one call gives ENOSPC", F_ERR, 28}, {"one short write or read", F_SHORT, 0}, {"one EINTR", F_EINTR, 0}, {"the disk is full from here on", F_FULL, 0},
         {"every fsync fails from here on", F_FSYNCS, 0}, {"every call fails from here on", F_ALL, 0}, {"fsync and truncate fail for 12 calls", F_FSYNC_TRUNC, 0},
-        // these four at every write, cut and fsync (not every step-th call), on a disk that forgets as Linux does
-        {"a write, cut or fsync fails", F_PAIR, 0}, {"it and the next one fail", F_PAIR, 1}, {"it and the second after it fail", F_PAIR, 2},
-        {"it and the third after it fail", F_PAIR, 3}};
+        // counted from a write, cut or fsync, and only these: which of four in a row fail, on a disk that forgets as Linux does
+        {"fails: 1", F_FOUR, 1}, {"fails: 1 2", F_FOUR, 3}, {"fails: 1 3", F_FOUR, 5}, {"fails: 1 4", F_FOUR, 9},
+        {"fails: 1 2 3", F_FOUR, 7}, {"fails: 1 2 4", F_FOUR, 11}, {"fails: 1 3 4", F_FOUR, 13}, {"fails: 1 2 3 4", F_FOUR, 15}};
     reset_disk(), fault = F_NONE, fault_at = -1;
     int code = run_child(server);
     i64 calls = D->calls, stores = D->stores;
@@ -512,7 +512,7 @@ static void crash_all(i64 step) { // every step-th call; SIM_FROM=0..step-1: whi
     u64 seed = 7;
     for (size_t k = 0; k < sizeof faults / sizeof faults[0]; k++) {
         tally[k].name = faults[k].name;
-        bool pair = faults[k].kind == F_PAIR;
+        bool pair = faults[k].kind == F_FOUR;
         for (i64 at = 1 + ((i64)k + first_call) % step; at <= (pair ? stores : calls) && bad < 12; at += step) {
             reset_disk(), fault = faults[k].kind, fault_errno = faults[k].err, fault_at = at;
             code = run_child(server);

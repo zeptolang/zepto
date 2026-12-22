@@ -1,5 +1,5 @@
 import Zepto.Div
-/-! Every rule of `Simp.lean` keeps the value of a term. The facts about words are decided by `bv_decide` for all values. -/
+/-! Every rule of `Simp.lean` keeps the value of a term. The facts about words hold for all values; `omega` proves them. -/
 namespace Zepto
 open Term
 
@@ -9,24 +9,113 @@ variable {E : Env}
 
 theorem b2w_ne (b : Bool) : (b2w b ≠ 0) ↔ b = true := by cases b <;> simp [b2w]
 
+/-! ### Flags and overflow, over the unsigned values of the words -/
+
+theorem and63 (v : W) : (v &&& 63 : W) &&& 63 = v &&& 63 := by rw [BitVec.and_assoc]; rfl
+
+theorem cond_neg (c : Cond) (a b : W) : c.neg.eval a b = !c.eval a b := by
+  cases c <;> simp only [Cond.neg, Cond.eval, bne, Bool.not_not] <;>
+    simp only [BitVec.slt, BitVec.sle, BitVec.ult, BitVec.ule, ← decide_not, decide_eq_decide] <;> omega
+
+theorem flags_bits (n z c v : Bool) : (mkFlags n z c v).getLsbD 3 = n ∧ (mkFlags n z c v).getLsbD 2 = z ∧
+    (mkFlags n z c v).getLsbD 1 = c ∧ (mkFlags n z c v).getLsbD 0 = v := by
+  cases n <;> cases z <;> cases c <;> cases v <;> decide
+
+theorem toInt_cases (a : W) : a.toInt = if a.toNat < 9223372036854775808 then (a.toNat : Int) else (a.toNat : Int) - 18446744073709551616 := by
+  have := a.isLt; rw [BitVec.toInt_eq_toNat_cond]; split <;> split <;> omega
+
+theorem msb_dec (a : W) : a.msb = decide (9223372036854775808 ≤ a.toNat) := BitVec.msb_eq_decide a
+
+theorem carry_sub (a b : W) : ((a.zeroExtend 65 + (~~~b).zeroExtend 65 + 1).msb) = decide (b.toNat ≤ a.toNat) := by
+  have := a.isLt; have := b.isLt
+  rw [BitVec.msb_eq_decide, decide_eq_decide]
+  simp only [BitVec.toNat_add, BitVec.toNat_setWidth, BitVec.toNat_not, BitVec.truncate_eq_setWidth, show BitVec.toNat (1 : BitVec 65) = 1 from rfl]
+  omega
+
+theorem carry_add (a b : W) : ((a.zeroExtend 65 + b.zeroExtend 65).msb) = decide (18446744073709551616 ≤ a.toNat + b.toNat) := by
+  have := a.isLt; have := b.isLt
+  rw [BitVec.msb_eq_decide, decide_eq_decide]
+  simp only [BitVec.toNat_add, BitVec.toNat_setWidth, BitVec.truncate_eq_setWidth]
+  omega
+
+theorem toNat_sub' (a b : W) : (a - b).toNat = if b.toNat ≤ a.toNat then a.toNat - b.toNat else a.toNat + 18446744073709551616 - b.toNat := by
+  have := a.isLt; have := b.isLt
+  rw [BitVec.toNat_sub]; split <;> omega
+
+theorem toNat_add' (a b : W) : (a + b).toNat = if a.toNat + b.toNat < 18446744073709551616 then a.toNat + b.toNat else a.toNat + b.toNat - 18446744073709551616 := by
+  have := a.isLt; have := b.isLt
+  rw [BitVec.toNat_add]; split <;> omega
+
+theorem toNat_neg' (b : W) : (-b).toNat = if b.toNat = 0 then 0 else 18446744073709551616 - b.toNat := by
+  have := b.isLt
+  rw [BitVec.toNat_neg]; split <;> omega
+
+theorem beq_dec (a b : W) : (a == b) = decide (a.toNat = b.toNat) := by
+  rw [Bool.eq_iff_iff, beq_iff_eq, decide_eq_true_iff, BitVec.toNat_eq]
+
+/-- n, z, c, v of a subtraction and an addition, and the signed comparison, all as statements about the unsigned values. -/
+theorem slt_dec (a b : W) : a.slt b = decide (if 9223372036854775808 ≤ a.toNat then (9223372036854775808 ≤ b.toNat → a.toNat < b.toNat)
+    else (b.toNat < 9223372036854775808 ∧ a.toNat < b.toNat)) := by
+  have := a.isLt; have := b.isLt
+  simp only [BitVec.slt, decide_eq_decide, toInt_cases]
+  split <;> split <;> split <;> omega
+
+theorem sle_dec (a b : W) : a.sle b = !b.slt a := by
+  simp only [BitVec.sle, BitVec.slt, ← decide_not, decide_eq_decide]; omega
+
 theorem flag_sub_cmp (n : Nat) (c : Cond) (h : intCond n = some c) (a b : W) : condHolds n (subFlags a b) = c.eval a b := by
+  have := a.isLt; have := b.isLt
+  have hs := toNat_sub' a b
+  have hr := (a - b).isLt
   unfold intCond at h
   split at h <;> simp only [Option.some.injEq, reduceCtorEq] at h <;> subst h <;>
-    simp only [condHolds, subFlags, mkFlags, Cond.eval] <;> bv_decide
+    simp only [condHolds, subFlags, flags_bits, carry_sub, msb_dec, beq_dec, bne, Cond.eval, sle_dec, slt_dec, BitVec.ult, BitVec.ule,
+      show BitVec.toNat (0 : W) = 0 from rfl] <;> generalize (a - b).toNat = r at hs hr ⊢ <;>
+    by_cases hA : 9223372036854775808 ≤ a.toNat <;> by_cases hB : 9223372036854775808 ≤ b.toNat <;>
+    by_cases hR : 9223372036854775808 ≤ r <;> by_cases hL : b.toNat ≤ a.toNat <;> simp [hA, hB, hR, hL] at hs ⊢ <;> try (first | omega | (rw [Bool.eq_iff_iff]; simp; omega))
 
 theorem flag_add_cmp (n : Nat) (c : Cond) (h : intCond n = some c) (a v : W) (h0 : ¬ (v = 0 ∨ v = 0x8000000000000000)) :
     condHolds n (addFlags a v) = c.eval a (-v) := by
+  have := a.isLt; have := v.isLt
+  have h1 : v.toNat ≠ 0 := fun e => h0 (.inl (BitVec.eq_of_toNat_eq e))
+  have h2 : v.toNat ≠ 9223372036854775808 := fun e => h0 (.inr (BitVec.eq_of_toNat_eq e))
+  have hs := toNat_add' a v
+  have hr := (a + v).isLt
+  have hn := toNat_neg' v
   unfold intCond at h
   split at h <;> simp only [Option.some.injEq, reduceCtorEq] at h <;> subst h <;>
-    simp only [condHolds, addFlags, mkFlags, Cond.eval] <;> bv_decide
+    simp only [condHolds, addFlags, flags_bits, carry_add, msb_dec, beq_dec, bne, Cond.eval, sle_dec, slt_dec, BitVec.ult, BitVec.ule,
+      show BitVec.toNat (0 : W) = 0 from rfl] <;> generalize (a + v).toNat = r at hs hr ⊢ <;> generalize (-v).toNat = m at hn ⊢ <;>
+    by_cases hA : 9223372036854775808 ≤ a.toNat <;> by_cases hB : 9223372036854775808 ≤ v.toNat <;>
+    by_cases hR : 9223372036854775808 ≤ r <;> by_cases hL : a.toNat + v.toNat < 18446744073709551616 <;> simp [hA, hB, hR, hL, h1] at hs hn ⊢ <;> try (first | omega | (rw [Bool.eq_iff_iff]; simp; omega) | (split <;> omega) | (rw [Bool.eq_iff_iff]; simp; split <;> omega))
 
 theorem flag_add_ovf (a b : W) : condHolds 6 (addFlags a b) = a.saddOverflow b := by
-  simp only [condHolds, addFlags, mkFlags]; bv_decide
+  have := a.isLt; have := b.isLt
+  have hs := toNat_add' a b
+  have hr := (a + b).isLt
+  simp only [condHolds, addFlags, flags_bits, msb_dec, bne, BitVec.saddOverflow, toInt_cases]
+  generalize (a + b).toNat = r at hs hr ⊢
+  by_cases hA : 9223372036854775808 ≤ a.toNat <;> by_cases hB : 9223372036854775808 ≤ b.toNat <;>
+    by_cases hR : 9223372036854775808 ≤ r <;> by_cases hL : a.toNat + b.toNat < 18446744073709551616 <;>
+    simp [hA, hB, hR, hL, Nat.not_lt.2, Nat.lt_of_not_le] at hs ⊢ <;> omega
 
 theorem flag_sub_ovf (a b : W) : condHolds 6 (subFlags a b) = a.ssubOverflow b := by
-  simp only [condHolds, subFlags, mkFlags]; bv_decide
+  have := a.isLt; have := b.isLt
+  have hs := toNat_sub' a b
+  have hr := (a - b).isLt
+  simp only [condHolds, subFlags, flags_bits, msb_dec, bne, BitVec.ssubOverflow, toInt_cases]
+  generalize (a - b).toNat = r at hs hr ⊢
+  by_cases hA : 9223372036854775808 ≤ a.toNat <;> by_cases hB : 9223372036854775808 ≤ b.toNat <;>
+    by_cases hR : 9223372036854775808 ≤ r <;> by_cases hL : b.toNat ≤ a.toNat <;>
+    simp [hA, hB, hR, hL, Nat.not_lt.2, Nat.lt_of_not_le] at hs ⊢ <;> omega
 
-theorem ovf_sub_add (a v : W) (h : v ≠ 0x8000000000000000) : a.ssubOverflow v = a.saddOverflow (-v) := by bv_decide
+theorem ovf_sub_add (a v : W) (h : v ≠ 0x8000000000000000) : a.ssubOverflow v = a.saddOverflow (-v) := by
+  have h1 : v.toNat ≠ 9223372036854775808 := fun e => h (BitVec.eq_of_toNat_eq e)
+  have := v.isLt
+  have hn := toNat_neg' v
+  simp only [BitVec.ssubOverflow, BitVec.saddOverflow, toInt_cases, ← Bool.decide_or, decide_eq_decide]
+  repeat' split
+  all_goals (repeat' split at hn) <;> omega
 
 theorem flag_flt (n : Nat) (c : Cond) (h : fltCond n = some c) (r : FRel) : condHolds n (relFlags r) = c.evalF r := by
   unfold fltCond at h
@@ -121,8 +210,6 @@ theorem mk1_eval {ρ : Rho E} {o : Op1} {a : Term} {v : W} (h : a.eval ρ = some
     · exact eval_op1.2 ⟨v, h, rfl⟩
   · exact eval_op1.2 ⟨v, h, rfl⟩
 
-theorem and63 (v : W) : (v &&& 63 : W) &&& 63 = v &&& 63 := by bv_decide
-
 theorem mk2c_eval {ρ : Rho E} {o : Op2} {a : Term} {u : W} (v : W) (h : a.eval ρ = some u) : (mk2c o a v).eval ρ = some (E.e2 o u v) := by
   unfold mk2c
   split
@@ -167,17 +254,26 @@ theorem mk2_eval {ρ : Rho E} {o : Op2} {a b : Term} {u v : W} (ha : a.eval ρ =
 
 /-! ### Flags and comparisons of x86-64 -/
 
+theorem mkX_bits (cf pf zf sf of : Bool) : (mkX cf pf zf sf of).getLsbD 0 = cf ∧ (mkX cf pf zf sf of).getLsbD 6 = zf ∧
+    (mkX cf pf zf sf of).getLsbD 7 = sf ∧ (mkX cf pf zf sf of).getLsbD 11 = of := by
+  cases cf <;> cases pf <;> cases zf <;> cases sf <;> cases of <;> decide
+
 theorem xflag_sub (n : Nat) (c : Cond) (w : Bool) (h : xCond n = some (c, w)) (a b : W) :
     xHolds n (xSubFlags a b) = if w then c.eval b a else c.eval a b := by
+  have := a.isLt; have := b.isLt
+  have hs := toNat_sub' a b
+  have hr := (a - b).isLt
   unfold xCond at h
   split at h <;> simp only [Option.some.injEq, Prod.mk.injEq, reduceCtorEq] at h <;> obtain ⟨rfl, rfl⟩ := h <;>
-    simp only [xHolds, xSubFlags, mkX, Cond.eval, Bool.false_eq_true, ite_true, ite_false] <;> bv_decide
+    simp only [xHolds, xSubFlags, mkX_bits, Cond.eval, Bool.false_eq_true, ite_true, ite_false, msb_dec, beq_dec, bne, sle_dec, slt_dec, BitVec.ssubOverflow,
+      toInt_cases, BitVec.ult, BitVec.ule, show BitVec.toNat (0 : W) = 0 from rfl] <;> generalize (a - b).toNat = r at hs hr ⊢ <;>
+    by_cases hA : 9223372036854775808 ≤ a.toNat <;> by_cases hB : 9223372036854775808 ≤ b.toNat <;>
+    by_cases hR : 9223372036854775808 ≤ r <;> by_cases hL : b.toNat ≤ a.toNat <;>
+    simp [hA, hB, hR, hL, Nat.not_lt.2, Nat.lt_of_not_le] at hs ⊢ <;> try (first | omega | (rw [Bool.eq_iff_iff]; simp; omega))
 
 theorem xflag_ovf (a b j : W) : xHolds 0 (xAddFlags a b) = a.saddOverflow b ∧ xHolds 0 (xSubFlags a b) = a.ssubOverflow b ∧
     xHolds 0 (xMulFlags j a b) = a.smulOverflow b ∧ xHolds 1 (xSubFlags a b) = !a.ssubOverflow b := by
-  simp only [xHolds, xAddFlags, xSubFlags, xMulFlags, mkX]
-  generalize a.smulOverflow b = o
-  bv_decide
+  simp only [xHolds, xAddFlags, xSubFlags, xMulFlags, mkX_bits, and_self]
 
 theorem xflag_rel (n : Nat) (m : Mask) (h : xMask n = some m) (r : FRel) : xHolds n (xRelFlags r) = (m &&& r.bit != 0) := by
   unfold xMask at h
@@ -186,10 +282,10 @@ theorem xflag_rel (n : Nat) (m : Mask) (h : xMask n = some m) (r : FRel) : xHold
 theorem mask_cond (c : Cond) (r : FRel) : c.evalF r = (c.mask &&& r.bit != 0) := by cases c <;> cases r <;> decide
 
 theorem mask_swap (m : Mask) (r : FRel) : (swapMask m &&& r.swap.bit != 0) = (m &&& r.bit != 0) := by
-  cases r <;> simp only [swapMask, FRel.swap, FRel.bit] <;> bv_decide
+  revert m; cases r <;> decide
 
 theorem mask_not (m : Mask) (r : FRel) : (~~~m &&& r.bit != 0) = !(m &&& r.bit != 0) := by
-  cases r <;> simp only [FRel.bit] <;> bv_decide
+  revert m; cases r <;> decide
 
 theorem rel_self (a : W) : E.frel a a = .eq ∨ E.frel a a = .un := by
   have := E.frel_swap a a
@@ -205,16 +301,16 @@ theorem mkRel_eval {ρ : Rho E} (m : Mask) {a b : Term} {u v : W} (ha : a.eval �
     split
     · rename_i h
       have : (m &&& (E.frel u u).bit != 0) = false := by
-        rcases hs with h' | h' <;> rw [h'] <;> simp only [FRel.bit] <;> bv_decide
+        rcases hs with h' | h' <;> rw [h'] <;> revert m <;> decide
       rw [this]; rfl
     · split
       · rename_i h
         have : (m &&& (E.frel u u).bit != 0) = true := by
-          rcases hs with h' | h' <;> rw [h'] <;> simp only [FRel.bit] <;> bv_decide
+          rcases hs with h' | h' <;> rw [h'] <;> revert m <;> decide
         rw [this]; rfl
       · refine eval_op2.2 ⟨u, u, ha, ha, ?_⟩
         have : (m &&& 10 &&& (E.frel u u).bit != 0) = (m &&& (E.frel u u).bit != 0) := by
-          rcases hs with h' | h' <;> rw [h'] <;> simp only [FRel.bit] <;> bv_decide
+          rcases hs with h' | h' <;> rw [h'] <;> revert m <;> decide
         simp only [Env.e2, this]
   · split
     · exact eval_op2.2 ⟨v, u, hb, ha, by simp only [Env.e2, E.frel_swap u v, mask_swap]⟩
@@ -353,8 +449,10 @@ theorem isRound_eval {ρ : Rho E} {x h : Term} {s x' h' : W} (hh : isRound x h s
         rw [hx] at h3; cases h3
         simp only [Term.eval, Option.some.injEq] at h4; subst h4; rfl
       · rw [hx] at hy; cases hy
-        show x' >>> 63 = x'.sshiftRight 63 >>> 63
-        bv_decide
+        apply BitVec.eq_of_toNat_eq
+        have := x'.isLt
+        show (x' >>> 63).toNat = (x'.sshiftRight 63 >>> 63).toNat
+        rw [BitVec.toNat_ushiftRight, BitVec.toNat_ushiftRight, sign_toNat, Nat.shiftRight_eq_div_pow, Nat.shiftRight_eq_div_pow]; split <;> omega
     refine eval_op2.2 ⟨x', _, hx, rfl, ?_⟩
     simp only [Env.e2, sdiv64, BitVec.ushiftRight_eq', BitVec.sshiftRight', shift_small h3, hs2, hy']
     rw [shift_ok x' h2 h3]; exact ite_eq_right (pow_ne h3)
@@ -382,8 +480,6 @@ theorem mkLo_eval {ρ : Rho E} {s : String} {o : Int} {t : Term} {v : W} (h : t.
     rw [← h, BitVec.sub_self, BitVec.zero_add]
   · simp [Term.eval, h]
 
-theorem cond_neg (c : Cond) (a b : W) : c.neg.eval a b = !c.eval a b := by
-  cases c <;> simp only [Cond.neg, Cond.eval] <;> bv_decide
 
 theorem ne0 (x : W) : b2w (Cond.ne.eval x 0) ≠ 0 ↔ x ≠ 0 := by rw [b2w_ne]; simp [Cond.eval]
 theorem eq0 (x : W) : b2w (Cond.eq.eval x 0) ≠ 0 ↔ ¬ x ≠ 0 := by rw [b2w_ne]; simp [Cond.eval]
@@ -436,9 +532,9 @@ theorem e2_comm {o : Op2} (h : o.commutes = true) (a b : W) : E.e2 o a b = E.e2 
   split at h <;> simp only [Env.e2, BitVec.add_comm, BitVec.mul_comm, smulh, BitVec.and_comm, BitVec.or_comm, BitVec.xor_comm, Cond.eval, ov a b] at h ⊢
   · exact E.fadd_comm a b
   · exact E.fmul_comm a b
-  · congr 1; bv_decide
-  · congr 1; bv_decide
-  · congr 1; bv_decide
+  · simp only [BitVec.saddOverflow, Int.add_comm]
+  · simp only [beq_dec, eq_comm]
+  · simp only [bne, beq_dec, eq_comm]
   · simp at h
 
 theorem ruled_eval {ρ : Rho E} {o : Op2} {a b : Term} {u v : W} (ha : a.eval ρ = some u) (hb : b.eval ρ = some v) :
@@ -551,6 +647,9 @@ theorem eval_op3 {ρ : Rho E} {o a b c v} :
     (Term.op3 o a b c).eval ρ = some v ↔ ∃ x y z, a.eval ρ = some x ∧ b.eval ρ = some y ∧ c.eval ρ = some z ∧ E.e3 o x y z = v := by
   simp [Term.eval, Option.bind_eq_some_iff]
 
+local macro "words" : tactic => `(tactic|
+  (apply BitVec.eq_of_toNat_eq; simp only [Cond.eval, sle_dec, slt_dec, Bool.not_eq_true', decide_eq_true_eq, decide_eq_false_iff_not]; (repeat' split) <;> omega))
+
 theorem selNorm_eval {ρ : Rho E} {u a b : Term} {u' a' b' : W} (hu : u.eval ρ = some u') (ha : a.eval ρ = some a') (hb : b.eval ρ = some b') :
     (selNorm u a b).eval ρ = some (if u' ≠ 0 then a' else b') := by
   have rest : (Term.op3 .sel u a b).eval ρ = some (if u' ≠ 0 then a' else b') := eval_op3.2 ⟨_, _, _, hu, ha, hb, rfl⟩
@@ -572,14 +671,14 @@ theorem selNorm_eval {ρ : Rho E} {u a b : Term} {u' a' b' : W} (hu : u.eval ρ 
       · rename_i h; obtain ⟨rfl, rfl⟩ := h
         rw [hx] at ha; cases ha; rw [hy] at hb; cases hb
         split
-        · rw [pick hy hx hy hx]; simp only [Env.e2, b2w_ne]; congr 1; rcases hr with rfl | rfl <;> simp only [Cond.eval] <;> bv_decide
-        · rw [pick hx hy hx hy]; simp only [Env.e2, b2w_ne]; congr 1; rcases hr with rfl | rfl <;> simp only [Cond.eval] <;> bv_decide
+        · rw [pick hy hx hy hx]; simp only [Env.e2, b2w_ne]; congr 1; rcases hr with rfl | rfl <;> words
+        · rw [pick hx hy hx hy]; simp only [Env.e2, b2w_ne]; congr 1; rcases hr with rfl | rfl <;> first | rfl | words
       · split
         · rename_i h; obtain ⟨rfl, rfl⟩ := h
           rw [hy] at ha; cases ha; rw [hx] at hb; cases hb
           split
-          · rw [pick hy hx hx hy]; simp only [Env.e2, b2w_ne]; congr 1; rcases hr with rfl | rfl <;> simp only [Cond.eval] <;> bv_decide
-          · rw [pick hx hy hy hx]; simp only [Env.e2, b2w_ne]; congr 1; rcases hr with rfl | rfl <;> simp only [Cond.eval] <;> bv_decide
+          · rw [pick hy hx hx hy]; simp only [Env.e2, b2w_ne]; congr 1; rcases hr with rfl | rfl <;> words
+          · rw [pick hx hy hy hx]; simp only [Env.e2, b2w_ne]; congr 1; rcases hr with rfl | rfl <;> first | rfl | words
         · exact rest
     · exact rest
   · exact rest

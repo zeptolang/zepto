@@ -46,7 +46,7 @@ def begin_ (P : Prog) (s : State E) : Conf E := at_ P (P.blocks.size - 1) s
 /-- Started with the same registers. -/
 theorem same_sound {S T : Prog} {cs : Cuts} {entry : Nat} {stay : Nat × Nat → Bool} {u : Unit} (h : accept S T cs entry [] stay = .ok u)
     (hs : ((cs[entry]?).join.any fun c => c.facts.isEmpty && c.rel.all fun (l, t) => t == .reg l) = true) (s : State E) (ht : s.tries = [])
-    (r : Result E) : EndsWith S (begin_ S s) r ↔ EndsWith T (at_ T entry s) r := by
+    : (∀ r, EndsWith S (begin_ S s) r ↔ EndsWith T (at_ T entry s) r) ∧ ¬ EndsWith S (begin_ S s) .wrong := by
   obtain ⟨c, hc, hch, he⟩ := accept_ok h
   simp only [entryOk, Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at he
   obtain ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, _⟩, _⟩, _⟩ := he
@@ -54,9 +54,10 @@ theorem same_sound {S T : Prog} {cs : Cuts} {entry : Nat} {stay : Nat × Nat →
   have : c.True cs.pos s s :=
     { world := rfl, facts := by simp [hs.1], catches := by simp [h3], tries := by rw [h2, ht]; trivial
       rel := by intro l t hm; have := hs.2 _ hm; simp only at this; subst this; rfl }
-  have := checked_sound hch hc this r
-  simp only [Cut.conf, h1, List.drop_zero] at this
-  exact this
+  have h7 := fun r => checked_sound hch hc this r
+  have h8 := checked_ends hch hc this
+  simp only [Cut.conf, h1, List.drop_zero] at h7 h8
+  exact ⟨h7, h8⟩
 
 /-- For any state of the target there is one of the source in which the claims at the start are true: `start` says where its registers
 stand; registers that are read before they are written hold what the target finds in their places. -/
@@ -346,8 +347,9 @@ theorem bridge_sound {P Q : Prog} {kept : List Nat} (h : bridge P Q kept = true)
 
 /-! ## A function -/
 
-/-- Two programs that end in the same way from the same registers and the same memory. -/
-def Agree (S T : Prog) : Prop := ∀ (E : Env) (s : State E), s.tries = [] → ∀ r, EndsWith S (begin_ S s) r ↔ EndsWith T (begin_ T s) r
+/-- Two programs that end in the same way from the same registers and the same memory, and never `wrong`. -/
+def Agree (S T : Prog) : Prop := ∀ (E : Env) (s : State E), s.tries = [] →
+  (∀ r, EndsWith S (begin_ S s) r ↔ EndsWith T (begin_ T s) r) ∧ ¬ EndsWith S (begin_ S s) .wrong
 
 theorem checkOpt_sound {f : Fn} (h : checkOpt f = .ok ()) : ∃ S P, f.before.prog false [] = .ok S ∧ f.after.prog false [] = .ok P ∧ Agree S P := by
   simp only [checkOpt, bind, Except.bind] at h
@@ -382,27 +384,25 @@ theorem checkTidy_sound {f : Fn} (h : checkTidy f = .ok ()) : ∃ S P, f.after.p
 /-- The machine code T, entered at its block `entry`, does what P does. For every environment and every state of the machine at the entry there
 is a state of P with the same memory, in which the parameters hold what the calling convention put into their places (`start`), and from
 there on: T ends with r if and only if P does, and besides it gives back the registers `kept` as it found them. `HeadersOk` is the
-assumption on the instructions, `I`. -/
+assumption on the instructions, `I`. P never ends `wrong`: no return inside a try, no leaving of a try that is not active. -/
 def Runs (I P T : Prog) (entry : Nat) (start : List (Nat × Nat)) (kept : List Nat) : Prop :=
   ∀ (E : Env) (m : State E), m.tries = [] →
-    ∃ s : State E, s.world = m.world ∧ s.tries = [] ∧ (∀ l r, (l, r) ∈ start → s.loc r = m.loc l) ∧
+    ∃ s : State E, s.world = m.world ∧ s.tries = [] ∧ (∀ l r, (l, r) ∈ start → s.loc r = m.loc l) ∧ ¬ EndsWith P (begin_ P s) .wrong ∧
       (HeadersOk I (begin_ I s) → ∀ r, EndsWith T (at_ T entry m) r ↔ ∃ r', EndsWith P (begin_ P s) r' ∧ r = r'.with_ (kept.map m.loc))
 
-theorem code_sound {P Q T : Prog} {cs : Cuts} {entry : Nat} {start : List (Nat × Nat)} {stay : Nat × Nat → Bool} {kept : List Nat}
-    (hb : bridge P Q (kept.map keptReg) = true) (h : accept Q T cs entry start stay = .ok ()) (hs : ∀ l ∈ kept, (l, keptReg l) ∈ start) :
-    Runs P P T entry start kept := by
+theorem code_sound {S P Q T : Prog} {cs : Cuts} {entry : Nat} {start : List (Nat × Nat)} {stay : Nat × Nat → Bool} {kept : List Nat}
+    (ha : Agree S P) (hb : bridge P Q (kept.map keptReg) = true) (h : accept Q T cs entry start stay = .ok ())
+    (hs : ∀ l ∈ kept, (l, keptReg l) ∈ start) : Runs P S T entry start kept := by
   intro E m hm
   obtain ⟨s, h1, h2, h3, h4⟩ := start_sound h m hm
-  refine ⟨s, h1, h2, h3, fun hh r => ?_⟩
+  refine ⟨s, h1, h2, h3, (ha E s h2).2, fun hh r => ?_⟩
   have hk : (kept.map keptReg).map s.loc = kept.map m.loc := by
     rw [List.map_map]; exact List.map_congr_left fun l hl => h3 l (keptReg l) (hs l hl)
   rw [← h4 r, bridge_sound hb hh r, hk]
+  exact exists_congr fun r' => and_congr_left fun _ => ((ha E s h2).1 r').symm
 
-theorem Runs.of_agree {I S P T : Prog} {entry : Nat} {start : List (Nat × Nat)} {kept : List Nat} (h : Agree S P) (hr : Runs I P T entry start kept) :
-    Runs I S T entry start kept := by
-  intro E m hm
-  obtain ⟨s, h1, h2, h3, h4⟩ := hr E m hm
-  exact ⟨s, h1, h2, h3, fun hh r => (h4 hh r).trans (exists_congr fun r' => and_congr_left fun _ => (h E s h2 r').symm)⟩
+theorem Agree.trans {S P Q : Prog} (h : Agree S P) (h' : Agree P Q) : Agree S Q :=
+  fun E s hs => ⟨fun r => ((h E s hs).1 r).trans ((h' E s hs).1 r), (h E s hs).2⟩
 
 theorem mem_start {l : Nat} {kept : List Nat} (a : List (Nat × Nat)) (h : l ∈ kept) : (l, keptReg l) ∈ a ++ kept.map fun l => (l, keptReg l) :=
   List.mem_append_right _ (List.mem_map.2 ⟨l, h, rfl⟩)
@@ -413,6 +413,8 @@ theorem checkFn_sound {f : Fn} (h : checkFn f = .ok ()) : ∃ (S P T : Prog) (en
     f.before.prog false [] = .ok S ∧ f.after.prog false [] = .ok P ∧ armProg f = .ok (T, entry, sites) ∧
     Runs P S T entry (armStart f) keptLocs := by
   simp only [checkFn, bind, Except.bind] at h
+  split at h
+  · simp [throw, throwThe, MonadExceptOf.throw] at h
   split at h
   · simp at h
   rename_i hopt
@@ -430,7 +432,7 @@ theorem checkFn_sound {f : Fn} (h : checkFn f = .ok ()) : ∃ (S P T : Prog) (en
   simp only at h
   split at h
   · simp at h
-  exact ⟨S, P, T, entry, sites, hS, hP, hT, .of_agree h1 (code_sound (by simpa using hbridge) h fun l => mem_start _)⟩
+  exact ⟨S, P, T, entry, sites, hS, hP, hT, code_sound h1 (by simpa using hbridge) h fun l => mem_start _⟩
 
 /-- **The same for x86-64.** Between the instructions before `optimize` and the machine code stand those after `optimize`, and those that
 `x86_tidy` and `x86_lower` make of them, for which the assumption on headers is made. -/
@@ -438,6 +440,8 @@ theorem checkX86_sound {f : Fn} (h : checkX86 f = .ok ()) : ∃ (S P T : Prog) (
     f.before.prog false [] = .ok S ∧ f.tidy.prog false [] = .ok P ∧ x86Prog f = .ok (T, entry, sites) ∧
     Runs P S T entry (x86Start f) xKept := by
   simp only [checkX86, bind, Except.bind] at h
+  split at h
+  · simp [throw, throwThe, MonadExceptOf.throw] at h
   split at h
   · simp at h
   rename_i hopt
@@ -460,6 +464,6 @@ theorem checkX86_sound {f : Fn} (h : checkX86 f = .ok ()) : ∃ (S P T : Prog) (
   simp only at h
   split at h
   · simp at h
-  exact ⟨S, P, T, entry, sites, hS, hP, hT, .of_agree h1 (.of_agree h2 (code_sound (by simpa using hbridge) h fun l => mem_start _))⟩
+  exact ⟨S, P, T, entry, sites, hS, hP, hT, code_sound (h1.trans h2) (by simpa using hbridge) h fun l => mem_start _⟩
 
 end Zepto

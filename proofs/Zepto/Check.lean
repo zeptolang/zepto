@@ -201,9 +201,10 @@ def homeCuts (f : Fn) (code : Code) (S T : Prog) (entryT : Nat) (sites : List (N
         let outer := y.tries.flatMap fun (_, h) => match place h with
           | some (k', some site) => kept (snap site) ++ homes (snap site) (rest live[k']!.toList)
           | _ => []
+        let outerFacts := y.tries.flatMap fun (_, h) => match place h with | some (k', _) => factsAt (rest live[k']!.toList) | none => []
         seen := seen.insert k
         todo := k :: todo
-        cuts := cuts.set! k (some { d with facts := factsAt need, rel := own ++ outer, tries := y.tries })
+        cuts := cuts.set! k (some { d with facts := (factsAt need ++ outerFacts).eraseDups, rel := own ++ outer, tries := y.tries })
   return cuts.mapIdx fun j c => if seen.contains j then c else none
 
 def armCuts (f : Fn) (S T : Prog) (entryT : Nat) (sites : List (Nat × Nat)) : Except String Cuts :=
@@ -222,8 +223,29 @@ def checkArm (f : Fn) : Except String Unit := do
   let cs ← armCuts f S T entryT sites
   accept S T cs entryT (armStart f)
 
+/-- **A test, not a part of the theorem.** In the meaning of this proof a load always gives something; on the machine one through a null
+pointer ends the program. Header loads are the only loads that `optimize` does earlier than the program asks for them. That is right for a
+list, which is never null, and wrong for the value of `xs: [int]?` before `if xs != none`: the translator marks the copy behind the question
+(`mov` with `hdr`). So every header is read through a register, or a plain copy of one, through which the source reads headers too. -/
+def basesOk (f : Fn) : Bool := Id.run do
+  let mut defs : HashMap Nat Nat := {}
+  for p in f.params do defs := defs.insert p 1
+  for b in f.before.blocks do for i in b do if let some d := i.dst then defs := defs.insert d (defs.getD d 0 + 1)
+  let mut copy : HashMap Nat Nat := {}
+  for b in f.before.blocks do for i in b do
+    if let (some d, some a) := (i.dst, i.a) then
+      if i.op == "mov" && !i.hdr && d ≠ a && defs.getD d 0 == 1 && defs.getD a 0 == 1 then copy := copy.insert d a
+  let root (r : Nat) : Nat := Id.run do
+    let mut x := r
+    for _ in [0:copy.size + 1] do match copy[x]? with | some y => x := y | none => return x
+    return x
+  let bases (c : Code) : List Nat := c.blocks.toList.flatMap fun b => b.toList.filterMap fun i => if i.op == "load" && i.hdr then i.a.map root else none
+  let known := HashSet.ofList (bases f.before)
+  return (bases f.after).all known.contains
+
 /-- Both steps: `zcheck` says nothing about a function for which this is `ok`. -/
 def checkFn (f : Fn) : Except String Unit := do
+  if !basesOk f then throw "a header is read through a register that may be null"
   checkOpt f
   checkArm f
 

@@ -93,7 +93,6 @@ bool play_again(void);            // before a route runs: waits until its last r
 Str *play_unbegun(i64 rec);       // why the route did not begin, or 0
 i64 play_step(Str *payload);      // instead of waiting in send() and sleep(): the flags of rec_step
 void play_req_info(i64 rec, Str *method, Str *path, Str *route);
-_Noreturn void play_differs(i64 rec, Str *what);
 
 bool rec_fault(u64 addr); // core.c: a write into the recording failed (SIGBUS); true: go on
 u64 rec_hash(const u8 *p, i64 n);

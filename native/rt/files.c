@@ -12,11 +12,16 @@
 enum { E_NAMETOOLONG_L = 36, E_NAMETOOLONG_D = 63 }; // Linux/macOS errno values
 enum { S_IFMT_ = 0xF000, S_IFDIR_ = 0x4000, S_IFREG_ = 0x8000, MAX_RW = 1 << 30 };
 
-// The text of an errno as Go's syscall.Errno.Error gives it.
-static Str *errno_text(i64 e) {
+const char *rt_errno_name(i64 e) { // "" if it has none
     const char *t = "";
     if (rt_os == 0 && e > 0 && e < (i64)(sizeof errno_linux / sizeof errno_linux[0])) t = errno_linux[e];
     if (rt_os != 0 && e > 0 && e < (i64)(sizeof errno_darwin / sizeof errno_darwin[0])) t = errno_darwin[e];
+    return t;
+}
+
+// The text of an errno as Go's syscall.Errno.Error gives it.
+static Str *errno_text(i64 e) {
+    const char *t = rt_errno_name(e);
     if (!*t) return rt_sprintf("errno %d", e);
     return str_c(t);
 }

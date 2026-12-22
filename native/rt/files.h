@@ -12,6 +12,7 @@ enum { D_WRONLY = 1, D_RDWR = 2, D_CREAT = 0x200, D_TRUNC = 0x400, D_APPEND = 0x
 static inline i64 oflags(i64 l, i64 d) { return rt_os == 0 ? l : d; }
 
 Str *rt_errno_text(i64 e);
+const char *rt_errno_name(i64 e);
 const char *cpath(Str *p); // with a NUL at the end, or 0 if the path holds a NUL
 i64 sys_open(const char *p, i64 flags, i64 mode);
 void sys_close(i64 fd);

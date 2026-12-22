@@ -352,7 +352,8 @@ def main():
         return outs
     if NAME not in ("r7_state", "r6_errors"):  # order-dependent state: answers of concurrent requests need not agree
         ra, na = many(ref.port), many(nat.port)
-        d = sum(1 for x, y in zip(ra, na) if x != y)
+        # PATCH /profile of r8_auth answers with one value that all clients share: it depends on the order, 0.2.6 differs from itself too
+        d = sum(1 for r, x, y in zip(reqs, ra, na) if x != y and not (NAME == "r8_auth" and r.startswith(b"PATCH /profile") and x[:15] == y[:15]))
         print("1000 connections at once: %d answers differ, %d native answers empty" % (d, sum(1 for y in na if not y)))
         bad += d
     # SIGTERM under load: 40 requests in flight (half sent slowly), then the signal

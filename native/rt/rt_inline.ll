@@ -1839,7 +1839,7 @@ declare hidden ptr @parse_int(ptr) nounwind
 ;;@parts_apart
 declare hidden void @parts_apart(ptr, ptr readonly, i64, ptr, ptr readonly, ptr readonly) nounwind
 ;;@parts_back
-declare hidden i64 @parts_back(ptr, i64, i64) nounwind
+declare hidden i64 @parts_back(ptr readonly, i64, i64) nounwind
 ;;@parts_drop
 declare hidden void @parts_drop(ptr) nounwind
 ;;@parts_keep
@@ -1859,6 +1859,8 @@ define available_externally hidden ptr @parts_keep(ptr returned %0) nofree norec
 }
 ;;@parts_of
 declare hidden ptr @parts_of(ptr readonly, i64, ptr readonly) nounwind
+;;@parts_ready
+declare hidden void @parts_ready(ptr, i64, i64) nounwind
 ;;@parts_roots %struct.Part @rt_gc_scan
 define available_externally hidden void @parts_roots(ptr %0) #0 {
   %2 = icmp eq ptr %0, null

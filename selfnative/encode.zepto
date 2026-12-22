@@ -64,6 +64,12 @@ let FNMADD = 0x1F600000
 # Words without operands.
 let STP_FP_LR = 0xA9BF7BFD  # stp x29, x30, [sp, #-16]!
 let LDP_FP_LR = 0xA8C17BFD  # ldp x29, x30, [sp], #16
+let STP_PRE = 0xA9800000  # stp x, y, [sp, #-n]!
+let LDP_POST = 0xA8C00000  # ldp x, y, [sp], #n
+let STP_X = 0xA9000000  # two registers at an address, 8 bytes each
+let LDP_X = 0xA9400000
+let STP_D = 0x6D000000
+let LDP_D = 0x6D400000
 let RET = 0xD65F03C0
 let BRK_1 = 0xD4200020  # brk #1
 let CMP_SP_X16 = 0xEB3063FF  # cmp sp, x16
@@ -103,6 +109,11 @@ fn x_imm12(op: int, rd: int, rn: int, imm12: int, hi: bool) -> int {
 # x_mem is a load or store at [base, #off*scale]; off is the scaled offset, 0..4095.
 fn x_mem(op: int, rt: int, base: int, off: int) -> int {
     return op | (off << 10) | (base << 5) | rt
+}
+
+# x_pair is a load or store of two registers at base + 8 * off, off from -64 to 63.
+fn x_pair(op: int, r1: int, r2: int, base: int, off: int) -> int {
+    return op | ((off & 0x7f) << 15) | (r2 << 10) | (base << 5) | r1
 }
 
 # x_memr is a load or store at [base, idx], or [base, idx, lsl #3] if scaled.

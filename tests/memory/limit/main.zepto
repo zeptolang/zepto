@@ -238,6 +238,34 @@ route GET "/series" () -> int {
     return sum([len(x.values) for x in Series.all()])
 }
 
+route POST "/keep" (kb: int) -> int {
+    kept.append("k" * (kb * 1024))
+    return len(kept)
+}
+
+route POST "/text" (req: Request) -> int {
+    return len(req.text())
+}
+
+route GET "/chunks" (n: int, times: int) -> Events {
+    let text = "e" * n
+    for i in range(times) {
+        send(text)
+    }
+}
+
+fn deep(depth: int, n: int) -> int {
+    if depth == 0 {
+        let text = "b" * n
+        return len(text)
+    }
+    return deep(depth - 1, n) + 1
+}
+
+route GET "/deep" (depth: int, n: int) -> int {
+    return deep(depth, n) - depth
+}
+
 fn main() {
     serve(port=int(args()[0]), data=args()[1], max_body=8000000)
 }

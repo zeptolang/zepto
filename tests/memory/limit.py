@@ -185,13 +185,47 @@ def long_rows(d):
             if n > a.mb * 24000: break
     print(f"  {n} numbers in the rows, {os.path.getsize(d + '/tables.jsonl') / MB:.0f} MB in the file"); s.end()
 
+def stream(n, times): # a chunked answer to its end, and whether the connection is still good; None if it was closed; an error if it is broken
+    with socket.create_connection(("127.0.0.1", a.port), timeout=30) as c:
+        c.sendall(f"GET /chunks?n={n}&times={times} HTTP/1.1\r\nHost: x\r\n\r\nGET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".encode()); f = c.makefile("rb")
+        st = f.readline(); size = 0
+        if not st: return None
+        head = b"".join(iter(f.readline, b"\r\n")).lower()
+        if b"chunked" not in head: f.read(int(re.search(rb"content-length: (\d+)", head)[1])); return st[9:12], 0, f.readline()[9:12]
+        while True:
+            k = f.readline()
+            if not k: return None
+            k = int(k, 16); b = f.read(k + 2); size += k
+            if b[-2:] != b"\r\n" or len(b) != k + 2: raise ValueError("a broken chunk")
+            if not k: return st[9:12], size, f.readline()[9:12]
+
+def edges(d):
+    """Less and less room: an upload, a chunk of a stream and a deep recursion each get an answer that is whole, or none, and the service goes on."""
+    s = Service(d, ZEPTO_MEMORY="64M"); s.ask("/begin"); got = {} # so little that the copy of one body can be too much
+    def note(what, x): got.setdefault(what, {}).setdefault(x, 0); got[what][x] += 1
+    def run():
+        for depth in (200, 1000, 5000): # what a deep call has left on the stack must not count for the next request
+            st = [s.ask("/deep", "GET", depth=depth, n=16 * MB * 9 // 10)[0] for _ in range(4)]; check(st == [200] * 4, f"{depth} calls deep, four times", st)
+        full = 0
+        for _ in range(2): s.ask("/keep", kb=12000)
+        while full < 6:
+            full += s.ask("/keep", kb=350)[0] == 500
+            for size in (1000000, 4000000, 7900000):
+                try: note("uploads", s.ask("/text", body=b"u" * size)[0])
+                except OSError: note("uploads", "closed")
+            try: x = stream(2088960, 3); note("streams", x and (int(x[0]), int(x[2]), x[1] // 2088960)); check(not x or x[2] == b"200", "the request behind a stream", x)
+            except (ValueError, OSError) as e: check(False, "a stream", repr(e))
+            if not check(s.p.poll() is None and s.ask("/health", "GET")[0] == 200, "the service", s.p.poll(), s.said()[-300:]): return
+        check(got["uploads"].get(200) and got["uploads"].get(500), "uploads with and without room", got)
+    s.watched(run); print("  answers with less and less room:", got); s.end()
+
 def settings(d):
     for v in ("12", "31M", "5x", "64MB", "-1", "1e9", "M", " 64M", "99999999999999999999G", "OFF"):
         s = Service(d, ZEPTO_MEMORY=v); check(s.p.poll() == 2 and f"ZEPTO_MEMORY={v} is not a size of at least 32M" in s.said(), f"ZEPTO_MEMORY={v}", s.p.poll(), s.said()); s.end()
     for v, text in (("32M", "ZEPTO_MEMORY=32M;"), ("33554432", "ZEPTO_MEMORY=33554432;"), ("1g", "ZEPTO_MEMORY=1g;"), ("off", "ZEPTO_MEMORY=off;"), ("", ": 75% of the ")):
         s = Service(d, ZEPTO_MEMORY=v, ZEPTO_GC_STATS="1"); check(s.ask("/garbage", "GET", mb=30)[0] == 200, f"ZEPTO_MEMORY={v}", s.said()); s.end(); check(text in s.said(), f"ZEPTO_MEMORY={v}: the statistics", s.said())
 
-for f in (settings, requests, garbage, answers, long_rows, after, fill):
+for f in (settings, requests, garbage, answers, edges, long_rows, after, fill):
     if a.only and f.__name__ != a.only: continue
     d = tempfile.mkdtemp(dir=a.dir); t = time.time(); n = bad
     try: f(d)

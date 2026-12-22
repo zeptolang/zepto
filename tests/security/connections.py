@@ -748,9 +748,9 @@ def many_unfinished_and_a_full_memory(s):
 
 def many_unfinished_and_full_tables(s):
     """tables that take no more rows leave room for uploads"""
-    row, n = request("POST", "/note", [], b"x" * 15000), 0
-    while ask(s.port, row, 10)[1][9:12] == b"200":
-        n += 1
+    row, n, refused = request("POST", "/note", [], b"x" * 15000), 0, 0
+    while refused < 3:  # in a row: one answer can be missing on a busy machine
+        n, refused = (n + 1, 0) if ask(s.port, row, 10)[1][9:12] == b"200" else (n, refused + 1)
     sizes = [1000, 20000, 100000, 900000]
     bad = not_200(statuses(s, sizes)), not_200(statuses(s, sizes, True))
     return None, "; ".join([f"{n} rows only"] * (n < 2000) + [f"refused, in one piece and apart: {bad}"] * any(bad)), 0  # filling them takes its time

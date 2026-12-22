@@ -4,7 +4,7 @@
 cd "$(dirname "$0")/../.." || exit 1
 steps=${1:-60000}; t=$(mktemp -d) && trap 'rm -rf "$t"' EXIT
 export ASAN_OPTIONS=detect_leaks=0
-build() { cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -DZEPTO_RT_VISIBLE -fsanitize=address,undefined -fno-sanitize-recover -I native/rt -o "$2" tests/workers/c/trees.c "$1"; }
+build() { cc -std=gnu11 -O1 -g -Wall -Wextra -Werror -D_FORTIFY_SOURCE=0 -DZEPTO_RT_VISIBLE -fsanitize=address,undefined -fno-sanitize-recover -I native/rt -o "$2" tests/workers/c/trees.c "$1"; }
 all() { # PROGRAM STEPS: every kind of table; stops at the first thing that is wrong
     for a in "1 $2 2000 50" "2 $2 0 400" "3 $2 100000 100000" "4 $2 70 3" "5 $2 5000 1" "6 $2 -1 40" "7 $2 -1 1000000" "8 $2 -1 2"; do timeout 300 "$1" $a > "$t/out" 2>&1 || { echo "$a: $(grep -v 'nodes made$' "$t/out" | grep -m1 -E 'ERROR|error|:' | cut -c1-150)"; return 1; }; done
 }
@@ -39,6 +39,9 @@ try "a joined node is not dropped" '        s->drop(s, r);
 ' ''
 try "the numbers of joined nodes" 'PAIRS(w)[i] += PAIRS(w)[i + 1];' ''
 try "a count ends with its leaf" 'if (i + n < b->n) return n;' 'if (n) return n;'
+try "the first id of a value at the end of a leaf" 'if (byval_next(&c, &k)) *first = k.id;' 'if (byval_next(&c, &k)) *first = k.id + 1;'
+try "other pairs in the next leaf" 'i == w->n || w->k[i - 1].h == k.h || w->k[i].h == k.h' 'w->k[i - 1].h == k.h || (i < w->n && w->k[i].h == k.h)'
+try "other pairs in the leaf before" 'mates = i == 0 || i == w->n || w->k[i - 1].h == k.h' 'mates = i == w->n || (i && w->k[i - 1].h == k.h)'
 try "the highest hash" 'h == ~(u64)0 ? byval_all(x) : ' ''
 try "a root with one child stays" '!(b = *x)->leaf && b->n == 1' '!(b = *x)->leaf && b->n == 0'
 [ $bad = 0 ] && echo "TREES OK, ALL FOUND" || { echo "TREES FAILED"; exit 1; }

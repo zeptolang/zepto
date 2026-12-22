@@ -56,9 +56,10 @@ typedef struct Pair {
 
 typedef const void *ByVal; // the root; 0: empty
 
-bool byval_add(Space *s, ByVal *x, Pair k); // false: it was there
+// False: it was there. *mates: other pairs with this hash may be there (it is only wrong in this direction).
+bool byval_add(Space *s, ByVal *x, Pair k, bool *mates);
 bool byval_cut(Space *s, ByVal *x, Pair k); // false: it was not. Needs no node if the space changes all nodes in place
-i64 byval_count(ByVal x, u64 h);
+i64 byval_count(ByVal x, u64 h, i64 *first); // the pairs with this hash, and the lowest id among them; first may be 0
 i64 byval_all(ByVal x);
 void byval_free(Space *s, ByVal *x);
 

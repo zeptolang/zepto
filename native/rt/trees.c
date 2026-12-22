@@ -233,10 +233,11 @@ static BNode *split(Space *s, BNode **w, u32 *i, u32 most) {
     return r;
 }
 
-static BNode *add_below(Space *s, const void **slot, Pair k, bool *did) { // the new node to its right, if it had to be split
+static BNode *add_below(Space *s, const void **slot, Pair k, bool *did, bool *mates) { // the new node to its right, if it had to be split
     BNode *w = own_node(s, slot), *r = 0;
     if (w->leaf) {
         u32 i = lower(w, k);
+        *mates = i == 0 || i == w->n || w->k[i - 1].h == k.h || w->k[i].h == k.h; // at an end: the next leaf may have one
         if (i < w->n && same(w->k[i], k)) return 0;
         if (w->n == LEAF) r = split(s, &w, &i, LEAF);
         open_at(w, i);
@@ -245,7 +246,7 @@ static BNode *add_below(Space *s, const void **slot, Pair k, bool *did) { // the
     }
     u32 i = child(w, k);
     if (i == 0 && whole(k) < whole(w->k[0])) w->k[0] = k;
-    BNode *x = add_below(s, &KIDS(w)[i], k, did);
+    BNode *x = add_below(s, &KIDS(w)[i], k, did, mates);
     PAIRS(w)[i] += *did;
     if (!x) return 0;
     u32 n = total(x);
@@ -256,10 +257,10 @@ static BNode *add_below(Space *s, const void **slot, Pair k, bool *did) { // the
     return r;
 }
 
-bool byval_add(Space *s, ByVal *x, Pair k) {
+bool byval_add(Space *s, ByVal *x, Pair k, bool *mates) {
     bool did = false;
     if (!*x) *x = READ(new_node(s, true));
-    BNode *r = add_below(s, x, k, &did);
+    BNode *r = add_below(s, x, k, &did, mates);
     if (!r) return did;
     BNode *w = new_node(s, false);
     const BNode *l = *x;
@@ -321,15 +322,24 @@ static i64 below(const BNode *b, Pair k) { // how many pairs are below k
 
 i64 byval_all(ByVal x) { return x ? total(x) : 0; }
 
-i64 byval_count(ByVal x, u64 h) {
+i64 byval_count(ByVal x, u64 h, i64 *first) {
     const BNode *b = x;
     if (!b) return 0;
-    Pair first = {h, INT64_MIN};
-    while (!b->leaf) b = KID(b, child(b, first));
-    u32 i = lower(b, first), n = 0;
+    Pair low = {h, INT64_MIN};
+    while (!b->leaf) b = KID(b, child(b, low));
+    u32 i = lower(b, low), n = 0;
+    if (i < b->n) {
+        if (b->k[i].h != h) return 0;
+        if (first) *first = b->k[i].id;
+    } else if (first) {
+        ByValScan c;
+        Pair k;
+        byval_scan(&c, x, low);
+        if (byval_next(&c, &k)) *first = k.id;
+    }
     while (i + n < b->n && b->k[i + n].h == h) n++;
     if (i + n < b->n) return n; // most values have few rows: they end in this leaf
-    return (h == ~(u64)0 ? byval_all(x) : below(x, (Pair){h + 1, INT64_MIN})) - below(x, first);
+    return (h == ~(u64)0 ? byval_all(x) : below(x, (Pair){h + 1, INT64_MIN})) - below(x, low);
 }
 
 void byval_scan(ByValScan *c, ByVal x, Pair from) {

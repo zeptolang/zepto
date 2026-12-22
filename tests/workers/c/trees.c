@@ -12,7 +12,7 @@ static uint64_t rnd(void) { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed 
 
 // Blocks are made and dropped as a commit does it: what was made in this version is freed at once, the rest when no version
 // needs it any more. The two addresses of a block differ, and the one to read is made unreadable to writers by `const` only.
-static i64 live, taken;
+static i64 live, taken, quiet;
 typedef struct Dead { void *p; u64 made, until; } Dead;
 static Dead *dead; static i64 ndead, cdead;
 static void *take(Space *s, u64 size) { (void)s; live++, taken++; char *p = malloc(size); memset(p, 0xA5, size); return p; }
@@ -55,9 +55,11 @@ static void compare(const ById *ids, ByVal val, const Row *rows, i64 n, const ch
     if (byval_next(&v, &p)) DIE("%s: the scan of pairs does not end", what);
     for (i64 i = 0, j; i < n; i = j) { // each value
         for (j = i; j < n && b[j].h == b[i].h; j++) {}
-        if (byval_count(val, b[i].h) != j - i) DIE("%s: count of a value: %lld and not %lld", what, (long long)byval_count(val, b[i].h), (long long)(j - i));
+        i64 first = 1 + b[i].id, count = byval_count(val, b[i].h, &first);
+        if (count != j - i) DIE("%s: count of a value: %lld and not %lld", what, (long long)count, (long long)(j - i));
+        if (first != b[i].id) DIE("%s: the first id of a value", what);
         byval_scan(&v, val, (Pair){b[i].h, INT64_MIN}); if (!byval_next(&v, &p) || p.id != b[i].id || p.h != b[i].h) DIE("%s: first of a value", what);
-        if (b[i].h + 1 != (j < n ? b[j].h : 0) && byval_count(val, b[i].h + 1)) DIE("%s: a value that is not there", what);
+        if (b[i].h + 1 != (j < n ? b[j].h : 0) && byval_count(val, b[i].h + 1, 0)) DIE("%s: a value that is not there", what);
     }
     free(b);
 }
@@ -78,8 +80,11 @@ int main(int argc, char **argv) {
                 bool room = byid_place(&ids, id);
                 if (!mode && rnd() % 2) { byid_room(&s, &ids, id); if (!byid_place(&ids, id)) DIE("no place after byid_room"); i64 t = taken; byid_set(&s, &ids, id, r); if (t != taken) DIE("byid_set took a node after byid_room"); }
                 else { byid_set(&s, &ids, id, r); if (room && !byid_place(&ids, id)) DIE("the place is gone"); }
-                if (!byval_add(&s, &val, (Pair){r->h, id})) DIE("a new pair was there");
-                if (rnd() % 16 == 0 && byval_add(&s, &val, (Pair){r->h, id})) DIE("a pair was added twice");
+                i64 others = byval_count(val, r->h, 0); bool mates = false;
+                if (!byval_add(&s, &val, (Pair){r->h, id}, &mates)) DIE("a new pair was there");
+                if (others && !mates) DIE("nothing was said of the %lld other pairs", (long long)others);
+                if (!mates) quiet++;
+                if (rnd() % 16 == 0 && byval_add(&s, &val, (Pair){r->h, id}, &mates)) DIE("a pair was added twice");
                 if (*(const u64 *)ids.top != s.now && mode) DIE("a node that was made now has an old time");
                 have[n++] = r;
             } else {
@@ -113,7 +118,7 @@ int main(int argc, char **argv) {
         ndead = 0;
         s.since = 0; byid_free(&s, &ids, 0, 0); byval_free(&s, &val);
         if (live) DIE("%lld nodes are left over", (long long)live);
-        printf("%s: %lld steps, %lld comparisons, %lld levels at most, %lld nodes made\n", mode ? "versions" : "in place", (long long)steps, (long long)checks, (long long)heights / 6 + 1, (long long)taken); taken = 0;
+        printf("%s: %lld steps, %lld comparisons, %lld levels at most, %lld times surely alone, %lld nodes made\n", mode ? "versions" : "in place", (long long)steps, (long long)checks, (long long)heights / 6 + 1, (long long)quiet, (long long)taken); taken = quiet = 0;
     }
     printf("TREES OK\n");
 }

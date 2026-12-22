@@ -11,6 +11,6 @@ b pieces.c $S -o "$t/pieces" & p1=$!
 b -DSB_COPY=3000 pieces.c $S -o "$t/slices" & p2=$!   # the pieces of texts over 3000 bytes stay slices
 b sorts.c ../desc.c ../list.c $S -o "$t/sorts" & p3=$!
 [ "$(uname)" = Darwin ] && gc=-dead_strip || gc=--gc-sections # of core.c only what print needs
-b -ffunction-sections -Wl,$gc -Wno-pointer-to-int-cast out.c -o "$t/out" & p4=$!
+b -ffunction-sections -Wl,$gc -Wno-pointer-to-int-cast out.c -lm -o "$t/out" & p4=$!
 wait $p1 && wait $p2 && wait $p3 && wait $p4 && "$t/out" $((n * 20)) "$seed" && "$t/pieces" "$n" "$seed" && "$t/slices" "$n" "$seed" && "$t/sorts" "$n" "$seed" &&
     echo "PIECES AND SORTS OK" || { echo "PIECES AND SORTS FAILED"; exit 1; }

@@ -94,8 +94,8 @@ void *rt_alloc(u64 size, int kind) {
 }
 
 Str *str_buf(i64 len, u8 **p) {
-    Str *s = rawalloc(sizeof(Str));
-    u8 *b = rawalloc((size_t)len);
+    Str *s = rt_alloc(sizeof(Str), SCAN);
+    u8 *b = rt_arena_on ? rawalloc((size_t)len) : rt_alloc((u64)len, ATOMIC);
     s->len = len;
     s->p = b;
     *p = b;

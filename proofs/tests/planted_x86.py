@@ -1,6 +1,6 @@
 """How many mistakes planted into the generator for x86-64 does the checker find?
 
-usage: planted_x86.py [--zc build/zc] [--jobs 2] [--random 300] [--only NAME] [PATH...]
+usage: planted_x86.py [--zc build/zc] [--jobs 2] [--random 300] [--only NAME | --from NAME] [PATH...]
 
 Each mistake below goes into a copy of the compiler of this checkout; `irdump` is built from the copy and runs over the IR of the
 programs (PATH as for check.py; default: tests examples and the witnesses in planted/), `zcheck` looks at the result. It is found if a function is not accepted, or if
@@ -71,7 +71,7 @@ MISTAKES = [
 
 
 def main():
-    a, opt, paths = sys.argv[1:], {"zc": "build/zc", "jobs": "2", "random": "300", "only": ""}, []
+    a, opt, paths = sys.argv[1:], {"zc": "build/zc", "jobs": "2", "random": "300", "only": "", "from": ""}, []
     while a:
         x = a.pop(0)
         if x.startswith("--") and x[2:] in opt and a: opt[x[2:]] = a.pop(0)
@@ -116,10 +116,12 @@ def main():
             dumps = []
             for m in chunk:
                 out = os.path.join(dir, os.path.basename(m)[:-3] + ".dump")
-                try: r = subprocess.run([dump, m, out, rt], capture_output=True, text=True, timeout=300)
-                except subprocess.TimeoutExpired: crashed += 1; continue
+                # a second is usual; a generator that runs without end takes a gigabyte in a minute
+                try: r = subprocess.run([dump, m, out, rt], capture_output=True, text=True, timeout=30)
+                except subprocess.TimeoutExpired: crashed += 1; first = f"{os.path.basename(m)}: irdump does not end"; dumps = []; break
                 if r.returncode: crashed += 1; first = first or f"{os.path.basename(m)}: irdump: {r.stderr.strip()[-200:]}"
                 else: dumps.append(out)
+            if not dumps: break
             try: r = subprocess.run([ZCHECK, *dumps], capture_output=True, text=True, timeout=300)
             except subprocess.TimeoutExpired: crashed += 1; first = first or f"zcheck says nothing in 300 s, so it accepts nothing: {os.path.basename(dumps[0])} .. {os.path.basename(dumps[-1])}"; break
             lines = r.stdout.splitlines()
@@ -131,6 +133,7 @@ def main():
         return name, "found" if bad or crashed else "NOT FOUND", bad + crashed, first
 
     missed, todo = 0, [m for m in MISTAKES if opt["only"] in m[0]]
+    if opt["from"]: todo = todo[[m[0] for m in todo].index(opt["from"]):]
     with concurrent.futures.ThreadPoolExecutor(int(opt["jobs"])) as ex:
         for name, what, n, first in ex.map(one, todo):
             if what != "found": missed += 1

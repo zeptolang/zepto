@@ -60,11 +60,12 @@ def forms (c : XCtx) (i : Nat) : List String := Id.run do
     | .rsp _ => ("argument", [s!"rsp mod {m >>> 6}"])
     | .mem (.sym ..) => ("symbol", [])
     | .mem _ =>
-      let s := c.byte (i + 2)
       let mod := s!"mod {m >>> 6}"
-      ("memory", if bits m 0 3 ≠ 4 then [s!"base {bits m 0 3 + 8 * bits rex 0 1} {mod}"]
-        else if bits s 3 3 + 8 * bits rex 1 1 = 4 then [s!"base {bits s 0 3 + 8 * bits rex 0 1} alone {mod}"]
-        else [s!"base {bits s 0 3 + 8 * bits rex 0 1} and an index", s!"index {bits s 3 3 + 8 * bits rex 1 1}", s!"index shift {s >>> 6} {mod}"])
+      let base (k : Nat) := if k = 12 ∨ k = 13 then s!"base {k} {mod}" else s!"base {mod}"  -- those two need another form
+      ("memory", if bits m 0 3 ≠ 4 then [base (bits m 0 3 + 8 * bits rex 0 1)] else
+        let s := c.byte (i + 2)
+        let b := base (bits s 0 3 + 8 * bits rex 0 1)
+        if bits s 3 3 + 8 * bits rex 1 1 = 4 then [b] else [b ++ " and an index", s!"index shift {s >>> 6}", if bits s 3 3 = 4 then "index 12" else "index"])
   let more := if op = 0xc2 then s!" {c.byte j}" else if group then s!" /{r % 8}" else ""
   return (name ++ more ++ " " ++ kind) :: address ++ if group then [] else [s!"register {r}"]
 
@@ -75,27 +76,31 @@ def accepted : HashSet String := Id.run do
     let c := anywhere l.toArray (match rel with | some k => HashMap.ofList [(k, { at_ := k, kind := 4, sym := "s", add := 0 })] | none => {})
     match c.ins 0 with | .ok _ => all.insertMany (forms c 0) | .error _ => all
   let zeros := List.replicate 12 0
-  for pre in [[], [0x66], [0xf2], [0xf3]] do for rex in [[], [0x40], [0x48]] do for esc in [[], [0x0f]] do for op in [0:256] do
+  for pre in [[], [0x66], [0xf2], [0xf3]] do for rex in [[], [0x40], [0x41], [0x48], [0x49]] do for esc in [[], [0x0f]] do for op in [0:256] do
     let start := pre ++ rex ++ esc ++ [op]
     let n := start.length
     all := look (look all (start ++ zeros) none) (start ++ zeros) (some n)
     for r in [0:8] do
-      for l in [[0xc0 + 9 * r], [0xc0 + 8 * r + (r + 1) % 8], [0x45 + 8 * r, 0xf8], [0x45 + 8 * r, 0x10], [0x44 + 8 * r, 0x24, 8], [0x40 + 8 * r, 8]] do for imm in [0, 1, 4] do
+      for l in [[0xc0 + 9 * r], [0xc0 + 8 * r], [0x45 + 8 * r, 0xf8], [0x45 + 8 * r, 0x10], [0x04 + 8 * r, 0x24], [0x40 + 8 * r, 8]] do for imm in [0, 1, 4] do
         all := look all (start ++ l ++ imm :: zeros) none
       all := look all (start ++ [5 + 8 * r] ++ zeros) (some (n + 1))
       all := look all (start ++ [0xc0 + r, 0x40, 0x0f, 0xb6, 0xc0 + 9 * r]) none  -- SETcc with what must follow
+  for l in [[0x44, 0x24, 8], [0x84, 0x24, 8]] do all := look all ([0x48, 0x89] ++ l ++ zeros) none
   for rex in [0x48:0x50] do for mod in [0:4] do for low in [0:8] do for sib in if low = 4 then List.range 256 else [0] do
     for d in [[0xf8, 0xff, 0xff, 0xff], [8, 0, 0, 0]] do
       all := look all ([rex, 0x8b, mod <<< 6 + low] ++ (if low = 4 then [sib] else []) ++ d ++ [0, 0]) none
   for rex in [0x48, 0x4c] do for r in [0:8] do all := look all [rex, 0x8b, 0xc0 + 8 * r] none
   return all
 
-/-- The forms in the code of a function: every block up to its end or to the epilogue. -/
+/-- The forms in the code of a function: behind the prologue, and every block up to its end or to the epilogue. -/
 def used (f : Fn) : HashSet String := Id.run do
   let c := anywhere f.code (HashMap.ofList (f.rels.toList.map fun r => (r.at_, r)))
+  let start := if c.byte 5 = 0x3b then (if c.byte 11 = 0x0f then 17 else 13) else 4  -- the check of the stack
+  let start := start + (f.saved.map fun r => if r ≥ 8 then 2 else 1).sum
+  let start := if c.byte (start + 2) ≠ 0xec then start else if c.byte (start + 1) = 0x83 then start + 4 else start + 7
   let mut all : HashSet String := {}
   let begins := HashSet.ofList f.at_.toList
-  for b in f.at_ do
+  for b in start :: f.at_.toList do
     let mut i := b
     for _ in [0:f.code.size] do
       match c.ins i with

@@ -69,6 +69,7 @@ def XCtx.modrm (c : XCtx) (i rex imm : Nat) : Except String (Nat × Opnd × Nat)
       (bits s 0 3 + 8 * bits rex 0 1, if x = 4 then none else some (x, s >>> 6), i + 2)
     else (low + 8 * bits rex 0 1, none, i + 1)
   if low = 4 ∧ mod = 0 ∧ base % 8 = 5 then throw "an address without a base"
+  if low = 4 ∧ index.isNone ∧ base % 8 ≠ 4 then throw "a longer form than needed"
   let (d, i) := if mod = 0 then ((0 : Int), i) else if mod = 1 then (c.i8 i, i + 1) else (c.i32 i, i + 4)
   match base, index with
   | 5, none => return (reg, .rbp d, i)
@@ -77,6 +78,7 @@ def XCtx.modrm (c : XCtx) (i rex imm : Nat) : Except String (Nat × Opnd × Nat)
   | b, none => return (reg, .mem (.op2 .add (.reg b) (word d)), i)
   | b, some (x, s) =>
     if x = 5 then throw "rbp as an index"
+    if (s ≠ 0 ∧ s ≠ 3) ∨ mod ≠ (if b = 13 then 1 else 0) then throw "an index of 2 or 4 bytes, or with a displacement"
     let x := if s = 0 then Term.reg x else .op2 .shl (.reg x) (.cst (BitVec.ofNat 64 s))
     return (reg, .mem (.op2 .add (.op2 .add (.reg b) x) (word d)), i)
 
@@ -92,17 +94,28 @@ def XCtx.place (c : XCtx) (write : Bool) : Opnd → Except String Nat
 
 def gpr (r : Nat) : Except String Nat := if r = 4 ∨ r = 5 then .error "rsp or rbp as a value" else .ok r
 
-/-- The 64 bits that the operand holds; x: a register in its place is an xmm register. -/
+/-- The 64 bits that the operand of an operation holds, a register or a home; x: a register in its place is an xmm register. -/
 def XCtx.read (c : XCtx) (x : Bool) : Opnd → Except String Term
   | .reg r => if x then .ok (.reg (32 + r)) else return .reg (← gpr r)
-  | .mem a => .ok (.load 0 8 a)
-  | o => return .reg (← c.place false o)
+  | .rbp d => if d < 0 then return .reg (← c.place false (.rbp d)) else .error "an operation on an argument"
+  | _ => .error "an operation on memory"
 
-def XCtx.write (c : XCtx) (x : Bool) (o : Opnd) (v : Term) : Except String Op :=
-  match o with
-  | .reg r => if x then .ok (.set (32 + r) v) else return .set (← gpr r) v
+/-- What MOV and MOVSD read from the stack or from memory, and write there. -/
+def XCtx.load (c : XCtx) : Opnd → Except String Term
+  | .mem a => .ok (.load 0 8 a)
+  | .rbp d => return .reg (← c.place false (.rbp d))
+  | _ => .error "no place to load from"
+
+def XCtx.store (c : XCtx) (v : Term) : Opnd → Except String Op
   | .mem a => .ok (.store 8 a v)
+  | .reg _ => .error "no place to store to"
   | o => return .set (← c.place true o) v
+
+/-- The conditions of jcc, setcc and cmovcc that generated code uses. The rest, like every form of an instruction that no code of
+tests/meaning.py contains, is refused: what is read here was compared with a processor. -/
+def jccCodes : List Nat := [0, 2, 3, 4, 5, 6, 7, 10, 12, 13, 14, 15]
+def setCodes : List Nat := [2, 3, 4, 5, 7, 12, 13, 14, 15]
+def movCodes : List Nat := [12, 15]
 
 inductive XIns
   | ops (l : List Op)
@@ -147,33 +160,34 @@ def XCtx.ins (c : XCtx) (i : Nat) : Except String (XIns × Nat) := do
     let (r, o, j) ← c.modrm i rex imm
     let iv := if imm = 1 then c.i8 j else c.i32 j  -- immediates are extended with their sign
     let next := j + imm
-    let isMem : Bool := match o with | .mem _ => true | _ => false
+    match op, o with
+    | 0x03, _ | 0x0b, _ | 0x23, _ | 0x2b, _ | 0x33, _ =>
+      return ← done (← arith (← alu (op >>> 3)) (.reg (← gpr r)) (← c.read false o) (some (toReg r))) next
+    | 0x3b, _ => return ← done (← arith .sub (.reg (← gpr r)) (← c.read false o) none) next
+    | 0x39, _ => return ← done (← arith .sub (← c.read false o) (.reg (← gpr r)) none) next
+    | 0x85, .reg m => return ← done (← arith .and (.reg (← gpr m)) (.reg (← gpr r)) none) next
+    | 0x8b, .reg m => return ← done [← toReg r (.reg (← gpr m))] next
+    | 0x8b, _ => return ← done [← toReg r (← c.load o)] next
+    | 0x89, _ => return ← done [← c.store (.reg (← gpr r)) o] next
+    | 0x8d, .mem a => return ← done [← toReg r a] next  -- LEA: the address, no memory, no flags
+    | 0x8d, .rbp d => if d ≥ 0 then bad else return ← done [← toReg r (.sym frameSym (d + 8 * ((c.words : Int) - c.frameAt)))] next
+    | 0x6b, _ | 0x69, _ => return ← done (← arith .mul (← c.read false o) (word iv) (some (toReg r))) next
+    | 0x83, _ | 0x81, _ => if r % 8 = 7 then return ← done (← arith .sub (← c.read false o) (word iv) none) next
+    | 0xc7, .rbp d => if r % 8 ≠ 0 then bad else return ← done [← c.store (word iv) (.rbp d)] next
+    | _, _ => pure ()
+    let .reg m := o | bad
+    let x := Term.reg (← gpr m)
     match op with
-    | 0x03 | 0x0b | 0x23 | 0x2b | 0x33 => return ← done (← arith (← alu (op >>> 3)) (.reg (← gpr r)) (← c.read false o) (some (toReg r))) next
-    | 0x3b => return ← done (← arith .sub (.reg (← gpr r)) (← c.read false o) none) next
-    | 0x01 | 0x29 => if isMem then bad else return ← done (← arith (← alu (op >>> 3)) (← c.read false o) (.reg (← gpr r)) (some (c.write false o))) next
-    | 0x39 => return ← done (← arith .sub (← c.read false o) (.reg (← gpr r)) none) next
-    | 0x85 => return ← done (← arith .and (← c.read false o) (.reg (← gpr r)) none) next
-    | 0x8b => return ← done [← toReg r (← c.read false o)] next
-    | 0x89 => return ← done [← c.write false o (.reg (← gpr r))] next
-    | 0x8d => match o with  -- LEA: the address, no memory, no flags
-      | .mem a => return ← done [← toReg r a] next
-      | .rbp d => return ← done [← toReg r (.sym frameSym (d + 8 * ((c.words : Int) - c.frameAt)))] next
-      | _ => bad
-    | 0x6b | 0x69 => return ← done (← arith .mul (← c.read false o) (word iv) (some (toReg r))) next
-    | 0x83 | 0x81 => if isMem then bad else
-      return ← done (← arith (← alu (r % 8)) (← c.read false o) (word iv) (if r % 8 = 7 then none else some (c.write false o))) next
-    | 0xc7 => if r % 8 ≠ 0 ∨ isMem then bad else return ← done [← c.write false o (word iv)] next
+    | 0x83 | 0x81 => return ← done (← arith (← alu (r % 8)) x (word iv) (some (toReg m))) next
+    | 0xc7 => if r % 8 ≠ 0 then bad else return ← done [← toReg m (word iv)] next
     | 0xc1 | 0xd1 | 0xd3 =>  -- shifts; the count is taken modulo 64; which flags change depends on it
       let o2 ← match r % 8 with | 4 => pure Op2.shl | 5 => pure .shr | 7 => pure .sar | _ => bad
-      if isMem then bad
       let n := if op = 0xc1 then word (c.byte j) else if op = 0xd1 then .cst 1 else .reg 1
-      return ← done [undefined, ← c.write false o (.op2 o2 (← c.read false o) n)] (if op = 0xc1 then j + 1 else j)
+      return ← done [undefined, ← toReg m (.op2 o2 x n)] (if op = 0xc1 then j + 1 else j)
     | 0xf7 =>
-      let x ← c.read false o
       match r % 8 with
-      | 2 => if isMem then bad else return ← done [← c.write false o (.op1 .not x)] next  -- NOT: no flags
-      | 3 => if isMem then bad else return ← done (← arith .sub (.cst 0) x (some (c.write false o))) next  -- NEG: 0 - x, also in the flags
+      | 2 => return ← done [← toReg m (.op1 .not x)] next  -- NOT: no flags
+      | 3 => return ← done (← arith .sub (.cst 0) x (some (toReg m))) next  -- NEG: 0 - x, also in the flags
       | 5 => return ← done [undefined, .set tmpLoc (.op2 .mul (.reg 0) x), .set 2 (.op2 .smulh (.reg 0) x), .set 0 (.reg tmpLoc)] next  -- rdx:rax = rax * x
       | 7 => return ← done [undefined, .guard (.op3 .divBad (.reg 2) (.reg 0) x) "#DE" [] (0, 0),
           .set tmpLoc (.op3 .divq (.reg 2) (.reg 0) x), .set 2 (.op3 .remq (.reg 2) (.reg 0) x), .set 0 (.reg tmpLoc)] next
@@ -182,7 +196,7 @@ def XCtx.ins (c : XCtx) (i : Nat) : Except String (XIns × Nat) := do
   if pre = 0 ∧ !esc then  -- 32 bits (the upper half of the register becomes 0), 8 bits, jumps
     if op >>> 3 = 0xb8 >>> 3 then return ← done [← toReg (op % 8 + 8 * bits rex 0 1) (.cst (BitVec.ofNat 64 (c.u32 i)))] (i + 4)
     if rex = 0 then
-      if op >>> 4 = 7 then return (.jcc cc (i + 1 + c.i8 i), i + 1)
+      if op >>> 4 = 7 ∧ jccCodes.contains cc then return (.jcc cc (i + 1 + c.i8 i), i + 1)
       if op = 0xeb then return (.jmp (i + 1 + c.i8 i), i + 1)
       if op = 0xe9 then return (.jmp (i + 4 + c.i32 i), i + 4)
       if op = 0xe8 then match c.rel[i]? with
@@ -191,17 +205,18 @@ def XCtx.ins (c : XCtx) (i : Nat) : Except String (XIns × Nat) := do
     let (r, o, j) ← c.modrm i rex 0
     match op, o with
     | 0x33, .reg m => if m = r then return ← done [undefined, ← toReg r (.cst 0)] j else bad  -- XOR r32, r32 of a register with itself
+    | 0x88, .mem (.sym ..) => bad
     | 0x88, .mem a => if r ≥ 4 ∧ rex = 0 then bad else return ← done [.store 1 a (.reg (← gpr r))] j  -- without REX 4-7 are ah ch dh bh
     | 0xff, .reg m => if r % 8 = 2 then return (.callr (← gpr m), j) else bad
     | _, _ => bad
   if pre = 0 ∧ esc then
     if op = 0x0b ∧ rex = 0 then return (.trap, i)
-    if op >>> 4 = 8 ∧ rex = 0 then return (.jcc cc (i + 4 + c.i32 i), i + 4)
+    if op >>> 4 = 8 ∧ rex = 0 ∧ jccCodes.contains cc then return (.jcc cc (i + 4 + c.i32 i), i + 4)
     let (r, o, j) ← c.modrm i rex 0
     if op >>> 4 = 9 then match o with
       -- SETcc r8 changes the low 8 bits; MOVZX r32, r8 of the same register must follow, which clears the others
       | .reg m =>
-        if r % 8 ≠ 0 ∨ m ≥ 4 ∧ rex = 0 then bad
+        if r % 8 ≠ 0 ∨ w ∨ m ≥ 4 ∧ rex = 0 ∨ !setCodes.contains cc then bad
         let k := if c.byte j >>> 4 = 4 then j + 1 else j
         let rex2 := if k = j then 0 else c.byte j
         if c.byte k ≠ 0x0f ∨ c.byte (k + 1) ≠ 0xb6 ∨ bits rex2 3 1 = 1 ∨ m ≥ 4 ∧ rex2 = 0 then bad
@@ -212,8 +227,9 @@ def XCtx.ins (c : XCtx) (i : Nat) : Except String (XIns × Nat) := do
       | _ => bad
     if w then match op with
       | 0xaf => return ← done (← arith .mul (.reg (← gpr r)) (← c.read false o) (some (toReg r))) j
-      | _ => if op >>> 4 = 4 then return ← done [← toReg r (.op3 .sel (.op1 (.xflag cc) flags) (← c.read false o) (.reg r))] j else bad
+      | _ => if op >>> 4 = 4 ∧ movCodes.contains cc then return ← done [← toReg r (.op3 .sel (.op1 (.xflag cc) flags) (← c.read false o) (.reg r))] j else bad
     match op, o with
+    | 0xb6, .mem (.sym ..) => bad
     | 0xb6, .mem a => return ← done [← toReg r (.load 0 1 a)] j  -- MOVZX r32, m8
     | 0x28, .reg m => return ← done [toX r (.reg (32 + m))] j  -- MOVAPS
     | 0x54, .reg m => return ← done [toX r (.op2 .and (.reg (32 + r)) (.reg (32 + m)))] j
@@ -225,24 +241,24 @@ def XCtx.ins (c : XCtx) (i : Nat) : Except String (XIns × Nat) := do
   let (r, o, j) ← c.modrm i rex imm
   let x := Term.reg (32 + r)
   match pre, w, op with
-  | 0xf2, false, 0x10 => match o with | .reg _ => bad | _ => return ← done [toX r (← c.read true o)] j  -- MOVSD
-  | 0xf2, false, 0x11 => match o with | .reg _ => bad | _ => return ← done [← c.write true o x] j
+  | 0xf2, false, 0x10 => return ← done [toX r (← c.load o)] j  -- MOVSD
+  | 0xf2, false, 0x11 => return ← done [← c.store x o] j
   | 0xf2, false, 0x58 => return ← done [toX r (.op2 .fadd x (← c.read true o))] j
   | 0xf2, false, 0x59 => return ← done [toX r (.op2 .fmul x (← c.read true o))] j
   | 0xf2, false, 0x5c => return ← done [toX r (.op2 .fsub x (← c.read true o))] j
   | 0xf2, false, 0x5e => return ← done [toX r (.op2 .fdiv x (← c.read true o))] j
   -- MINSD, MAXSD: the first operand if it is smaller (larger), else the second, also for NaN and for 0.0 and -0.0
-  | 0xf2, false, 0x5d => let y ← c.read true o; return ← done [toX r (.op3 .sel (.op2 (.frel 1) x y) x y)] j
-  | 0xf2, false, 0x5f => let y ← c.read true o; return ← done [toX r (.op3 .sel (.op2 (.frel 4) x y) x y)] j
+  | 0xf2, false, 0x5d => let y ← xmm o; return ← done [toX r (.op3 .sel (.op2 (.frel 1) x y) x y)] j
+  | 0xf2, false, 0x5f => let y ← xmm o; return ← done [toX r (.op3 .sel (.op2 (.frel 4) x y) x y)] j
   | 0xf2, false, 0x51 => return ← done [toX r (.op1 .fsqrt (← c.read true o))] j
   | 0xf2, true, 0x2a => return ← done [toX r (.op1 .itof (← c.read false o))] j
-  | 0xf2, true, 0x2c => return ← done [← toReg r (.op1 .cvtt (← c.read true o))] j
+  | 0xf2, true, 0x2c => return ← done [← toReg r (.op1 .cvtt (← xmm o))] j
   | 0xf2, false, 0xc2 =>  -- CMPSD: all ones if equal (0), or if not equal or unordered (4), else 0
     let m ← match c.byte j with | 0 => pure 2 | 4 => pure 13 | _ => bad
     return ← done [toX r (.op2 .sub (.cst 0) (.op2 (.frel m) x (← c.read true o)))] (j + 1)
   | 0x66, false, 0x2e => return ← done [.set flagsLoc (.op2 .xfF x (← c.read true o))] j
-  | 0x66, true, 0x6e => return ← done [toX r (← c.read false o)] j  -- MOVQ
-  | 0x66, true, 0x7e => return ← done [← c.write false o x] j
+  | 0x66, true, 0x6e => match o with | .reg m => return ← done [toX r (.reg (← gpr m))] j | _ => bad  -- MOVQ
+  | 0x66, true, 0x7e => match o with | .reg m => return ← done [← toReg m x] j | _ => bad
   | 0x66, false, 0x76 => match o with | .reg m => if m = r then return ← done [toX r (.cst (-1))] j else bad | _ => bad  -- PCMPEQD with itself
   | 0x66, false, 0x73 => match o with
     | .reg m => match r with
@@ -251,7 +267,9 @@ def XCtx.ins (c : XCtx) (i : Nat) : Except String (XIns × Nat) := do
       | _ => bad
     | _ => bad
   | _, _, _ => bad
-where count (n : Nat) : Except String Term := if n < 64 then .ok (.cst (BitVec.ofNat 64 n)) else .error "a shift by 64 or more"
+where
+  xmm : Opnd → Except String Term | .reg m => .ok (.reg (32 + m)) | _ => .error "an operation on memory"
+  count (n : Nat) : Except String Term := if n < 64 then .ok (.cst (BitVec.ofNat 64 n)) else .error "a shift by 64 or more"
 
 /-- The bytes that push or pop a register. -/
 def pushPop (op r : Nat) : List Nat := if r ≥ 8 then [0x41, op + r - 8] else [op + r]

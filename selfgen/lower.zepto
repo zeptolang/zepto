@@ -38,6 +38,7 @@ fn lower(c: Checker, files: [Source], rts: {str: int}, testing: bool = false) ->
     if has_schema { reserve_tables(g) }
     g.captured = set()
     g.chars = set()
+    g.growing = set()
     for l in lets {
         match l {
             LetS(_, _, _, x) => {

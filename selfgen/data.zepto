@@ -485,6 +485,7 @@ fn place_of(g: NG, e: Expr) -> NPlace {
             }
             return NPlace(() => {
                 if sym.id in g.cell { return g.load(g.vars[sym.id], 0, sym.t) }
+                if sym.id in g.growing_at { return g.expr(e) }
                 let t = g.reg(sym.t)
                 g.mov(t, g.vars[sym.id])
                 return NVal(t, sym.t)

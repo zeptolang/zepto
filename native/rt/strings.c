@@ -861,6 +861,80 @@ Str *strCatN(Str **parts, i64 n) {
     return len == parts[0]->len ? parts[0] : cat_grow(parts[0], parts + 1, n - 1, len);
 }
 
+// --- a variable that grows ---
+
+// See Growing in strings.h.
+static __attribute__((noinline)) void grow_more(Growing *g, const u8 *s, i64 n) {
+    if (n <= 0) return;
+    const u8 *old = g->p;
+    i64 len = g->at - old;
+    if (!g->at) {
+        old = g->made->p, len = g->made->len;
+        if (len >= 256)
+            for (i64 j = 0; j < NCAT; j++)
+                if (cat_p[j] == old && cat_len[j] == len) {
+                    g->p = cat_p[j], g->at = g->p + len, g->end = g->p + cat_cap[j];
+                    cat_p[j] = 0, cat_len[j] = cat_cap[j] = 0, cat_used[j] = 0;
+                    break;
+                }
+    }
+    u8 *q = g->p;
+    if (n > g->end - g->at) {
+        q = g->base;
+        i64 cap = g->base_end - q;
+        if (g->at || len + n > cap) {
+            cap = 2 * (len + n);
+            q = rt_alloc((u64)cap, ATOMIC);
+            if (cap <= 1 << 16) g->base = q, g->base_end = q + cap; // a larger one is not kept for the next value
+        }
+        copy_bytes(q, old, len);
+        g->p = q, g->end = q + cap;
+    }
+    copy_bytes(q + len, s, n);
+    g->at = q + len + n, g->made = 0;
+}
+static __attribute__((noinline)) Str *grow_make(Growing *g) {
+    i64 n = g->at - g->p;
+    if (n < 256) return g->made = n == 0 ? empty() : n == 1 ? one_byte(g->p[0]) : str_new(g->p, n);
+    i64 old = 0;
+    for (i64 j = 1; j < NCAT; j++)
+        if (cat_used[j] < cat_used[old]) old = j;
+    cat_p[old] = g->p, cat_len[old] = n, cat_cap[old] = g->end - g->p, cat_used[old] = ++cat_clock;
+    if (g->base == g->p) g->base = g->own, g->base_end = g->own + sizeof g->own;
+    g->at = g->end = 0;
+    return g->made = view_alloc(g->p, n);
+}
+void grow_clear(Growing *g) { g->p = g->at = g->base, g->end = g->base_end, g->made = 0; }
+void grow_new(Growing *g) {
+    g->base = g->own, g->base_end = g->own + sizeof g->own;
+    grow_clear(g);
+}
+void grow_set(Growing *g, Str *s) { g->made = s, g->at = g->end = 0; }
+Str *grow_text(Growing *g) { return g->made ? g->made : grow_make(g); }
+i64 grow_len(Growing *g) { return g->made ? g->made->len : g->at - g->p; }
+void grow_add(Growing *g, Str *s) {
+    i64 n = s->len;
+    if (g->at == g->p) return grow_set(g, s); // the empty text and s: s itself, no copy
+    if (n >= g->end - g->at) return grow_more(g, s->p, n);
+    copy_bytes(g->at, s->p, n);
+    g->at += n, g->made = 0;
+}
+void grow_word(Growing *g, u64 w, i64 n) {
+    if (g->end - g->at < 8) return grow_more(g, (u8 *)&w, n);
+    __builtin_memcpy(g->at, &w, 8);
+    g->at += n, g->made = 0;
+}
+static __attribute__((noinline)) void grow_wide(Growing *g, i64 c) {
+    u8 b[4];
+    i64 w = c < 0 ? 0 : c < 256 ? 1 : c < 0x10000 ? 2 : c < 0x1000000 ? 3 : 4;
+    for (i64 k = 0; k < w; k++) b[k] = (u8)(c >> (8 * (w - 1 - k)));
+    grow_more(g, b, w);
+}
+void grow_char(Growing *g, i64 c) {
+    if ((u64)c >= 256 || g->at == g->end) return grow_wide(g, c);
+    *g->at++ = (u8)c, g->made = 0;
+}
+
 // strings.Repeat's checks: the length of count copies of a string of len bytes.
 static i64 repeat_len(i64 len, i64 count) {
     if (count < 0) failc("strings: negative Repeat count");

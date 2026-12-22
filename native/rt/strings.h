@@ -35,6 +35,28 @@ i64 strEq(Str *a, Str *b);
 i64 strIs2(Str *s, i64 n, i64 both);
 i64 strIs4(Str *s, i64 n, i64 both);
 Str *str_next_line(Str *s, i64 *at);     // the line at byte *at (as str_splitlines cuts them), 0 at the end
+
+// A variable that takes s += x in a loop (selfgen/growing.zepto) is a Growing in the frame of its function: the bytes lie in
+// a buffer with room behind them, and a text is made when the variable is read. A short one is a copy. From 256 bytes on
+// the text is the buffer itself: the room behind it goes to the buffers of s + x above, and comes back from there with the
+// next +=, unless somebody else has used it.
+typedef struct {
+    u8 *at, *end;        // the next byte and the end of the room, both 0 if the value lies only in `made`
+    Str *made;           // the value as a text, 0 if it has grown since
+    u8 *p;               // where the value begins, if `at` is not 0
+    u8 *base, *base_end; // the room for the next value that begins empty
+    u8 own[80];
+} Growing;               // 16 words: GROWING in growing.zepto
+void grow_new(Growing *g); // the empty text
+void grow_clear(Growing *g);
+void grow_set(Growing *g, Str *s);
+void grow_add(Growing *g, Str *s);
+void grow_word(Growing *g, u64 w, i64 n); // the first n bytes of w
+void grow_char(Growing *g, i64 c);        // a character as a number
+void grow_int(Growing *g, i64 v);         // core.c
+Str *grow_text(Growing *g);
+i64 grow_len(Growing *g);
+
 List *str_split_part(Str *s, i64 *at); // the next pieces for a loop, 0 at the end
 List *str_split_part_(Str *s, Str *sep, i64 *at);
 List *str_splitlines_part(Str *s, i64 *at);

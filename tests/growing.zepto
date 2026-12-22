@@ -1,0 +1,231 @@
+# Texts that grow in loops, with everything that reads or sets them in between.
+struct Box { s: str, n: int }
+
+fn tail(s: str) -> str { return s + "!" }
+
+fn words(line: str) -> [str] {
+    let out: [str] = []
+    let cur = ""
+    for c in line {
+        if c == " " or c == "," {
+            if cur != "" { out.append(cur) }
+            cur = ""
+        } else {
+            cur += c
+        }
+    }
+    if cur != "" { out.append(cur) }
+    return out
+}
+
+fn wrapped(text: str, width: int) -> [str] {
+    let out: [str] = []
+    let cur = ""
+    for w in text.split() {
+        if cur == "" {
+            cur = w
+        } else if len(cur) + 1 + len(w) <= width {
+            cur = cur + " " + w
+        } else {
+            out.append(cur)
+            cur = w
+        }
+    }
+    if len(cur) > 0 { out.append(cur) }
+    return out
+}
+
+fn kept(n: int) -> [str] {
+    # every value is kept, also the long ones that share their bytes
+    let all: [str] = []
+    let s = ""
+    for i in range(n) {
+        s += f"{i};"
+        all.append(s)
+        if i % 7 == 3 { s = s + "x" }
+        let t = s
+        if i % 5 == 0 { t += "own" }
+        all.append(t)
+    }
+    return all
+}
+
+fn by_calls(n: int) -> str {
+    let s = "start"
+    for i in range(n) {
+        s = tail(s)
+        s += "\n"
+        let other = s + "other"  # takes the room behind s
+        s += str(len(other) - len(s))
+    }
+    return s
+}
+
+fn fails(s: str, i: int) -> str {
+    if i % 3 == 2 { fail(f"no {i}") }
+    return s
+}
+
+fn caught(n: int) -> str {
+    let s = ""
+    for i in range(n) {
+        try {
+            s += "a"
+            s += f"{i}" + fails("b", i) + "c"
+            s = s + "d" + fails("e", i + 1)
+        } catch e {
+            s += "[" + e + "]"
+        }
+    }
+    return s
+}
+
+fn itself(n: int) -> str {
+    let s = "ab"
+    for i in range(n) {
+        s += s
+        if len(s) > 40 { s = s[:3] }
+        s += s[0]
+        s = s + s[1:] + s[:1]
+    }
+    return s
+}
+
+fn many(xs: [str]) -> (str, str, str) {
+    let a = ""
+    let b = "-"
+    let c = ""
+    for x in xs {
+        a += x
+        b = b + a + x
+        a, c = c, a
+        if len(b) > 200 { b, c = "", "c" }
+        c += "é漢🙂"[0]
+        for ch in x { c += ch }
+    }
+    return (a, b, c)
+}
+
+fn closure(n: int) -> int {
+    let s = ""
+    let f = () => len(s)
+    let sum = 0
+    for i in range(n) {
+        s += "xy"
+        sum += f()
+    }
+    let g = (k: int) => {
+        let t = ""
+        for i in range(k) {
+            t += chr(97 + i % 26)
+            if t.endswith("z") { t += "|" }
+        }
+        return t
+    }
+    print(g(60), g(0) == "", g(1))
+    return sum
+}
+
+fn nested(n: int) -> str {
+    let out = ""
+    for i in range(n) {
+        let line = ""
+        for j in range(i) {
+            line += str(i * j)
+            if j % 2 == 1 { line = line + " " }
+        }
+        out += line.strip() + "\n"
+        let empty = ""
+        while len(empty) < 3 { empty += "" + "-" }
+        out = out + empty
+    }
+    return out
+}
+
+fn deep(n: int) -> str {
+    let s = ""
+    for i in range(3) {
+        s += str(n)
+        if n > 0 and i == 1 { s += "(" + deep(n - 1) + ")" }
+    }
+    return s
+}
+
+fn changed(n: int) -> str {
+    let s = ""
+    for i in range(n) {
+        # the right side sets s before it is used
+        s += if i % 2 == 0 {
+            s = "new"
+            "y"
+        } else { "z" }
+        s = s + match i % 3 {
+            0 => "zero"
+            1 => {
+                s += "!"
+                "one"
+            }
+            _ => ""
+        }
+    }
+    return s
+}
+
+fn numbers() -> str {
+    let s = ""
+    for n in [0, 7, 10, 99, 100, 12345678, 99999999, 100000000, -1, -99, 9223372036854775807, -9223372036854775807 - 1] {
+        s += str(n)
+        s += f",{n}"
+        s = s + f"{n:>5}|{n / 4:.2f}"
+    }
+    return s
+}
+
+fn long_ones(n: int) -> (int, int, str) {
+    let s = ""
+    let seen = 0
+    let copies: [str] = []
+    for i in range(n) {
+        s += "0123456789abcdef"
+        if i % 100 == 0 { copies.append(s) }
+        if s.endswith("f") { seen += 1 }
+    }
+    let bad = 0
+    for i, c in enumerate(copies) {
+        if c != "0123456789abcdef" * (100 * i + 1) { bad += 1 }
+    }
+    s = ""
+    for i in range(300) { s += "ab" }
+    let t = s
+    s += "c"
+    let u = t + "d"
+    s += "e"
+    return (seen, bad, t[-2:] + u[-3:] + s[-4:])
+}
+
+fn main() {
+    print(words("a bc,def  ghij,,é漢🙂 x"))
+    print(wrapped("the quick brown fox jumps over the lazy dog and runs away from the bear", 16))
+    let all = kept(60)
+    let sum = 0
+    for s in all { sum = (sum * 31 + len(s) * 7 + ord(s[-1])) % 1000003 }
+    print(len(all), sum, all[-1])
+    print(all[40], all[41], all[70][-20:])
+    print(by_calls(40)[-60:])
+    print(caught(9))
+    print(itself(9))
+    print(many(["one", "", "é", "four", "漢字"]))
+    print(closure(20))
+    print(nested(7))
+    print(deep(3))
+    print(changed(8))
+    print(numbers())
+    print(long_ones(1000))
+    let boxes: [Box] = []
+    let name = "n"
+    for i in range(3) {
+        name += "m"
+        boxes.append(Box(name, len(name)))
+    }
+    print(boxes)
+}

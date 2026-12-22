@@ -44,6 +44,8 @@ struct NG {
     variants: {str: Variant} = {}  # variants without values, by their Go name
     captured: {str} = set()  # variables that a function value uses: they live in cells
     chars: {str} = set()  # variables that hold a character as a number (chars.zepto)
+    growing: {str} = set()  # variables that a loop makes longer (growing.zepto),
+    growing_at: {str: int} = {}  # and where those that are declared lie in the frame
     cell: {str} = set()
     lambdas: int = 0
     json_parse: bool = false
@@ -271,6 +273,7 @@ struct NG {
         self.facts[name] = self.known
         self.enter(self.new_block())
         self.vars = {}
+        self.growing_at = {}
         self.is_var = set()
         self.raw = {}
         self.cell = set()
@@ -296,6 +299,10 @@ struct NG {
     }
 
     fn declare(self, id: str, t: Type, v: int) {
+        if id in self.growing {
+            growing_declare(self, id, v)
+            return
+        }
         if id in self.captured {
             let c = self.rt("rt_alloc", ty_int, [self.konst(8), self.konst(0)])
             self.vars[id] = c
@@ -314,6 +321,10 @@ struct NG {
     }
 
     fn set_var(self, id: str, v: int) {
+        if id in self.growing_at {
+            self.rt("grow_set", none, [growing_at(self, id), v])
+            return
+        }
         if id in self.cell {
             self.store(self.vars[id], 0, v)
             return
@@ -343,6 +354,7 @@ struct NG {
     fn function(self, name: str, f: FnDecl) {
         self.captured = captured_in(self, (w: Walk) => w.block(f.body))
         self.chars = char_vars(self, (w: Walk) => w.block(f.body))
+        self.growing = growing_vars(self, (w: Walk) => w.block(f.body))
         let ps = self.param_list(f)
         self.start(name, ps, prune(f.t!).ret!)
         let prelude = f.prelude or f.owner != none and prune(f.owner!).k == KStruct and prune(f.owner!).sdecl!.pos.line == 0  # also the methods of the structs of the prelude
@@ -380,7 +392,13 @@ struct NG {
     fn stmt(self, s: Stmt) {
         self.at(s.pos())
         match s {
-            LetS(_, pat, _, x) => self.assign_pat(pat, char_or_value(self, pat.sym, x), true)
+            LetS(_, pat, _, x) => {
+                if pat.sym != none and pat.sym!.id in self.growing and str_lit_val(self, x) == "" {
+                    self.declare(pat.sym!.id, ty_str, no_reg)
+                } else {
+                    self.assign_pat(pat, char_or_value(self, pat.sym, x), true)
+                }
+            }
             AssignS(p, targets, op, x) => self.assign(p, targets, op, x)
             ExprS(_, x) => { self.expr(x) }
             WhileS(_, cond, body) => {
@@ -614,6 +632,7 @@ struct NG {
             assign_place(self, p, target, op, x)
             return
         }
+        if id_sym != none and id_sym!.id in self.growing_at and growing_assign(self, target, op, x) { return }
         let value = x
         if op != "=" {
             let lt = self.raw_type(target, p)
@@ -929,6 +948,8 @@ struct NG {
             v = NVal(i.dst, vt)
         } elif r != none and sym.id in self.cell {
             v = self.load(r, 0, vt)
+        } elif sym.id in self.growing_at {
+            v = NVal(self.rt("grow_text", ty_str, [growing_at(self, sym.id)]), vt)
         } elif r != none {
             v = NVal(if sym.id in self.chars { char_text(self, r!) } else { r! }, vt)
         } elif sym.decl != none and fn_key(sym.decl!) in self.tops {
@@ -1035,6 +1056,11 @@ struct NG {
                     if self.str_index_cmp_br(cond, xs, ops, th, el) { return }
                     let lit = if is_char(self, xs[0]) and is_char(self, xs[1]) { none } else { with_literal(self, xs, ops) }
                     if lit != none {
+                        let n = if lit.1 == "" { growing_len(self, lit.0) } else { no_reg }
+                        if n != no_reg {
+                            if ops[0] == "==" { self.brc(0, n, no_reg, 0, th, el) } else { self.brc(0, n, no_reg, 0, el, th) }
+                            return
+                        }
                         let x = self.expr(lit.0).r
                         if ops[0] == "==" { is_literal(self, x, lit.1, false, th, el) } else { is_literal(self, x, lit.1, false, el, th) }
                         return
@@ -1135,7 +1161,14 @@ struct NG {
             let fast = self.str_index_cmp(e, xs, ops)
             if fast == no_reg {
                 let lit = with_literal(self, xs, ops)
-                fast = if lit != none { literal_eq(self, self.expr(lit.0).r, lit.1, ops[0]) } else { char_eq(self, xs, ops[0]) }
+                if lit != none and lit!.1 == "" { fast = growing_len(self, lit!.0) }
+                if fast != no_reg {
+                    fast = self.set(cond_of(ops[0]), false, fast, self.konst(0))
+                } elif lit != none {
+                    fast = literal_eq(self, self.expr(lit!.0).r, lit!.1, ops[0])
+                } else {
+                    fast = char_eq(self, xs, ops[0])
+                }
             }
             if fast == no_reg { fast = char_in(self, xs, ops[0]) }
             if fast != no_reg { return NVal(fast, ty_bool) }

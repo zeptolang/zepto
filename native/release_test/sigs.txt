@@ -105,6 +105,15 @@ folder_of	ptr	ptr	nounwind
 formatFloat	ptr	double,i64,i64	nounwind
 fpow	double	double,double	nounwind
 fsqrt	double	double	nounwind
+grow_add	void	ptr,ptr	nounwind
+grow_char	void	ptr,i64	nounwind
+grow_clear	void	ptr	nofree norecurse nosync nounwind willreturn memory(argmem: readwrite)
+grow_int	void	ptr,i64	nounwind
+grow_len	i64	ptr	nofree norecurse nosync nounwind willreturn memory(read, inaccessiblemem: none)
+grow_new	void	ptr	nofree norecurse nosync nounwind willreturn memory(argmem: write)
+grow_set	void	ptr,ptr	nofree norecurse nosync nounwind willreturn memory(argmem: write)
+grow_text	ptr	ptr	nounwind
+grow_word	void	ptr,i64,i64	nounwind
 hash_of	i64	ptr,i64	nounwind
 hash_password_	ptr	ptr	nounwind
 heapify	void	ptr,ptr	nounwind

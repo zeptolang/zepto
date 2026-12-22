@@ -416,6 +416,7 @@ fn reads_body(g: NG, start: FnDecl) -> bool {
 fn bind_route(g: NG, i: int, r: RouteDecl, rf: FnDecl) {
     g.captured = set()
     g.chars = set()
+    g.growing = set()
     g.start(f"bind_{i}", [("q bind", ty_int)], ty_int)
     g.quiet = true  # the Go build writes it without lines of the program
     let q = g.vars["q bind"]

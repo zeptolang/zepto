@@ -647,6 +647,59 @@ define available_externally hidden double @fsqrt(double %0) #0 {
 @gc_ended = external hidden global [8 x i8], align 8
 ;;@gc_stacks
 @gc_stacks = external hidden global [8 x i8], align 8
+;;@grow_add
+declare hidden void @grow_add(ptr, ptr) nounwind
+;;@grow_char
+declare hidden void @grow_char(ptr, i64) nounwind
+;;@grow_clear
+declare hidden void @grow_clear(ptr) nofree norecurse nosync nounwind willreturn
+;;@grow_int
+declare hidden void @grow_int(ptr, i64) nounwind
+;;@grow_len
+define available_externally hidden i64 @grow_len(ptr readonly %0) nofree norecurse nosync  willreturn #0 {
+  %2 = getelementptr inbounds i8, ptr %0, i64 16
+  %3 = load ptr, ptr %2, align 8
+  %4 = icmp eq ptr %3, null
+  br i1 %4, label %7, label %5
+
+5:                                                ; preds = %1
+  %6 = load i64, ptr %3, align 8
+  br label %14
+
+7:                                                ; preds = %1
+  %8 = load ptr, ptr %0, align 8
+  %9 = getelementptr inbounds i8, ptr %0, i64 24
+  %10 = load ptr, ptr %9, align 8
+  %11 = ptrtoint ptr %8 to i64
+  %12 = ptrtoint ptr %10 to i64
+  %13 = sub i64 %11, %12
+  br label %14
+
+14:                                               ; preds = %7, %5
+  %15 = phi i64 [ %6, %5 ], [ %13, %7 ]
+  ret i64 %15
+}
+;;@grow_new
+define available_externally hidden void @grow_new(ptr %0) nofree norecurse nosync  willreturn #0 {
+  %2 = getelementptr inbounds i8, ptr %0, i64 48
+  %3 = getelementptr inbounds i8, ptr %0, i64 32
+  store ptr %2, ptr %3, align 8
+  %4 = getelementptr inbounds i8, ptr %0, i64 128
+  %5 = getelementptr inbounds i8, ptr %0, i64 40
+  store ptr %4, ptr %5, align 8
+  store ptr %2, ptr %0, align 8
+  %6 = getelementptr inbounds i8, ptr %0, i64 24
+  store ptr %2, ptr %6, align 8
+  %7 = getelementptr inbounds i8, ptr %0, i64 8
+  store ptr %4, ptr %7, align 8
+  %8 = getelementptr inbounds i8, ptr %0, i64 16
+  store ptr null, ptr %8, align 8
+  ret void
+}
+;;@grow_text
+declare hidden ptr @grow_text(ptr) nounwind
+;;@grow_word
+declare hidden void @grow_word(ptr, i64, i64) nounwind
 ;;@hash_of @rt_hash
 define available_externally hidden i64 @hash_of(ptr %0, i64 %1) #0 {
   %3 = load i64, ptr %0, align 8

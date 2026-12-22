@@ -5,6 +5,7 @@
 #include "limit.h"
 #include "record.h"
 #include "rt.h"
+#include "strings.h"
 #include "sys.h"
 #include "table.h"
 
@@ -479,6 +480,13 @@ Str *showInt(i64 v) {
         __builtin_memcpy(dst + n - 4, &w2, 4);
     }
     return s;
+}
+
+void grow_int(Growing *g, i64 v) {
+    u64 w;
+    i64 n = int_text(v, &w);
+    if (w) return grow_word(g, w, n);
+    grow_add(g, showInt(v));
 }
 
 Str *showBool(i64 v) {

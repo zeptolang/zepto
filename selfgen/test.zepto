@@ -29,6 +29,7 @@ fn lower_tests(g: NG, has_schema: bool) {
     }
     g.captured = set()
     g.chars = set()
+    g.growing = set()
     g.start("test_noop_init", [], ty_void)
     g.quiet = true
     if has_schema {
@@ -42,6 +43,7 @@ fn lower_tests(g: NG, has_schema: bool) {
 
     g.captured = set()
     g.chars = set()
+    g.growing = set()
     g.start("test_main", [], ty_void)
     g.quiet = true
     let it = Ins("addr", new_reg(g.f, 0), sym=sym)

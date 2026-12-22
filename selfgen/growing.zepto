@@ -1,0 +1,119 @@
+# Texts that grow: a local variable that takes `s += x` or `s = s + x` in a loop is a struct Growing (strings.h) in the
+# frame of its function, a buffer with room behind the bytes. Every step writes only its own bytes, and a text is made
+# when the variable is read. All other uses of the variable go through ident, set_var and declare as before.
+
+let GROWING = 16  # its words
+
+# growing_vars finds these variables: they are declared by a `let` outside of the loop, and no function value uses them.
+fn growing_vars(g: NG, w_start: fn(Walk)) -> {str} {
+    let out: {str} = set()
+    let loop_body = (body: Block) => {
+        let own: {str} = set()  # declared in this loop
+        let grow: {str} = set()
+        Walk((s: Stmt) => {
+            match s {
+                LetS(_, pat, _, _) => { if pat.sym != none { own.add(pat.sym!.id) } }
+                AssignS(_, targets, op, x) => {
+                    if len(targets) == 1 and more_of(g, targets[0], op, x) != none { grow.add(g_sym(g, targets[0])!.id) }
+                }
+                _ => {}
+            }
+            return true
+        }, (e: Expr) => true).block(body)
+        for id in grow {
+            if id not in own { out.add(id) }
+        }
+    }
+    let lets: {str} = set()
+    w_start(Walk((s: Stmt) => {
+        match s {
+            LetS(_, pat, _, _) => {
+                if len(pat.subs) == 0 and pat.sym != none and prune(pat.sym!.t).k == KStr { lets.add(pat.sym!.id) }
+            }
+            ForS(_, _, _, body) => loop_body(body)
+            WhileS(_, _, body) => loop_body(body)
+            _ => {}
+        }
+        return true
+    }, (e: Expr) => true))
+    return {id for id in out if id in lets and id not in g.captured and id not in g.globals and id not in g.chars}
+}
+
+# g_sym is the variable that x names, or none.
+fn g_sym(g: NG, x: Expr) -> Sym? {
+    return match x {
+        Ident(p, name) => g.sym_at(p, name)
+        _ => none
+    }
+}
+
+# more_of gives the texts that the assignment `to op x` puts behind the text variable `to`, or none if it is another one.
+fn more_of(g: NG, to: Expr, op: str, x: Expr) -> [Expr]? {
+    let s = g_sym(g, to)
+    if s == none or op != "=" and op != "+" or prune(s!.t).k != KStr or not g.bare(x) { return none }
+    let xs: [Expr] = []
+    g.plus_parts(x, xs)
+    if op == "=" {
+        if len(xs) < 2 or not g.bare(xs[0]) { return none }
+        let head = g_sym(g, xs[0])
+        if head == none or head!.id != s!.id { return none }
+        xs = xs[1:]
+    }
+    for y in xs {
+        if g.vty(y).k != KStr or g.ends_in(y) { return none }
+    }
+    return if assigns(xs) { none } else { xs }
+}
+
+fn growing_at(g: NG, id: str) -> int {
+    let i = Ins("frame", new_reg(g.f, 0), imm=g.growing_at[id])
+    g.emit(i)
+    return i.dst
+}
+
+fn growing_declare(g: NG, id: str, v: int) {
+    if id not in g.growing_at {
+        g.growing_at[id] = g.f.frame_words
+        g.f.frame_words += GROWING
+    }
+    let at = growing_at(g, id)
+    g.rt("grow_new", none, [at])
+    if v != no_reg { g.rt("grow_set", none, [at, v]) }
+}
+
+# growing_assign is the assignment `to op x` for such a variable, if it makes it longer or empty.
+fn growing_assign(g: NG, to: Expr, op: str, x: Expr) -> bool {
+    let id = g_sym(g, to)!.id
+    if op == "=" and (str_lit_val(g, x) ?? " ") == "" {
+        g.rt("grow_clear", none, [growing_at(g, id)])
+        return true
+    }
+    let xs = more_of(g, to, op, x)
+    if xs == none { return false }
+    let out: [TextPart] = []
+    for i, y in enumerate(xs!) {
+        if is_char(g, y) and str_lit_val(g, y) == none {
+            out.append(TextPart("", char_held(g, y, xs![i + 1:]), "char"))
+        } else {
+            add_expr(g, out, y, xs![i + 1:])
+        }
+    }
+    let at = growing_at(g, id)
+    for q in out {
+        if q.kind == "lit" and len(q.lit) <= 8 {
+            g.rt("grow_word", none, [at, g.konst(word_of(q.lit.bytes())), g.konst(len(q.lit))])
+        } elif q.kind == "lit" {
+            g.rt("grow_add", none, [at, g.str(q.lit)])
+        } else {
+            g.rt({"int": "grow_int", "char": "grow_char", "text": "grow_add"}[q.kind], none, [at, q.r])
+        }
+    }
+    return true
+}
+
+# growing_len is the length of the text x if x is such a variable, for len(x) and x == "", else no_reg.
+fn growing_len(g: NG, x: Expr) -> int {
+    let s = if g.bare(x) { g_sym(g, x) } else { none }
+    if s == none or s!.id not in g.growing_at { return no_reg }
+    return g.rt("grow_len", ty_int, [growing_at(g, s!.id)])
+}

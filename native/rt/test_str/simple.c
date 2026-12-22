@@ -12,8 +12,14 @@
 #include "../str.c"
 
 static u64 heap[1 << 20], used; // one case at a time
+static void *blocks[4000]; // blocks of their own for texts that grow: a byte too much is found by the sanitizer
+static i64 nblocks = -1;
 void *rt_alloc(u64 size, int kind) {
     (void)kind;
+    if (nblocks >= 0) {
+        if (nblocks == 4000) abort();
+        return blocks[nblocks++] = calloc(1, size ? size : 1);
+    }
     u64 *p = heap + used;
     used += (size + 7) / 8 + 1;
     if (used > sizeof heap / 8) fprintf(stderr, "the heap of the test is full\n"), abort();
@@ -357,6 +363,66 @@ static void number(void) {
     if (rt_short_float(b, n, &g)) what = "float", check(e == 0 && memcmp(&f, &g, 8) == 0, s, 0), shorts++;
     used = 0;
 }
+// Two variables that grow, one of them also through s + x, against plain buffers; the texts that they gave stay as they were.
+static void grows(void) {
+    enum { KEEP = 60 };
+    static u8 want[2][1 << 18];
+    static Str *kept[KEEP];
+    static u8 *copy[KEEP];
+    i64 n[2] = {0, 0}, nkept = 0, long_one = rnd(3) == 0;
+    Growing g[2];
+    nblocks = 0;
+    grow_new(&g[0]), grow_new(&g[1]);
+    u8 b[1200];
+    for (i64 step = rnd(200); step >= 0; step--) {
+        int k = (int)rnd(2);
+        Growing *v = &g[k];
+        i64 m = rnd(3) ? (i64)rnd(12) : (i64)rnd(long_one ? 1200 : 90);
+        for (i64 i = 0; i < m; i++) b[i] = (u8)('a' + rnd(26));
+        Str x = {m, b};
+        if (n[k] + m > (1 << 18) - 8) m = 0, n[k] = 0, grow_clear(v);
+        switch (rnd(12)) {
+        case 0: grow_clear(v), n[k] = 0; break;
+        case 1: grow_new(v), n[k] = 0; break;
+        case 2: { // a text of its own
+            Str *s = str_new(b, m);
+            grow_set(v, s), memcpy(want[k], b, (size_t)m), n[k] = m;
+            break;
+        }
+        case 3: { // v = v + x by a function, or the value of the other one
+            if (rnd(2)) grow_set(v, strCat(grow_text(v), str_new(b, m))), memcpy(want[k] + n[k], b, (size_t)m), n[k] += m;
+            else grow_set(v, grow_text(&g[!k])), memcpy(want[k], want[!k], (size_t)n[!k]), n[k] = n[!k];
+            break;
+        }
+        case 4: strCat(grow_text(v), str_new((const u8 *)"other", 5)); break; // takes the room behind it
+        case 5: case 6: {
+            i64 w = m > 8 ? 8 : m;
+            u64 word = 0;
+            memcpy(&word, b, (size_t)w);
+            grow_word(v, word, w), memcpy(want[k] + n[k], b, (size_t)w), n[k] += w;
+            break;
+        }
+        case 7: case 8: {
+            static const u32 cs[] = {'a', 0, 255, 0xC3A9, 0xE697A5, 0xF09F9880, 0xFFFFFFFF};
+            u32 c = cs[rnd(7)];
+            grow_char(v, c == 0xFFFFFFFF ? -1 : (i64)c);
+            for (int i = 24; i >= 0; i -= 8)
+                if (c != 0xFFFFFFFF && (c >> i || i == 0)) want[k][n[k]++] = (u8)(c >> i);
+            break;
+        }
+        default: grow_add(v, str_new(b, m)), memcpy(want[k] + n[k], b, (size_t)m), n[k] += m;
+        }
+        what = "grow_len", check(grow_len(v) == n[k], &x, 0);
+        if (rnd(4) == 0) {
+            Str *s = grow_text(v);
+            what = "grow_text", check(is(s, want[k], n[k]) && grow_text(v) == s, &x, 0);
+            if (nkept < KEEP && n[k] < 20000) copy[nkept] = malloc((size_t)n[k] + 1), memcpy(copy[nkept], want[k], (size_t)n[k]), kept[nkept++] = s;
+        }
+    }
+    for (i64 i = 0; i < nkept; i++) what = "a kept text", check(is(kept[i], copy[i], kept[i]->len), kept[i], 0), free(copy[i]);
+    for (i64 i = 0; i < nblocks; i++) free(blocks[i]);
+    nblocks = -1, rt_cat_forget(0, (u8 *)~0ull);
+}
 
 int main(int argc, char **argv) {
     i64 n = argc > 1 ? atoll(argv[1]) : 300000;
@@ -369,6 +435,7 @@ int main(int argc, char **argv) {
     for (i64 i = 0; i < n; i++) {
         one(), number(), number(), number();
         if (i % 200 == 0) longer();
+        if (i % 20 == 0) grows();
     }
     printf("%lld texts, %lld checks, %lld short floats, %lld wrong\n", (long long)n, (long long)cases, (long long)shorts, (long long)bad);
     bad += shorts < n / 2; // else the short way is not taken and nothing was compared

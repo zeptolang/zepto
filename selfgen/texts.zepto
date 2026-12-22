@@ -2,23 +2,23 @@
 # writes the parts of its texts straight to the output (rt_out_parts in core.c), without a text in between.
 
 struct TextPart {
-    lit: str       # the text of a literal,
-    r: int         # or the register of a value (no_reg for a literal)
-    is_int: bool   # that is a whole number, not a text
+    lit: str   # the text of a literal,
+    r: int     # or the register of a value
+    kind: str  # "lit", "text", "int" (a whole number) or "char" (a character as a number, only in growing.zepto)
 }
 
 fn add_lit(out: [TextPart], s: str) {
     if s == "" { return }
-    if len(out) > 0 and out[-1].r == no_reg {
-        out[-1] = TextPart(out[-1].lit + s, no_reg, false)
+    if len(out) > 0 and out[-1].kind == "lit" {
+        out[-1] = TextPart(out[-1].lit + s, no_reg, "lit")
     } else {
-        out.append(TextPart(s, no_reg, false))
+        out.append(TextPart(s, no_reg, "lit"))
     }
 }
 
 # add_value adds a value the way print shows it.
 fn add_value(g: NG, out: [TextPart], v: NVal) {
-    if prune(v.t).k == KInt { out.append(TextPart("", v.r, true)) } else { out.append(TextPart("", to_str(g, v), false)) }
+    if prune(v.t).k == KInt { out.append(TextPart("", v.r, "int")) } else { out.append(TextPart("", to_str(g, v), "text")) }
 }
 
 # add_expr adds what the expression e of a sum or print gives; the expressions in rest are evaluated behind it.
@@ -73,7 +73,7 @@ fn add_fstr(g: NG, out: [TextPart], parts: [FmtPart], behind: [Expr]) {
             }
             add_value(g, out, g.hold(a[0], rest))
         } else {
-            out.append(TextPart("", formatted(g, fs!, a), false))
+            out.append(TextPart("", formatted(g, fs!, a), "text"))
         }
     }
 }
@@ -112,9 +112,9 @@ fn part_regs(g: NG, parts: [TextPart]) -> ([int], int) {
     let regs: [int] = []
     let ints = 0
     for i, q in enumerate(parts) {
-        if q.r == no_reg {
+        if q.kind == "lit" {
             regs.append(g.str(q.lit))
-        } elif not q.is_int {
+        } elif q.kind == "text" {
             regs.append(q.r)
         } elif i < 63 {
             regs.append(q.r)
@@ -131,7 +131,7 @@ fn part_regs(g: NG, parts: [TextPart]) -> ([int], int) {
 fn joined(g: NG, parts: [TextPart], grow: bool) -> int {
     let regs: [int] = []
     for q in parts {
-        regs.append(if q.r == no_reg { g.str(q.lit) } elif q.is_int { g.rt("showInt", ty_str, [q.r]) } else { q.r })
+        regs.append(if q.kind == "lit" { g.str(q.lit) } elif q.kind == "int" { g.rt("showInt", ty_str, [q.r]) } else { q.r })
     }
     if not grow { return concat(g, regs) }
     if len(regs) == 0 { return g.str("") }
@@ -220,7 +220,7 @@ fn print_call(g: NG, argv: [Expr], named: [NamedArg], name: str) -> NVal {
     let out: [TextPart] = []
     let add = (parts: [TextPart]) => {
         for q in parts {
-            if q.r == no_reg { add_lit(out, q.lit) } else { out.append(q) }
+            if q.kind == "lit" { add_lit(out, q.lit) } else { out.append(q) }
         }
     }
     for i in range(n) {
@@ -228,13 +228,13 @@ fn print_call(g: NG, argv: [Expr], named: [NamedArg], name: str) -> NVal {
         add(made[i])
     }
     add(made[n + 1])
-    if len(out) == 0 { out.append(TextPart("", no_reg, false)) }  # it still counts as an output (rt_seen)
+    if len(out) == 0 { out.append(TextPart("", no_reg, "lit")) }  # it still counts as an output (rt_seen)
     if len(out) < 3 {  # two calls cost less than the loop over so few parts
         for q in out {
-            if q.is_int {
+            if q.kind == "int" {
                 g.rt("rt_out_int", none, [q.r])
             } else {
-                g.rt("rt_out_str", none, [if q.r == no_reg { g.str(q.lit) } else { q.r }])
+                g.rt("rt_out_str", none, [if q.kind == "lit" { g.str(q.lit) } else { q.r }])
             }
         }
     } else {

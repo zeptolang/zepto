@@ -128,6 +128,7 @@ fn closure(g: NG, params: [(str, Type)], body: Block, ret: Type, decl_params: [P
     let known = g.known
     let b = g.b
     let vars = g.vars
+    let growing_at = g.growing_at
     let is_var = g.is_var
     let raw = g.raw
     let cell = g.cell
@@ -154,6 +155,7 @@ fn closure(g: NG, params: [(str, Type)], body: Block, ret: Type, decl_params: [P
     g.known = known
     g.b = b
     g.vars = vars
+    g.growing_at = growing_at
     g.is_var = is_var
     g.raw = raw
     g.cell = cell
@@ -545,6 +547,7 @@ fn check_fn(g: NG, s: StructDecl, f: Param) -> str {
         g.later.append(() => {
             g.captured = set()
             g.chars = set()
+            g.growing = set()
             g.nsyn += 1
             let x = f"x {g.nsyn}"
             g.start(name, [(x, ty_int)], ty_int)

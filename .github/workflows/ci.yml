@@ -20,8 +20,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: clang and lld, for the release build and on x86-64 for the runtime of the tests
@@ -59,8 +59,8 @@ jobs:
       arm64: ${{ steps.sums.outputs.arm64 }}
       mac: ${{ steps.sums.outputs.mac }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - run: release/bootstrap.sh all
@@ -80,3 +80,41 @@ jobs:
           ARM64: ${{ needs.files.outputs.arm64 }}
           MAC: ${{ needs.files.outputs.mac }}
         run: printf '%s\n' "$X64" "$ARM64" "$MAC"; [ -n "$X64" ] && [ "$X64" = "$ARM64" ] && [ "$ARM64" = "$MAC" ]
+
+  # The same programs on real processors of both kinds, built with and without --release: what they say has to be the same.
+  # The logs of the step "processor" tell whether the instructions for SHA-256 and fma were there, and how long a login takes.
+  outputs:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y clang lld
+      - run: release/bootstrap.sh
+      - name: processor
+        run: tests/both/processor.sh build/zepto/bin/zepto
+      - name: The programs
+        if: always()
+        run: ulimit -c 0; tests/both/both.py run build/zepto/bin/zepto "${{ matrix.os }}.gz"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: outputs-${{ matrix.os }}
+          path: ${{ matrix.os }}.gz
+          retention-days: 14
+  same-outputs:
+    needs: outputs
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: outputs-*
+          merge-multiple: true
+      - run: tests/both/both.py compare ubuntu-24.04-arm.gz ubuntu-24.04.gz

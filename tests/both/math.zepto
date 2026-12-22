@@ -1,0 +1,60 @@
+# Every function and operator on floats, on made-up numbers of every size: one line with a hash for each block of 2,000
+# inputs, so that a difference of one bit shows, and where. both.py compares the lines of ARM64 and x86-64.
+let state = 1
+
+fn next() -> int {  # less than 2^31
+    state = state * 48271 % 2147483647
+    return state
+}
+
+fn number() -> float {
+    let x = float(next()) + float(next()) / 2147483648.0
+    let n = next() % 8
+    let y = if n < 3 {
+        x / 2147483648.0
+    } elif n < 5 {
+        x / 1000000.0
+    } elif n < 7 {
+        x
+    } else {
+        x * 1e200
+    }
+    return if next() % 2 == 0 { y } else { -y }
+}
+
+fn show(name: str, f: fn(float, float) -> float) {
+    for block in range(5) {
+        let parts: [str] = []
+        for i in range(2000) {
+            let x = number()
+            let y = number()
+            try {
+                parts.append(str(f(x, y)))
+            } catch e {
+                parts.append(e)
+            }
+        }
+        print(name, block, sha256(" ".join(parts))[:16], parts[0], parts[1999])
+    }
+}
+
+fn main() {
+    show("+", (x, y) => x + y)
+    show("*", (x, y) => x * y)
+    show("/", (x, y) => x / y)
+    show("//", (x, y) => x // y)
+    show("%", (x, y) => x % y)
+    show("**", (x, y) => abs(x) ** (y / 1e6))
+    show("fma", (x, y) => fma(x, y, - (x * y)))
+    show("sqrt", (x, y) => sqrt(abs(x)))
+    show("exp", (x, y) => exp(x / 1e6))
+    show("log", (x, y) => log(abs(x)))
+    show("sin", (x, y) => sin(x))
+    show("cos", (x, y) => cos(x))
+    show("tan", (x, y) => tan(x))
+    show("atan2", (x, y) => atan2(x, y))
+    show("floor", (x, y) => float(floor(x % 1e15)))
+    show("ceil", (x, y) => float(ceil(x % 1e15)))
+    show("round", (x, y) => round(x, 3))
+    show("text", (x, y) => float(f"{x:.4f}"))
+}

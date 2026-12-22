@@ -1,0 +1,12 @@
+# Fetches https URLs, one per line of the input, and sends each answer back: what both.py runs against its server.
+fn main() {
+    for url in read_lines() {
+        try {
+            let got = fetch(url)
+            let sent = fetch(url, "POST", got.body[:900000])
+            print(got.status, len(got.body), sha256(got.body), sent.status, sent.body)
+        } catch e {
+            print("error:", e)
+        }
+    }
+}

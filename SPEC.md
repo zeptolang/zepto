@@ -230,7 +230,7 @@ route GET "/polls/{id}/page" (poll: Poll = find_poll) -> Html {
 }
 ```
 
-**Field rules.** In a struct that is read from a request, `str(1..200)` limits the length in characters, `str(3..20, "[a-z0-9]+")` also demands that the whole text matches a regular expression, `str("a" | "b")` lists the allowed values, `str(date)` and `str(datetime)` accept only real dates (`2026-05-01`) and times (`2026-05-01T12:30`, optionally `:SS` and `Z`), `int(0..100)` and `float(0.0..1.0)` limit the value, and `[T](1..50)` the number of elements. One side may be left out: `str(..500)`, `int(1..)`. Rules can also be given for route parameters. An optional filter with fixed values is `status: str("open" | "closed")?`. A rule may have a name: `type Role = str("admin" | "member")` is checked wherever a `Role` is read from a request or from JSON.
+**Field rules.** In a struct that is read from a request, `str(1..200)` limits the length in characters, `str(3..20, "[a-z0-9]+")` also demands that the whole text matches a regular expression, `str("a" | "b")` lists the allowed values, `str(date)` and `str(datetime)` accept only real dates (`2026-05-01`) and times (`2026-05-01T12:30`, optionally `:SS` and `Z`), `int(0..100)` and `float(0.0..1.0)` limit the value, and `[T](1..50)` the number of elements. One side may be missing: `str(..500)`, `int(1..)`. Rules can also be given for route parameters. An optional filter with fixed values is `status: str("open" | "closed")?`. A rule may have a name: `type Role = str("admin" | "member")` is checked wherever a `Role` is read from a request or from JSON.
 
 **Routes.** `route METHOD "/path/{name}" (parameters) -> STATUS Type { ... }`. The status is 200 if left out; a route without a result answers 204. The result becomes JSON (`Html` a page, `str` plain text). Parameters are filled from left to right, and each is read and checked only when those to its left are done:
 - a name that occurs in the path: that part of the path (404 if it should be an `int` but is not);
@@ -240,13 +240,13 @@ route GET "/polls/{id}/page" (poll: Poll = find_poll) -> Html {
 - `photo: Upload`: a file sent in a `multipart/form-data` form, with `photo.filename`, `photo.type` and `photo.data` (the bytes, in a `str`; save them with `write_file`, a table keeps only text);
 - everything else: a query parameter, optional if it has a default.
 
-Whole numbers in requests are limited to 2^53. A missing, mistyped or forbidden value is answered with 400, a body over 1 MB with 413 (`serve(..., max_body=...)`), an unknown path with 404. `fail(status, message)` answers with that status. All errors have the body `{"error": message}`.
+Whole numbers in requests are limited to 2^53. A missing, mistyped or forbidden value is answered with 400, a body over 1 MB with 413 (`serve(..., max_body=...)`), an unknown path with 404. `fail(status, message)` answers with that status. All errors have the body `{"error": message}`. `serve` listens on 127.0.0.1, with `host="0.0.0.0"` on all addresses.
 
 **A route runs alone and completely.** Requests behave as if they ran one after the other, and when a route fails, all its changes to tables are undone. So no locks or transactions are needed. The exception is `fetch(url, method="GET", body="", headers={}, timeout=10.0) -> Response`: while it waits, other requests run. Call it before the first change to a table (after one it is an error), and read rows again after it. A network error or timeout is a `fail`, an answer with any status is not. `every 3600 { ... }` runs a block every hour while `serve` runs, like a route.
 
 In a struct, a `T?` field that was not sent or is `null` is `none`.
 
-**Events.** A route with the result `Events` answers bit by bit (server-sent events), for live pages: `send(value, event="name")` sends a `str` or JSON at once, and `sleep(1.0)` waits. Both store what the route has changed and let other requests run, so read rows again after them. The route ends when the client has gone.
+**Events.** A route with the result `Events` sends server-sent events: `send(value, event="name")` sends a `str` or JSON at once, and `sleep(1.0)` waits. Both store what the route has changed and let other requests run, so read rows again after them. The route ends when the client has gone.
 
 **Partial updates.** `body: partial Changes` makes every field optional: `body.has("title")` tells whether a field was sent (then `body.title` is a plain value), and `body.apply(note)` copies the sent fields to a row or struct.
 
@@ -280,7 +280,7 @@ With `row` it runs for every stored row: `row` already holds what carries over, 
 ## Tests
 `test "name" { ... }` stands at the top level of any file. `zepto test .` runs all tests, `zepto test . vote` those with `vote` in the name. Each starts with empty tables and fresh globals.
 - `assert x` or `assert x, "message"`, in any code; a failed comparison shows both sides.
-- `call(method, path, body=none, token="", headers={})` runs a route without a network and returns a `Response` (`status`, `body`, `type`, `headers`); `body` is sent as JSON, but a `str` as it is, as `text/plain` unless `headers` names another `Content-Type`. Routes cannot use it.
+- `call(method, path, body=none, token="", headers={})` runs a route and returns a `Response` (`status`, `body`, `type`, `headers`); `body` is sent as JSON, but a `str` as it is, as `text/plain` unless `headers` names another `Content-Type`. Routes cannot use it.
 - In tests, `fetch` reaches no network: `fake_fetch(prefix, Response(...))` answers every URL starting with `prefix`.
 
 ```

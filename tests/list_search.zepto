@@ -1,0 +1,80 @@
+# `in`, index and count over lists of texts, and heaps of pairs that are larger than 256, against slow loops.
+struct Random {
+    x: int
+
+    fn next(self, limit: int) -> int {
+        self.x = (self.x * 1103515245 + 12345) % 2147483648
+        return self.x // 65536 % limit
+    }
+}
+
+fn word(r: Random) -> str {
+    let n = [0, 1, 2, 3, 4, 5, 7, 8, 9, 12, 16, 17, 31, 40][r.next(14)]
+    let s = ""
+    for k in range(n) {
+        s += if k == n - 1 or k == 0 { ["a", "b", "é"][r.next(3)] } else { "x" }
+    }
+    return s
+}
+
+fn slow(xs: [str], w: str) -> (int, int) {
+    let first = -1
+    let count = 0
+    for i, x in enumerate(xs) {
+        if not (x < w) and not (w < x) {
+            count += 1
+            if first < 0 { first = i }
+        }
+    }
+    return (first, count)
+}
+
+fn main() {
+    let r = Random(11)
+    let hits = 0
+    for round in range(3000) {
+        let xs = [word(r) for _ in range(r.next(12))]
+        let w = if len(xs) > 0 and r.next(2) == 0 { xs[r.next(len(xs))] } else { word(r) }
+        let first, count = slow(xs, w)
+        assert xs.count(w) == count
+        assert (w in xs) == (first >= 0)
+        if first >= 0 {
+            hits += 1
+            assert xs.index(w) == first
+            xs.remove(w)
+            assert xs.count(w) == count - 1
+        }
+    }
+    let message = ""
+    try { print(["a", "b"].index("c")) } catch e { message = e }
+    print(hits, message, [""].index(""), ["a", ""].count(""), "" in ["a"])
+
+    for size in [1, 2, 3, 200, 255, 256, 257, 511, 512, 513, 514, 5000] {
+        for keys in [5, 1000000] {
+            let heap: [(int, int)] = []
+            let all: [(int, int)] = []
+            for i in range(size) {
+                let p = (r.next(keys) - keys // 2, r.next(3) - 1)
+                heappush(heap, p)
+                all.append(p)
+            }
+            let out: [(int, int)] = []
+            for i in range(size) {
+                out.append(heappop(heap))
+                if i % 3 == 0 {
+                    let p = (out[-1][0] + r.next(keys), r.next(3))
+                    heappush(heap, p)
+                    all.append(p)
+                }
+            }
+            while len(heap) > 0 { out.append(heappop(heap)) }
+            assert sorted(all, key=p => (p[0], p[1])) == sorted(out, key=p => (p[0], p[1]))
+            let steps = sum([if out[i] < out[i - 1] { 1 } else { 0 } for i in range(1, len(out))])
+            assert keys == 5 or steps <= size // 3 + 1
+            heapify(all)
+            let again = [heappop(all) for _ in range(len(out))]
+            assert again == sorted(again) and len(all) == 0
+        }
+    }
+    print("heaps ok")
+}

@@ -168,6 +168,12 @@ i64 listFind(List *l, u64 x, Desc *d) {
             if (a[i] == b) return i;
         return -1;
     }
+    if (d->kind == K_STR) {
+        Str *const *a = l->data;
+        for (i64 i = 0; i < n; i++)
+            if (eq_str(a[i], (Str *)x)) return i;
+        return -1;
+    }
     for (i64 i = 0; i < n; i++)
         if (rt_eq(d, list_get(l, i), x)) return i;
     return -1;
@@ -194,6 +200,11 @@ i64 listCount(List *l, u64 x, Desc *d) {
         const u8 *a = (const u8 *)l->data;
         u8 b = (u8)x;
         for (i64 i = 0; i < n; i++) c += (a[i] == b);
+        return c;
+    }
+    if (d->kind == K_STR) {
+        Str *const *a = l->data;
+        for (i64 i = 0; i < n; i++) c += eq_str(a[i], (Str *)x);
         return c;
     }
     for (i64 i = 0; i < n; i++) c += rt_eq(d, list_get(l, i), x) != 0;
@@ -688,17 +699,22 @@ static inline void sift_down_t2ii(u64 *a, i64 n, i64 i, u64 v) {
     i64 full = (n - 1) >> 1;
     while (i < full) {
         i64 k = (i << 1) + 1;
-        u64 lk = a[k], rk = a[k + 1];
-        i128 kv = pack_t2ii((const i64 *)lk);
+        u64 c = a[k], rk = a[k + 1];
+        i64 g = (k << 1) + 1; // the pairs that the next step compares: they are blocks of their own, so each one is a wait
+        if (g >= 256 && g + 3 < n) {
+            __builtin_prefetch((void *)a[g]), __builtin_prefetch((void *)a[g + 1]);
+            __builtin_prefetch((void *)a[g + 2]), __builtin_prefetch((void *)a[g + 3]);
+        }
+        i128 cv = pack_t2ii((const i64 *)c);
         i128 rv = pack_t2ii((const i64 *)rk);
-        bool right = rv < kv;
-        i128 cv = right ? rv : kv;
+        bool right = rv < cv;
+        cv = right ? rv : cv, c = right ? rk : c, k += right;
         if (cv >= vv) {
             a[i] = v;
             return;
         }
-        a[i] = right ? rk : lk;
-        i = k + right;
+        a[i] = c;
+        i = k;
     }
     i64 k = (i << 1) + 1;
     if (k < n) {

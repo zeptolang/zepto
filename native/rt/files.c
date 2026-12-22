@@ -9,7 +9,7 @@
 #include "sys.h"
 
 enum { E_NAMETOOLONG_L = 36, E_NAMETOOLONG_D = 63 }; // Linux/macOS errno values
-enum { S_IFMT_ = 0xF000, S_IFDIR_ = 0x4000, MAX_RW = 1 << 30 };
+enum { S_IFMT_ = 0xF000, S_IFDIR_ = 0x4000, S_IFREG_ = 0x8000, MAX_RW = 1 << 30 };
 
 // The text of an errno as Go's syscall.Errno.Error gives it.
 static Str *errno_text(i64 e) {
@@ -87,6 +87,8 @@ static i64 sys_chmod(const char *p, i64 mode) { return rt_os == 0 ? retry(53, 0,
 Str *read_file(Str *path) {
     const char *p = cpath(path);
     if (!p) path_fail(path, E_INVAL);
+    u32 mode;
+    if (rt_in_route && !rt_seen && sys_stat(p, true, &mode) == 0 && (mode & S_IFMT_) != S_IFREG_) rt_seen = true; // what a pipe gives is gone
     i64 fd = sys_open(p, oflags(L_CLOEXEC, D_CLOEXEC), 0);
     if (fd < 0) path_fail(path, -fd);
     i64 cap = 512, n = 0;

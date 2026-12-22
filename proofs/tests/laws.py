@@ -69,12 +69,14 @@ def main():
                 runs.append((r.returncode, r.stdout, r.stderr))
             except subprocess.TimeoutExpired: runs.append((None, b"", b""))  # some random programs count to 2^63; then the other must not end either
         if open(ir[:-3] + "-0", "rb").read() == open(ir[:-3] + "-1", "rb").read(): return [f"{ir}: `opt` changes nothing"], 0
+        if runs[0][1].endswith(b"the laws hold\n"): held.append(ir)
         return ([f"{ir}: does something else without `optimize`"] if runs[0] != runs[1] else []), len(runs[0][1].splitlines())
 
-    lines = 0
+    lines, held = 0, []
     with concurrent.futures.ThreadPoolExecutor(2) as ex:
         for out, n in ex.map(one, modules): bad += out; lines += n
     bad += narrow(syms)
+    if len(held) != 1: bad.append("laws.zepto did not come to its end")
     if not opt["keep"]: shutil.rmtree(tmp)
     for b in bad: print(b)
     print(f"{len(modules)} modules with and without optimize, {lines} lines of output, {len(syms)} functions called, {len(bad)} things are not as the proof says")

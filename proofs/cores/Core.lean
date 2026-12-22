@@ -76,6 +76,22 @@ def Phase.sec? : Phase R L → Option Nat
   | .ready _ _ sec _ _ | .snap _ _ sec _ _ => some sec
   | _ => none
 
+/-- The number of the next section of the route that has not begun. -/
+def Phase.next? : Phase R L → Option Nat
+  | .ready _ _ sec _ _ => some sec
+  | .snap _ _ sec _ _ => some (sec + 1)
+  | _ => none
+
+/-- Section `i` has not begun in this state: its request was not taken yet, or its route has not come so far. -/
+def C.yet (s : C R D L O) (i : Id) : Prop :=
+  ∃ x : Conn R L O, s.conns[i.1]? = some x ∧ (x.req < i.2.1 ∨ x.req = i.2.1 ∧ ∃ n, x.phase.next? = some n ∧ n ≤ i.2.2)
+
+/-- What the service has answered so far, with an output, 500 or 503. -/
+def C.answered (s : C R D L O) : List Id := s.delivered.map (·.1) ++ s.refused
+
+/-- On one connection: an earlier request, or an earlier section of the same one. -/
+def Id.lt (i j : Id) : Prop := i.2.1 < j.2.1 ∨ i.2.1 = j.2.1 ∧ i.2.2 < j.2.2
+
 variable (p : Prog R D L O)
 
 inductive Move (s : C R D L O) : C R D L O → Prop
@@ -115,8 +131,8 @@ inductive Move (s : C R D L O) : C R D L O → Prop
       (hv : w.free = false ∧ w.gen ≠ s.gen ∧ s.ends.getD w.gen 0 < w.k) :
       Move s { s.setConn c { x with queue := rest, phase := if w.more then .idle else x.phase } with refused := s.refused ++ [w.id] }
   /-- 500 or 503: a run is given up that has changed nothing yet. The answer says nothing but that: an answer with a content (400, 404,
-  409, ...) is the output of a section and waits like all others -/
-  | refuse {c x sec} (hx : s.conns[c]? = some x) (hp : x.phase.sec? = some sec) (hq : ∀ w ∈ x.queue, w.more = false) :
+  409, ...) is the output of a section and waits like all others. It does not overtake an answer of its connection -/
+  | refuse {c x sec} (hx : s.conns[c]? = some x) (hp : x.phase.sec? = some sec) (hq : x.queue = []) :
       Move s { s.setConn c { x with phase := .idle } with refused := s.refused ++ [(c, x.req, sec)] }
   /-- the connection is gone -/
   | hangup {c x} (hx : s.conns[c]? = some x) : Move s (s.setConn c { x with phase := .idle, queue := [] })
@@ -160,19 +176,25 @@ structure Right (d₀ : D) (todo : List (List R)) (s : C R D L O) : Prop where
   /-- one after another: the sections in `order` run on one thread from the first tables, give exactly what clients got,
   and leave the tables that the service has -/
   serial : ∃ d, (s.segs[s.last]?).map (·.d) = some d ∧ Serial p d₀ s.order d
-  /-- nothing runs that nobody asked for: a section with the number (c, q, n) belongs to the q-th request of connection c -/
-  asked : ∀ e ∈ s.order, ∃ rs, todo[e.id.1]? = some rs ∧ 0 < e.id.2.1 ∧ rs[e.id.2.1 - 1]? = some e.r
+  /-- nothing runs and nothing is refused that nobody asked for: a section with the number (c, q, n) belongs to the q-th request of
+  connection c -/
+  asked : (∀ e ∈ s.order, ∃ rs, todo[e.id.1]? = some rs ∧ 0 < e.id.2.1 ∧ rs[e.id.2.1 - 1]? = some e.r) ∧
+    ∀ i ∈ s.refused, ∃ rs, todo[i.1]? = some rs ∧ 0 < i.2.1 ∧ i.2.1 ≤ rs.length
   /-- what had left the service when a section began stands before it, and a route goes on where it was. What this means for a client
   is `real_time`, which does not speak of `before` -/
   orderly : Orderly p [] s.order
-  /-- the places in time never go back along the order. A section has read the clock of its place (`late = none`), or one that is not ahead -/
+  /-- a route goes on behind a wait only when what it has sent before had really left the service: no payment is noted as done whose
+  request never went out -/
+  sent : ∀ e ∈ s.order, ∀ n, e.id.2.2 = n + 1 → (e.id.1, e.id.2.1, n) ∈ s.delivered.map (·.1)
+  /-- the places in time never go back along the order. A section has read the clock of its place (`late = none`), or one that is not ahead. How old
+  it may be is a matter of the design (`clock_read`) -/
   clock : s.order.Pairwise (fun a b => a.t ≤ b.t) ∧ ∀ e ∈ s.order, e.t ≤ s.now ∧ e.clk ≤ s.now
   /-- whatever has left the service (answers, events, requests to others) is in the order, with that content: no crash, no
   power loss and no failed fsync has taken back anything that somebody saw -/
   told : ∀ d ∈ s.delivered, ∃ e ∈ s.order, e.id = d.1 ∧ e.out = d.2
-  /-- nothing leaves twice, and no section counts twice. (A run that is thrown away has left nothing in the tables and has sent nothing;
+  /-- nothing is answered twice, and no section counts twice. (A run that is thrown away has left nothing in the tables and has sent nothing;
   that it does not write files or print twice is not said here) -/
-  once : (s.delivered.map (·.1)).Nodup ∧ (s.order.map (·.id)).Nodup
+  once : s.answered.Nodup ∧ (s.order.map (·.id)).Nodup
   /-- a section that was answered with 500 or 503 did not happen, also after a crash. (Sections of the same route before it did: `send`
   stores) -/
   refused : ∀ i ∈ s.refused, ∀ e ∈ s.order, e.id ≠ i

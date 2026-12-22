@@ -211,7 +211,7 @@ theorem CMove.sim (hp' : Honest p) {d₀ : D} {todo : List (List R)} {s s' : S R
     have := upTo_sub h3 e h7
     exact ⟨e, this, h8, Nat.le_trans (le_point (p := p) s e this (h8 ▸ hj)) hT⟩
   cases h
-  case tick => exact .one (.tick (n := s.now + 1) (Nat.le_succ _)) rfl
+  case tick n => exact .one (.tick (n := s.now + n) (Nat.le_add_right _ _)) rfl
   case start c x r rest hx hp ht =>
     refine .one (.start (c := c) (x := absConn p s x) (r := r) (rest := rest) (at_ hx) (by simp only [absConn, hp, absPhase]) ht false) ?_
     simp only [S.abs, C.setConn, S.setConn, List.map_set]; rfl
@@ -240,15 +240,24 @@ theorem CMove.sim (hp' : Honest p) {d₀ : D} {todo : List (List R)} {s s' : S R
     exact quiet ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ hx rfl (by simp only [absConn, hp, absPhase])
   case forward c x u v d known clk n g hx hp hg hu hv hn hs =>
     exact quiet ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ hx rfl (by simp only [absConn, hp, absPhase])
-  case toCommit c x u v d known chg clk b hx hp hc hs hb =>
+  case giveUp c x u hx hp =>
+    exact quiet ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ hx rfl (by rcases hp with ⟨_, _, _, _, _, hp⟩ | ⟨_, _, _, hp⟩ <;> simp only [absConn, hp, absPhase])
+  case wayLost c x u known clk hx hp hc =>
+    exact quiet ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ hx rfl (by simp only [absConn, hp, absPhase])
+  case noCommit c x u v known clk gave b hx hp hb =>
+    have h : (s.opens (s.right == some c)).now = s.now ∧ (s.opens (s.right == some c)).segs = s.segs ∧ (s.opens (s.right == some c)).dur = s.dur ∧ (s.opens (s.right == some c)).gen = s.gen ∧
+        (s.opens (s.right == some c)).ends = s.ends ∧ (s.opens (s.right == some c)).delivered = s.delivered ∧ (s.opens (s.right == some c)).refused = s.refused ∧
+        (s.opens (s.right == some c)).conns = s.conns := by simp only [S.opens]; split <;> exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    exact quiet ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1, h.2.2.2.2.2.2.1⟩ hx (by simp only [S.setConn, h.2.2.2.2.2.2.2]; rfl) (by simp only [absConn, hp, absPhase])
+  case toCommit c x u v d known chg clk b hx hp hc hs hb _ =>
     exact quiet ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ hx rfl (by simp only [absConn, hp, absPhase])
   case ask c x u v d known chg t b hx hp hl hb hw =>
     exact quiet ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ hx rfl (by simp only [absConn, hp, absPhase])
-  case wayOver c x u known clk hx hp hc hl =>
+  case wayOver c x u known clk hx hp hc hl _ =>
     exact quiet ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ hx rfl (by simp only [absConn, hp, absPhase])
   case reserve c x u known clk y g hx hp hc hu hg =>
     exact quiet ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ hx rfl (by simp only [absConn, hp, absPhase])
-  case batch b hb hn => exact .refl
+  case batch b hb hn _ => exact .refl
   case stored n st hb =>
     obtain ⟨h1, h2⟩ := nb n st hb
     exact .one (.stored (m := n) ⟨Nat.le_of_lt h1, h2⟩) rfl
@@ -338,10 +347,10 @@ theorem CMove.sim (hp' : Honest p) {d₀ : D} {todo : List (List R)} {s s' : S R
     have h := (i.conns c x hx).2
     rw [hp] at h
     exact quiet ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ hx rfl (by simp only [absConn, hp, absPhase, not_lost, lost_mono h.2.2.1 hl])
-  case refuse c x u v known clk gave b hx hp hb =>
+  case refuse c x u hx hp hq =>
     have h := (i.conns c x hx).2
     rw [hp] at h
-    have hsec : (absConn p s x).phase.sec? = some u.sec ∧ ∀ r l n must clk, (absConn p s x).phase ≠ .ready r l (n + 1) must clk := by
+    have hsec : (absConn p s x).phase.sec? = some u.sec := by
       simp only [absConn, hp, absPhase]
       cases hl : s.lost u.k u.gen with
       | false => simp [Phase.sec?]
@@ -349,10 +358,10 @@ theorem CMove.sim (hp' : Honest p) {d₀ : D} {todo : List (List R)} {s s' : S R
         have : u.sec = 0 := by
           rcases Nat.eq_zero_or_pos u.sec with h' | h'
           · exact h'
-          · have := (h.2.1.sec h').1; simp [hl] at this
+          · have := (h.2.sec h').1; simp [hl] at this
         simp [Phase.sec?, this]
-    refine .one (.refuse (c := c) (x := absConn p s x) (sec := u.sec) (at_ hx) hsec.1 ((a.told.conns c _ (at_ hx)).noMore hsec.2)) ?_
-    simp only [S.abs, C.setConn, S.setConn, List.map_set, S.opens]; split <;> rfl
+    refine .one (.refuse (c := c) (x := absConn p s x) (sec := u.sec) (at_ hx) hsec hq) ?_
+    simp only [S.abs, C.setConn, S.setConn, List.map_set]; rfl
   case readOver c x u v known clk gave g b T late ex hx hp hg hu hb h1 hT hl hw =>
     have h := (i.conns c x hx).2
     rw [hp] at h
@@ -453,6 +462,7 @@ theorem CMove.sim (hp' : Honest p) {d₀ : D} {todo : List (List R)} {s s' : S R
       | asks u _ _ _ => rw [hp] at h; exact run u h.2.1 (by rw [hp]; rfl) (by rw [hp]; rfl)
       | commits u _ _ _ _ => rw [hp] at h; exact run u h.2.1 (by rw [hp]; rfl) (by rw [hp]; rfl)
       | way u _ _ => rw [hp] at h; exact run u h.2.1 (by rw [hp]; rfl) (by rw [hp]; rfl)
+      | fails u => rw [hp] at h; exact run u h.2 (by rw [hp]; rfl) (by rw [hp]; rfl)
     refine h1.trans (.one (.back fun c y r l sec k b hy hph => ?_) (by subst hs'; rfl))
     obtain ⟨x, hx, rfl⟩ : ∃ x, s.conns[c]? = some x ∧ absConn p s' x = y := by simpa using hy
     have h := (i.conns c x hx).2
@@ -477,6 +487,7 @@ theorem CMove.sim (hp' : Honest p) {d₀ : D} {todo : List (List R)} {s s' : S R
     | asks u _ _ _ => rw [hp] at h; exact run u h.2.1 (by rw [hp]; rfl)
     | commits u _ _ _ _ => rw [hp] at h; exact run u h.2.1 (by rw [hp]; rfl)
     | way u _ _ => rw [hp] at h; exact run u h.2.1 (by rw [hp]; rfl)
+    | fails u => rw [hp] at h; exact run u h.2 (by rw [hp]; rfl)
   case die w cl ri re hc hr =>
     have h1 : Moves p.toProg (s.abs p) { s.abs p with conns := (s.conns.map fun x => if x.worker == w then { x with phase := .idle, queue := [] } else x).map (absConn p s) } := by
       refine Moves.each (q := p.toProg) (s.abs p) [] (s.conns.map (absConn p s)) _ (by simp) fun j y y' hy hy' => ?_
@@ -494,7 +505,7 @@ theorem CMove.sim (hp' : Honest p) {d₀ : D} {todo : List (List R)} {s s' : S R
 
 inductive Reach (p : CProg R X V L O) (rules : CRules) (d : D) (workers : Nat) (todo : List (Nat × List R)) : S R D X V L O → Prop
   | init : Reach p rules d workers todo (init d workers todo)
-  | step {s s'} (a : CAct) : Reach p rules d workers todo s → Fair s a → step p rules s a = some s' → Reach p rules d workers todo s'
+  | step {s s'} (a : CAct) : Reach p rules d workers todo s → step p rules s a = some s' → Reach p rules d workers todo s'
 
 theorem Ok.init {d₀ : D} {workers : Nat} {todo : List (Nat × List R)} (hw : ∀ t ∈ todo, t.1 < workers) : Ok p (init d₀ workers todo : S R D X V L O) where
   batch := by constructor <;> simp [Commit.init, S.last]
@@ -520,21 +531,21 @@ theorem reach_ok (hp : Honest p) {d₀ : D} {workers : Nat} {todo : List (Nat ×
     refine ⟨.init hw, ?_⟩
     have : (init d₀ workers todo : S R D X V L O).abs p = C.init d₀ (todo.map (·.2)) := by simp [Commit.init, S.abs, C.init, absConn, absPhase]
     rw [this]; exact .init d₀ _
-  | step a _ hf hs ih =>
-    have m := cmoves p ih.1.batch hf hs
+  | step a _ hs ih =>
+    have m := cmoves p ih.1.batch hs
     exact ⟨ih.1.step hp ih.2 m, ih.2.moves (m.sim hp ih.1 ih.2)⟩
 
 /-- **The design that will be built is right.** For every program whose runs are noted as they are (`Honest`), tables that change only where a change
 says so (`Lawful`), any number of workers and connections with any requests, and every sequence of steps, dead workers, crashes, power losses
-and failed fsyncs that is `Fair`. -/
+and failed fsyncs. -/
 theorem commit_right (hp : Honest p) {d₀ : D} {workers : Nat} {todo : List (Nat × List R)} (hw : ∀ t ∈ todo, t.1 < workers) {s : S R D X V L O} (h : Reach p good d₀ workers todo s) :
     Right p.toProg d₀ (todo.map (·.2)) (s.abs p) := (reach_ok hp hw h).2.right
 
 /-- One state after another is moves of the core, so `real_time` and `same_connection` hold as they stand. -/
 theorem commit_moves (hp : Honest p) {d₀ : D} {workers : Nat} {todo : List (Nat × List R)} (hw : ∀ t ∈ todo, t.1 < workers) {s s' : S R D X V L O} {a : CAct}
-    (h : Reach p good d₀ workers todo s) (hf : Fair s a) (hs : step p good s a = some s') : Moves p.toProg (s.abs p) (s'.abs p) :=
+    (h : Reach p good d₀ workers todo s) (hs : step p good s a = some s') : Moves p.toProg (s.abs p) (s'.abs p) :=
   have i := reach_ok hp hw h
-  (cmoves p i.1.batch hf hs).sim hp i.1 i.2
+  (cmoves p i.1.batch hs).sim hp i.1 i.2
 
 /-! ## Who has the right of way gets through -/
 
@@ -542,7 +553,7 @@ theorem CMove.blamed {s s' : S R D X V L O} (i : Ok p s) (h : CMove p s s') (hb 
   have opens : ∀ b ex, (S.opens { s with excused := ex } b).blamed = false := by intro b ex; simp only [S.opens]; split <;> exact hb
   cases h
   case anew hs' => rcases hs' with ⟨rfl, _⟩ | ⟨_, _, _, _, _, _, rfl⟩ <;> exact hb
-  case refuse c x u v known clk gave b hx hp hb' =>
+  case noCommit c x u v known clk gave b hx hp hb' =>
     cases b with
     | false => rfl
     | true =>
@@ -557,12 +568,12 @@ theorem CMove.blamed {s s' : S R D X V L O} (i : Ok p s) (h : CMove p s s') (hb 
 
 /-- **Nobody waits forever for a lucky moment, and nothing is given up half way.** `blamed` is set when a run with the right of way, or a section after a
 pause whose route may change something (`reads` is false; it has sent something already), is refused although no failed fsync has taken away what it stands on. Under the good rules
-that never happens: the run ends with an answer. (That it gets the right of way is a matter of the queue in rule 9, which is not in this model.) -/
+that never happens. (That it is never stuck: `CommitAlive.lean`. That it gets the right of way is a matter of the queue in rule 9, which is not in this model.) -/
 theorem way_wins (hp : Honest p) {d₀ : D} {workers : Nat} {todo : List (Nat × List R)} (hw : ∀ t ∈ todo, t.1 < workers) {s : S R D X V L O} (h : Reach p good d₀ workers todo s) :
     s.blamed = false := by
   induction h with
   | init => rfl
-  | step a h hf hs ih => have i := reach_ok hp hw h; exact (cmoves p i.1.batch hf hs).blamed i.1 ih
+  | step a h hs ih => have i := reach_ok hp hw h; exact (cmoves p i.1.batch hs).blamed i.1 ih
 
 /-! ## The exception E1: whose clock need not fit -/
 
@@ -601,7 +612,7 @@ theorem CMove.late {s s' : S R D X V L O} (h : CMove p s s') (i : ∀ e ∈ (s.a
     rcases put _ _ e he with rfl | h
     · exact List.mem_cons_self
     · exact List.mem_cons_of_mem _ (i e h hl)
-  case refuse c x u v known clk gave b hx hp hb =>
+  case noCommit c x u v known clk gave b hx hp hb =>
     intro e he hl
     show e.id ∈ (s.opens _).excused
     rw [(opens' _).2]
@@ -639,11 +650,12 @@ theorem late_only (hp : Honest p) {d₀ : D} {workers : Nat} {todo : List (Nat �
     ∀ e ∈ (s.abs p).order, e.late.isSome → e.id ∈ s.excused := by
   induction h with
   | init => simp [Commit.init, S.abs, C.order, Seg.execs]
-  | step a h hf hs ih => have i := reach_ok hp hw h; exact (cmoves p i.1.batch hf hs).late ih
+  | step a h hs ih => have i := reach_ok hp hw h; exact (cmoves p i.1.batch hs).late ih
 
-/-- Only what ran for more than 5 ms (`slow`) or had the right of way is excused. -/
+/-- Only a section that had the right of way, or had begun 5 ms before, is excused. -/
 theorem excused_by {s s' : S R D X V L O} {a : CAct} (h : step p good s a = some s') :
-    s'.excused = s.excused ∨ ∃ c i, s'.excused = i :: s.excused ∧ i.1 = c ∧ (a = .place c true ∨ a = .publish c true ∨ a = .publish c false ∧ s.right = some c) := by
+    s'.excused = s.excused ∨ ∃ (c : Nat) (x : CConn R D X V L O) (u : Run R L), s.conns[c]? = some x ∧ s'.excused = (c, x.req, u.sec) :: s.excused ∧
+      ((∃ v known t, x.phase = .asks u v known t) ∨ ∃ v known clk gave, x.phase = .commits u v known clk gave) ∧ (s.right = some c ∨ u.since + 5 ≤ s.now) := by
   have opens : ∀ ex b, (S.opens { s with excused := ex } b).excused = ex := by intro ex b; simp only [S.opens]; split <;> rfl
   have opens' : ∀ b, (s.opens b).excused = s.excused := by intro b; simp only [S.opens]; split <;> rfl
   cases a
@@ -652,7 +664,7 @@ theorem excused_by {s s' : S R D X V L O} {a : CAct} (h : step p good s a = some
     obtain ⟨x, hx, h⟩ := h
     repeat' split at h
     all_goals first | (simp only [Option.bind_eq_some_iff] at h; obtain ⟨_, _, h⟩ := h; cases h; exact .inl rfl) | (cases h; done) | (cases h; exact .inl rfl) | skip
-    all_goals cases h; exact .inr ⟨c, _, rfl, rfl, by simp_all⟩
+    all_goals cases h; exact .inr ⟨c, x, _, hx, rfl, .inl ⟨_, _, _, ‹_›⟩, .inr (by simp_all)⟩
   case publish c slow =>
     simp only [step, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
     obtain ⟨x, hx, h⟩ := h
@@ -666,13 +678,16 @@ theorem excused_by {s s' : S R D X V L O} {a : CAct} (h : step p good s a = some
         simp only [S.setConn, S.placed, opens]
         split
         · exact .inl rfl
-        · refine .inr ⟨c, _, rfl, rfl, ?_⟩
+        · refine .inr ⟨c, x, _, hx, rfl, .inr ⟨_, _, _, _, ‹_›⟩, ?_⟩
+          refine (Classical.em (s.right = some c)).imp_right fun hr => ?_
           cases slow <;> simp_all)
   case reserve c =>
     simp only [step, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
     obtain ⟨x, hx, h⟩ := h
     split at h <;> try contradiction
     split at h <;> try contradiction
+    split at h
+    · cases h; exact .inl rfl
     simp only [Option.bind_eq_some_iff] at h
     obtain ⟨_, _, _, _, h⟩ := h
     cases h; exact .inl rfl

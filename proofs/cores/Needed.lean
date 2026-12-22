@@ -42,11 +42,14 @@ abbrev Demo := St Rt (List Nat) Nat (List Nat)
 /-- What of `Right` can simply be computed. -/
 def fine (s : Demo) : Bool :=
   decide (Orderly demo [] s.abs.order) && decide (s.abs.order.Pairwise fun a b => a.t ≤ b.t) && decide (∀ d ∈ s.abs.delivered, ∃ e ∈ s.abs.order, e.id = d.1 ∧ e.out = d.2) &&
-  decide ((s.abs.delivered.map (·.1)).Nodup) && decide (∀ i ∈ s.abs.refused, ∀ e ∈ s.abs.order, e.id ≠ i)
+  decide (s.abs.answered.Nodup) && decide (∀ e ∈ s.abs.order, e.id.2.2 = 0 ∨ (e.id.1, e.id.2.1, e.id.2.2 - 1) ∈ s.abs.delivered.map (·.1)) && decide (∀ i ∈ s.abs.refused, ∀ e ∈ s.abs.order, e.id ≠ i)
 
 theorem Right.fine {todo : List (List Rt)} {s : Demo} (h : Right demo [] todo s.abs) : fine s = true := by
   simp only [Cores.fine, Bool.and_eq_true, decide_eq_true_eq]
-  exact ⟨⟨⟨⟨h.orderly, h.clock.1⟩, h.told⟩, h.once.1⟩, h.refused⟩
+  refine ⟨⟨⟨⟨⟨h.orderly, h.clock.1⟩, h.told⟩, h.once.1⟩, fun e he => ?_⟩, h.refused⟩
+  cases hn : e.id.2.2 with
+  | zero => exact .inl rfl
+  | succ n => exact .inr (h.sent e he n hn)
 
 /-- With these rules a run of the demo service ends in a state that is not right. -/
 def Broken (rules : Rules) : Prop := ∃ todo s, Reach demo rules [] todo s ∧ ¬ Right demo [] todo s.abs

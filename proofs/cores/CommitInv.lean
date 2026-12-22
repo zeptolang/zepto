@@ -93,6 +93,7 @@ def PhaseOk (p : CProg R X V L O) (s : S R D X V L O) (c : Nat) : CPhase R D X V
       (only p u.r u.l known t).writes = [] ∧ t ≤ s.now ∧ block (only p u.r u.l known t).clock t ≤ s.gaveMax ∧ Behind p s u t ∧ (0 < u.sec → p.reads u.r = true)
   | .commits u v known clk gave => s.closing = some c ∧ RunOk p s u ∧ Closed p s gave ∧ clk ≤ s.now ∧ Whole p u known clk ∧ (s.right = some c → Holds s u known) ∧
       (s.right ≠ some c → u.gen = s.gen → Knows s v known ∧ ∀ k ∈ known, k.1 ∈ (only p u.r u.l known clk).looked) ∧ (s.right ≠ some c → 0 < u.sec → p.reads u.r = true)
+  | .fails u => (s.right ≠ some c ∧ s.closing ≠ some c) ∧ RunOk p s u
   | .way u known clk => (s.right = some c ∧ s.closing ≠ some c) ∧ RunOk p s u ∧ Holds s u known ∧ ∀ t, clk = some t → t ≤ s.now
 
 structure Ok (p : CProg R X V L O) (s : S R D X V L O) : Prop where

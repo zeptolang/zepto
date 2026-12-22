@@ -69,6 +69,9 @@ theorem Keep.phase {s s' : S R D X V L O} (k : Keep p s s') {c : Nat} (m : Mine 
     have := h2.gen; have := k.gen
     obtain ⟨h8, h9⟩ := h7 h (by omega)
     exact ⟨k.knows h2.gen (by rw [hg]; exact not_lost v) h8, h9⟩
+  | fails u =>
+    simp only [PhaseOk, ne_eq, hr, hc] at i ⊢
+    exact ⟨i.1, k.run i.2⟩
   | way u known clk =>
     simp only [PhaseOk, ne_eq, hr, hc] at i ⊢
     obtain ⟨h1, h2, h3, h4⟩ := i

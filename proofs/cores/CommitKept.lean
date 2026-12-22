@@ -146,10 +146,10 @@ theorem Ok.step (hp' : Honest p) {d₀ : D} {todo : List (List R)} {s s' : S R D
   have hpc : ∀ {v : Nat}, v ≤ s.last → ∀ ids g, Closed p s g → s.point v ids ≤ max (s.time s.last) g := fun hv ids g hg =>
     point_le (p := p) (Nat.le_trans (i.time_mono a.clock hv) (Nat.le_max_left _ _)) fun e he _ => hg.2 e (order_sub _ e he)
   cases h
-  case tick =>
-    have k : Keep p s { s with now := s.now + 1 } := .still rfl ⟨rfl, rfl⟩ (Nat.le_refl _) (Nat.le_succ _) ⟨rfl, Nat.le_refl _⟩
-    refine i.still ⟨i.batch.ne, i.batch.synced, i.batch.batch, i.batch.dur⟩ ⟨rfl, rfl⟩ ⟨rfl, rfl⟩ (Nat.le_refl _) (Nat.le_refl _) (Nat.le_succ_of_le i.gave) fun c x hx => ⟨(i.conns c x hx).1, ?_⟩
-    have m : Mine p s { s with now := s.now + 1 } c := by same
+  case tick n =>
+    have k : Keep p s { s with now := s.now + n } := .still rfl ⟨rfl, rfl⟩ (Nat.le_refl _) (Nat.le_add_right _ _) ⟨rfl, Nat.le_refl _⟩
+    refine i.still ⟨i.batch.ne, i.batch.synced, i.batch.batch, i.batch.dur⟩ ⟨rfl, rfl⟩ ⟨rfl, rfl⟩ (Nat.le_refl _) (Nat.le_refl _) (Nat.le_trans i.gave (Nat.le_add_right _ _)) fun c x hx => ⟨(i.conns c x hx).1, ?_⟩
+    have m : Mine p s { s with now := s.now + n } c := by same
     exact k.phase m (i.conns c x hx).2
   case start c x r rest hx hp ht =>
     have h := (i.conns c x hx).2
@@ -196,7 +196,7 @@ theorem Ok.step (hp' : Honest p) {d₀ : D} {todo : List (List R)} {s s' : S R D
       exact i.quiet ⟨rfl, rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, rfl, rfl⟩ rfl ⟨rfl, Nat.le_refl _, i.gave⟩ hx rfl rfl ⟨h.1, fun _ => h.2.1.l hs, by simp⟩ fun c' _ => still c'
     · simp only [hp, PhaseOk] at h
       exact i.quiet ⟨rfl, rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, rfl, rfl⟩ rfl ⟨rfl, Nat.le_refl _, i.gave⟩ hx rfl rfl ⟨⟨hr, by simp [S.setConn]⟩, fun _ => h.2.1.l hs, by simp⟩ fun c' hn => ⟨.rfl, ne_some h.1 hn, fun _ _ h => h⟩
-  case toCommit c x u v d known chg clk b hx hp hc hs hb =>
+  case toCommit c x u v d known chg clk b hx hp hc hs hb _ =>
     have h := (i.conns c x hx).2
     simp only [hp, PhaseOk] at h
     obtain ⟨h1, h2, h3, h4, h5, h6, h6'⟩ := h
@@ -234,7 +234,7 @@ theorem Ok.step (hp' : Honest p) {d₀ : D} {todo : List (List R)} {s s' : S R D
     · obtain ⟨g, h9, h10⟩ := h4 hl
       exact ⟨g, h9, by rw [h10]; exact seen_val⟩
     · rw [hn] at hy; exact seen_has hy
-  case wayOver c x u known clk hx hp hc hl =>
+  case wayOver c x u known clk hx hp hc hl _ =>
     have h := (i.conns c x hx).2
     simp only [hp, PhaseOk] at h
     obtain ⟨h1, h2, h3, h4⟩ := h
@@ -258,16 +258,32 @@ theorem Ok.step (hp' : Honest p) {d₀ : D} {todo : List (List R)} {s s' : S R D
     · have : v < s.segs.length := by grind
       show u.k ≤ s.last
       simp only [S.last]; omega
-  case refuse c x u v known clk gave b hx hp hb =>
+  case giveUp c x u hx hp =>
+    have h := (i.conns c x hx).2
+    rcases hp with ⟨v, d, known, chg', clk, hp⟩ | ⟨v, known, t, hp⟩
+    · simp only [hp, PhaseOk] at h
+      exact i.quiet ⟨rfl, rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, rfl, rfl⟩ rfl ⟨rfl, Nat.le_refl _, i.gave⟩ hx rfl rfl ⟨h.1, h.2.1.1, h.2.1.2, h.2.1.3⟩ fun c' _ => still c'
+    · simp only [hp, PhaseOk] at h
+      exact i.quiet ⟨rfl, rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, rfl, rfl⟩ rfl ⟨rfl, Nat.le_refl _, i.gave⟩ hx rfl rfl ⟨h.1, h.2.1.1, h.2.1.2, h.2.1.3⟩ fun c' _ => still c'
+  case wayLost c x u known clk hx hp hc =>
+    have h := (i.conns c x hx).2
+    simp only [hp, PhaseOk] at h
+    exact i.quiet ⟨rfl, rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, rfl, rfl⟩ rfl ⟨rfl, Nat.le_refl _, i.gave⟩ hx rfl rfl ⟨by simp [S.setConn, S.opens], h.2.1.1, h.2.1.2, h.2.1.3⟩
+      fun c' hn => ⟨ne_some h.1.1 hn, by simp [S.setConn, S.opens, hc], fun h' => by rw [h.1.1] at h'; cases h'; exact absurd rfl hn⟩
+  case refuse c x u hx hp hq =>
+    have h := (i.conns c x hx).2
+    simp only [hp, PhaseOk] at h
+    exact i.quiet ⟨rfl, rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, rfl, rfl⟩ rfl ⟨rfl, Nat.le_refl _, i.gave⟩ hx rfl rfl h.1 fun c' _ => still c'
+  case noCommit c x u v known clk gave b hx hp hb =>
     have h := (i.conns c x hx).2
     simp only [hp, PhaseOk] at h
     have hc := h.1
     by_cases hr : s.right = some c
     · simp only [S.opens, hr, beq_self_eq_true, ite_true]
-      exact i.quiet ⟨rfl, rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, rfl, rfl⟩ rfl ⟨rfl, Nat.le_refl _, i.gave⟩ hx rfl rfl ⟨by simp [S.setConn], by simp [S.setConn]⟩
+      exact i.quiet ⟨rfl, rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, rfl, rfl⟩ rfl ⟨rfl, Nat.le_refl _, i.gave⟩ hx rfl rfl ⟨⟨by simp [S.setConn], by simp [S.setConn]⟩, h.2.1.1, h.2.1.2, h.2.1.3⟩
         fun c' hn => ⟨ne_some hr hn, ne_some hc hn, fun h => by rw [hr] at h; cases h; exact absurd rfl hn⟩
     · simp only [S.opens, beq_eq_false_iff_ne.mpr hr, Bool.false_eq_true, ite_false]
-      exact i.quiet ⟨rfl, rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, rfl, rfl⟩ rfl ⟨rfl, Nat.le_refl _, i.gave⟩ hx rfl rfl ⟨hr, by simp [S.setConn]⟩ fun c' hn => ⟨.rfl, ne_some hc hn, fun _ _ h => h⟩
+      exact i.quiet ⟨rfl, rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, rfl, rfl⟩ rfl ⟨rfl, Nat.le_refl _, i.gave⟩ hx rfl rfl ⟨⟨hr, by simp [S.setConn]⟩, h.2.1.1, h.2.1.2, h.2.1.3⟩ fun c' hn => ⟨.rfl, ne_some hc hn, fun _ _ h => h⟩
   case right c x r l sec chg hx hp hr hs hw =>
     have h := (i.conns c x hx).2
     simp only [hp, PhaseOk] at h
@@ -309,7 +325,7 @@ theorem Ok.step (hp' : Honest p) {d₀ : D} {todo : List (List R)} {s s' : S R D
       | idle => simp [absConn, hph, absPhase] at h1
       | _ => simp only [absConn, hph, absPhase] at h1; split at h1 <;> simp at h1
     · exact Eq.mpr (congrArg (PhaseOk p _ c) (show (if w.more then .idle else x.phase) = x.phase by simp [hm])) (k.phase m h)
-  case batch b hb hn =>
+  case batch b hb hn _ =>
     refine i.still ⟨i.batch.ne, i.batch.synced, fun k st h => ?_, i.batch.dur⟩ ⟨rfl, rfl⟩ ⟨rfl, rfl⟩ (Nat.le_refl _) (Nat.le_refl _) i.gave fun c x hx => ⟨(i.conns c x hx).1, ?_⟩
     · rcases hb k st h with ⟨_, h1, h2⟩ | ⟨st', h1⟩
       · subst h1; exact ⟨h2, Nat.le_refl _⟩

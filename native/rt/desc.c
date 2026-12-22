@@ -40,33 +40,6 @@ Str *buf_done(Buf *b) {
 // boxed reports whether an optional of this type is a pointer to a word (see rt.h).
 static bool boxed(Desc *d) { return d->kind == K_INT || d->kind == K_FLOAT || d->kind == K_BOOL || d->kind == K_OPT; }
 
-static inline i64 eq_str(const Str *a, const Str *b) {
-    if (a == b) return 1;
-    i64 n = a->len;
-    if (n != b->len) return 0;
-    const u8 *ap = a->p, *bp = b->p;
-    if (n >= 8) {
-        u64 p, q;
-        __builtin_memcpy(&p, ap, 8);
-        __builtin_memcpy(&q, bp, 8);
-        if (p != q) return 0;
-        if (n == 8) return 1;
-        return memcmp(ap + 8, bp + 8, (size_t)(n - 8)) == 0;
-    }
-    if (n >= 4) {
-        u32 p, q;
-        __builtin_memcpy(&p, ap, 4);
-        __builtin_memcpy(&q, bp, 4);
-        if (p != q) return 0;
-        __builtin_memcpy(&p, ap + n - 4, 4);
-        __builtin_memcpy(&q, bp + n - 4, 4);
-        return p == q;
-    }
-    for (i64 i = 0; i < n; i++)
-        if (ap[i] != bp[i]) return 0;
-    return 1;
-}
-
 static inline i64 cmp_str(const Str *a, const Str *b) {
     if (a == b) return 0;
     i64 al = a->len, bl = b->len;

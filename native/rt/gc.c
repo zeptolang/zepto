@@ -226,7 +226,15 @@ static void collect(u64 size) { // before a block of this size is made
 
 static Arena *new_arena(u64 npages) {
     if (narenas == MAX_ARENAS) oom(false);
-    Arena *a = sys_mmap(npages * PAGE);
+    u64 size = npages * PAGE;
+    Arena *a = sys_mmap(size);
+    if (a && npages > ARENA_PAGES && (u64)a >> 32 != ((u64)a + size - 1) >> 32 && size < (u64)1 << 32) {
+        // An int of 32 bits in a slot of a stack that held a pointer before looks like k * 2^32 + a small number. It would
+        // keep a large block that lies there, and it is found at every collection: take the place beside it.
+        Arena *b = sys_mmap(size);
+        sys_munmap(a, size);
+        a = b;
+    }
     if (!a) oom(false);
     st_mapped += npages * PAGE;
     hold(npages * PAGE);

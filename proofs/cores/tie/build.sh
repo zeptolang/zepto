@@ -3,7 +3,8 @@
 # STORE=mc.c names the glue. STORE_RT=DIR: table.c and what it includes come from there instead (mutants.sh); the rest is kept.
 rt=$1 out=$2; shift 2
 here=$(cd "$(dirname "$0")" && pwd)
-F="-std=gnu11 -O2 -g -fPIC -fvisibility=hidden -ffp-contract=off -fno-stack-protector -fno-omit-frame-pointer -fno-math-errno -fno-strict-aliasing -fwrapv -w"
+F="-std=gnu11 -O2 -g -w -fPIC -fvisibility=hidden -ffp-contract=off -fno-stack-protector -fno-omit-frame-pointer -fno-math-errno"
+F="$F -fno-strict-aliasing -fwrapv"
 [ "$(uname -s)" = Darwin ] || F="$F -ffixed-x18"
 mkdir -p "$out" && rm -f "$out/failed"
 cc_() { ${CC:-cc} $F -I"$rt" -I"$here" "$@" || touch "$out/failed"; }

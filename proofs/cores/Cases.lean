@@ -39,15 +39,7 @@ structure Case where
   /-- what must be found; `""`: nothing -/
   want : String := ""
 
-def Case.run (c : Case) (max : Nat) : IO Bool := do
-  let (n, f) := explore demo c.rules [] c.todo c.b max
-  let got := match f with | none => "" | some f => f.what
-  let ok := if c.want == "" then f.isNone && n < max else got.startsWith c.want
-  IO.println s!"{if ok then "ok " else "BAD"} {c.name}: {n} states{if f.isNone then if n < max then ", nothing found" else ", STOPPED at the limit" else ""}"
-  if let some f := f then
-    IO.println s!"      {f.what}"
-    IO.println s!"      {" ; ".intercalate (f.steps.map fun a => ((reprStr a).replace "Cores.Act." "").replace "\n" " ")}"
-  (← IO.getStdout).flush
-  return ok
+def Case.run (c : Case) (max : Nat) : IO Bool :=
+  report c.name c.want max (walk ((init [] c.todo : St Rt (List Nat) Nat (List Nat)), c.b) (nexts demo c.rules) (fun s => check demo [] s.1) max)
 
 end Cores

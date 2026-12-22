@@ -1,7 +1,7 @@
 """Runs every interleaving of a small model of a lock-free step, under the memory rules of C11 and not only one after another.
 
 A thread is a list of steps; `x` below is a dict of its own variables, F a function of it.
-  ('store', LOC, F)     release store           ('load', VAR, LOC)    acquire load
+  ('store', LOC, F)     release store           ('load', VAR, LOC)    acquire load      ('rload', VAR, LOC)   relaxed load
   ('fence',)            sequentially consistent fence
   ('swap', VAR, LOC, F) x[VAR] = the last value, and stores F(x) at once behind it (an atomic addition or exchange; only for places that
                         nothing else stores to)
@@ -11,6 +11,7 @@ A thread is a list of steps; `x` below is a dict of its own variables, F a funct
   ('do', F)             changes x               ('sys', F)            F(x, world): a system call; the world is one for all
   ('send', CH)          a byte                  ('recv', CH)          waits for bytes and takes them; x['eof'] if the other side has died.
                                                 Who receives a byte knows what its sender knew: the system locks its buffer
+  ('take', CH)          like recv, but goes on if there is nothing     ('poll', CH)  waits until recv would go on, and takes nothing
   ('if', F, LABEL)      ('go', LABEL)   ('claim', F, TEXT)   ('at', LABEL)   ('end',)
 LOC may be a string or a function of x (a slot of a ring).
 
@@ -118,6 +119,9 @@ class Model:
             for i in range(view[p], len(mem[p])):
                 v, known = mem[p][i]; nv = list(map(max, view, known)); nv[p] = max(nv[p], i)
                 yield out(x={**x, op[1]: v}, view=tuple(nv), note=f'= {v}')
+        elif k == 'rload':
+            p = place(op[2])
+            for i in range(view[p], len(mem[p])): yield out(x={**x, op[1]: mem[p][i][0]}, view=view[:p] + (i,) + view[p + 1:], note=f'= {mem[p][i][0]}')
         elif k == 'store':
             p = place(op[1]); v = op[2](x)
             for i in range(view[p] + 1, len(mem[p]) + 1): yield self.put(s, t, p, i, v, x, f'= {v}' + ('' if i == len(mem[p]) else ' (ordered before others)'), op)
@@ -148,11 +152,13 @@ class Model:
             yield self.put(s, t, p, len(mem[p]), v, x, f'= {v}', op)
         elif k == 'send':
             c = dict(chans); c[op[1]] = tuple(map(max, c.get(op[1], view), view)); yield out(chans=tuple(sorted(c.items())))
-        elif k == 'recv':
-            c = dict(chans); other = self.names.index(op[1].split('>')[0])
-            if op[1] in c: v = c.pop(op[1]); yield out(x={**x, 'eof': False}, view=tuple(map(max, view, v)), chans=tuple(sorted(c.items())))
-            elif threads[other][0] < 0 or self.code[other][threads[other][0]][0] == 'end':  # who has ended has stored everything before
-                yield out(x={**x, 'eof': True}, view=tuple(map(max, view, threads[other][2])))
+        elif k in ('recv', 'take', 'poll'):
+            c = dict(chans); other = self.names.index(op[1].split('>')[0]); over = threads[other][0] < 0 or self.code[other][threads[other][0]][0] == 'end'
+            if k == 'poll':
+                if op[1] in c or over: yield out()
+            elif op[1] in c: v = c.pop(op[1]); yield out(x={**x, 'eof': False}, view=tuple(map(max, view, v)), chans=tuple(sorted(c.items())))
+            elif over: yield out(x={**x, 'eof': True}, view=tuple(map(max, view, threads[other][2])))  # who has ended has stored everything before
+            elif k == 'take': yield out(x={**x, 'eof': False}, note='nothing')
         elif k != 'end': raise SystemExit(f'what is {op}?')
 
     def put(self, s, t, p, i, v, x, note, op):

@@ -838,6 +838,9 @@ void data_open(Str *dir) {
     for (i64 i = 0; i < program->ntables; i++)
         if (table_size(program->tables[i]) > 0) failf("rows were added to `%s` before serve() opened the data", program->tables[i]->name);
     Str *path = journal.path = path_join(dir, "tables.jsonl");
+    if (jproc_wanted()) // descriptors 0 to 2 must not be the lock or the data: the journal process closes them
+        for (i64 fd; (fd = open_file(S("/dev/null"), oflags(L_RDWR, D_RDWR))) >= 0;)
+            if (fd > 2) { sys_close(fd); break; }
     lock_folder(dir, path);
     jproc_start();
     i64 early = open_file(path, oflags(L_CLOEXEC, D_CLOEXEC)); // reading it can take a while
@@ -1013,7 +1016,7 @@ i64 journal_rewrite(Str *path, RanList migrated, void (*keep)(Str *path)) {
         if (i == 0) put_out(&o), journal_kill("half-written");
     }
     put_out(&o);
-    i64 r = sys_fsync(o.fd);
+    i64 r = journal_sync_fd(o.fd);
     if (r < 0) failf("%s: %s", o.path, rt_errno_text(-r));
     sys_close(o.fd);
     rewriting = -1;

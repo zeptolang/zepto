@@ -1,7 +1,7 @@
 """The whole server with its journal process (ZEPTO_WORKERS=1) and without it, on macOS and Linux.
      server.py ZC RT RT_TEST [--rounds N] [--only NAME]
 RT_TEST is the runtime built with HOOKS=RT_TEST sh native/rt/build.sh: there the disk can be made slow or fail."""
-import http.client, http.server, json, os, platform, random, re, shutil, signal, socket, subprocess, sys, tempfile, threading, time
+import http.client, http.server, json, os, platform, random, re, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__)); LINUX = sys.platform == "linux"
 ARGS = sys.argv[1:]
@@ -31,11 +31,11 @@ def children(pid):
     return out
 
 class Server:
-    def __init__(self, exe, folder, workers, **env):
+    def __init__(self, exe, folder, workers, pre=(), **env):
         self.folder, self.file = folder, folder + "/tables.jsonl"
         with socket.socket() as s: s.bind(("127.0.0.1", 0)); self.port = s.getsockname()[1]
         self.log = open(folder + ".log", "ab+"); self.log_from = self.log.tell()
-        self.p = subprocess.Popen([exe, str(self.port), folder], env={**os.environ, "ZEPTO_WORKERS": str(workers), **{k: str(v) for k, v in env.items()}}, stdout=subprocess.DEVNULL, stderr=self.log)
+        self.p = subprocess.Popen([*pre, exe, str(self.port), folder], env={**os.environ, "ZEPTO_WORKERS": str(workers), **{k: str(v) for k, v in env.items()}}, stdout=subprocess.DEVNULL, stderr=self.log)
         servers.append(self); end = time.time() + 60
         while True:
             if self.p.poll() is not None: raise RuntimeError(f"the server ended with {self.p.returncode}: {self.said()}")
@@ -86,14 +86,14 @@ class Load:
                 else: a = self.s.add(key, c, "t" * r.choice([0, 10, 300, 5000]))
             except (OSError, http.client.HTTPException): return
             with self.lock:
-                if a[0] in (200, 201): self.done.append(key) if key else setattr(self, "bumps", int(a[1]))
+                if a[0] in (200, 201): self.done.append(key) if key else setattr(self, "bumps", max(self.bumps, int(a[1])))
                 else: self.other.append(a)
     def end(self): self.stop = True; [t.join() for t in self.ts]
 
 def holds(s, load, what):
     now = s.items(); lost = [k for k in load.done if k not in now]
     check(not lost, f"{what}: {len(lost)} of {len(load.done)} answered items are lost", lost[:5])
-    check(now.get("one", 0) in (load.bumps, load.bumps + 1), f"{what}: the counter", now.get("one"), load.bumps)
+    check(not load.bumps or now.get("one", 0) in (load.bumps, load.bumps + 1), f"{what}: the counter", now.get("one"), load.bumps)
     return len(load.done)
 
 # --- the tests: exe, test build, workers ---
@@ -187,6 +187,58 @@ def stopped(exe, test, w):
     s = Server(exe, d, w); t = time.time(); r = subprocess.run([exe, str(s.port + 1), d], env={**os.environ, "ZEPTO_WORKERS": str(w)}, capture_output=True, text=True, timeout=60); took = time.time() - t
     check(r.returncode == 1 and "another program is running" in r.stderr, f"{w}: a second one", r); check(took < 2, f"{w}: a second one gives up at once", took); s.stop(); return f"a second one gives up after {took:.1f} s"
 
+def bell(exe, test, w):
+    """Lines that fill the ring all the time: a route takes the byte of the bell that the loop has been told of. Once both slept for ever."""
+    s = Server(exe, folder("bell"), w); end = time.time() + 6; n = [0]
+    def run(i):
+        c = s.conn(); k = 0; c.timeout = 20
+        while time.time() < end: k += 1; a = s.add(f"{i}-{k}", c, "t" * 40000); assert a[0] == 201, a; n[0] += 1
+        return True
+    a = at_once(64, run); check(a == [True] * 64, f"{w}: 64 clients with lines of 40 KB", [x for x in a if x is not True][:3]); s.kill() if any(x is not True for x in a) else s.stop(); return f"{n[0]} answers"
+
+def used(pid):
+    if LINUX: x = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split(); return (int(x[11]) + int(x[12])) / os.sysconf("SC_CLK_TCK")
+    m, x = subprocess.run(["ps", "-o", "cputime=", "-p", str(pid)], capture_output=True, text=True).stdout.strip().rsplit(":", 1); return 60 * int(m.split(":")[-1]) + float(x)
+
+def gone(exe, test, w):
+    """The disk stands still while clients leave, say that they send no more, or go on asking. That costs no processor time and no memory without end."""
+    if not w: return
+    s = Server(exe, folder("gone"), w); s.add("one"); add = lambda k: (b := json.dumps({"key": k, "text": ""})) and f"POST /items HTTP/1.1\r\nHost: x\r\nContent-Length: {len(b)}\r\n\r\n{b}".encode()
+    c = {k: socket.create_connection(("127.0.0.1", s.port), timeout=20) for k in ("stays", "closes", "resets", "half", "asks", "last", "stream")}; c["stream"].sendall(b"GET /events?k=200 HTTP/1.1\r\nHost: x\r\n\r\n"); time.sleep(.1); os.kill(s.kids[0], signal.SIGSTOP)
+    try:
+        for k in c:
+            if k != "stream": c[k].sendall(add(k) if k != "last" else add(k).replace(b"Host: x", b"Host: x\r\nConnection: close") + add("not taken"))
+        time.sleep(.3); c["closes"].close(); c["stream"].close(); c["resets"].setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0)); c["resets"].close(); c["half"].shutdown(socket.SHUT_WR)
+        c["asks"].settimeout(1); asked = 0
+        try:
+            while asked < 200_000: c["asks"].sendall(b"GET /items HTTP/1.1\r\nHost: x\r\n\r\n" * 100); asked += 100
+        except socket.timeout: pass
+        time.sleep(.3); t = used(s.p.pid); time.sleep(1.5); t = used(s.p.pid) - t; mb = int(subprocess.run(["ps", "-o", "rss=", "-p", str(s.p.pid)], capture_output=True, text=True).stdout) / 1024 if not LINUX else int(re.search(r"VmRSS:\s*(\d+)", open(f"/proc/{s.p.pid}/status").read())[1]) / 1024
+    finally: os.kill(s.kids[0], signal.SIGCONT)
+    check(t < .15, f"the server computes for {t:.2f} of 1.5 s while the disk stands still"); check(asked < 200_000 and mb < 100, "a connection may ask on without end", asked, mb); c["asks"].settimeout(20)
+    for k in ("stays", "half", "last", "asks"): a = c[k].recv(4000); check(a.startswith(b"HTTP/1.1 201"), f"the answer of `{k}`", a[:200])
+    check(s.items().keys() == {"one", "stays", "closes", "resets", "half", "asks", "last"}, "what is stored", s.items()); s.stop(); return f"{asked} requests until it did not listen, {mb:.0f} MB"
+
+def twice(exe, test, w):
+    """Two failures, one after the other. Once the service answered 503 for ever afterwards."""
+    if not w: return
+    for how in ("the process dies", "the file cannot be opened again"):
+        flag = BOX + "/twice"; d = folder("twice"); s = Server(test, d, w, ZEPTO_TEST_FSYNC=flag); s.add("one"); open(flag, "w").close(); a = s.add("two"); check(a[0] == 500, f"{how}: the disk fails", a)
+        if how == "the process dies": os.kill(s.kids[0], 9); time.sleep(.2)
+        else: os.chmod(s.file, 0)
+        os.remove(flag); a = [s.add(f"a{i}")[0] for i in range(2)]; os.chmod(s.file, 0o600); a += [s.add(f"b{i}")[0] for i in range(4)]
+        if how == "the process dies" or os.getuid(): check("the journal process has ended" in s.said(), f"{how}: the log says so", s.said())
+        check(a == [201] * 6, f"{how}: the disk works again", a); s.stop(); s = Server(exe, d, w); check(len(s.items()) == 7, f"{how}: after a restart", s.items()); s.stop()
+
+def closed(exe, test, w):
+    """Started without stdin, stdout and stderr (`<&- >&-`): the lock of the folder must not be one of them, or the journal process gives it up."""
+    if not w: return
+    d = folder("closed"); s = Server(test, d, w, pre=("sh", "-c", 'exec "$@" <&- >&-', "x"), ZEPTO_TEST_SYNC_MS=20); s.add("one"); os.kill(s.kids[0], signal.SIGSTOP); t = threading.Thread(target=lambda: at_once(1, lambda i: s.add("old"))); t.start(); time.sleep(.2); s.kill()
+    try: r = subprocess.run([exe, str(s.port + 1), d], env={**os.environ, "ZEPTO_WORKERS": "1"}, capture_output=True, text=True, timeout=30); check("another program is running" in r.stderr, "a second server while the old journal process writes", r)
+    except subprocess.TimeoutExpired: check(False, "a second server starts while the old journal process still writes")
+    finally: os.kill(s.kids[0], signal.SIGCONT)
+    t.join(); s.gone(); s = Server(exe, d, w); check({"one"} <= s.items().keys() <= {"one", "old"}, "what is there", s.items()); s.stop()
+
 def full(exe, test, w):
     """A disk that is really full (Linux: /dev/shm): only the request that finds it full fails."""
     if not LINUX or os.statvfs("/dev/shm").f_bavail * 4096 > 1 << 30: return "not here"
@@ -209,7 +261,7 @@ try:
     cpu = "arm64" if platform.machine() in ("arm64", "aarch64") else "amd64"; exes = []
     for rt, name in ((RT, "service"), (RT_TEST, "service-test")):
         exes.append(f"{BOX}/{name}"); subprocess.run([ZC, "build", HERE + "/service.zepto", "-o", exes[-1], "--target", f"{'linux' if LINUX else 'darwin'}/{cpu}", "--rt", rt, "--tls", os.path.dirname(RT) + "/tls_arm64.elf"], check=True)
-    for f in (order, failing, big_lines, full, rewritten, stopped, journal_killed, server_killed):
+    for f in (order, failing, twice, big_lines, bell, gone, full, closed, rewritten, stopped, journal_killed, server_killed):
         if ONLY and f.__name__ != ONLY: continue
         for w in (1, 0):
             t = time.time(); n = len(bad)

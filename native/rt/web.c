@@ -713,6 +713,7 @@ typedef struct Conn {
     bool pending_work; // deferred pipelined work to kick on next loop turn
     Coro *active; // active/suspended route coroutine for this connection, or 0
     RespQ *qhead, *qtail; // per-connection FIFO response queue for data_sync
+    i64 qbytes; // about how much memory the answers in it take
 } Conn;
 
 typedef struct WaitSlot {
@@ -853,6 +854,12 @@ static void poll_conn(Conn *c, bool read, bool write, bool add) {
     }
 }
 
+// Out of the loop of events. Linux reports a connection that is gone for good again and again, whatever poll_conn asks for.
+static void poll_none(Conn *c) {
+    if (L) sc(21, 0, poll_fd, 2, c->fd, 0, 0, 0), c->poll_r = c->poll_w = false; // EPOLL_CTL_DEL
+    else poll_conn(c, false, false, false);
+}
+
 static void conn_close_ptr(Conn *c) {
     if (!c || c->closed) return;
     c->closed = true;
@@ -916,6 +923,7 @@ static void queue_answer(Conn *c, Answer *a, i64 wait, i64 arena, bool head, boo
     item->close = close;
     item->waitclose = waitclose;
     item->waits = waits;
+    c->qbytes += 1000 + (a->body ? a->body->len : 0);
     if (c->qtail) c->qtail->next = item;
     else c->qhead = item;
     c->qtail = item;
@@ -2699,7 +2707,7 @@ static void work(Conn *c) {
             c->drain = 0;
         }
     }
-    while (!c->closed && !c->closing && !c->stop_read && !c->drain && !c->active && serve_one(c)) {
+    while (!c->closed && !c->closing && !c->stop_read && !c->drain && !c->active && !(c->qhead && c->qbytes > 1 << 20) && serve_one(c)) {
         if (c->out.n - c->sent > 1 << 20) break;
     }
     if (c->closed) return;
@@ -2724,7 +2732,7 @@ static void on_read_active(Conn *c, bool err_hup) {
     if (co->is_events) {
         if (err_hup) {
             c->eof = true, co->write_err = true, co->client_gone = true, co->wake_now = true;
-            poll_conn(c, false, c->poll_w, false);
+            poll_none(c);
             return;
         }
         u8 tmp[4096];
@@ -2774,12 +2782,16 @@ static void on_read_active(Conn *c, bool err_hup) {
     }
 }
 
+// Answers wait for the disk, and this connection has nothing to say that can be used before they are gone. The socket must
+// not wake the loop for it again and again. flush_queued listens again.
+static bool deaf(Conn *c) { return c->qhead && (c->eof || (c->stop_read && !c->drain) || c->qbytes > 1 << 20); }
+
 static void on_read(Conn *c) {
     u8 tmp[65536];
     i64 total_read = 0;
     for (;;) {
         if (c->closed || c->active) return;
-        if ((c->closing || c->stop_read) && !c->drain) break;
+        if (((c->closing || c->stop_read) && !c->drain) || deaf(c)) break;
         i64 want;
         if (c->drain && !c->chd) {
             if (c->drain < 4096) want = 4096;
@@ -2842,6 +2854,7 @@ static void on_read(Conn *c) {
         if (r < want || total_read >= MAX_HEADER + (4 << 20)) break;
     }
     if (!c->closed && !c->active && !c->qhead && c->eof && c->out.n == 0 && !c->linger) conn_close_ptr(c);
+    else if (!c->closed && deaf(c)) poll_conn(c, false, c->poll_w, false);
 }
 
 static void finish_coro(Coro *co, bool run_next) {
@@ -2861,7 +2874,7 @@ static void flush_queued(Conn *c, i64 synced, bool lost_pass, bool run_next) {
     while (c->qhead && (lost_pass || c->qhead->wait <= synced)) {
         RespQ *q = c->qhead;
         c->qhead = q->next;
-        if (!c->qhead) c->qtail = 0;
+        if (!c->qhead) c->qtail = 0, c->qbytes = 0;
         if (q->is_raw) {
             out_add(c, q->raw);
             if (q->waitclose) c->waitclose = true;
@@ -2876,6 +2889,7 @@ static void flush_queued(Conn *c, i64 synced, bool lost_pass, bool run_next) {
             unread(c, q->waits);
         }
     }
+    if (!c->poll_r && !c->active && !c->eof && !deaf(c)) poll_conn(c, true, c->poll_w, false);
     if (flush_conn(c) && !c->closed && !c->active && !c->closing && !c->stop_read && !c->drain && !c->qhead && c->in.n > c->at && !c->body_wait) {
         if (run_next) work(c);
         else c->pending_work = true;
@@ -3112,7 +3126,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             if (rem < wait_ns) wait_ns = rem;
         }
         for (Coro *co = coro_all; co && wait_ns > 0; co = co->next) {
-            if (co->wake_now || (co->wait_sync && !on_way)) {
+            if (co->wait_sync ? !on_way : co->wake_now) {
                 wait_ns = 0;
             } else if (co->waiting || co->wait_write) {
                 i64 rem = co->until_ns - now_ns;
@@ -3214,6 +3228,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             }
             if (rd && !c->closed) {
                 if (c->active) on_read_active(c, err_hup);
+                else if (err_hup && c->qhead) conn_close_ptr(c); // nobody is there to get the answers
                 else on_read(c);
             }
         }

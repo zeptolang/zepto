@@ -10,7 +10,7 @@ import sys
 p, a, b = sys.argv[1:]; s = open(p).read(); assert s.count(a) == 1, (a, s.count(a)); open(p, "w").write(s.replace(a, b))
 PY
     sh "$t/$1/build.sh" > /dev/null && HOOKS="$t/$1/test.elf" sh "$t/$1/build.sh" > /dev/null || exit 1
-    if timeout 100 python3 tests/workers/server.py "$zc" "$t/$1/rt_arm64.elf" "$t/$1/test.elf" --only $2 --rounds 6 > "$t/$1/out" 2>&1
+    if timeout 150 python3 tests/workers/server.py "$zc" "$t/$1/rt_arm64.elf" "$t/$1/test.elf" --only $2 --rounds 6 > "$t/$1/out" 2>&1
     then echo "NOT CAUGHT: $1"; bad=1; else echo "caught: $1: $(grep -m1 FAILED: "$t/$1/out" | cut -c1-150)"; fi
 }
 try fetch-does-not-wait order web.c 'if (seq <= last_synced) return true;' 'if (seq <= last_synced || seq) return true;'
@@ -22,4 +22,12 @@ try no-wait-for-the-lock server_killed journal.c '|| i == 500 ||' '|| i == 0 ||'
 try second-server-waits stopped journal.c '|| server_runs(path))' '|| (server_runs(path) && i == 499))'
 try errors-ignored failing jproc.c '            if (error) set(&J->error, word(file, -error));
             else set(&J->done' '            error = 0, set(&J->done'
+try loop-sleeps-at-the-bell bell jproc.c 'void jproc_news(void) { hear(false); }' 'void jproc_news(void) { hear(true); }'
+try nobody-is-deaf gone web.c 'static bool deaf(Conn *c) { return c->qhead &&' 'static bool deaf(Conn *c) { return c->qhead && c->qbytes < 0 &&'
+try gone-for-good-stays gone web.c 'else if (err_hup && c->qhead) conn_close_ptr(c);' 'else if (err_hup && c->qhead) on_read(c);'
+try stream-gone-stays gone web.c 'if (co->wait_sync ? !on_way : co->wake_now) {' 'if (co->wake_now || (co->wait_sync && !on_way)) {'
+try answers-without-end gone web.c '|| c->qbytes > 1 << 20); }' '); }'
+try old-error-stays twice jproc.c '    P.dead_error = 0; // the caller' '    // the caller'
+try cannot-open-and-stays twice jproc.c '            if (fd < 0) sys_exit(1);' '            if (fd < 0) set(&J->error, word(file_of(w), 13));'
+try lock-is-stdin closed journal.c 'if (jproc_wanted()) // descriptors' 'if (0) // descriptors'
 [ $bad = 0 ] && echo "ALL CAUGHT" || echo "SOME NOT CAUGHT"; exit $bad

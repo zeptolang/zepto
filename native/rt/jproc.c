@@ -18,7 +18,7 @@
 //
 // Room on the disk is reserved by the server before it takes a line. So a full disk fails the one route that found it full, as
 // before, and not all that wait. Where nothing can be reserved the server writes the line itself, and only fsync is left to
-// the process.
+// the process: `direct` says how far. Before it writes one, the process must be done with all lines in the ring.
 #include "jproc.h"
 #include "files.h"
 
@@ -27,7 +27,7 @@
 
 typedef struct Shared {
     __attribute__((aligned(128))) i64 put; // the server: the lines before this place are taken. word()
-    i64 direct;                            // before this place the server has written itself
+    i64 direct;                            // everything before this place is in the file: the server has written there itself
     i64 start;                             // where the first line of the file comes
     __attribute__((aligned(128))) i64 done; // the process: everything before this place is on the disk. word()
     i64 error;                              // why it has stopped, with the number of the file; it waits for another file then
@@ -49,6 +49,7 @@ static struct {
     i64 at;        // where the next line comes; J->put is moved there by jproc_go
     i64 reserved;  // the disk has room up to here
     i64 chunk;     // so much is reserved next time; 0: this file system cannot
+    i64 in_ring;   // the end of the last line that went into the ring
     i64 dead_error; // when the server had to do the rest itself
     bool dead_sync;
     i64 nturns, first; // batches on their way: the end of the last line of each, and its number
@@ -107,14 +108,14 @@ static _Noreturn void process(void) {
         if (file_of(w) != file) {
             if (fd >= 0) sys_close(fd);
             fd = sys_open(J->path, oflags(L_RDWR | L_CLOEXEC, D_RDWR | D_CLOEXEC), 0);
-            file = file_of(w), done = J->start, error = fd < 0 ? fd : 0;
-            if (error) set(&J->error, word(file, -error));
+            if (fd < 0) sys_exit(1); // the server has the file open, and goes on alone
+            file = file_of(w), done = J->start, error = 0;
             set(&J->done, word(file, done));
             ring_bell(&J->server_asleep);
             continue;
         }
         if (put > done && !error) {
-            error = write_out(fd, later(done, J->direct), put);
+            error = write_out(fd, later(done, get(&J->direct)), put);
             if (!error && (error = journal_sync_fd(fd))) J->sync = 1;
             if (error) set(&J->error, word(file, -error));
             else set(&J->done, word(file, done = put));
@@ -209,14 +210,15 @@ static void publish(void) {
 // The process has read what is written here before it takes the file, and everything is on the disk before the next one is
 // opened (jproc_settle), or it has stopped: so nobody reads while this writes.
 void jproc_open(Str *path, i64 fd, i64 size, i64 no) {
+    P.dead_error = 0; // the caller has a file that works again
     if (!P.pid) return;
     const char *p = cpath(path);
     i64 n = 0;
     while (p[n]) n++;
     if (n >= (i64)sizeof J->path) return jproc_stop();
     memcpy(J->path, p, n + 1);
-    P.fd = fd, P.at = P.reserved = P.last_end = size, P.chunk = 1 << 16;
-    P.last_no = no, P.nturns = P.first = P.dead_error = 0;
+    P.fd = fd, P.at = P.reserved = P.in_ring = P.last_end = size, P.chunk = 1 << 16;
+    P.last_no = no, P.nturns = P.first = 0;
     J->error = J->sync = 0;
     J->start = J->direct = P.start = size;
     P.file = P.file % 65535 + 1;
@@ -236,7 +238,7 @@ static i64 on_disk(void) {
 
 i64 jproc_fd(void) { return P.pid ? P.bell : -1; }
 
-// The process has died (kill -9, no memory). What it has not confirmed is still in the ring.
+// The process has died (kill -9, no memory, or it could not open the file). What it has not confirmed is still in the ring.
 static void take_over(void) {
     i64 st;
     while (sys_call(260, 7, P.pid, (i64)&st, 0, 0, 0, 0) == -E_INTR) {} // wait4: from here on it writes nothing more
@@ -253,12 +255,15 @@ static void take_over(void) {
     if (!P.dead_error) J->done = word(P.file, put);
 }
 
-void jproc_news(void) {
+static void hear(bool sleeps) {
     u8 b[64];
     if (!P.pid) return;
-    i64 n = sys_read(P.bell, b, sizeof b);
-    if (n <= 0 && n != -E_INTR) take_over();
+    i64 n = sys_call(207, 29, P.bell, (i64)b, sizeof b, sleeps ? 0 : rt_os == 0 ? 0x40 : 0x80, 0, 0); // recvfrom, MSG_DONTWAIT
+    if (n <= 0 && n != -E_INTR && n != (rt_os == 0 ? -11 : -35)) take_over(); // EAGAIN
 }
+
+// The loop has been told that a byte is there. A route that ran since then may have taken it (wait_for), so this must not sleep.
+void jproc_news(void) { hear(false); }
 
 bool jproc_rest(void) {
     if (!P.pid || !P.nturns) return false;
@@ -272,14 +277,17 @@ bool jproc_rest(void) {
 static void wait_for(i64 place) {
     while (P.pid && !failed() && on_disk() < place) {
         lie_down(&J->server_asleep);
-        if (!failed() && on_disk() < place) jproc_news(); // sleeps until a byte comes
+        if (!failed() && on_disk() < place) hear(true); // until a byte comes
         set(&J->server_asleep, 0);
     }
 }
 
+#define E_CANNOT (rt_os == 0 ? 95 : 45) // EOPNOTSUPP, ENOTSUP
+
 // Room on the disk up to this place. The file keeps its length, only its blocks are there already.
 static i64 reserve(i64 end) {
     if (end > file_limit()) return -27; // EFBIG
+    if (!P.chunk) return -E_CANNOT;
     while (P.reserved < end) {
         i64 n = later(P.chunk, end - P.reserved), r;
         if (rt_os == 0) r = sys_linux(47, P.fd, 1, P.reserved, n, 0, 0); // fallocate(FALLOC_FL_KEEP_SIZE)
@@ -292,6 +300,7 @@ static i64 reserve(i64 end) {
             r = sys_darwin(92, P.fd, 42, (i64)&s, 0, 0, 0); // F_PREALLOCATE
         }
         if (r == -E_INTR) continue;
+        if (r == -E_CANNOT || r == -38 || r == -22) P.chunk = 0; // ENOSYS, EINVAL
         if (r < 0) return r;
         P.reserved += n;
         if (P.chunk < 1 << 20) P.chunk *= 2;
@@ -316,20 +325,22 @@ i64 jproc_put(const u8 *p, i64 n) {
         for (i64 at = P.at; n;) {
             i64 k = at % RING, m = n < RING - k ? n : RING - k;
             memcpy(J->ring + k, p, m);
-            p += m, at += m, n -= m, P.at = at;
+            p += m, at += m, n -= m, P.at = P.in_ring = at;
         }
         return 0;
     }
     // The server writes the line itself, as it does without the process, and learns at once what is wrong. Nothing before it
     // may be missing in the file then.
-    publish();
-    wait_for(P.at);
-    if ((r = state())) return r;
+    if (on_disk() < P.in_ring) {
+        publish();
+        wait_for(P.in_ring);
+        if ((r = state())) return r;
+    }
     r = sys_call(62, 199, P.fd, P.at, 0, 0, 0, 0); // lseek
     if (r >= 0) r = write_fully(P.fd, p, n);
     if (r < 0) return r;
     P.at += n;
-    J->direct = P.at;
+    set(&J->direct, P.at);
     if (P.reserved < P.at) P.reserved = P.at;
     return 0;
 }
@@ -361,7 +372,7 @@ void jproc_settle(void) {
     wait_for(P.at);
     while (P.pid && !answered()) { // it has not even opened the file yet
         lie_down(&J->server_asleep);
-        if (!answered()) jproc_news();
+        if (!answered()) hear(true);
         set(&J->server_asleep, 0);
     }
 }

@@ -5,7 +5,8 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 ## Security
 
 - A flood of logins holds up the logins of everybody else, though not other requests: a service checks at most about 40 passwords a second on a fast ARM64 processor, and only a few on an x86-64 processor without SHA instructions. If the machine is busy with other programs too, the other requests wait as well.
-- **Memory has no limit.** Requests that have begun are kept whole until they are complete, without a login: 400 of 1 MB each hold about 500 MB. A number from a request in `"x" * n` can fill the machine. Limit the number of connections in a proxy, and the memory of the service in the system.
+- **Unfinished requests can use up the memory**, without a login: what has arrived is kept until the request is complete. With `ZEPTO_MEMORY=256M` about 200 of 1 MB each were enough. Then requests that change something answered 500 and connections were closed until the others had gone; the service itself went on. Limit the number of connections in a proxy.
+- What a slow client has not read yet lies in memory of the system, which the limit of the service does not count: 400 clients that read answers of 1 MB slowly held 332 MB there. In a small container that can end the service.
 - `read_file("files/" + name)` with a name from a query or a body can read outside the folder: only names that are a part of the path are checked. Allow only the characters that you need.
 - `fetch` with an address from a request reaches whatever the server can reach, unless you write `public=true` (see [SPEC-ops.md](SPEC-ops.md)).
 
@@ -20,7 +21,8 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 
 ## Data
 
-- Every row is in memory.
+- Every row is in memory. If the tables have reached the limit for memory and rows at random places are deleted, a part of the room comes back only with a restart.
+- A start that changes the tables needs more memory than any other start.
 - `none` counts as a value for `unique`.
 - A rule, also a named one, is checked when a request or JSON is read and for the rows of tables, not for variables or structs that the program makes itself.
 - A `migrate` that has run can stop the program from compiling after a later change of the table. It can then be deleted, but the message does not say so.

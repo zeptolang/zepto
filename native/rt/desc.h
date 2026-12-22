@@ -58,4 +58,33 @@ static inline u64 float_bits(f64 f) {
     __builtin_memcpy(&w, &f, 8);
     return w;
 }
+
+// Two texts: the same one, or the same bytes.
+static inline i64 eq_str(const Str *a, const Str *b) {
+    if (a == b) return 1;
+    i64 n = a->len;
+    if (n != b->len) return 0;
+    const u8 *ap = a->p, *bp = b->p;
+    if (n >= 8) {
+        u64 p, q;
+        __builtin_memcpy(&p, ap, 8);
+        __builtin_memcpy(&q, bp, 8);
+        if (p != q) return 0;
+        if (n == 8) return 1;
+        return memcmp(ap + 8, bp + 8, (size_t)(n - 8)) == 0;
+    }
+    if (n >= 4) {
+        u32 p, q;
+        __builtin_memcpy(&p, ap, 4);
+        __builtin_memcpy(&q, bp, 4);
+        if (p != q) return 0;
+        __builtin_memcpy(&p, ap + n - 4, 4);
+        __builtin_memcpy(&q, bp + n - 4, 4);
+        return p == q;
+    }
+    for (i64 i = 0; i < n; i++)
+        if (ap[i] != bp[i]) return 0;
+    return 1;
+}
+
 #endif

@@ -354,13 +354,13 @@ void *copyWords(void *p, i64 bytes, i64 kind) {
 void sortList(List *l, Desc *d, i64 rev);
 
 // texts_shared: how many bytes do all these texts begin with? They are column col of the keys at the places in a, or
-// without a at i; col is -1 if the keys are the texts. The first `from` bytes are known to be the same.
+// without a at i; col is -1 if the keys are the texts. The first `from` bytes are known to be the same; `most` is enough.
 typedef struct ColKey { u64 low, k; } ColKey; // for sort_by_cols; the lower half of low is the place of the element in the list
 
-static i64 texts_shared(const u64 *keys, const ColKey *a, i64 n, i64 col, i64 from) {
+static i64 texts_shared(const u64 *keys, const ColKey *a, i64 n, i64 col, i64 from, i64 most) {
 #define KEY_TEXT(i) ((const Str *)(col < 0 ? keys[i] : ((const u64 *)keys[a ? (u32)a[i].low : (u64)(i)])[col]))
     const Str *f = KEY_TEXT(0);
-    i64 k = f->len;
+    i64 k = f->len < most ? f->len : most;
     for (i64 i = 1; i < n; i++) k = KEY_TEXT(i)->len < k ? KEY_TEXT(i)->len : k; // first: no text is compared further
     for (i64 i = 1; i < n && k > from; i++) {
         const Str *s = KEY_TEXT(i);
@@ -518,7 +518,7 @@ static void sort_by_int(List *l, List *keys, i64 rev) {
     KV64 *buf = room.p;
     KV64 *cur = buf, *alt = buf + n;
 
-    if (n < 256 || n > 0x7fffffff || (range >> 24 && down < n / 64 + 8)) { // nearly sorted: most halves need no merge
+    if (n < 256 || n > 0x7fffffff || few_runs(down, range)) {
         if (l->esz == 8) {
             u64 *ld = (u64 *)l->data;
             for (i64 i = 0; i < n; i++) cur[i].k = rev ? (u64)mx - (u64)kd[i] : (u64)kd[i] - (u64)mn, cur[i].v = ld[i];
@@ -656,7 +656,7 @@ static void permute_list_strkey(List *l, const StrKey *ord, void *scratch) {
 static void sort_by_str(List *l, List *keys, i64 rev) {
     i64 n = l->len;
     Str *const *kd = (Str *const *)keys->data;
-    sort_skip = texts_shared((const u64 *)kd, 0, n, -1, 0);
+    sort_skip = texts_shared((const u64 *)kd, 0, n, -1, 0, INT64_MAX);
     if (n <= 64) {
         StrKey a[64];
         u64 sv[64];
@@ -905,7 +905,7 @@ static void permute_list_intstr(List *l, const IntStrKey *ord, void *scratch) {
 static void sort_by_intstr(List *l, List *keys, i64 rev) {
     i64 n = l->len;
     const u64 *kd = (const u64 *)keys->data;
-    sort_skip = texts_shared(kd, 0, n, 1, 0);
+    sort_skip = texts_shared(kd, 0, n, 1, 0, INT64_MAX);
     if (n <= 48) {
         IntStrKey a[48];
         u64 sv[48];
@@ -1092,7 +1092,7 @@ typedef struct Cols {
     const u64 *keys;
     Desc *kd;
     u64 turn;     // all ones for reverse=true
-    i64 begin[8]; // of the first columns: how many bytes all texts of the column share
+    i64 begin[2]; // of the first two columns, if they are texts: so many bytes all of them share, of the second 64 at most
 } Cols;
 
 typedef struct ColPos { i64 col, from; } ColPos; // where in the key a number is read
@@ -1125,7 +1125,7 @@ static inline u64 col_number(const Cols *c, u64 at, ColPos p) {
 
 static inline ColPos col_after(const Cols *c, ColPos p, u64 k) { // k: the number there, not turned
     if (p.col < c->kd->n && c->kd->args[p.col]->kind == K_STR && (k & 255) == 8) return (ColPos){p.col, p.from + 7};
-    return (ColPos){p.col + 1, p.col + 1 < 8 ? c->begin[p.col + 1] : 0};
+    return (ColPos){p.col + 1, p.col == 0 ? c->begin[1] : 0};
 }
 
 static inline bool col_less(const ColKey *a, const ColKey *b) {
@@ -1213,7 +1213,7 @@ static void cols_order(ColKey *a, ColKey *room, i64 n) {
     if (down == 0) return;
     ColSpan first = col_span(kl, kh, kd), second = col_span(nl, nh, nd);
     bool both = first.n == 0 || first.n + second.n <= 5;
-    if (n < 24 * (first.n ? first.n : second.n) || down < (both ? n / 64 + 8 : n / 16)) {
+    if (n < 24 * (first.n ? first.n : second.n) || (64 - __builtin_clzll(down)) * 2 <= first.n + second.n) { // as in few_runs
         memcpy(room, a, (u64)n * sizeof(ColKey));
         cols_merge(a, room, n);
         return;
@@ -1256,9 +1256,9 @@ static void cols_sort(const Cols *c, ColKey *a, ColKey *room, i64 n, ColPos p, i
         if (shift == 0) q = col_after(c, q, (u64)(u32)(a[lo].low >> 32 ^ c->turn) + low); // else it goes on with the whole of that number
         if (q.col >= c->kd->n) continue;
         i64 left = rounds - 1;
-        if (q.from >= 14 && hi - lo > 4) {
+        if (c->kd->args[q.col]->kind == K_STR && hi - lo > 4) { // only here, where the text is needed: it may be long
             i64 from = q.from;
-            q.from = texts_shared(c->keys, a + lo, hi - lo, q.col, from);
+            q.from = texts_shared(c->keys, a + lo, hi - lo, q.col, from, INT64_MAX);
             if (q.col == p.col && q.from < from + 8 && hi - lo > n / 4) left = 0; // so it would go on for every few bytes
         }
         cols_sort(c, a + lo, room, hi - lo, q, left);
@@ -1299,8 +1299,8 @@ bool sort_by_cols(List *l, List *keys, Desc *kd, i64 rev) {
     if (n > 64) mem.size = (u64)n * 2 * sizeof(ColKey), a = mem.p = rt_alloc(mem.size, ATOMIC);
     ColKey *room = a + n;
     for (i64 i = 0; i < n; i++) a[i].low = (u64)i;
-    for (i64 i = 0; i < kd->n && i < 8; i++)
-        if (kd->args[i]->kind == K_STR) c.begin[i] = texts_shared(c.keys, 0, n, i, 0);
+    if (kd->args[0]->kind == K_STR) c.begin[0] = texts_shared(c.keys, 0, n, 0, 0, INT64_MAX);
+    if (kd->n > 1 && kd->args[1]->kind == K_STR) c.begin[1] = texts_shared(c.keys, 0, n, 1, 0, 64);
     cols_sort(&c, a, room, n, (ColPos){0, c.begin[0]}, kd->n + 3);
     if (l->esz == 8) {
         u64 *d = (u64 *)l->data, *old = (u64 *)room;

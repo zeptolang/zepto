@@ -48,15 +48,19 @@ List *list_for(u64 n, i64 esz, int kind, u64 first) {
     return l;
 }
 
+// The source of the elements may have become longer, by one element each time: then only the length changes, until the room is full.
 void list_more(List *l, u64 n, u64 times) {
-    u64 old = l->len, len = old * times, cap = len;
-    if (len == 0 || len >= n) len = n, cap = room_for(n);
-    void *d = rt_alloc(cap * l->esz, l->kind);
-    if (old > 0) {
-        memcpy(d, l->data, old * l->esz);
-        rt_free(l->data, l->cap * l->esz);
+    u64 old = l->len, len = old * times;
+    if (len == 0 || len > n) len = n;
+    if (len > (u64)l->cap) {
+        u64 cap = len < n ? len : room_for(n);
+        if (cap < old + old / 2) cap = old + old / 2;
+        void *d = rt_alloc(cap * l->esz, l->kind);
+        if (old > 0) memcpy(d, l->data, old * l->esz);
+        if (l->cap) rt_free(l->data, l->cap * l->esz);
+        l->data = d, l->cap = cap;
     }
-    l->data = d, l->len = len, l->cap = cap;
+    l->len = len;
 }
 
 void list_cut(List *l, i64 n) { l->len = n; }
@@ -412,7 +416,7 @@ static void sort_int_list(i64 *a, i64 n, i64 rev, void *room) {
     Scratch own __attribute__((cleanup(scratch_end))) = {0, 0};
     if (!room) own.size = INT_ROOM(n), room = own.p = rt_alloc(own.size, ATOMIC);
     u64 range = (u64)mx - (u64)mn;
-    if (n < 256 || n > 0x7fffffff || (range >> 24 && down < n / 64 + 8)) { // nearly sorted: most halves need no merge
+    if (n < 256 || n > 0x7fffffff || few_runs(down, range)) {
         memcpy(room, a, (size_t)n * 8);
         msort_i64(a, room, n, rev);
         return;

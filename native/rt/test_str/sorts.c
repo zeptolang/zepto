@@ -122,7 +122,8 @@ int main(int argc, char **argv) {
         static const int alphas[] = {1, 2, 26, 256};
         i64 n = sizes[rnd(r % 20 ? 14 : 17)], pre = pres[rnd(7)], tail = tails[rnd(5)];
         int alpha = alphas[rnd(4)], rev = (int)rnd(2);
-        int mode = (int)rnd(8), shape = (int)rnd(6); // shape 0: sorted, 1: nearly, 2: backwards, 3: long texts that begin alike (endings)
+        int mode = (int)rnd(8);
+        int shape = (int)rnd(6); // 0: sorted, 1: nearly, 2: backwards, 3: long texts that begin alike (endings)
         now = ds[mode];
         any->kind = K_TUPLE, any->n = 1 + (i64)rnd(rnd(8) ? 4 : 10);
         for (i64 i = 0; i < any->n; i++) any->args[i] = kinds[rnd(4)];
@@ -144,8 +145,12 @@ int main(int argc, char **argv) {
         if (shape == 3 && n <= 900) endings(k, n);
         if (shape < 3) {
             model(k, v, t, t + n, n, rev);
-            for (i64 i = 0; shape == 2 && i < n / 2; i++) { u64 x = k[i]; k[i] = k[n - 1 - i], k[n - 1 - i] = x; }
-            for (i64 q = n ? 1 + (i64)rnd((u64)n / 30 + 1) : 0; shape == 1 && q > 0; q--) { i64 a = (i64)rnd((u64)n), b = (i64)rnd((u64)n); u64 x = k[a]; k[a] = k[b], k[b] = x; }
+            i64 swaps = shape == 2 ? n / 2 : shape == 1 && n ? 1 + (i64)rnd((u64)n / 30 + 1) : 0;
+            for (i64 i = 0; i < swaps; i++) {
+                i64 a = shape == 2 ? i : (i64)rnd((u64)n), b = shape == 2 ? n - 1 - i : (i64)rnd((u64)n);
+                u64 x = k[a];
+                k[a] = k[b], k[b] = x;
+            }
         }
         for (i64 i = 0; i < n; i++) v[i] = (u64)i, mk[i] = k[i], mv[i] = v[i], ((u64 *)own->data)[i] = k[i];
         model(mk, mv, t, t + n, n, rev);

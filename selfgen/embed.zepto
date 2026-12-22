@@ -161,8 +161,9 @@ fn lies_inside(g: NG, s: StructDecl, i: int) -> bool {
 # load_field is field i of the struct at x.
 fn load_field(g: NG, x: int, s: StructDecl, i: int) -> NVal {
     let t = prune(s.fields[i].t!)
-    if not lies_inside(g, s, i) { return g.load(x, 8 * i, t) }
+    if not lies_inside(g, s, i) { return g.field(x, i, t) }
     let r = g.opi("add", x, 0)  # settle knows where
+    g.known.obj.append(r)
     g.embedded.uses.append(ListUse(field_key(s, i), g.f, last_ins(g)))
     return NVal(r, t)
 }

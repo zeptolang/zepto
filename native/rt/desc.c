@@ -10,7 +10,7 @@ void rt_show_map(Buf *b, Desc *d, u64 v, void (*show)(Buf *, Desc *, u64));
 Str *showInt(i64 v);
 Str *showBool(i64 v);
 
-void buf_add(Buf *b, const u8 *p, i64 n) {
+__attribute__((noinline)) void buf_add(Buf *b, const u8 *p, i64 n) { // in show() it would cost every level of a deep value stack
     if (n <= 0) return;
     if (b->n + n > b->cap) {
         i64 cap = b->cap ? b->cap * 2 : 64;
@@ -1204,8 +1204,12 @@ static void msort_gen(KV64 *dst, KV64 *src, i64 n, Desc *kd, i64 rev) {
     }
     i64 i = 0, j = m, k = 0;
     while (i < m && j < n) {
-        if (lt_gen(src[j].k, src[i].k, kd, rev)) dst[k++] = src[j++];
-        else dst[k++] = src[i++];
+        if (lt_gen(src[j].k, src[i].k, kd, rev)) {
+            __asm__ volatile(""); // a jump, not a select: behind it the next two are loaded and compared before this answer is certain
+            dst[k++] = src[j++];
+        } else {
+            dst[k++] = src[i++];
+        }
     }
     if (i < m) memcpy(dst + k, src + i, (size_t)(m - i) * sizeof(KV64));
     else if (j < n) memcpy(dst + k, src + j, (size_t)(n - j) * sizeof(KV64));

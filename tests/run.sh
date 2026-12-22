@@ -132,9 +132,10 @@ python3 diff_python.py --expected > "$tmp/want"
 "$zepto" run "$tmp/diff.zepto" > "$tmp/got" 2>&1
 cmp -s "$tmp/got" "$tmp/want" || { echo "FAIL diff_python"; diff "$tmp/got" "$tmp/want" | head -10; bad=1; }
 try 5 python3 test_bytes.py "$zepto"
+try 12 python3 test_base64.py "$zepto"
 try 20 python3 lost.py "$zepto"
 for seed in 1 2; do try 20 python3 top_sort.py "$zepto" $seed; done
-mark "comparison with Python, lost changes, sorting"
+mark "comparison with Python, Base64, lost changes, sorting"
 
 fi
 if part fuzz; then

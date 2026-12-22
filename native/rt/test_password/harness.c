@@ -4,6 +4,7 @@
 #include "../password.c"
 #include "../test_replay/off.h"
 
+#include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,11 +16,13 @@ char **rt_envp;
 // --- the rest of the runtime: every block is freed after a case ---
 
 static void *blocks[64];
-static int nblocks;
+static int nblocks, fail_in; // the allocation that finds no memory: 0 none, 1 the next
+static jmp_buf no_memory;
 
 void *rt_alloc(u64 size, int kind) {
     (void)kind;
     if (nblocks == 64) abort();
+    if (fail_in && --fail_in == 0) longjmp(no_memory, 1);
     return blocks[nblocks++] = calloc(1, size ? size : 1);
 }
 
@@ -127,7 +130,7 @@ static void make(i64 n) {
         } else {
             PwJob *j = pw_begin_hash(p);
             run(j, 100000);
-            h = pw_hash(j);
+            h = pw_hash(j, pw_hash_room());
         }
         printf("M ");
         for (i64 k = 0; k < len; k++) printf("%02x", q[k]);
@@ -173,12 +176,57 @@ static void bench(void) {
     }
 }
 
+// A route catches "out of memory" of hash_password or check_password and calls it again with the same arguments: what the first
+// call has left behind is no result.
+static jmp_buf left;
+static bool may_leave(void) { return true; }
+static void leave(void) { longjmp(left, 1); }
+
+static int caught(void) {
+    static int bad, nth, hash; // static: longjmp keeps them
+    static Str *known;
+    static Str right;
+    right = (Str){5, (const u8 *)"right"};
+    Str *const p = &right;
+    pw_may_leave = may_leave, pw_leave = leave;
+    for (nth = 1; nth <= 5; nth++)
+        for (hash = 0; hash < 2; hash++) {
+            pw_run = 0;
+            known = hash_password_(p);
+            static PwRun r;
+            r = (PwRun){0}, pw_run = &r;
+            static int fail;
+            for (fail = nth;; fail = 0) {
+                pw_again(&r);
+                if (setjmp(left)) {
+                    pw_step(r.job, r.job->left);
+                    int before = nblocks;
+                    pw_finish(&r);
+                    bad += nblocks != before; // the server would end if there were no memory
+                    continue;
+                }
+                fail_in = fail;
+                if (!setjmp(no_memory)) hash ? (void)hash_password_(p) : (void)check_password_(p, known);
+                fail_in = 0;
+                Str *made = hash ? hash_password_(p) : known;
+                bool ok = made && check_password_(p, made);
+                if (!ok) printf("%s after allocation %d has failed: %s\n", hash ? "hash_password" : "check_password", nth, made ? "refused" : "no hash");
+                bad += !ok;
+                break;
+            }
+            pw_run = 0, reset();
+        }
+    printf("out of memory caught: %d wrong\n", bad);
+    return bad > 0;
+}
+
 int main(int argc, char **argv, char **envp) {
     rt_envp = envp;
 #ifdef __APPLE__
     rt_os = 1;
 #endif
     if (argc > 1 && strcmp(argv[1], "bench") == 0) return bench(), 0;
+    if (argc > 1 && strcmp(argv[1], "caught") == 0) return caught();
     if (argc > 3 && strcmp(argv[1], "make") == 0) return seed = strtoull(argv[3], 0, 10) * 7919 + 1, make(atoll(argv[2])), 0;
     return check();
 }

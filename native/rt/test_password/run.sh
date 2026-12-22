@@ -19,6 +19,7 @@ gzip -dc cases.gz >"$b/cases"
 for v in ${PW_VARIANTS:-fast plain san}; do
     printf '%s: ' "$v"
     "$b/$v" check <"$b/cases" || failed "$v"
+    "$b/$v" caught || failed "$v, out of memory"
 done
 for v in fast plain; do
     "$b/$v" make 40 1 >"$b/made-$v"

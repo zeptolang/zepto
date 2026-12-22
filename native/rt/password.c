@@ -302,10 +302,14 @@ i64 pw_step(PwJob *j, i64 rounds) {
     return j->left == 0;
 }
 
-Str *pw_hash(PwJob *j) {
-    static const char hx[] = "0123456789abcdef", head[] = "pbkdf2-sha256$600000$";
+Str *pw_hash_room(void) {
     u8 *q;
-    Str *s = str_buf(21 + 32 + 1 + 64, &q);
+    return str_buf(21 + 32 + 1 + 64, &q);
+}
+
+Str *pw_hash(PwJob *j, Str *s) {
+    static const char hx[] = "0123456789abcdef", head[] = "pbkdf2-sha256$600000$";
+    u8 *q = (u8 *)s->p;
     memcpy(q, head, 21);
     for (int i = 0; i < 16; i++) q[21 + 2 * i] = (u8)hx[j->salt[i] >> 4], q[22 + 2 * i] = (u8)hx[j->salt[i] & 15];
     q[53] = '$';
@@ -341,7 +345,8 @@ static PwKept *keep(i64 kind, Str *p, Str *hash) {
 
 static void other_way(void) { pw_run->n = pw_run->at = PW_KEPT; } // from here on nothing is known and nothing is kept
 
-static u64 pw_result(PwKept *k, PwJob *j) { return k->kind == PW_HASH ? (u64)pw_hash(j) : (u64)pw_check(j); }
+static u64 room_for(i64 kind) { return kind == PW_HASH ? (u64)pw_hash_room() : 0; }
+static u64 pw_result(PwKept *k, PwJob *j) { return k->kind == PW_HASH ? (u64)pw_hash(j, (Str *)k->result) : (u64)pw_check(j); }
 
 void pw_finish(PwRun *r) {
     PwKept *k = &r->kept[r->n - 1];
@@ -354,16 +359,18 @@ static PwJob *begin(i64 kind, Str *p, Str *hash) { // no hash, such as of an unk
 }
 
 static u64 password(i64 kind, Str *p, Str *hash) {
-    PwKept here = {kind, p, hash, 0}, *k = next_kept();
+    PwKept *k = next_kept();
     if (k && k->kind == kind && same(k->p, p) && same(k->hash, hash)) return pw_run->at++, k->result;
     if (k) other_way();
     if (pw_run && pw_run->n < PW_KEPT && pw_may_leave()) {
-        keep(kind, p, hash);
-        pw_run->job = begin(kind, p, hash);
+        PwJob *j = begin(kind, p, hash); // the server may allocate nothing when it is done: no frame would catch that there is no memory
+        u64 room = room_for(kind);
+        keep(kind, p, hash)->result = room, pw_run->job = j; // last, as the route can catch that there was none for one of these
         pw_leave();
         __builtin_unreachable();
     }
     PwJob *j = begin(kind, p, hash);
+    PwKept here = {kind, p, hash, room_for(kind)};
     pw_step(j, j->left);
     return pw_result(&here, j);
 }

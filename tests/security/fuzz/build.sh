@@ -9,7 +9,7 @@ rt=$(cd "$rt" && pwd) || exit 2
 out=$1
 [ -n "$out" ] || { echo "usage: build.sh OUT [NAME...]"; exit 2; }
 shift
-[ $# = 0 ] && set -- web form json fetch dns text data
+[ $# = 0 ] && set -- web form json fetch dns text base64 data
 CC=${CC:-/opt/homebrew/opt/llvm@22/bin/clang}
 sdk=$(xcrun --show-sdk-path)
 rm -rf "$out/src" && mkdir -p "$out/src" && out=$(cd "$out" && pwd) || exit 1

@@ -125,6 +125,7 @@ fn closure(g: NG, params: [(str, Type)], body: Block, ret: Type, decl_params: [P
         g.store(clo, 8 * (i + 1), g.vars[s.id])
     }
     let f = g.f
+    let known = g.known
     let b = g.b
     let vars = g.vars
     let is_var = g.is_var
@@ -150,6 +151,7 @@ fn closure(g: NG, params: [(str, Type)], body: Block, ret: Type, decl_params: [P
     g.block(body, no_reg)
     g.finish()
     g.f = f
+    g.known = known
     g.b = b
     g.vars = vars
     g.is_var = is_var

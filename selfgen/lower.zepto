@@ -114,6 +114,7 @@ fn lower(c: Checker, files: [Source], rts: {str: int}, testing: bool = false) ->
         }
     }
     settle(g)  # owned.zepto
+    fast_loops(g.m, g.facts)  # copies instructions, so settle has to come first
     return g.m
 }
 

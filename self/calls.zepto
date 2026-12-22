@@ -38,6 +38,21 @@ let str_methods = {
     "center": ("i?s", "s"), "zfill": ("i", "s"), "partition": ("s", "t"), "bytes": ("", "n"),
 }
 
+# base64_help reads from a name that Base64 has elsewhere (b64encode, atob, base64UrlDecode, base64) which function is meant, or names both.
+fn base64_help(name: str) -> str {
+    let n = ("_" + name.lower()).replace("base64", "b64").replace("b64_", "b64").replace("codec", "")
+    let known = "_b64" in n or "base64" in name.lower()  # lib64 is something else
+    if not known and name != "btoa" and name != "atob" { return "" }
+    let to = name == "btoa" or "enc" in n or "_to_b64" in n or "_tob64" in n
+    let from = name == "atob" or "dec" in n or "from_b64" in n or "fromb64" in n
+    if to == from or n.count("b64") > 1 {
+        return "use `base64_encode(s)` or `base64_decode(s)`, for URLs with `url=true`"
+    }
+    let f = if to { "base64_encode" } else { "base64_decode" }
+    if "b64url" in n or "urlsafe" in n { return f"use `{f}(s, url=true)`" }  # but not in a name with data_url: that has the standard alphabet
+    return f"use `{f}(s)`, for URLs `{f}(s, url=true)`"
+}
+
 # A call as the checker sees it; the arguments may be changed while it is checked.
 struct CallX {
     pos: Pos
@@ -169,8 +184,7 @@ fn call(c: Checker, p: Pos, callee: Expr, args: [Expr], named: [NamedArg], want:
             if h != "" {
                 help = h
             } else {
-                let s2 = similar(c, name)
-                if help == "" and s2 != "" { help = f"did you mean `{s2}`?" }
+                if help == "" { help = meant(c, name, called=true) }
             }
             return c.err(fp, help, f"there is no function `{name}`")
         }
@@ -455,6 +469,24 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
         let bad = jsonable(t, true, [])
         if bad != "" { return c.err(e.pos, "", bad) }
         return t
+    }
+    if name == "base64_encode" or name == "base64_decode" {
+        if count(c, e, name, 1, 2, ["url"]) {
+            let t = c.check(a[0], ty_str)
+            c.may_be_void(a[0], t)
+            if t.k == KList {  # the help for other types, `str(x)`, would encode how the list is printed
+                let help = {KInt: "`bytes(xs)` makes a str of a list of bytes", KStr: "`\"\".join(xs)` makes one str of a list of them"}.get(t.elem().k, "")
+                c.err(a[0].pos(), help, f"the text should be str, but it is {t.str()}")
+            } else {
+                c.conv(a[0], t, ty_str, "the text")
+            }
+            let n = named_arg(e, "url")
+            if n != none and len(a) > 1 { return c.err(n.pos, "", "`url` is given twice") }
+            if n != none or len(a) > 1 {
+                c.check_to(if n != none { n.x } else { a[1] }, ty_bool, "`url`")
+            }
+        }
+        return ty_str
     }
     if name == "to_json" {
         if not count(c, e, name, 1, 2, ["indent"]) { return ty_str }
@@ -905,6 +937,7 @@ fn method(c: Checker, e: CallX, x: Expr, name: str, np: Pos, want: Type?) -> Typ
     }
     check_args(c, e)
     let help = method_hints.get(name, "")
+    if help == "" and t.k in [KStr, KList] { help = base64_help(name) }
     if help == "" and (t.k == KStruct or t.k == KEnum) {
         let ms = [m.name for m in methods_of(t)]
         if len(ms) > 0 { help = "its methods are: " + ", ".join(ms) }

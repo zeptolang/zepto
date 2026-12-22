@@ -48,12 +48,20 @@ typedef struct Big {
     u64 d[];
 } Big;
 
+// Inlined wherever the runtime calls it, in other files too: the images are built from all files as one module
+// (native/x86/build.sh). GCC builds only the runtime of tests, file by file, and there it cannot be.
+#ifdef __clang__
+#define EVERYWHERE __attribute__((always_inline))
+#else
+#define EVERYWHERE
+#endif
+
 // --- memory (gc.c) ---
 // Blocks are zero-filled and freed by the collector once nothing refers to them. The collector
 // reads the stack, the registers and every SCAN block conservatively; a pointer to any byte of a
 // block keeps it. ATOMIC blocks hold no pointers and are not read.
 enum { SCAN = 0, ATOMIC = 1 };
-void *rt_alloc(u64 size, int kind);
+EVERYWHERE void *rt_alloc(u64 size, int kind);
 // The memory of requests (gc.c). rt_arena_begin gives a request an arena of its own (or -1: then it
 // allocates from the heap) and makes it the current one (rt_arena_cur); while rt_arena_on is set,
 // rt_alloc takes blocks of up to 1 MB from the current arena. rt_arena_end(h), when nothing of the
@@ -90,7 +98,7 @@ extern i64 rt_stack_overflows;
 
 // --- strings (str.c) ---
 Str *str_new(const u8 *p, i64 len);        // a copy of the bytes
-Str *str_buf(i64 len, u8 **p);             // a new string whose bytes the caller fills in right away
+EVERYWHERE Str *str_buf(i64 len, u8 **p);             // a new string whose bytes the caller fills in right away
 Str *str_c(const char *s);                 // from a NUL-terminated C string
 #define S(lit) str_new((const u8 *)(lit), sizeof(lit) - 1)
 

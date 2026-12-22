@@ -2,7 +2,6 @@
 # Makes the files of a release from this checkout and an earlier Zepto; no Go anywhere.
 #   ZEPTO=path/to/zepto release/build.sh [TARGET ...]      TARGET: darwin/arm64 linux/arm64 linux/amd64 (default: all)
 #   ZEPTO=path/to/zepto release/build.sh dev               only the compiler for this system: build/zepto/bin/zepto
-#   release/build.sh --check-rt                            compares rt_src.py with the runtime of the trials (on a Mac)
 # ZEPTO is the command of an installed or unpacked Zepto (default: the one in PATH); release/bootstrap.sh fetches one.
 # Needs Python 3 and patch, and no clang: the compiler has generators of its own for both processors.
 #
@@ -14,14 +13,6 @@ export LC_ALL=C # one order of `*` and sort everywhere: it is in the files
 cd "$(dirname "$0")/.."
 say() { printf '%s\n' "$*"; }
 die() { printf 'release/build.sh: %s\n' "$*" >&2; exit 1; }
-if [ "$1" = --check-rt ]; then
-    d=build/check-rt; rm -rf "$d"; mkdir -p "$d"
-    python3 release/rt_src.py "$d/ours"
-    sh native/release_test/rt.sh "$d/trial" -flto
-    cp native/x86/start.c "$d/trial/native/rt/start.c" # rt.sh copies it only for Linux
-    diff -r "$d/ours" "$d/trial/native/rt" && say "rt_src.py: the same sources as native/release_test/rt.sh"
-    exit
-fi
 read -r version < VERSION
 zepto=${ZEPTO:-$(command -v zepto || true)}
 [ -n "$zepto" ] && [ -x "$zepto" ] || die "an earlier Zepto is needed: ZEPTO=path/to/zepto $0 (release/bootstrap.sh fetches one)"
@@ -37,15 +28,12 @@ rm -rf "$out"; mkdir -p "$out"
 say "Zepto $version, starting from $("$zepto" version) on $host"
 
 # package ZC TARGET DIR: lays out a package
-python3 release/rt_src.py build/rt-src
-(cd build/rt-src && cksum *) > build/rt-src.sum
 package() {
     rm -rf "$3"; mkdir -p "$3/bin" "$3/lib/zepto"
     cp release/zepto.sh "$3/bin/zepto"
     cp "$1" "$3/lib/zepto/zc"
     cp release/llvm.sh selftools/zt selftools/mcp.sh native/rt/rt_arm64.elf native/rt/rt_amd64.elf \
-        native/rt/tls_arm64.elf native/rt/tls_amd64.elf build/rt-src.sum VERSION "$3/lib/zepto"
-    cp -R build/rt-src "$3/lib/zepto/rt-src"
+        native/rt/tls_arm64.elf native/rt/tls_amd64.elf native/rt/rt_inline.ll VERSION "$3/lib/zepto"
     echo "$2" > "$3/lib/zepto/TARGET"
     cp LICENSE THIRD-PARTY.md SPEC.md SPEC-ops.md SPEC-python.md "$3"
     find "$3" -type f -exec chmod 644 {} +

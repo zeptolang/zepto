@@ -27,7 +27,8 @@ static __attribute__((noinline)) void grow(List *l, i64 need) {
     l->data = d, l->cap = cap;
 }
 
-static __attribute__((noinline)) void list_push_grow(List *l, u64 w) {
+// not static: list_push is inlined into programs too (release/rt_inline.sh)
+__attribute__((noinline)) void list_push_grow(List *l, u64 w) {
     grow(l, l->len + 1);
     i64 len = l->len++;
     if (l->esz == 8) ((u64 *)l->data)[len] = w;

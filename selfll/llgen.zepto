@@ -160,6 +160,7 @@ struct LLGen {
     rare: [str] = []  # the blocks of failures, after the others
     checking: bool = false
     check: LLCheck = LLCheck()
+    own: bool = false  # the program is linked by zc with the ready runtime (object.zepto), not by a linker with its bitcode
 
     fn p(self, s: str) {
         self.out.append(s)
@@ -198,6 +199,9 @@ struct LLGen {
         let p = ""
         if sym == "bss" {
             p = "@bss"
+        } elif sym == "$tlsimage" and self.own {
+            self.decl[sym] = "@\"$tlsimage\" = external hidden global i8"
+            p = "@\"$tlsimage\""
         } elif sym == "$tlsimage" {  # main puts the blob there, see tls_blob
             p = "null"
         } elif sym in self.obj {
@@ -214,14 +218,18 @@ struct LLGen {
 
     # data writes the objects; only string literals are constants.
     fn data(self) {
-        self.p(f"@bss = internal global [{self.m.bss // 8 + 1} x i64] zeroinitializer, align 16\n")
+        if self.own {  # visible: the runtime reads and clears it without that this module shows it
+            self.p(f"@bss = hidden global [{self.m.bss // 8 + 1} x i64] zeroinitializer, section \".bss.zepto\", align 16\n")
+        } else {
+            self.p(f"@bss = internal global [{self.m.bss // 8 + 1} x i64] zeroinitializer, align 16\n")
+        }
         let rel: {int: str} = {}
         let rel_of: {int: DataRel} = {}
         for r in self.m.data_rel {
             rel[r.off] = self.addr(r.sym, r.add)
             rel_of[r.off] = r
         }
-        if self.m.tls and self.darwin {  # struct TlsLink: dlopen and dlsym of libSystem, as the own build has dyld bind them
+        if self.m.tls and self.darwin and not self.own {  # struct TlsLink: dlopen and dlsym of libSystem, as the own build has dyld bind them
             for k, f in enumerate(["dlopen", "dlsym"]) {
                 rel[self.m.data_sym["$tls"] + 8 + 8 * k] = "@" + f
                 self.decl[f] = "declare ptr @" + f + "(...)"
@@ -264,7 +272,8 @@ struct LLGen {
                 i += 8
             }
             flush()
-            self.p(starts[off] + " = internal " + kind + " <{ " + ", ".join(ts) + " }> <{ " + ", ".join(vs) + " }>, align 8\n")
+            let shown = if self.own and starts[off] == "@\"$tls\"" { " = hidden " } else { " = internal " }
+            self.p(starts[off] + shown + kind + " <{ " + ", ".join(ts) + " }> <{ " + ", ".join(vs) + " }>, align 8\n")
         }
     }
 
@@ -284,7 +293,7 @@ struct LLGen {
         let ext = (t: str) => if t == "i1" or t == "i8" or t == "i16" { t + " zeroext" } else { t }
         let ps = [ext(p) for p in s.params]
         let ret = s.ret
-        if ext(ret) != ret { ret = "zeroext " + ret }
+        if ext(ret) != ret and not self.own { ret = "zeroext " + ret }  # a runtime of GCC (tests/test_runtime.sh) extends no result
         if sym == "rt_alloc" or sym == "list_new" {  # a block that nothing else points to
             ret = self.hint("alloc", "noalias nonnull ") + ret
         }
@@ -833,6 +842,13 @@ struct LLGen {
     # main fills in the ProgInfo of core.c. The collector gets the whole writable data of the executable, which holds
     # the globals of the program and the static variables of the runtime: the linker defines the names of its ends.
     fn main_fn(self) {
+        if self.own {  # the start stub of link.zepto does it, and looks for these names
+            self.p("\n")
+            for name, f in {"$init": self.m.init_fn, "$main": self.m.main_fn}.items() {
+                self.p(f"@\"{name}\" = hidden alias {ll_type(ll_result(self.fns[f]))} (), ptr {ll_fn(f)}\n")
+            }
+            return
+        }
         let from = "@\"\\01segment$start$__DATA\""
         let to = "@\"\\01segment$end$__DATA\""
         let os = 1
@@ -923,8 +939,13 @@ fn ll_literal(m: Module, off: int, end: int, d: [int], rel_of: {int: DataRel}) -
 
 # ll_release is zc build --release: the .ll of the module m for target into out. A target that zc build refuses, a
 # missing TLS blob or a file that cannot be written are told as zc build tells them, with exit status 1.
-fn ll_release(out: str, m: Module, target: str, rt_path: str, tls_path: str) {
+# With inline, the path of native/rt/rt_inline.ll, it is written for `zc link --release`.
+fn ll_release(out: str, m: Module, target: str, rt_path: str, tls_path: str, inline: str = "") {
     try {
+        if inline != "" {
+            write_file(out, ll_text(m, target.startswith("darwin/"), none, read_file(inline)))
+            return
+        }
         if target != "linux/arm64" and target != "darwin/arm64" { fail(f"native: target {target} is not supported yet") }
         write_file(out, ll_text(m, target.startswith("darwin/"), load_tls_for(m, rt_path, tls_path)))
     } catch e {
@@ -934,8 +955,9 @@ fn ll_release(out: str, m: Module, target: str, rt_path: str, tls_path: str) {
 }
 
 # ll_text is the module as LLVM IR (LL in llgen.go). tls is the blob of fetch, needed when the module uses it.
-fn ll_text(m: Module, darwin: bool, tls: TlsImage?) -> str {
+fn ll_text(m: Module, darwin: bool, tls: TlsImage?, inline: str = "") -> str {
     let g = LLGen(darwin, m, ll_new_places(m), tls)
+    g.own = inline != ""
     g.hints = {"const": true, "cold": true, "inline": true, "fuse": true, "tbaa": true}
     for h in (env("ZEPTO_LL_HINTS") ?? "").split(",") {  # to measure them: "tbaa,-const"
         if h == "" { continue }
@@ -958,6 +980,10 @@ fn ll_text(m: Module, darwin: bool, tls: TlsImage?) -> str {
     g.data()
     g.out.extend(body)
     g.p("\n")
+    if g.own {
+        ll_inline(g, inline)
+        g.p("define internal i64 @\"$llvm18\"(i1 %a) { %r = zext nneg i1 %a to i64 ret i64 %r }\n")  # an older clang stops here; nothing calls it
+    }
     for s in sorted(g.decl.keys()) {
         g.p(g.decl[s] + "\n")
     }

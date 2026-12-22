@@ -756,34 +756,52 @@ void rt_globals_zero(void) {
     if (prog.globals_end > prog.globals) memset(prog.globals, 0, (size_t)(prog.globals_end - prog.globals));
 }
 
+// The table of lines (prog.lines): the number of entries, the entries {address, line, file, function} in the order of
+// the addresses, and the names. The compiler's own code has an entry for the return address of every call, counted in
+// CODE_UNITs. The table of a release build (selfll/lltable.zepto) is marked with LINES_RANGES: an entry holds for all
+// addresses, in bytes, up to the next one, and code that was inlined has several entries for one address, the innermost
+// function first; line 0 is code without a line.
+#define LINES_RANGES ((u64)1 << 63)
+static u64 line_count(void) { return *(u64 *)prog.lines & ~LINES_RANGES; }
+
+// line_of gives the entries for the return address lr, and how many they are.
+static const u32 *line_of(u64 lr, i64 *count) {
+    *count = 0;
+    if (!prog.lines || lr <= (u64)prog.text || lr - (u64)prog.text > 0xffffffffu) return 0;
+    const u32 *es = (const u32 *)(prog.lines + 8);
+    u64 n = line_count(), at = lr - (u64)prog.text, lo = 0, hi = n;
+    bool ranges = *(u64 *)prog.lines & LINES_RANGES;
+    if (ranges) at--; // the call is the instruction before it
+    else if (at % CODE_UNIT) return 0;
+    else at /= CODE_UNIT;
+    while (lo < hi) { // the first entry after at
+        u64 m = (lo + hi) / 2;
+        if (es[4 * m] <= at) lo = m + 1;
+        else hi = m;
+    }
+    if (lo == 0) return 0;
+    u64 first = lo - 1;
+    if (!ranges) return *count = es[4 * first] == at, es + 4 * first;
+    while (first > 0 && es[4 * (first - 1)] == es[4 * first]) first--;
+    if (es[4 * first + 1] == 0) return 0;
+    *count = (i64)(lo - first);
+    return es + 4 * first;
+}
+
 // trace gives "    at file:line in fn" for the calls that lead to the error, innermost first, as
 // rt.go does: the return addresses on the chain of frame records that the table knows, at most 8.
 // Without names it is runtime/web.go's zeptoTrace ("    at file:line"), up to the frame stop.
 static Str *trace(bool names, u64 *stop) {
     Buf b = {0};
     if (!prog.lines) return buf_done(&b);
-    u64 n = *(u64 *)prog.lines;
-    const u32 *es = (const u32 *)(prog.lines + 8);
-    const char *strs = (const char *)(es + 4 * n);
+    const char *strs = (const char *)(prog.lines + 8) + 16 * line_count();
     u64 *fp = __builtin_frame_address(0);
     for (int shown = 0, steps = 0; shown < 8 && steps < 100000; steps++) {
-        if ((u8 *)fp < rt_stack_lo + (1u << 16) || (u8 *)fp >= rt_stack_hi || ((u64)fp & 15) || (stop && fp >= stop)) break;
-        u64 lr = fp[1];
-        if (lr >= (u64)prog.text && (lr - (u64)prog.text) % CODE_UNIT == 0) {
-            u64 at = (lr - (u64)prog.text) / CODE_UNIT;
-            u64 lo = 0, hi = n;
-            while (lo < hi) {
-                u64 m = (lo + hi) / 2;
-                if (es[4 * m] < at) lo = m + 1;
-                else hi = m;
-            }
-            if (lo < n && es[4 * lo] == at) {
-                const char *file = strs + es[4 * lo + 2], *fn = strs + es[4 * lo + 3];
-                Str *s = names ? rt_sprintf("    at %c:%d in %c\n", file, (i64)es[4 * lo + 1], fn) : rt_sprintf("    at %c:%d\n", file, (i64)es[4 * lo + 1]);
-                buf_str(&b, s);
-                shown++;
-            }
-        }
+        if ((u8 *)fp < rt_stack_lo + (1u << 16) || (u8 *)fp >= rt_stack_hi || ((u64)fp & 7) || (stop && fp >= stop)) break;
+        i64 k;
+        const u32 *e = line_of(fp[1], &k);
+        for (; k > 0 && shown < 8; k--, e += 4, shown++)
+            buf_str(&b, names ? rt_sprintf("    at %c:%d in %c\n", strs + e[2], (i64)e[1], strs + e[3]) : rt_sprintf("    at %c:%d\n", strs + e[2], (i64)e[1]));
         u64 *next = (u64 *)fp[0];
         if (next <= fp) break;
         fp = next;
@@ -854,35 +872,23 @@ static i64 put_line(u8 *b, i64 n, i64 cap, const u32 *e, const char *strs, bool 
     return put(b, n, cap, "\n", 1);
 }
 
-// The entry of the table of lines for the return address lr, or 0.
-static const u32 *line_of(u64 lr) {
-    if (!prog.lines || lr < (u64)prog.text || (lr - (u64)prog.text) % CODE_UNIT) return 0;
-    u64 n = *(u64 *)prog.lines, at = (lr - (u64)prog.text) / CODE_UNIT, lo = 0, hi = n;
-    const u32 *es = (const u32 *)(prog.lines + 8);
-    while (lo < hi) {
-        u64 m = (lo + hi) / 2;
-        if (es[4 * m] < at) lo = m + 1;
-        else hi = m;
-    }
-    return lo < n && es[4 * lo] == at ? es + 4 * lo : 0;
-}
-
 // overflow_trace writes into ovf_buf the lines of the calls on the chain of frame records from fp
 // (and first, the return address lr when it is not 0), innermost TOP and outermost BOTTOM, and
 // returns their length. It allocates nothing: it may run in a signal handler.
 static i64 overflow_trace(u64 *fp, u64 lr, u64 *stop, bool names) {
     if (!prog.lines) return 0;
-    const char *strs = (const char *)(prog.lines + 8) + 16 * *(u64 *)prog.lines;
+    const char *strs = (const char *)(prog.lines + 8) + 16 * line_count();
     const u32 *last[BOTTOM];
     i64 n = 0, cap = sizeof ovf_buf, count = 0;
     for (;;) {
-        const u32 *e = lr ? line_of(lr) : 0;
-        if (e) {
+        i64 k = 0;
+        const u32 *e = lr ? line_of(lr, &k) : 0;
+        for (; k > 0; k--, e += 4) {
             if (count < TOP) n = put_line(ovf_buf, n, cap, e, strs, names);
             last[count % BOTTOM] = e;
             count++;
         }
-        if ((u8 *)fp < rt_stack_lo + GUARD || (u8 *)fp >= rt_stack_hi || ((u64)fp & 15) || (stop && fp >= stop)) break;
+        if ((u8 *)fp < rt_stack_lo + GUARD || (u8 *)fp >= rt_stack_hi || ((u64)fp & 7) || (stop && fp >= stop)) break;
         lr = fp[1];
         u64 *next = (u64 *)fp[0];
         fp = next > fp ? next : 0;

@@ -1500,7 +1500,81 @@ static i64 converse(Http *h, Str *head, Str *body, bool head_method, bool expect
     return r;
 }
 
-static void connect_to(Http *h, Str *url, Str *name, i64 port, f64 timeout) {
+// --- addresses that fetch does not ask ---
+
+// The IPv4 address that a refers to: itself, or the one inside an IPv6 address that some gateway or system takes for it
+// (::1.2.3.4, ::ffff:1.2.3.4, NAT64 64:ff9b::1.2.3.4, 6to4 2002:102:304::). 0 without one.
+static const u8 *inner_v4(NetAddr *a) {
+    static const u8 nat64[12] = {0, 0x64, 0xff, 0x9b}, zero[12], mapped[12] = {[10] = 0xff, 0xff};
+    const u8 *p = a->ip;
+    if (!a->v6) return p;
+    if (memcmp(p, nat64, 12) == 0 || memcmp(p, mapped, 12) == 0) return p + 12;
+    if (memcmp(p, zero, 12) == 0 && (p[12] || p[13] || p[14] || p[15] > 1)) return p + 12;
+    return p[0] == 0x20 && p[1] == 2 ? p + 2 : 0;
+}
+
+// Where clouds give a machine its keys: no program asks there with fetch, but a caller who can choose an address would.
+static bool gives_keys(NetAddr *a) {
+    static const u8 four[][4] = {
+        {169, 254, 169, 254},                       // AWS, Google, Azure, Oracle, DigitalOcean, Hetzner, OpenStack
+        {169, 254, 170, 2}, {169, 254, 170, 23},    // AWS: containers
+        {168, 63, 129, 16}, {100, 100, 100, 200},   // Azure, Alibaba
+        {169, 254, 42, 42}, {169, 254, 0, 23},      // Scaleway, Tencent
+        {192, 0, 0, 192},                           // Oracle
+    };
+    static const u8 six[][16] = {
+        {0xfd, 0, 0x0e, 0xc2, [14] = 2, 0x54}, {0xfd, 0, 0x0e, 0xc2, [15] = 0x23}, // AWS: fd00:ec2::254, fd00:ec2::23
+        {0xfd, 0x20, 0, 0xce, [14] = 2, 0x54},                                     // Google: fd20:ce::254
+        {0xfd, 0, 0, 0x42, [15] = 0x42},                                           // Scaleway: fd00:42::42
+    };
+    const u8 *v4 = inner_v4(a);
+    for (u64 i = 0; v4 && i < sizeof four / 4; i++)
+        if (memcmp(v4, four[i], 4) == 0) return true;
+    for (u64 i = 0; a->v6 && i < sizeof six / 16; i++)
+        if (memcmp(a->ip, six[i], 16) == 0) return true;
+    return false;
+}
+
+// Is a on the public internet? Not: this computer, private and shared networks, link-local, multicast, reserved, examples.
+static bool is_public(NetAddr *a) {
+    const u8 *p = inner_v4(a);
+    if (a->none) return false;
+    if (p) {
+        u8 x = p[0], y = p[1], z = p[2];
+        return !(x == 0 || x == 10 || x == 127 || x >= 224 || (x == 100 && y >> 6 == 1) || (x == 169 && y == 254) || (x == 172 && y >> 4 == 1) ||
+                 (x == 192 && ((y == 0 && (z == 0 || z == 2)) || (y == 88 && z == 99) || y == 168)) || (x == 198 && (y >> 1 == 9 || (y == 51 && z == 100))) ||
+                 (x == 203 && y == 0 && z == 113));
+    }
+    p = a->ip;
+    if (p[0] >> 5 != 1) return false;                                              // public ones are 2000::/3
+    if (p[0] == 0x20 && p[1] == 1 && (p[2] < 2 || (p[2] == 0x0d && p[3] == 0xb8))) return false; // 2001::/23, 2001:db8::/32
+    return !(p[0] == 0x3f && p[1] == 0xff && p[2] < 0x10);                         // 3fff::/20
+}
+
+// Why fetch does not connect to a, or 0.
+const char *net_refused(NetAddr *a, bool public) {
+    if (!a->none && gives_keys(a)) return "gives out the keys of this machine in a cloud: `fetch` does not ask it";
+    return public && !is_public(a) ? "is not a public address, and `public=true` asks only those" : 0;
+}
+
+// Takes out of the n addresses of a name those that are not to be asked. Fails if none is left.
+static i64 allowed(NetAddr *as, i64 n, bool public, Str *shown) {
+    i64 k = 0;
+    const char *why = 0;
+    NetAddr first = {0};
+    for (i64 i = 0; i < n; i++) {
+        const char *no = net_refused(&as[i], public);
+        if (!no) as[k++] = as[i];
+        else if (!why) why = no, first = as[i];
+    }
+    if (k == 0) {
+        Str *s = net_show(&first, 0); // "10.0.0.5:0", "[::1]:0"
+        failf("fetch %s: %s %c", shown, first.none ? S("this computer") : str_new(s->p, s->len - 2), why);
+    }
+    return k;
+}
+
+static void connect_to(Http *h, Str *url, Str *name, i64 port, f64 timeout, bool public) {
     NetAddr *as = rt_alloc(DNS_MAX * sizeof(NetAddr), ATOMIC);
     Str *why = 0, *shown = safe_url(url);
     i64 n = 1, r;
@@ -1514,6 +1588,7 @@ static void connect_to(Http *h, Str *url, Str *name, i64 port, f64 timeout) {
             if (n == 0) failf("fetch %s: dial tcp: %s", shown, why);
         }
     }
+    n = allowed(as, n, public, shown); // these very addresses are connected to: the name is not asked for again
     r = net_dial(as, n, port, h->until, &why);
     if (r < 0) fetch_fail(shown, timeout, r, why);
     h->w.fd = r;
@@ -1522,7 +1597,7 @@ static void connect_to(Http *h, Str *url, Str *name, i64 port, f64 timeout) {
     h->local = net_local(r), h->remote = net_remote(r);
 }
 
-static Response *fetch_now(Str *url, Str *method, Str *body, void *headers, f64 timeout) {
+static Response *fetch_now(Str *url, Str *method, Str *body, void *headers, f64 timeout, bool public) {
     i64 until = rt_now() + (i64)((timeout < 1e6 ? timeout : 1e6) * 1e9);
     Str *shown = safe_url(url);
     Address *a = address_parse(url);
@@ -1555,14 +1630,14 @@ static Response *fetch_now(Str *url, Str *method, Str *body, void *headers, f64 
     if (port > 65535) failf("fetch %s: dial tcp: address %s: invalid port", shown, a->port);
     bool repeatable = is(method, "GET") || is(method, "HEAD") || is(method, "OPTIONS") || is(method, "TRACE");
     bool last = is(method, "CONNECT") || has_token(get(m, "Connection"), "close"), expects = has_token(get(m, "Expect"), "100-continue");
-    Str *key = rt_sprintf("%s://%s:%d", a->scheme, a->name, port);
+    Str *key = rt_sprintf("%c%s://%s:%d", public ? "public " : "", a->scheme, a->name, port); // a kept connection has passed the same test
     for (bool again = false;; again = true) {
         Http *h = rt_alloc(sizeof(Http), SCAN);
         Response *res = 0;
         h->until = until;
         if (last || again || !pool_take(h, key, repeatable)) {
             h->w = wire;
-            connect_to(h, shown, a->name, port, timeout);
+            connect_to(h, shown, a->name, port, timeout, public);
         }
         i64 r = converse(h, head, body, is(method, "HEAD"), expects, gzip, &res, &why);
         if (r == 1 && h->keep && !last) pool_put(h, key);
@@ -1627,8 +1702,11 @@ static Response *fake_answer(Str *url) {
 }
 
 Response *fetch_(Str *url, Str *method, Str *body, void *headers, f64 timeout, i64 public) {
-    if (public && !in_test) failc("fetch: `public=true` is not ready in this build"); // never without the protection it asks for
     if (rt_fetch_changed && rt_fetch_changed()) failc("fetch must come before the first change to a table: call fetch first, then change rows");
     if (!(timeout > 0)) failc("fetch: the timeout must be more than 0 seconds");
-    return in_test ? fake_answer(url) : fetch_now(url, method, body, headers, timeout);
+    if (!in_test) return fetch_now(url, method, body, headers, timeout, public);
+    Address *a = address_parse(url); // a test needs no fake answer to see that an address is refused
+    NetAddr to;
+    if (a && net_parse_ip(a->name->p, a->name->len, &to) == 1) allowed(&to, 1, public, safe_url(url));
+    return fake_answer(url);
 }

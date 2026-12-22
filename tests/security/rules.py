@@ -45,7 +45,22 @@ def long_numbers(s):
     return bad
 
 
-CASES = [path_values, long_numbers]
+def inner_addresses(s):
+    """fetch(url, public=true) asks no address of this computer or network, and fetch never the one that gives out keys"""
+    bad, here = [], f"http://127.0.0.1:{s.port}/health"
+    for url, public, want in [
+        (here, "false", "ok"),
+        (here, "true", f"refused: fetch {here}: 127.0.0.1 is not a public address, and `public=true` asks only those"),
+        (f"http://localhost:{s.port}/health", "true", " is not a public address, and `public=true` asks only those"),
+        ("http://169.254.169.254/latest", "false", "refused: fetch http://169.254.169.254/latest: 169.254.169.254 gives out the keys of this machine in a cloud: `fetch` does not ask it"),
+    ]:
+        status, text = answer(s, "GET", f"/ask?public={public}&url={url}")
+        if status != "200" or not text.decode().endswith(want):
+            bad.append(f"{url} public={public}: {status} {text[:200]}")
+    return bad
+
+
+CASES = [path_values, long_numbers, inner_addresses]
 
 
 def main():

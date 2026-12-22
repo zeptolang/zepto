@@ -26,6 +26,14 @@ route POST "/text" (req: Request) -> int {
     return len(str(x.n))
 }
 
+route GET "/ask" (url: str, public: bool = false) -> str {
+    try {
+        return fetch(url, timeout=5.0, public=public).body
+    } catch e {
+        return f"refused: {e}"
+    }
+}
+
 fn main() {
     serve(port=int(args()[0]), data=args()[1])
 }

@@ -5,7 +5,7 @@
 | `costs.py` | `python3 tests/security/costs.py zepto` | one request, or one answer to `fetch`, of about 1 to 10 MB that is built to make the runtime repeat work must be answered within a second |
 | `connections.py` | `python3 tests/security/connections.py zepto` | 23 cases: one client with tiny packets, endless chunk extensions or trailers, thousands of header lines, requests whose answers it never reads or reads slowly, more connections than files: little time, little memory, others are served (0.2.6 passes all but `slow_download`: it cuts an answer after 60 s; most cases wait for `web.c`; `--slow` adds that one, 150 s) |
 | `limits.py` | `python3 tests/security/limits.py zepto` | endless recursion, values nested a million deep and sizes that no machine has end the request with a 500, not the service |
-| `rules.py` | `python3 tests/security/rules.py zepto` | values in requests that a service refuses by itself: path parameters that lead out of a folder, `big` numbers of more than 10,000 digits |
+| `rules.py` | `python3 tests/security/rules.py zepto` | values in requests that a service refuses by itself: path parameters that lead out of a folder, `big` numbers of more than 10,000 digits, and addresses that `fetch` does not ask (`native/rt/test_fetch/public_test.py` has the list) |
 | `big_function.py` | `python3 tests/security/big_function.py zepto` | a function of more than 1 MB of code is refused or right |
 | `fuzz/` | `sh tests/security/fuzz/build.sh OUT [NAME...]`, `python3 tests/security/fuzz/seeds.py CORPUS`, `OUT/fuzz_NAME CORPUS/NAME` | libFuzzer with ASan and UBSan over the C of the runtime |
 

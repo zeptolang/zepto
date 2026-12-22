@@ -441,14 +441,14 @@ fn loop_data(g: NG, e: Expr, pat: LetPat, body: fn()) {
     } elif et.k == KStr {
         let s = hold(g.expr(e))
         let n = g.load(s, 0, ty_int).r
+        let p = g.hdr(s, 8)
         let k = new_reg(g.f, 0)
         g.mov(i, g.konst(0))
         g.jmp(head)
         g.enter(head)
         g.brc(2, i, n, 0, bd, after)
         g.enter(bd)
-        g.mov(k, g.rt("strRuneLen", ty_int, [s, i]))
-        g.assign_pat(pat, NVal(g.rt("strSub", ty_str, [s, i, k]), ty_str), true)
+        char_next(g, pat, s, p, i, k)
         run(() => { g.emit(Ins("add", i, i, k)) })
     } elif et.k == KMap or et.k == KSet {
         let m = g.expr(e)

@@ -415,6 +415,7 @@ fn reads_body(g: NG, start: FnDecl) -> bool {
 # bind_N of the Go build does: in the same order, with the same errors.
 fn bind_route(g: NG, i: int, r: RouteDecl, rf: FnDecl) {
     g.captured = set()
+    g.chars = set()
     g.start(f"bind_{i}", [("q bind", ty_int)], ty_int)
     g.quiet = true  # the Go build writes it without lines of the program
     let q = g.vars["q bind"]

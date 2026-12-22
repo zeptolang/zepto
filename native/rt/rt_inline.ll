@@ -280,6 +280,61 @@ define available_externally hidden i64 @byteAt(ptr readonly %0, i64 %1) #0 {
 }
 ;;@bytes_
 declare hidden ptr @bytes_(ptr readonly) nounwind
+;;@char_code
+declare hidden i64 @char_code(i64) nounwind
+;;@char_in
+define available_externally hidden i64 @char_in(i64 %0, i64 %1, i64 %2, i64 %3) nofree norecurse nosync  willreturn #0 {
+  %5 = icmp ult i64 %0, 128
+  br i1 %5, label %6, label %12
+
+6:                                                ; preds = %4
+  %7 = icmp ult i64 %0, 64
+  %8 = select i1 %7, i64 %1, i64 %2
+  %9 = and i64 %0, 63
+  %10 = lshr i64 %8, %9
+  %11 = and i64 %10, 1
+  br label %15
+
+12:                                               ; preds = %4
+  %13 = icmp slt i64 %0, 0
+  %14 = select i1 %13, i64 %3, i64 0
+  br label %15
+
+15:                                               ; preds = %12, %6
+  %16 = phi i64 [ %11, %6 ], [ %14, %12 ]
+  ret i64 %16
+}
+;;@char_ord
+declare hidden i64 @char_ord(i64) nounwind
+;;@char_str %struct.Str @char_str_long @rt_str_init_one @rt_str_tab
+define available_externally hidden ptr @char_str(i64 %0) #0 {
+  %2 = icmp ult i64 %0, 256
+  br i1 %2, label %3, label %11
+
+3:                                                ; preds = %1
+  %4 = load i64, ptr @rt_str_tab, align 8
+  %5 = icmp eq i64 %4, 0
+  br i1 %5, label %6, label %9, !prof !{!"branch_weights", i32 1, i32 2000}
+
+6:                                                ; preds = %3
+  %7 = trunc i64 %0 to i8
+  %8 = call ptr @rt_str_init_one(i8 zeroext %7) nobuiltin nomerge cold
+  br label %13
+
+9:                                                ; preds = %3
+  %10 = getelementptr inbounds %struct.Str, ptr @rt_str_tab, i64 %0
+  br label %13
+
+11:                                               ; preds = %1
+  %12 = call ptr @char_str_long(i64 %0) nobuiltin nomerge
+  br label %13
+
+13:                                               ; preds = %11, %9, %6
+  %14 = phi ptr [ %12, %11 ], [ %8, %6 ], [ %10, %9 ]
+  ret ptr %14
+}
+;;@char_str_long
+declare hidden ptr @char_str_long(i64) nounwind
 ;;@check_password_
 declare hidden i64 @check_password_(ptr, ptr) nounwind
 ;;@chr
@@ -3001,6 +3056,8 @@ define available_externally hidden ptr @strBack(ptr readonly %0, i64 %1) #0 {
 declare hidden ptr @strCat(ptr, ptr) nounwind
 ;;@strCatN
 declare hidden ptr @strCatN(ptr readonly, i64) nounwind
+;;@strCharAt
+declare hidden i64 @strCharAt(ptr readonly, i64) nofree norecurse nosync nounwind
 ;;@strChars
 declare hidden ptr @strChars(ptr readonly) nounwind
 ;;@strCmp
@@ -3049,8 +3106,38 @@ define available_externally hidden i64 @strEq(ptr readonly %0, ptr readonly %1) 
 }
 ;;@strHas
 declare hidden i64 @strHas(ptr readonly, ptr readonly) nofree nounwind
+;;@strHasChar
+declare hidden i64 @strHasChar(ptr readonly, i64) nounwind
 ;;@strHasLower
 declare hidden i64 @strHasLower(ptr, ptr readonly) nounwind
+;;@strIsChar @char_str_long @strEq
+define available_externally hidden i64 @strIsChar(ptr %0, i64 %1) #0 {
+  %3 = icmp ult i64 %1, 256
+  br i1 %3, label %4, label %14
+
+4:                                                ; preds = %2
+  %5 = load i64, ptr %0, align 8
+  %6 = icmp eq i64 %5, 1
+  br i1 %6, label %7, label %17
+
+7:                                                ; preds = %4
+  %8 = getelementptr inbounds i8, ptr %0, i64 8
+  %9 = load ptr, ptr %8, align 8
+  %10 = load i8, ptr %9, align 1
+  %11 = zext i8 %10 to i64
+  %12 = icmp eq i64 %1, %11
+  %13 = zext i1 %12 to i64
+  br label %17
+
+14:                                               ; preds = %2
+  %15 = call ptr @char_str_long(i64 %1) nobuiltin nomerge
+  %16 = call i64 @strEq(ptr %0, ptr %15) nobuiltin nomerge nounwind
+  br label %17
+
+17:                                               ; preds = %14, %7, %4
+  %18 = phi i64 [ %16, %14 ], [ 0, %4 ], [ %13, %7 ]
+  ret i64 %18
+}
 ;;@strRepeat
 declare hidden ptr @strRepeat(ptr readonly, i64) nounwind
 ;;@strRuneLen

@@ -41,6 +41,7 @@ struct NG {
     ret: Type = ty_void
     variants: {str: Variant} = {}  # variants without values, by their Go name
     captured: {str} = set()  # variables that a function value uses: they live in cells
+    chars: {str} = set()  # variables that hold a character as a number (chars.zepto)
     cell: {str} = set()
     lambdas: int = 0
     json_parse: bool = false
@@ -337,6 +338,7 @@ struct NG {
 
     fn function(self, name: str, f: FnDecl) {
         self.captured = captured_in(self, (w: Walk) => w.block(f.body))
+        self.chars = char_vars(self, (w: Walk) => w.block(f.body))
         let ps = self.param_list(f)
         self.start(name, ps, prune(f.t!).ret!)
         let prelude = f.prelude or f.owner != none and prune(f.owner!).k == KStruct and prune(f.owner!).sdecl!.pos.line == 0  # also the methods of the structs of the prelude
@@ -374,7 +376,7 @@ struct NG {
     fn stmt(self, s: Stmt) {
         self.at(s.pos())
         match s {
-            LetS(_, pat, _, x) => self.assign_pat(pat, self.expr(x), true)
+            LetS(_, pat, _, x) => self.assign_pat(pat, char_or_value(self, pat.sym, x), true)
             AssignS(p, targets, op, x) => self.assign(p, targets, op, x)
             ExprS(_, x) => { self.expr(x) }
             WhileS(_, cond, body) => {
@@ -636,7 +638,7 @@ struct NG {
                 return
             }
         }
-        let v = self.expr(value)
+        let v = char_or_value(self, id_sym, value)
         if id_sym == none { return }
         if v.r == no_reg { return }
         let off = self.globals.get(id_sym.id)
@@ -924,7 +926,7 @@ struct NG {
         } elif r != none and sym.id in self.cell {
             v = self.load(r, 0, vt)
         } elif r != none {
-            v = NVal(r, vt)
+            v = NVal(if sym.id in self.chars { char_text(self, r!) } else { r! }, vt)
         } elif sym.decl != none and fn_key(sym.decl!) in self.tops {
             v = NVal(fn_value(self, sym.decl!, self.fnames[fn_key(sym.decl!)]), vt)
         } else {
@@ -1029,6 +1031,12 @@ struct NG {
             match cond {
                 Compare(_, xs, ops) => {
                     if self.str_index_cmp_br(cond, xs, ops, th, el) { return }
+                    let lit = if is_char(self, xs[0]) and is_char(self, xs[1]) { none } else { with_literal(self, xs, ops) }
+                    if lit != none {
+                        let x = self.expr(lit.0).r
+                        if ops[0] == "==" { is_literal(self, x, lit.1, th, el) } else { is_literal(self, x, lit.1, el, th) }
+                        return
+                    }
                 }
                 _ => {}
             }
@@ -1080,7 +1088,7 @@ struct NG {
         if len(ops) != 1 or (ops[0] != "==" and ops[0] != "!=") { return false }
         let ts = self.c.cmp_ts.get(expr_key(e), [])
         if len(ts) == 0 or ts[0] == none or prune(ts[0]!).k != KStr { return false }
-        if one_byte(self, xs[0]) and one_byte(self, xs[1]) { return false }
+        if is_char(self, xs[0]) and is_char(self, xs[1]) { return false }
         let l_idx = is_str_index(self, xs[0])
         let r_idx = is_str_index(self, xs[1])
         if not l_idx and not r_idx { return false }
@@ -1112,8 +1120,15 @@ struct NG {
 
     fn compare(self, e: Expr, xs: [Expr], ops: [str]) -> NVal {
         let ts = self.c.cmp_ts.get(expr_key(e), [])
+        let chars = char_cmp(self, xs, ops)
+        if chars != no_reg { return NVal(chars, ty_bool) }
         if len(ops) == 1 {
             let fast = self.str_index_cmp(e, xs, ops)
+            if fast == no_reg {
+                let lit = with_literal(self, xs, ops)
+                fast = if lit != none { literal_eq(self, self.expr(lit.0).r, lit.1, ops[0]) } else { char_eq(self, xs, ops[0]) }
+            }
+            if fast == no_reg { fast = char_in(self, xs, ops[0]) }
             if fast != no_reg { return NVal(fast, ty_bool) }
             let fast2 = in_lower_cmp(self, xs, ops[0])
             if fast2 != no_reg { return NVal(fast2, ty_bool) }

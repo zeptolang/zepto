@@ -248,6 +248,8 @@ fn template(g: NG, e: Expr, name: str, argv: [Expr], t: Type) -> NVal {
             return NVal(g.rt("rt_runecount", ty_int, [g.conv_at(of[0], cs!, 0).r]), t)
         }
     }
+    let c = char_call(g, name, argv)
+    if c != no_reg { return NVal(c, t) }
     return template_with(g, e, name, argv, g.operands(argv), t)
 }
 

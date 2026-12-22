@@ -74,6 +74,21 @@ Str *str_c(const char *c) {
 __attribute__((noinline)) bool rt_same_bytes(const u8 *p, const u8 *q, i64 n) { return p == q || same_bytes(p, q, n); }
 
 // Small enough to be compiled into its callers (LTO): most comparisons end at the length or at the only byte.
+// Whether the n bytes at s->p are those of a literal, for the code generator, which has compared the lengths: `both` is its
+// first and its last 4 bytes (4 <= n <= 8) or 2 bytes (n is 2 or 3), the first ones lowest.
+i64 strIs4(Str *s, i64 n, i64 both) {
+    u32 a, b;
+    __builtin_memcpy(&a, s->p, 4);
+    __builtin_memcpy(&b, s->p + n - 4, 4);
+    return ((u64)b << 32 | a) == (u64)both;
+}
+i64 strIs2(Str *s, i64 n, i64 both) {
+    u16 a, b;
+    __builtin_memcpy(&a, s->p, 2);
+    __builtin_memcpy(&b, s->p + n - 2, 2);
+    return ((u32)b << 16 | a) == (u64)both;
+}
+
 i64 strEq(Str *a, Str *b) {
     if (a == b) return 1;
     i64 n = a->len;

@@ -50,6 +50,11 @@ buf_str	void	ptr,ptr	nounwind
 byteAt	i64	ptr,i64	nounwind
 bytes_	ptr	ptr	nounwind
 bzero	void	ptr,i64	nofree norecurse nosync nounwind memory(argmem: write)
+char_code	i64	i64	nounwind
+char_in	i64	i64,i64,i64,i64	nofree norecurse nosync nounwind willreturn memory(none)
+char_ord	i64	i64	nounwind
+char_str	ptr	i64	nounwind
+char_str_long	ptr	i64	nounwind
 check_password_	i64	ptr,ptr	nounwind
 chr	ptr	i64	nounwind
 cmpBig	i64	ptr,ptr	nofree norecurse nosync nounwind memory(argmem: read)
@@ -504,12 +509,17 @@ strAt	ptr	ptr,i64	nounwind
 strBack	ptr	ptr,i64	nounwind
 strCat	ptr	ptr,ptr	nounwind
 strCatN	ptr	ptr,i64	nounwind
+strCharAt	i64	ptr,i64	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 strChars	ptr	ptr	nounwind
 strCmp	i64	ptr,ptr	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 strConcatN	ptr	ptr,i64	nounwind
 strEq	i64	ptr,ptr	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 strHas	i64	ptr,ptr	nofree nounwind memory(read)
+strHasChar	i64	ptr,i64	nounwind
 strHasLower	i64	ptr,ptr	nounwind
+strIs2	i64	ptr,i64,i64	nofree norecurse nosync nounwind willreturn memory(read, inaccessiblemem: none)
+strIs4	i64	ptr,i64,i64	nofree norecurse nosync nounwind willreturn memory(read, inaccessiblemem: none)
+strIsChar	i64	ptr,i64	nounwind
 strRepeat	ptr	ptr,i64	nounwind
 strRuneLen	i64	ptr,i64	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 strSlice	ptr	ptr,i64,i64,i64,i64,i64	nounwind

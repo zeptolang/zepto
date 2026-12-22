@@ -1,0 +1,413 @@
+# A single character as a number. A `str` that is one character, or none, and is only looked at needs no object:
+# `for c in s`, `let c = s[i]`, `s[i] in "+-"`, `ord(c)`. Its number (native/rt/strings.c, "characters as numbers"):
+# a character of one byte is this byte, 0 to 255; a longer one is its bytes in UTF-8, the first one highest, so more
+# than 255; the empty text is -1. Equal texts have equal numbers. The object comes from char_str, where one is needed.
+
+# char_vars finds the variables under w_start that hold such a number: every value they get is a character
+# (char_value), at least one of them comes from a text, and no function value uses them.
+fn char_vars(g: NG, w_start: fn(Walk)) -> {str} {
+    let declared: {str} = set()
+    let bad: {str} = set()
+    let from_text: {str} = set()
+    let copies: [(str, str)] = []  # to, from
+    let give = (id: str, x: Expr) => {
+        let kind, of = char_value(g, x)
+        if kind == "" {
+            bad.add(id)
+        } elif kind == "text" {
+            from_text.add(id)
+        } elif kind == "copy" {
+            copies.append((id, of))
+        }
+    }
+    let one_name = (pat: LetPat) => {
+        if len(pat.subs) > 0 or pat.name == "_" or pat.sym == none { return "" }
+        let s = pat.sym!
+        if prune(s.t).k != KStr or s.id in g.globals or s.id in g.captured { return "" }
+        declared.add(s.id)
+        return s.id
+    }
+    let over = (pat: LetPat, source: Expr) => {
+        let id = one_name(pat)
+        if id == "" { return }
+        if "r" not in g.flags(source) and g.vty(source).k == KStr { from_text.add(id) } else { bad.add(id) }
+    }
+    w_start(Walk((s: Stmt) => {
+        match s {
+            LetS(_, pat, _, x) => {
+                let id = one_name(pat)
+                if id != "" { give(id, x) }
+            }
+            ForS(_, pat, source, _) => over(pat, source)
+            AssignS(_, targets, op, x) => {
+                for t in targets {
+                    match t {
+                        Ident(p, name) => {
+                            let to = g.sym_at(p, name)
+                            if to != none {
+                                if len(targets) == 1 and op == "=" { give(to.id, x) } else { bad.add(to.id) }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        return true
+    }, (e: Expr) => {
+        match e {
+            Comp(_, _, _, _, clauses) => {
+                for cl in clauses {
+                    over(cl.names, cl.source)
+                }
+            }
+            _ => {}
+        }
+        return true
+    }))
+    let out = {id for id in declared if id not in bad}
+    while true {  # a copy of a character is one, and comes from a text if that one does
+        let n = len(out)
+        for to, of in copies {
+            if of not in out { out.discard(to) }
+        }
+        let reached = {id for id in from_text if id in out}
+        let k = -1
+        while k < len(reached) {
+            k = len(reached)
+            for to, of in copies {
+                if of in reached and to in out { reached.add(to) }
+            }
+        }
+        out = reached
+        if len(out) == n { return out }
+    }
+}
+
+# char_value says what gives x its value, if that is a character: "text" (from a text), "literal", or "copy" of the
+# variable whose id comes with it.
+fn char_value(g: NG, x: Expr) -> (str, str) {
+    if not g.bare(x) { return ("", "") }
+    match x {
+        StrLit(_, v) => { if char_number(v) != none { return ("literal", "") } }
+        Index(_, of, _) => { if g.vty(of).k == KStr { return ("text", "") } }
+        Ident(p, name) => {
+            let s = g.sym_at(p, name)
+            if s != none and s.decl == none and prune(s.t).k == KStr and g.vty(x).k == KStr { return ("copy", s.id) }
+        }
+        Call(_, Ident(p, name), _, _) => { if name == "chr" and g.sym_at(p, name) == none { return ("text", "") } }
+        _ => {}
+    }
+    return ("", "")
+}
+
+# char_number is the number of a text that is one character, one byte or empty.
+fn char_number(s: str) -> int? {
+    let bs = s.bytes()
+    if len(bs) == 0 { return -1 }
+    if len(bs) > 1 and one_valid_rune(s) < 0 { return none }
+    let n = 0
+    for b in bs {
+        n = n << 8 | b
+    }
+    return n
+}
+
+# is_char: e is a character whose number char_of can give.
+fn is_char(g: NG, e: Expr) -> bool {
+    let kind, id = char_value(g, e)
+    return kind == "text" or kind == "literal" or kind == "copy" and id in g.chars
+}
+
+# in_byte: a character of one byte for certain.
+fn in_byte(g: NG, e: Expr) -> bool {
+    return match e {
+        Index(_, _, _) => true
+        StrLit(_, v) => len(v) == 1
+        _ => false
+    }
+}
+
+# char_lit is the number of a literal of one character of ASCII, or -1 for the empty one: in the order of texts it
+# stands to every character as their numbers do.
+fn char_lit(g: NG, e: Expr) -> int? {
+    let v = str_lit_val(g, e)
+    if v == none or len(v!) > 1 or v! >= "\x80" { return none }
+    return char_number(v!)
+}
+
+fn char_of(g: NG, e: Expr) -> int {
+    match e {
+        StrLit(_, v) => return g.konst(char_number(v)!)
+        Index(_, _, _) => return str_index_byte(g, e, true)
+        Ident(p, name) => return g.vars[g.sym_at(p, name)!.id]
+        Call(_, _, _, _) => {
+            let n = g.operands(g.argv(e))[0].r
+            return g.rt("char_code", ty_int, [n])
+        }
+        _ => fail("native: internal error: char_of")
+    }
+}
+
+# char_held is char_of, copied if one of the expressions behind it assigns the variable.
+fn char_held(g: NG, e: Expr, rest: [Expr]) -> int {
+    return g.hold(NVal(char_of(g, e), ty_int), rest).r
+}
+
+fn char_text(g: NG, c: int) -> int {
+    return g.rt("char_str", ty_str, [c])
+}
+
+# in_range is whether lo <= c <= hi, for 0 <= lo.
+fn in_range(g: NG, c: int, lo: int, hi: int) -> int {
+    let i = Ins("set", new_reg(g.f, 0), if lo == 0 { c } else { g.opi("add", c, -lo) }, imm=hi - lo + 1, cond=6)
+    g.emit(i)
+    return i.dst
+}
+
+# char_cmp is a comparison in which every side is a character and the numbers have the order of the texts, or no_reg.
+fn char_cmp(g: NG, xs: [Expr], ops: [str]) -> int {
+    for i, op in enumerate(ops) {
+        if cond_of(op) < 0 { return no_reg }
+        if not is_char(g, xs[i]) or not is_char(g, xs[i + 1]) { return no_reg }
+        let known = char_lit(g, xs[i]) != none or char_lit(g, xs[i + 1]) != none or in_byte(g, xs[i]) and in_byte(g, xs[i + 1])
+        if not known and op != "==" and op != "!=" { return no_reg }
+    }
+    if len(ops) == 2 and ops[0] == "<=" and ops[1] == "<=" {
+        let lo = char_lit(g, xs[0])
+        let hi = char_lit(g, xs[2])
+        if lo != none and hi != none and 0 <= lo! <= hi! { return in_range(g, char_of(g, xs[1]), lo!, hi!) }
+    }
+    let one = (l: int, op: str, r: Expr) => {
+        let k = char_lit(g, r)
+        let i = Ins("set", new_reg(g.f, 0), l, cond=cond_of(op))
+        if k != none { i.imm = k! } else { i.b = char_of(g, r) }
+        g.emit(i)
+        return i.dst
+    }
+    if len(ops) == 1 { return one(char_held(g, xs[0], xs[1:]), ops[0], xs[1]) }
+    let res = new_reg(g.f, 0)
+    let dn = g.new_block()
+    let prev = char_held(g, xs[0], xs[1:])
+    for i, op in enumerate(ops) {
+        let cur = char_held(g, xs[i + 1], xs[i + 2:])
+        g.mov(res, g.set(cond_of(op), false, prev, cur))
+        if i + 1 < len(ops) {
+            let next = g.new_block()
+            g.br(res, next, dn)
+            g.enter(next)
+        }
+        prev = cur
+    }
+    g.jmp(dn)
+    g.enter(dn)
+    return res
+}
+
+# bit is the word in which only bit k is set.
+fn bit(k: int) -> int {
+    return if k == 63 { -9223372036854775807 - 1 } else { 1 << k }
+}
+
+# word_of is the word whose bytes are bs, the first one lowest.
+fn word_of(bs: [int]) -> int {
+    let w = 0
+    for i, b in enumerate(bs) {
+        for k in range(8) {
+            if b >> k & 1 == 1 { w = w | bit(8 * i + k) }
+        }
+    }
+    return w
+}
+
+# with_literal is x and the text of the literal, for a comparison x == "..." or x != "..." with at most 8 bytes, where x is
+# a text and no literal.
+fn with_literal(g: NG, xs: [Expr], ops: [str]) -> (Expr, str)? {
+    if len(ops) != 1 or ops[0] != "==" and ops[0] != "!=" { return none }
+    for i in range(2) {
+        let v = str_lit_val(g, xs[i])
+        let x = xs[1 - i]
+        if v != none and len(v!) <= 8 and g.vty(x).k == KStr and str_lit_val(g, x) == none and not g.ends_in(x) { return (x, v!) }
+    }
+    return none
+}
+
+# is_literal goes to `yes` if the text x is v, a literal of at most 8 bytes, and to `no` if not: only a text of the same
+# length is looked at.
+fn is_literal(g: NG, x: int, v: str, yes: int, no: int) {
+    let n = len(v)
+    let bs = v.bytes()
+    if n == 0 {
+        g.brc(0, g.hdr(x, 0), no_reg, 0, yes, no)
+        return
+    }
+    let same = g.new_block()
+    g.brc(0, g.hdr(x, 0), no_reg, n, same, no)
+    g.enter(same)
+    if n == 1 {
+        let b = Ins("load", new_reg(g.f, 0), g.hdr(x, 8), imm=0, size=1)
+        g.emit(b)
+        g.brc(0, b.dst, no_reg, bs[0], yes, no)
+        return
+    }
+    let k = if n < 4 { 2 } else { 4 }
+    let both = word_of(bs[:k] + bs[n - k:])
+    g.br(g.rt(if k == 2 { "strIs2" } else { "strIs4" }, ty_bool, [x, g.konst(n), g.konst(both)]), yes, no)
+}
+
+# literal_eq is such a comparison as a value.
+fn literal_eq(g: NG, x: int, v: str, op: str) -> int {
+    if v == "" {
+        let i = Ins("set", new_reg(g.f, 0), g.hdr(x, 0), cond=cond_of(op))
+        g.emit(i)
+        return i.dst
+    }
+    let res = new_reg(g.f, 0)
+    let yes = g.new_block()
+    let no = g.new_block()
+    let dn = g.new_block()
+    is_literal(g, x, v, yes, no)
+    g.enter(yes)
+    g.mov(res, g.konst(if op == "==" { 1 } else { 0 }))
+    g.jmp(dn)
+    g.enter(no)
+    g.mov(res, g.konst(if op == "==" { 0 } else { 1 }))
+    g.jmp(dn)
+    g.enter(dn)
+    return res
+}
+
+# char_eq is x == c or x != c for a text x and a character c of more than an index, or no_reg.
+fn char_eq(g: NG, xs: [Expr], op: str) -> int {
+    if op != "==" and op != "!=" { return no_reg }
+    let l = is_char(g, xs[0])
+    if l == is_char(g, xs[1]) or g.vty(xs[0]).k != KStr or g.vty(xs[1]).k != KStr { return no_reg }
+    if g.ends_in(xs[0]) or g.ends_in(xs[1]) { return no_reg }
+    let c = no_reg
+    let x = no_reg
+    if l {
+        c = char_held(g, xs[0], xs[1:])
+        x = g.expr(xs[1]).r
+    } else {
+        x = g.hold(g.expr(xs[0]), xs[1:]).r
+        c = char_of(g, xs[1])
+    }
+    let eq = g.rt("strIsChar", ty_bool, [x, c])
+    if op == "!=" { return g.opi("xor", eq, 1) }
+    return eq
+}
+
+# char_in is `c in xs` for a character c and a text, or a list or set of literals that are characters of ASCII.
+fn char_in(g: NG, xs: [Expr], op: str) -> int {
+    if op != "in" and op != "not in" or not is_char(g, xs[0]) or g.ends_in(xs[1]) { return no_reg }
+    let has = no_reg
+    let lits: [str] = []
+    let only_these = false  # the empty text is in every text, but not in every list
+    if g.vty(xs[1]).k == KStr {
+        let v = str_lit_val(g, xs[1])
+        if v == none or not all([b < 128 for b in v!.bytes()]) {
+            let c = char_held(g, xs[0], xs[1:])
+            has = g.rt("strHasChar", ty_bool, [g.expr(xs[1]).r, c])
+        } else {
+            lits = list(v!)
+        }
+    } else {
+        let of = match xs[1] {
+            ListLit(_, ys) => ys
+            SetLit(_, ys) => ys
+            _ => return no_reg
+        }
+        if not g.bare(xs[1]) { return no_reg }
+        for y in of {
+            let k = char_lit(g, y)
+            if k == none or k! < 0 { return no_reg }
+            lits.append(str_lit_val(g, y)!)
+        }
+        only_these = true
+    }
+    if has == no_reg {
+        let codes = [ord(q) for q in lits]
+        let c = char_of(g, xs[0])
+        if len(codes) == 0 {
+            has = if only_these { g.konst(0) } else { g.set(0, false, c, g.konst(-1)) }
+        } elif only_these and max(codes) - min(codes) + 1 == len(set(codes)) {
+            has = in_range(g, c, min(codes), max(codes))
+        } else {
+            let lo = 0
+            let hi = 0
+            for k in codes {
+                if k < 64 { lo = lo | bit(k) } else { hi = hi | bit(k - 64) }
+            }
+            has = g.rt("char_in", ty_bool, [c, g.konst(lo), g.konst(hi), g.konst(if only_these { 0 } else { 1 })])
+        }
+    }
+    if op == "not in" { return g.opi("xor", has, 1) }
+    return has
+}
+
+# char_call is a built-in function or method on a character, or no_reg.
+fn char_call(g: NG, name: str, argv: [Expr]) -> int {
+    if len(argv) != 1 or name not in {"ord", "int", "isdigit", "isalpha", "isalnum", "isspace", "isupper", "islower"} { return no_reg }
+    if not is_char(g, argv[0]) or str_lit_val(g, argv[0]) != none { return no_reg }
+    let c = char_of(g, argv[0])
+    let letter = () => in_range(g, g.opi("or", c, 32), 97, 122)
+    if name == "isdigit" { return in_range(g, c, 48, 57) }
+    if name == "isupper" { return in_range(g, c, 65, 90) }
+    if name == "islower" { return in_range(g, c, 97, 122) }
+    if name == "isalpha" { return letter() }
+    if name == "isalnum" { return g.op("or", 0, letter(), in_range(g, c, 48, 57)) }
+    if name == "isspace" { return g.op("or", 0, in_range(g, c, 9, 13), in_range(g, c, 32, 32)) }
+    if name == "ord" and in_byte(g, argv[0]) { return c }
+    let res = new_reg(g.f, 0)
+    let far = g.new_block()
+    let dn = g.new_block()
+    if name == "ord" {
+        g.mov(res, c)
+        g.brc(6, c, no_reg, 256, dn, far)
+        g.enter(far)
+        g.mov(res, g.rt("char_ord", ty_int, [c]))
+    } else {
+        g.mov(res, g.opi("add", c, -48))
+        g.brc(6, res, no_reg, 10, dn, far)
+        g.enter(far)
+        g.mov(res, g.rt("strToInt", ty_int, [char_text(g, c)]))
+    }
+    g.jmp(dn)
+    g.enter(dn)
+    return res
+}
+
+# char_or_value is the value for a variable: the number of a character for one that holds such numbers.
+fn char_or_value(g: NG, to: Sym?, x: Expr) -> NVal {
+    if to != none and to!.id in g.chars { return NVal(char_of(g, x), ty_str) }
+    return g.expr(x)
+}
+
+# char_next is what a loop over the text s, whose bytes are at p, does for the character at byte i, after `i < len`: it
+# gives its number to the variable, or its text to one that holds texts, and the number of its bytes to k.
+fn char_next(g: NG, pat: LetPat, s: int, p: int, i: int, k: int) {
+    let c = new_reg(g.f, 0)
+    let b = Ins("load", new_reg(g.f, 0), p, i, size=1)
+    g.emit(b)
+    g.mov(c, b.dst)
+    g.mov(k, g.konst(1))
+    let far = g.new_block()
+    let ok = g.new_block()
+    g.brc(6, c, no_reg, 128, ok, far)
+    g.enter(far)
+    let w = g.rt("strCharAt", ty_int, [s, i])
+    g.mov(c, g.opi("and", w, 0xffffffff))
+    g.mov(k, g.opi("sar", w, 32))
+    g.jmp(ok)
+    g.enter(ok)
+    if pat.name == "_" and len(pat.subs) == 0 { return }
+    let v = if pat.sym != none and pat.sym!.id in g.chars { c } else { char_text(g, c) }
+    g.assign_pat(pat, NVal(v, ty_str), true)
+}
+
+# only_literals: every pattern of a match is a literal or the one that takes all.
+fn only_literals(arms: [Arm]) -> bool {
+    let plain = (q: Pattern) => q.kind == "wild" or q.kind == "lit" and not q.opt
+    return all([all([plain(q) or q.kind == "or" and all([plain(u) for u in q.subs]) for q in a.pats]) for a in arms])
+}

@@ -695,6 +695,51 @@ i64 strRuneLen(Str *s, i64 i) {
 
 Str *strSub(Str *s, i64 i, i64 n) { return view(s->p + i, n); }
 
+// Characters as numbers (selfgen/chars.zepto): one of a single byte is this byte, 0 to 255; a longer one is its bytes, the
+// first one highest, so more than 255; the empty text is -1. The small functions are compiled into programs too
+// (release/rt_inline.sh).
+__attribute__((noinline)) Str *char_str_long(i64 c) {
+    u8 b[4];
+    i64 w = c < 0 ? 0 : c < 0x10000 ? 2 : c < 0x1000000 ? 3 : 4;
+    for (i64 k = 0; k < w; k++) b[k] = (u8)(c >> (8 * (w - 1 - k)));
+    if (w == 2 && is_two(b)) return two_byte(b);
+    return str_new(b, w);
+}
+Str *char_str(i64 c) { return (u64)c < 256 ? one_byte((u8)c) : char_str_long(c); }
+
+// The character that begins at byte i, which is there: its number, and above the 32 bits of it the number of its bytes.
+i64 strCharAt(Str *s, i64 i) {
+    const u8 *p = s->p + i;
+    if (s->len - i >= 2 && is_two(p)) return (i64)2 << 32 | p[0] << 8 | p[1];
+    i64 w = wide_len(p, s->len - i), c = 0;
+    for (i64 k = 0; k < w; k++) c = c << 8 | p[k];
+    return w << 32 | c;
+}
+i64 char_ord(i64 c) { // of 256 or more, or -1
+    if (c < 0) return ord(empty());
+    i64 r = c & 0x3F, high = c < 0x10000 ? 0x1F : c < 0x1000000 ? 0x0F : 0x07;
+    for (int k = 6; (c >>= 8) != 0; k += 6) r |= (c & (c < 256 ? high : 0x3F)) << k;
+    return r;
+}
+i64 char_code(i64 n) { // the number of chr(n)
+    if ((u64)n < 0x80) return n;
+    Str *s = chr(n);
+    return strCharAt(s, 0) & 0xFFFFFFFF;
+}
+i64 strIsChar(Str *s, i64 c) {
+    if ((u64)c < 256) return s->len == 1 && s->p[0] == (u8)c;
+    return strEq(s, char_str_long(c));
+}
+i64 strHasChar(Str *s, i64 c) {
+    if ((u64)c < 256) return find_byte(s->p, s->len, (u8)c) >= 0;
+    return strHas(s, char_str_long(c));
+}
+// Whether c is one of the characters of ASCII whose bits are set; none stands for the empty text.
+i64 char_in(i64 c, i64 lo, i64 hi, i64 none) {
+    if ((u64)c < 128) return ((u64)(c < 64 ? lo : hi) >> (c & 63)) & 1;
+    return c < 0 ? none : 0;
+}
+
 List *strChars(Str *s) {
     i64 rc = rt_runecount(s);
     List *l = list_new(rc, 8, SCAN);
@@ -1337,8 +1382,9 @@ static LONG_JOB List *split_words(Str *s, i64 *st, i64 *en, i64 ks, i64 ke, i64 
     return sb_finish(&sb);
 }
 
-// strings.Fields
-List *str_split(Str *s) {
+// A long text gets its stack cleared before the arrays below exist: what stands in their unused part would be found by
+// the collector (the list that a join just read, for example, and with it all its texts).
+static LONG_JOB List *str_split_job(Str *s) {
     const u8 *p = s->p;
     i64 n = s->len;
     i64 st[64 + 16], en[64 + 16];
@@ -1350,15 +1396,18 @@ List *str_split(Str *s) {
         was = sp >> (V_BITS * 15);
         for (u64 b = ~sp & before & V_ONES; b; b &= b - 1) st[ks++] = at + v_at(b);
         for (u64 b = sp & ~before & V_ONES; b; b &= b - 1) en[ke++] = at + v_at(b);
-        if (__builtin_expect(ks > 64, 0)) {
-            rt_long_job(n);
-            return split_words(s, st, en, ks, ke, at + 16, was);
-        }
+        if (__builtin_expect(ks > 64, 0)) return split_words(s, st, en, ks, ke, at + 16, was);
     }
     if (ke < ks) en[ke] = n;
     if (ks == 0) return list_new(0, 8, SCAN);
     if (ks == 1 && st[0] == 0 && en[0] == n) return split_single(s);
     return split_make_small_ranges(p, st, en, ks);
+}
+
+// strings.Fields
+List *str_split(Str *s) {
+    rt_long_job(s->len);
+    return str_split_job(s);
 }
 
 // A line ends with \n, \r\n or \r.

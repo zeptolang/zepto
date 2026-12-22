@@ -263,7 +263,7 @@ fn binds_in_alternatives(q: Pattern) -> bool {
 }
 
 fn gen_match(g: NG, t: Type, x: Expr, arms: [Arm]) -> NVal {
-    let v = g.expr(x)
+    let v = if is_char(g, x) and only_literals(arms) { NVal(char_of(g, x), ty_int) } else { g.expr(x) }
     if v.r in g.is_var {
         let r = g.reg(v.t)
         g.mov(r, v.r)
@@ -329,6 +329,13 @@ fn ptest(g: NG, q: Pattern, v0: NVal, fail_b: int) {
     let ok = g.new_block()
     if q.kind == "none" {
         g.brc(0, v.r, no_reg, 0, ok, fail_b)
+        g.enter(ok)
+    } elif q.kind == "lit" and prune(q.t!).k == KStr and prune(v.t).k == KInt {  # a character as a number
+        let k = char_number(str_lit_val(g, q.lit!)!)
+        if k == none { g.jmp(fail_b) } else { g.brc(0, v.r, no_reg, k!, ok, fail_b) }
+        g.enter(ok)
+    } elif q.kind == "lit" and prune(q.t!).k == KStr and len(str_lit_val(g, q.lit!)!) <= 8 {
+        is_literal(g, v.r, str_lit_val(g, q.lit!)!, ok, fail_b)
         g.enter(ok)
     } elif q.kind == "lit" {
         let lit = g.expr(q.lit!)
@@ -535,6 +542,7 @@ fn check_fn(g: NG, s: StructDecl, f: Param) -> str {
         g.strs["fn " + name] = name
         g.later.append(() => {
             g.captured = set()
+            g.chars = set()
             g.nsyn += 1
             let x = f"x {g.nsyn}"
             g.start(name, [(x, ty_int)], ty_int)

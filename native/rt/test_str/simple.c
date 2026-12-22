@@ -1,0 +1,319 @@
+// The functions of strings.c and str.c that look at 16 bytes at a time, against simple slow ones that look at one byte
+// or one character: millions of random texts, most of them as long as a vector or two, with one byte more or less.
+// Every text ends right before a page that cannot be read, or begins right behind one: a byte too much is a crash.
+//   simple [CASES] [SEED]     run by simple.sh; the last line is SIMPLE OK or SIMPLE FAILED
+#include <setjmp.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#include "../strings.c"
+#include "../str.c"
+
+static u64 heap[1 << 20], used; // one case at a time
+void *rt_alloc(u64 size, int kind) {
+    (void)kind;
+    u64 *p = heap + used;
+    used += (size + 7) / 8 + 1;
+    if (used > sizeof heap / 8) fprintf(stderr, "the heap of the test is full\n"), abort();
+    memset(p, 0, size);
+    return p;
+}
+List *list_new(i64 len, i64 esz, int kind) {
+    List *l = rt_alloc(sizeof(List), SCAN);
+    l->len = l->cap = len, l->esz = esz, l->kind = kind;
+    if (len > 0) l->data = rt_alloc((u64)(len * esz), kind);
+    return l;
+}
+void list_push(List *l, u64 w) {
+    if (l->len == l->cap) {
+        i64 c = l->cap ? l->cap * 2 : 8;
+        u64 *d = rt_alloc((u64)c * 8, SCAN);
+        memcpy(d, l->data, (size_t)l->len * 8);
+        l->data = d, l->cap = c;
+    }
+    ((u64 *)l->data)[l->len++] = w;
+}
+void *rt_box(u64 w) { u64 *b = rt_alloc(8, SCAN); *b = w; return b; }
+static jmp_buf failed;
+_Noreturn void fail(Str *m) { (void)m; longjmp(failed, 1); }
+_Noreturn void failc(const char *m) { (void)m; longjmp(failed, 1); }
+static bool catching;
+static jmp_buf caught;
+_Noreturn void failf(const char *f, ...) { (void)f; longjmp(catching ? caught : failed, 1); }
+_Noreturn void overflow(void) { longjmp(failed, 1); }
+Str *rt_sprintf(const char *f, ...) { (void)f; abort(); }
+
+static bool refused;
+static i64 shorts;
+
+static u64 rs;
+static u64 rnd(u64 n) { rs ^= rs << 13, rs ^= rs >> 7, rs ^= rs << 17; return (rs >> 11) % n; }
+
+// --- texts ---
+#define MOST 700
+static u8 *wall[4]; // the page behind each of these cannot be read, nor the one before the place wall[i] - ROOM
+static i64 room;
+static void walls(void) {
+    i64 pg = sysconf(_SC_PAGESIZE);
+    room = pg;
+    for (int i = 0; i < 4; i++) {
+        u8 *m = mmap(0, (size_t)pg * 3, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (m == MAP_FAILED || mprotect(m + pg, (size_t)pg, PROT_READ | PROT_WRITE)) abort();
+        wall[i] = m + 2 * pg;
+    }
+}
+static i64 a_length(void) {
+    static const i64 near[] = {0, 1, 2, 3, 4, 7, 8, 9, 12, 15, 16, 17, 23, 24, 31, 32, 33, 47, 48, 49, 63, 64, 65, 80, 127, 128, 129, 255, 256, 257};
+    switch (rnd(8)) {
+    case 0: return (i64)rnd(MOST);
+    case 1: return (i64)rnd(140);
+    case 2: case 3: return near[rnd(30)];
+    default: return (i64)rnd(40);
+    }
+}
+static const char *wide[] = {"\xC2\xA0", "\xC2\x85", "\xE1\x9A\x80", "\xE2\x80\x83", "\xE2\x80\xA8", "\xE2\x80\xAF", "\xE2\x81\x9F", "\xE3\x80\x80", // white space
+    "\xE2\x80\x8B", "\xD0\x96", "\xD0\xB6", "\xD1\x8F", "\xC3\x9F", "\xC4\xB0", "\xE2\x82\xAC", "\xE1\xBA\x9E", "\xE1\x83\x90", "\xEA\x99\x80", "\xF0\x9F\x98\x80", "\xF0\x90\x90\x80", "\xF4\x8F\xBF\xBF",
+    "\xC2", "\xE2\x80", "\xE2", "\xF0\x9F\x98", "\x80", "\xBF", "\xC0\x80", "\xED\xA0\x80", "\xF4\x90\x80\x80", "\xFF", "\xE0\x9F\xBF", "\xF5\x80\x80\x80"}; // broken ones from \xC2 on
+static i64 fill(u8 *t, i64 n) {
+    int how = (int)rnd(9);
+    static const char *few[] = {"ab", " a", " \t\nx", "aA ", ",a", "\r\nx", "zZaA@[`{", "0123456789"};
+    const char *set = few[rnd(8)];
+    u64 k = strlen(set);
+    for (i64 i = 0; i < n;) {
+        const char *w = 0;
+        if (how == 4 && rnd(3) == 0) w = wide[rnd(33)];
+        if (how == 5) w = wide[rnd(33)];
+        if (how == 6 && rnd(20) == 0) w = wide[rnd(33)];
+        if (how == 7) w = rnd(6) ? wide[9 + rnd(3)] : " ";
+        if (how == 8) w = wide[rnd(21)];
+        if (w) {
+            for (; *w && i < n; w++) t[i++] = (u8)*w;
+        } else if (how == 0 || (how == 3 && rnd(4) == 0)) t[i++] = (u8)(rnd(2) ? 32 + rnd(95) : rnd(128));
+        else t[i++] = (u8)set[how == 3 && rnd(12) ? 0 : rnd(k)];
+    }
+    return n;
+}
+// Text i, with n bytes, at one of the two walls.
+static Str *text(Str *h, int i, i64 n) {
+    u8 *p = rnd(4) ? wall[i] - n : wall[i] - room + rnd(2) * rnd(16);
+    fill(p, n);
+    *h = (Str){n, p};
+    return h;
+}
+
+// --- the slow ones ---
+static i64 slow_find(Str *s, Str *x, i64 from) {
+    for (i64 i = from; i + x->len <= s->len; i++) {
+        i64 k = 0;
+        while (k < x->len && s->p[i + k] == x->p[k]) k++;
+        if (k == x->len) return i;
+    }
+    return -1;
+}
+static i64 slow_rfind(Str *s, Str *x) {
+    i64 r = -1;
+    for (i64 at = 0; at + x->len <= s->len; at++) {
+        i64 k = 0;
+        while (k < x->len && s->p[at + k] == x->p[k]) k++;
+        if (k == x->len) r = at;
+    }
+    return r;
+}
+static i64 slow_runes(Str *s) {
+    i64 k = 0;
+    i32 r;
+    for (i64 i = 0; i < s->len; k++) i += decode(s->p + i, s->len - i, &r);
+    return k;
+}
+static i64 slow_cmp(Str *a, Str *b) {
+    for (i64 i = 0; i < a->len && i < b->len; i++)
+        if (a->p[i] != b->p[i]) return a->p[i] < b->p[i] ? -1 : 1;
+    return a->len < b->len ? -1 : a->len > b->len;
+}
+
+static i64 cases, bad;
+static const char *what;
+static void show(Str *s) {
+    printf("  %lld bytes:", (long long)s->len);
+    for (i64 i = 0; i < s->len; i++) printf(s->p[i] > 32 && s->p[i] < 127 ? "%c" : "\\x%02X", s->p[i]);
+    printf("\n");
+}
+static void check(bool ok, Str *s, Str *x) {
+    cases++;
+    if (ok) return;
+    if (bad++ > 20) return;
+    printf("WRONG: %s\n", what);
+    show(s);
+    if (x) show(x);
+}
+static bool is(Str *a, const u8 *p, i64 n) { return a->len == n && memcmp(a->p, p, (size_t)n) == 0; }
+static Str *at(List *l, i64 i) { return i < l->len ? ((Str **)l->data)[i] : 0; }
+
+static void one(void) {
+    Str hs, hx, *s = text(&hs, 0, a_length()), *x = &hx;
+    const u8 *p = s->p;
+    i64 n = s->len;
+    i32 r;
+    // what is looked for: a piece of s, a piece with one byte changed, or any short text
+    i64 m = rnd(3) ? (i64)rnd(5) : a_length();
+    if (rnd(4) && n) {
+        if (m > n) m = n;
+        i64 a = (i64)rnd((u64)(n - m) + 1);
+        u8 *q = rnd(2) ? wall[1] - m : wall[1] - room;
+        memcpy(q, p + a, (size_t)m);
+        if (rnd(3) == 0 && m) q[rnd((u64)m)] ^= 1;
+        hx = (Str){m, q};
+    } else text(&hx, 1, m > 40 ? 40 : m);
+    i64 f = slow_find(s, x, 0);
+    what = "find", check(str_find(s, x) == f, s, x);
+    what = "in", check(strHas(s, x) == (f >= 0), s, x);
+    what = "rfind", check(str_rfind(s, x) == slow_rfind(s, x), s, x);
+    i64 k = 0;
+    if (x->len) for (i64 i = 0; (i = slow_find(s, x, i)) >= 0; i += x->len) k++;
+    else k = slow_runes(s) + 1;
+    what = "count", check(str_count(s, x) == k, s, x);
+    if (n && x->len) {
+        i64 from = (i64)rnd((u64)n + 1);
+        if ((p[from == n ? 0 : from] & 0xC0) != 0x80) what = "find from", check(str_find_(s, x, from) == slow_find(s, x, from), s, x);
+    }
+    what = "len", check(rt_runecount(s) == slow_runes(s), s, 0);
+    // comparisons
+    i64 c = slow_cmp(s, x);
+    what = "==", check(strEq(s, x) == (c == 0) && strEq(x, s) == (c == 0), s, x);
+    what = "<", check(strCmp(s, x) == c && strCmp(x, s) == -c, s, x);
+    what = "startswith", check(str_startswith(s, x) == (x->len <= n && memcmp(p, x->p, (size_t)x->len) == 0), s, x);
+    what = "endswith", check(str_endswith(s, x) == (x->len <= n && memcmp(p + n - x->len, x->p, (size_t)x->len) == 0), s, x);
+    {
+        Str y = {n, n ? memcpy(wall[2] - n, p, (size_t)n) : wall[2]};
+        what = "== of the same", check(strEq(s, &y) == 1 && strCmp(s, &y) == 0, s, 0);
+        if (n) {
+            i64 d = (i64)rnd((u64)n);
+            u8 *q = wall[2] - n + d;
+            *q ^= (u8)(1 << rnd(8));
+            what = "== with one byte changed", check(strEq(s, &y) == 0 && strCmp(s, &y) == (p[d] < *q ? -1 : 1), s, &y);
+        }
+    }
+    // split at a text, with and without a limit
+    i64 lim = rnd(2) ? (i64)1 << 60 : (i64)rnd(100);
+    if (x->len) {
+        List *l = lim > 100 ? str_split_(s, x) : str_split__(s, x, lim);
+        i64 a = 0, i = 0;
+        bool ok = true;
+        for (;; i++) {
+            i64 e = i < lim ? slow_find(s, x, a) : -1;
+            Str *y = at(l, i);
+            ok = ok && y && is(y, p + a, (e < 0 ? n : e) - a);
+            if (e < 0) break;
+            a = e + x->len;
+        }
+        what = "split at a text", check(ok && l->len == i + 1, s, x);
+        // replace
+        static u8 want[MOST * 24];
+        Str hy, *y = text(&hy, 3, (i64)rnd(20));
+        i64 w = 0, t = lim > 100 ? -1 : lim, done = 0;
+        a = 0;
+        for (i64 e; (t < 0 || done < t) && (e = slow_find(s, x, a)) >= 0; done++) {
+            memcpy(want + w, p + a, (size_t)(e - a)), w += e - a;
+            memcpy(want + w, y->p, (size_t)y->len), w += y->len;
+            a = e + x->len;
+        }
+        memcpy(want + w, p + a, (size_t)(n - a)), w += n - a;
+        what = "replace", check(is(str_replace_(s, x, y, t), want, w), s, x);
+    }
+    // words
+    {
+        List *l = str_split(s);
+        i64 i = 0, a = 0;
+        bool ok = true;
+        while (a < n) {
+            i64 w = decode(p + a, n - a, &r), e = a;
+            if (is_space(r)) { a += w; continue; }
+            while (e < n && (w = decode(p + e, n - e, &r), !is_space(r))) e += w;
+            Str *y = at(l, i++);
+            ok = ok && y && is(y, p + a, e - a);
+            a = e;
+        }
+        what = "words", check(ok && l->len == i, s, 0);
+        i64 b = 0, e = n; // strip
+        while (b < n && (a = decode(p + b, n - b, &r), is_space(r))) b += a;
+        while (e > b && (a = decode_last(p + b, e - b, &r), is_space(r))) e -= a;
+        what = "strip", check(is(str_strip(s), p + b, e - b), s, 0);
+    }
+    // lines
+    {
+        List *l = str_splitlines(s);
+        i64 i = 0, a = 0, pos = 0;
+        bool ok = true;
+        while (a < n) {
+            i64 e = a;
+            while (e < n && p[e] != '\n' && p[e] != '\r') e++;
+            Str *y = at(l, i++), *z = str_next_line(s, &pos);
+            ok = ok && y && z && is(y, p + a, e - a) && is(z, p + a, e - a);
+            a = e + 1 < n && p[e] == '\r' && p[e + 1] == '\n' ? e + 2 : e + 1;
+        }
+        what = "lines", check(ok && l->len == i && !str_next_line(s, &pos), s, 0);
+    }
+    // upper and lower
+    for (int up = 0; up < 2; up++) {
+        static u8 want[MOST * 4];
+        i64 w = 0;
+        for (i64 i = 0; i < n;) {
+            i += decode(p + i, n - i, &r);
+            w += encode(up ? to_upper(r) : to_lower(r), want + w);
+        }
+        what = up ? "upper" : "lower", check(is(up ? str_upper(s) : str_lower(s), want, w), s, 0);
+    }
+    // bytes and back
+    {
+        List *l = str_bytes(s);
+        bool ok = l->len == n;
+        for (i64 i = 0; ok && i < n; i++) ok = ((i64 *)l->data)[i] == p[i];
+        what = "bytes", check(ok, s, 0);
+        what = "bytes()", check(is(bytes_(l), p, n), s, 0);
+        if (n) {
+            i64 d = (i64)rnd((u64)n);
+            ((i64 *)l->data)[d] = rnd(2) ? 256 + (i64)rnd(1000) : -1 - (i64)(rnd(3) << 40);
+            refused = false, catching = true;
+            if (!setjmp(caught)) bytes_(l); else refused = true;
+            catching = false;
+            what = "bytes() refuses", check(refused, s, 0);
+        }
+    }
+    used = 0;
+}
+// int() and float() of short texts of digits, signs and points
+static void number(void) {
+    i64 n = (i64)rnd(24);
+    u8 *b = rnd(2) ? wall[0] - n : wall[0] - room;
+    u64 odd = rnd(3) ? 60 : 6;
+    for (i64 i = 0; i < n; i++) b[i] = rnd(odd) ? (u8)('0' + rnd(10)) : (u8)"+-/:. _e0"[rnd(9)];
+    if (n && rnd(3) == 0) b[0] = "+-"[rnd(2)];
+    if (n > 1 && rnd(2)) b[rnd((u64)n)] = '.';
+    Str hs = {n, b}, *s = &hs;
+    i64 want = 0, got = 0, i = n && (b[0] == '-' || b[0] == '+');
+    bool good = n - i > 0 && n - i <= 18;
+    for (; good && i < n; i++) good = b[i] >= '0' && b[i] <= '9', want = want * 10 + (b[i] - '0');
+    if (n && b[0] == '-') want = -want;
+    what = "int", check(fast_dec(b, n, &got) == good && (!good || got == want), s, 0);
+    f64 f = 1, g = 2;
+    i64 e = rt_parse_float(b, n, &f);
+    if (rt_short_float(b, n, &g)) what = "float", check(e == 0 && memcmp(&f, &g, 8) == 0, s, 0), shorts++;
+    used = 0;
+}
+
+int main(int argc, char **argv) {
+    i64 n = argc > 1 ? atoll(argv[1]) : 300000;
+    rs = (argc > 2 ? strtoull(argv[2], 0, 10) : 1) * 0x9E3779B97F4A7C15ull | 1;
+    walls();
+    if (setjmp(failed)) {
+        printf("WRONG: a function failed that must not, near %s\nSIMPLE FAILED\n", what);
+        return 1;
+    }
+    for (i64 i = 0; i < n; i++) one(), number(), number(), number();
+    printf("%lld texts, %lld checks, %lld short floats, %lld wrong\n", (long long)n, (long long)cases, (long long)shorts, (long long)bad);
+    bad += shorts < n / 2; // else the short way is not taken and nothing was compared
+    printf("%s\n", bad ? "SIMPLE FAILED" : "SIMPLE OK");
+    return bad != 0;
+}

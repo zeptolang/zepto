@@ -55,6 +55,7 @@ Str *rt_sprintf(const char *f, ...) { (void)f; DIE }
 void *rt_box(u64 w) { u64 *b = rt_alloc(8, SCAN); *b = w; return b; }
 
 i64 rt_parse_float(const u8 *p, i64 n, f64 *out) { (void)p, (void)n, (void)out; DIE }
+bool rt_short_float(const u8 *p, i64 n, f64 *out) { (void)p, (void)n, (void)out; DIE }
 
 static u64 rs = 1;
 static u64 rnd(u64 n) { rs ^= rs << 13, rs ^= rs >> 7, rs ^= rs << 17; return rs % n; }

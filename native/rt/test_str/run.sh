@@ -35,7 +35,7 @@ done
 
 # 1. Undefined symbols: only what rt.h and strings.h declare.
 allowed="rt_alloc str_new str_buf str_c fail failc failf rt_sprintf memcpy memmove memset memcmp list_new list_push rt_box
-    bigOf bigToInt bigSign bigText formatFloat showFloat rt_parse_float
+    bigOf bigToInt bigSign bigText formatFloat showFloat rt_parse_float rt_short_float rt_same_bytes
     rt_pad rt_runecount rt_cat chr str_upper strRuneLen strSub"
 for f in strings fmt; do
     for s in $(nm -u "$t/$f.o" | awk '{print $2}'); do

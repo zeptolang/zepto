@@ -21,7 +21,7 @@ void *rt_alloc(u64 size, int kind) {
 #define TEXT(x) TEXT_(x)
 #define DIE(name) void die_##name(void) __asm__(TEXT(__USER_LABEL_PREFIX__) #name); void die_##name(void) { fprintf(stderr, #name " called\n"); abort(); }
 DIE(badIndex) DIE(bigAdd) DIE(bigDiv) DIE(bigMod) DIE(bigOf) DIE(cmpBig) DIE(eqMap) DIE(eqSet) DIE(iadd) DIE(idiv) DIE(imod)
-DIE(rt_parse_float) DIE(rt_show_map) DIE(showBig) DIE(showFloat) DIE(showInt)
+DIE(rt_parse_float) DIE(rt_short_float) DIE(rt_show_map) DIE(showBig) DIE(showFloat) DIE(showInt)
 _Noreturn void fail(Str *m) { (void)m; abort(); }
 _Noreturn void failc(const char *m) { fprintf(stderr, "%s\n", m); abort(); }
 _Noreturn void failf(const char *f, ...) { fprintf(stderr, "%s\n", f); abort(); }

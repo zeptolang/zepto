@@ -31,6 +31,8 @@ typedef struct MapHead { // the struct in map.c
     u8 how, pair, kkind, vkind;
     u64 used;
 } MapHead;
+_Static_assert(__builtin_offsetof(MapHead, n) == 8 && __builtin_offsetof(MapHead, es) == 16 && __builtin_offsetof(MapHead, idx) == 24 && __builtin_offsetof(MapHead, dead) == 32 && __builtin_offsetof(MapHead, kd) == 40
+               && __builtin_offsetof(MapHead, isize) == 48 && __builtin_offsetof(MapHead, how) == 52 && __builtin_offsetof(MapHead, used) == 56 && sizeof(MapHead) == 64, "map.c");
 
 // --- values (pack.c) ---
 

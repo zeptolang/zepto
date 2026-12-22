@@ -43,6 +43,9 @@ typedef struct Map { // table.c, pack.c and parts.c read it as MapHead (store.h)
         u64 tags;    // without an index: a byte for every entry (tag_of), 0 for a removed one or none
     };
 } Map;
+// The same head is in store.h (MapHead) and in table.c (Map), and selftools/harness/rt.zepto reads count and kd by their places (zx_keys).
+_Static_assert(__builtin_offsetof(Map, count) == 0 && __builtin_offsetof(Map, n) == 8 && __builtin_offsetof(Map, es) == 16 && __builtin_offsetof(Map, idx) == 24 && __builtin_offsetof(Map, dead) == 32
+               && __builtin_offsetof(Map, kd) == 40 && __builtin_offsetof(Map, isize) == 48 && __builtin_offsetof(Map, how) == 52 && __builtin_offsetof(Map, used) == 56 && sizeof(Map) == 64, "store.h, table.c, zx_keys");
 
 // how a map hashes and compares its keys: an int, bool or enum by its word, a str, a tuple of up to 7 such words and texts
 // (FIELDS and a bit for every field that is a text), and all others by their description. SHORT is a str of up to 7 bytes.

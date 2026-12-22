@@ -11,9 +11,11 @@ cc="$cc -fsanitize=address,undefined -fno-sanitize-recover=undefined"
 rest="table json desc map list strings str float big files misc form schema schema_types math fmt host"
 [ ! -f "$rt/pack.c" ] || { rest="$rest pack index"; cc="$cc -DSTORE"; } # the tables have a store of their own
 [ ! -f "$rt/parts.c" ] || rest="$rest parts" # and what a method puts into its own row is a copy
+[ ! -f "$rt/test_replay/off.h" ] || rest="$rest off" # nothing is recorded here
 drive() { $cc -I"$1" -Isrc -c src/drive.c -o "$1/drive.o" && $cc -o "drive-$1" "$1/drive.o" $(for f in $rest; do echo "src/$f.o"; done); }
 if [ $# = 1 ]; then
     cp "$rt"/*.c "$rt"/*.h src/ && cp "$here"/*.c "$here"/sys.h src/ && mkdir -p today fixed || exit 1
+    [ ! -f "$rt/test_replay/off.h" ] || sed 's|"../record.h"|"record.h"|' "$rt/test_replay/off.h" > src/off.c
     # the limit of mostly_history is asked for, so that a run can decide when the file is written anew; and that goes in pieces of 200 bytes, not 1 MB
     sed 's/ + 1000; }/ + tie_limit(); }/; s/^static bool mostly_history/i64 tie_limit(void);\n&/; s/o\.b\.n >= 1 << 20/o.b.n >= 200/' src/journal.c >today/journal.c &&
         rm src/journal.c

@@ -1,7 +1,7 @@
 #!/bin/sh
 # The command `zepto`: reads the command line and calls the compiler (lib/zepto/zc), which is written in Zepto and
 # therefore cannot start other programs. So what has to start one is here or beside it in lib/zepto: `run`, `test`, the
-# release build (llvm.sh), and the tools of selftools/ (zt: explore and test --hostile, mcp.sh: mcp).
+# release build (llvm.sh), the tools of selftools/ (zt: explore and test --hostile, mcp.sh: mcp), and replay and diff (selfreplay/replay.sh).
 # release/build.sh installs this file as bin/zepto. For work on the runtime: ZEPTO_RT, another rt_arm64.elf or rt_amd64.elf.
 
 self=$0
@@ -43,6 +43,9 @@ usage:
   zepto context PATH              a program in few tokens, for a model; --budget N at most N (300 or more),
                                   --focus NAME the parts around NAME
   zepto mcp [FOLDER]              most of these commands as tools for an agent (Model Context Protocol, on stdin and stdout)
+  zepto replay RECORDING [PATH]   play back what a service recorded (ZEPTO_RECORD=FOLDER) and show the request that failed;
+                                  --at RUN another one, --test FILE also write a test that fails in the same way
+  zepto diff OLD NEW RECORDING    run two versions of a program on one recording and list the answers that differ
   zepto backup DATA DEST          copy the data folder of a service, also while it runs
   zepto repair DATA               copy a damaged data file without the lines that cannot be read
   zepto version
@@ -77,7 +80,7 @@ compile() {
     fi
 }
 
-# tool SCRIPT ARGS: a script of selftools/, which finds the compiler and its runtime by these variables
+# tool SCRIPT ARGS: a script of selftools/ or selfreplay/, which finds the compiler and its runtime by these variables
 tool() {
     script=$lib/$1; shift
     [ -d "${TMPDIR:-/tmp}" ] && [ -w "${TMPDIR:-/tmp}" ] || notemp
@@ -265,6 +268,7 @@ explore)
     [ -n "$file" ] || bad '`zepto explore` needs a PATH: a file FILE.zepto or a folder'
     tool zt explore "$file" $keep ;;
 spec | context) exec "$lib/zc" "$cmd" "$@" ;;
+replay | diff) tool replay.sh "$cmd" "$@" ;;
 mcp)
     [ $# -le 1 ] || bad '`zepto mcp` takes one FOLDER'
     tool mcp.sh "$@" ;;

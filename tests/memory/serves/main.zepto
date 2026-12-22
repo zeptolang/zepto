@@ -1,0 +1,10 @@
+table Row { name: str }
+route POST "/add" (name: str) -> int { return Row.add(name=name).id }
+route GET "/rows" () -> [str] { return [r.name for r in Row] }
+fn main() {
+    let a = args()
+    for i in range(0, len(a), 2) {
+        try { serve(port=int(a[i]), data=a[i + 1]) } catch e { print(e) }
+        for r in Row { r.delete() }
+    }
+}

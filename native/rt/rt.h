@@ -41,6 +41,11 @@ typedef struct List {
     i64 kind; // of the data: SCAN or ATOMIC
 } List;
 
+// Reads a word with a load of its own. Compilers join the loads of two neighbours into one of 16 bytes (ldp). If one of the two
+// was written a moment ago, the pair gets it from that store later than a load of this word alone would: after 7 cycles instead of
+// 3 on an Apple M5, so an append took 1.6 ns, now 0.5. For a word beside one that the same loop writes at every turn.
+#define LONE(x) (*(volatile __typeof__(x) *)&(x))
+
 // A big integer: sign and magnitude, least significant limb first, no leading zero limbs; zero has n == 0.
 typedef struct Big {
     i64 n;    // number of limbs
@@ -62,6 +67,21 @@ typedef struct Big {
 // block keeps it. ATOMIC blocks hold no pointers and are not read.
 enum { SCAN = 0, ATOMIC = 1 };
 EVERYWHERE void *rt_alloc(u64 size, int kind);
+void rt_free_block(void *p, u64 size);
+// rt_free gives back a block of rt_alloc(size) that nothing else can still use: at once, without a collection. Finding its page
+// costs more than a small block is worth.
+static inline void rt_free(void *p, u64 size) {
+    if (size >= 128) rt_free_block(p, size);
+}
+// SCRATCH(name, bytes) is a block without pointers for the time until the function that takes it returns: name.p.
+typedef struct Scratch {
+    void *p;
+    u64 size;
+} Scratch;
+static inline void scratch_end(Scratch *s) { rt_free(s->p, s->size); }
+#define SCRATCH(name, bytes) \
+    __attribute__((cleanup(scratch_end))) Scratch name; \
+    name.size = (bytes), name.p = rt_alloc(name.size, ATOMIC)
 // The memory of requests (gc.c). rt_arena_begin gives a request an arena of its own (or -1: then it
 // allocates from the heap) and makes it the current one (rt_arena_cur); while rt_arena_on is set,
 // rt_alloc takes blocks of up to 1 MB from the current arena. rt_arena_end(h), when nothing of the
@@ -125,6 +145,18 @@ void *memcpy(void *d, const void *s, size_t n);
 void *memmove(void *d, const void *s, size_t n);
 void *memset(void *d, int c, size_t n);
 int memcmp(const void *a, const void *b, size_t n);
+
+// Before a long job on much data. What earlier calls have left on the stack below would lie in the places of its frames that it
+// has not written yet, and the collector would keep alive what it points to. The job itself must be a call of its own.
+static __attribute__((noinline, unused)) void rt_stack_clear(void) {
+    u8 old[8 << 10];
+    memset(old, 0, sizeof old);
+    __asm__ volatile("" : : "r"(old) : "memory");
+}
+static inline void rt_long_job(i64 bytes) {
+    if (bytes >= 1 << 18) rt_stack_clear();
+}
+#define LONG_JOB __attribute__((noinline))
 
 // --- big integers (big.c) ---
 Big *bigOf(i64 a);

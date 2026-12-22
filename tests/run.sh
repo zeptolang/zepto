@@ -178,6 +178,8 @@ try 20 python3 web/test_reload.py "$zepto"
 try 20 python3 web/test_doubt.py "$zepto"
 try 20 python3 web/test_hooks.py "$zepto"
 try 20 python3 web/test_own_data.py "$zepto"
+"$zepto" build memory/serves -o "$tmp/serves" || bad=1
+try 20 python3 memory/serves.py "$tmp/serves"
 mark "a disk that fails, the switches of the tests, own data"
 
 fi

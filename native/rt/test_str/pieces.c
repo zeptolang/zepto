@@ -168,6 +168,42 @@ static void given_back(void) {
     }
 }
 
+// The words of short texts of ASCII, which str_split takes eight bytes at a time: every order of space and letter up to 12
+// bytes, and every byte at every place of a text up to 70, with a space behind it and without.
+static void words_of(const u8 *t, i64 n) {
+    List *l = str_split(lit(t, n));
+    i64 i = 0, a = 0;
+    bool ok = true;
+    while (ok) {
+        while (a < n && (t[a] == ' ' || (t[a] >= 9 && t[a] <= 13))) a++;
+        if (a >= n) break;
+        i64 e = a;
+        while (e < n && t[e] != ' ' && !(t[e] >= 9 && t[e] <= 13)) e++;
+        Str *x = at(l, i++);
+        ok = x && is(x, t + a, e - a);
+        a = e;
+    }
+    check(ok && l->len == i, "words of ASCII");
+    drop();
+}
+static void short_words(void) {
+    u8 t[70];
+    for (i64 n = 0; n <= 12; n++)
+        for (u64 x = 0; x < 1ull << n; x++) {
+            for (i64 i = 0; i < n; i++) t[i] = x >> i & 1 ? ' ' : 'a';
+            words_of(t, n);
+        }
+    for (int c = 0; c < 128; c++)
+        for (i64 n = 1; n <= 70; n += n < 18 ? 1 : 13)
+            for (i64 i = 0; i < n; i++) {
+                memset(t, 'x', (size_t)n);
+                t[i] = (u8)c;
+                words_of(t, n);
+                t[(i + 1) % n] = ' ';
+                words_of(t, n);
+            }
+}
+
 int main(int argc, char **argv) {
     i64 rounds = argc > 1 ? atoll(argv[1]) : 3000;
     rs = argc > 2 ? strtoull(argv[2], 0, 10) * 2654435761u + 1 : 88172645463325252ull;
@@ -278,6 +314,7 @@ int main(int argc, char **argv) {
         drop();
     }
     growth();
+    short_words();
     given_back();
     printf("%lld cases, %lld wrong\n%s\n", (long long)cases, (long long)bad, bad ? "PIECES FAILED" : "PIECES OK");
     return bad != 0;

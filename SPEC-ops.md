@@ -16,6 +16,8 @@ An addition to [SPEC.md](SPEC.md): details that most programs do not need.
 
 **`zepto mcp FOLDER`** refuses paths that lead out of the folder, also through links. But `run` and `test` start the program, and a program can read and write all that you can: an agent that you do not trust needs a container.
 
+**Recording.** Started with `ZEPTO_RECORD=FOLDER`, a service writes down every request and every value it gets from outside (time, tokens, `fetch`, files), in at most 64 MB (`ZEPTO_RECORD_MB`); the oldest part goes first. `zepto replay FOLDER` runs the program again on it, shows the request that failed with the rows it read, and with `--test FILE` writes a test that fails in the same way. `zepto diff OLD NEW FOLDER` runs two versions on the recorded requests and lists the answers and rows that differ, by route, and says what it could not judge or play. A recording holds your users' data. Its logs are encrypted with the key in `FOLDER.key`, passwords are replaced by made-up ones, but cookies and tokens are inside, and `*.tables` is a plain copy of the data: treat the folder like the data folder. A program that keeps changing globals can only be played back from its start. Exit codes: `diff` gives 1 for differences and 3 if some requests could not be judged; `replay` gives 3 if the program does something else than the recorded one.
+
 ## Data
 
 **The data folder** (`serve(data="DIR")`) holds `tables.jsonl`: a header line with the tables, then one line per request that changed something. One program at a time works on a folder; a second one does not start.

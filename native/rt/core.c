@@ -2,6 +2,7 @@
 #include "desc.h"
 #include "fetch.h"
 #include "limit.h"
+#include "record.h"
 #include "rt.h"
 #include "sys.h"
 #include "table.h"
@@ -424,6 +425,7 @@ void rt_gc_stats(void);
 _Noreturn void exit_(i64 code) {
     if (rt_in_test) failf("exit(%d) was called in a test", code);
     flushOut();
+    if (rec_on) rec_finish();
     if (gc_stats) rt_gc_stats();
     sys_exit(code);
 }
@@ -451,6 +453,7 @@ _Noreturn void fail(Str *msg) {
     rt_caught_assert = rt_fail_assert, rt_fail_assert = 0;
     if (f) {
         if (f == rt_route_frame) rt_reserve(true), rt_route_trace = trace(false, rt_trace_stop);
+        if (rec_run && rt_is_no_memory(msg)) msg = rec_memory(msg, f == rt_route_frame ? &rt_route_trace : 0);
         rt_reserve(false); // it is for what has failed, not for what goes on
         rt_try_top = f->prev;
 #ifdef CORE_ASAN
@@ -458,6 +461,7 @@ _Noreturn void fail(Str *msg) {
 #endif
         rt_unwind(f, msg);
     }
+    if (rec_run && rt_is_no_memory(msg)) msg = rec_memory(msg, 0);
     flushOut();
     write_all(2, (const u8 *)"runtime error: ", 15);
     write_all(2, msg->p, msg->len);
@@ -950,6 +954,7 @@ _Noreturn void rt_stack_overflow(void) {
 __attribute__((used)) static void overflow_signal(i64 sig, u8 *info, u8 *uc) {
     u64 addr = *(u64 *)(info + (rt_os == 0 ? 16 : 24));
     u64 lo = (u64)rt_stack_lo, sp = cpu_sp(uc);
+    if (rec_on && rec_fault(addr)) return;
     bool hit = rt_route_frame
         ? ((addr >= lo && addr < lo + GUARD) || (sp >= lo - (1 << 20) && sp < lo + GUARD && addr >= lo - (1 << 20) && addr < lo + GUARD))
         : ((addr >= lo - (16 << 20) && addr < lo + GUARD) || (sp >= lo - (16 << 20) && sp < lo + GUARD));
@@ -1108,6 +1113,7 @@ static void run(void) {
     rt_tables_reset = tables_reset;
     rt_fetch_reset = rt_fetch_test;
     tables_init(&empty_program);
+    rec_start();
     prog.init();
     if (route_test) route_test_run();
     else prog.main();

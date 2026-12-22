@@ -24,6 +24,9 @@ u64 *rt_trace_stop;
 void (*rt_fail_hook)(Str *msg);
 i64 rt_fail_status, rt_caught_status, rt_fail_has, rt_caught_has;
 bool rt_arena_on, rt_in_route, rt_in_test;
+bool rt_seen; // password.c, which is not linked here
+Str *pw_token(i64 n) { return 0; }
+void pw_keep_token(Str *t) {}
 
 void rt_try_leave(TryFrame *f) { rt_try_top = f->prev; }
 // what the runtime says on stderr, with TIE_SAY=1 in the environment

@@ -22,8 +22,10 @@
 #   range     a length is at least 0 and below 2^60: rt_alloc could not give more.
 #   alloc     rt_alloc and list_new return a block that nothing else points to.
 #   attrs     what clang found out about a function of the runtime (reads only, returns always).
-#   inv       rt_stack_limit does not change while the program runs. (Not true any more: every route has a stack
-#             and a limit of its own. Leave it off.)
+#   inv       rt_stack_limit stays the same while a function runs. Every route has a stack and a limit of its own, but a
+#             function that has begun on one stack goes on there: coro_enter (web.c) puts the limit back before a route
+#             that has waited runs on. So the test of the stack that a small function brings along when LLVM writes it
+#             into its caller is known to hold: it is the test that the caller has made for the same frame.
 #   inbounds  an element is inside its block, because bound or the runtime checked the index before.
 #   deref     a list or string from a field or a call is a valid pointer to at least 16 bytes: see ll_hdr_bases.
 # The three kinds of memory that a program sees (tbaa): the header words of lists and strings (load with hdr),
@@ -160,6 +162,7 @@ struct LLGen {
     rare: [str] = []  # the blocks of failures, after the others
     checking: bool = false
     check: LLCheck = LLCheck()
+    limit: str = ""  # rt_stack_limit as the function found it, if it looked
     own: bool = false  # the program is linked by zc with the ready runtime (object.zepto), not by a linker with its bitcode
 
     fn p(self, s: str) {
@@ -351,6 +354,7 @@ struct LLGen {
         for r, c in enumerate(f.cls) {
             if r not in param { self.p(f"  store {self.volatile(r)}{ll_type(c)} {ll_zero(c)}, ptr %v{r}, align 8\n") }
         }
+        self.limit = ""
         let calls = false
         for b in f.blocks {
             for i in b.ins {
@@ -363,6 +367,7 @@ struct LLGen {
             self.declare("rt_stack_overflow")
             let at = self.tmp("ptrtoint ptr " + self.tmp("call ptr @llvm.frameaddress.p0(i32 0)") + " to i64")
             let limit = self.tmp("load i64, ptr @rt_stack_limit, align 8" + self.hint("inv", ", !invariant.load !9"))
+            self.limit = limit
             let low = self.tmp(f"icmp ult i64 {at}, {limit}")
             self.p(f"  br i1 {low}, label %low, label %b{f.blocks[0].id}{self.weights()}\n")
             self.rare.append("low:\n  call void @rt_stack_overflow() #3" + ll_at(self, none) + "\n  unreachable\n")
@@ -958,7 +963,7 @@ fn ll_release(out: str, m: Module, target: str, rt_path: str, tls_path: str, inl
 fn ll_text(m: Module, darwin: bool, tls: TlsImage?, inline: str = "") -> str {
     let g = LLGen(darwin, m, ll_new_places(m), tls)
     g.own = inline != ""
-    g.hints = {"const": true, "cold": true, "inline": true, "fuse": true, "tbaa": true}
+    g.hints = {"const": true, "cold": true, "inline": true, "fuse": true, "tbaa": true, "inv": true}
     for h in (env("ZEPTO_LL_HINTS") ?? "").split(",") {  # to measure them: "tbaa,-const"
         if h == "" { continue }
         g.hints[h.removeprefix("-")] = not h.startswith("-")

@@ -387,6 +387,10 @@ struct LLCheck {
     fn after(self, g: LLGen, i: Ins, b: IrBlock, k: int) {
         if is_term(i.op) { return }
         self.now.step(i)
+        if (i.op == "call" or i.op == "callr") and g.limit != "" {  # the hint inv; volatile, so that it is read again
+            let now = g.tmp("load volatile i64, ptr @rt_stack_limit, align 8")
+            self.need(g, g.tmp(f"icmp eq i64 {now}, {g.limit}"), f"{g.f.name} b{b.id} i{k} ({i.op})", "the limit of the stack is another one after a call", now)
+        }
         if i.dst != -1 and i.dst in self.flags { g.p(f"  store volatile i1 true, ptr %set{i.dst}, align 1\n") }
         if i.dst != -1 and i.dst in self.valid { self.base(g, i.dst, f"{g.f.name} b{b.id} i{k} ({i.op})") }
     }

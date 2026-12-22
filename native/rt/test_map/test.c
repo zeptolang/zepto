@@ -426,18 +426,19 @@ static u64 pattern(int p, i64 i) {
     case 6: return (u64)i * 7919 % 500009;
     case 7: return (u64)rt_sprintf("%d", i);
     case 8: return (u64)rt_sprintf("/users/%d/orders?page=1&sort=name", i * 64);
+    case 9: return (u64)rt_sprintf("client-%d", 100000 + i);
+    case 10: return (u64)rt_sprintf("%d-client", 100000 + i);
     }
     u64 *t = rt_alloc(16, ATOMIC);
     t[0] = (u64)i & 255, t[1] = (u64)i >> 8;
     return (u64)t;
 }
+static struct { i64 kind, n; Desc *a[2]; } D_ii;
 static void hashes(void) {
-    static struct { i64 kind, n; Desc *a[2]; } ii;
-    ii.kind = K_TUPLE, ii.n = 2, ii.a[0] = ii.a[1] = &D_int;
     static u8 low[1 << 17], high[1 << 17], tag[1 << 16];
     what = "the hash";
-    for (int p = 0; p < 10; p++) {
-        Desc *d = p < 4 || p == 6 ? &D_int : p < 6 ? &D_float : p < 9 ? &D_str : (Desc *)&ii;
+    for (int p = 0; p < 12; p++) {
+        Desc *d = p < 4 || p == 6 ? &D_int : p < 6 ? &D_float : p < 11 ? &D_str : (Desc *)&D_ii;
         i64 n = 1 << 16, a = 0, b = 0, c = 0;
         memset(low, 0, sizeof low), memset(high, 0, sizeof high), memset(tag, 0, sizeof tag);
         for (i64 i = 0; i < n; i++) {
@@ -448,6 +449,27 @@ static void hashes(void) {
         }
         step = p; // random numbers would take 51,573 of 131,072 places, and 41,427 of 65,536
         CHECK(a > 47000 && b > 47000 && c > 37000);
+    }
+}
+
+// The index itself, for the same patterns: 57,000 entries in 131,072 slots. By chance 3 of 100 groups of 8 slots are empty and
+// 5 are full; keys that went to the same places would leave far more empty.
+static void slots(void) {
+    what = "the index";
+    for (int p = 0; p < 12; p++) {
+        Desc *d = p < 4 || p == 6 ? &D_int : p < 6 ? &D_float : p < 11 ? &D_str : (Desc *)&D_ii;
+        Map *m = map_new(d, SCAN, ATOMIC);
+        for (i64 i = 0; i < 57000; i++) map_set(m, pattern(p, i), (u64)i);
+        u32 *f = (u32 *)m, isize = f[12], *idx = *(u32 **)((u8 *)m + 24); // see Map
+        i64 empty = 0, full = 0;
+        step = p;
+        CHECK(isize == 1 << 17);
+        for (u32 g = 0; g < isize; g += 8) {
+            int in_use = 0;
+            for (u32 j = 0; j < 8; j++) in_use += idx[g + j] >> 31;
+            empty += in_use == 0, full += in_use == 8;
+        }
+        CHECK(empty < isize / 8 * 6 / 100 && full < isize / 8 * 9 / 100);
     }
 }
 
@@ -492,8 +514,8 @@ static void big(i64 n) {
         map_set(m, (u64)-1 - (u64)step, 1), map_pop(m, step < 20 ? (u64)step : (u64)-1 - (u64)(step - 20)); // and at the beginning
     }
     CHECK(map_len(m) == 20);
-    i64 *f = (i64 *)m; // count, n, cap, es, idx, isize
-    CHECK(f[1] <= 64 && f[2] <= 128 && f[5] <= 256);
+    u32 *f = (u32 *)m; // the beginning of Map: count (8 bytes), n, cap, es, idx, dead, kd, isize
+    CHECK(f[2] <= 64 && f[3] <= 128 && f[12] <= 256);
 }
 
 #ifdef PLAIN_ALLOC
@@ -518,8 +540,61 @@ static void no_room(void) {
             }
     }
     CHECK(failed > 1000);
+    // While entries are removed: a pop that fails may have removed its entry, but no other one, and what is left is found.
+    failed = 0;
+    for (i64 from = 20; from < 2000; from = from * 5 / 4) {
+        Map *m = map_new(&D_int, ATOMIC, ATOMIC);
+        for (i64 i = 0; i < from; i++) map_set(m, (u64)i * 7, (u64)i);
+        for (i64 i = 0; i < from; i++) {
+            host_most = 64 + below(4096);
+            failed += TRY(map_pop(m, (u64)i * 7));
+            host_most = ~0ull;
+            CHECK(map_len(m) == from - i - 1 && !map_has(m, (u64)i * 7));
+            for (i64 j = i + 1; j < from; j += 1 + j / 16) CHECK(map_getOr(m, (u64)j * 7, 9999) == (u64)j);
+        }
+    }
+    CHECK(failed > 10);
 }
 #endif
+
+// Texts of 0 to 7 bytes are told apart by all their bytes and their length, wherever they lie: also at the end of the memory.
+#include <sys/mman.h>
+static void short_texts(void) {
+    what = "short texts";
+    static const u8 bytes[] = {0, 1, 'a', 0x80, 0xff};
+    enum { MOST = 5 + 25 + 125 + 625 + 1 };
+    static Str at_end[MOST + 40];
+    u64 page = 16384;
+    u8 *mem = mmap(0, (MOST + 40) * page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    CHECK(mem != MAP_FAILED);
+    Map *m = map_new(&D_str, SCAN, ATOMIC), *s = map_new(&D_str, SCAN, ATOMIC);
+    i64 n = 0;
+    for (i64 len = 0; len <= 7; len++) {
+        i64 all = len == 0 ? 1 : len == 1 ? 5 : len == 2 ? 25 : len == 3 ? 125 : len == 4 ? 625 : 10;
+        for (i64 i = 0; i < all; i++, n++) {
+            u8 b[8];
+            for (i64 j = 0, x = i; j < 7; j++, x /= 5) b[j] = len > 4 && j == i % 5 ? 'x' : bytes[(x + (len > 4 ? i / 5 : 0)) % 5];
+            u8 *end = mem + (2 * n + 1) * page; // no page behind it can be read
+            memcpy(end - len, b, (u64)len);
+            mprotect(end, page, PROT_NONE);
+            at_end[n] = (Str){len, end - len};
+        }
+    }
+    for (i64 i = 0; i < n; i++) {
+        step = i;
+        Str *here = str_new(at_end[i].p, at_end[i].len), *there = &at_end[i];
+        bool had = map_has(m, (u64)here);
+        CHECK(map_has(m, (u64)there) == had && map_has(s, (u64)here) == had);
+        map_set(m, (u64)(i & 1 ? here : there), (u64)i), set_add(s, (u64)(i & 1 ? there : here));
+        CHECK(map_at(m, (u64)here) == (u64)i && map_at(m, (u64)there) == (u64)i && map_has(s, (u64)there));
+        CHECK(rt_hash(&D_str, (u64)here) == rt_hash(&D_str, (u64)there));
+        i64 same = 0;
+        for (i64 j = 0; j < i; j++) same += at_end[j].len == here->len && !memcmp(at_end[j].p, here->p, (u64)here->len);
+        CHECK(had == (same > 0));
+    }
+    CHECK(map_len(m) == map_len(s) && map_len(m) >= MOST);
+    munmap(mem, (MOST + 40) * page * 2);
+}
 
 static void corners(void) {
     what = "corners";
@@ -678,35 +753,57 @@ static void corners(void) {
         CHECK(((u8 *)ks->data)[0] == 1 && ((u8 *)ks->data)[1] == 0);
     }
 
-    // s |= t with an empty s: it stays a set (its entries are keys alone: `pair`, offset 93 in Map, is 0)
+    // s |= t with an empty s: it stays a set (its entries are keys alone: `pair`, offset 53 in Map, is 0)
     for (int strings = 0; strings < 2; strings++) {
         Desc *d = strings ? &D_str : &D_int;
         Map *t = map_new(d, strings ? SCAN : ATOMIC, ATOMIC), *u = map_new(d, strings ? SCAN : ATOMIC, ATOMIC);
         for (i64 i = 0; i < 40; i++) set_add(t, strings ? (u64)rt_sprintf("%d", i) : (u64)i);
         map_update(u, t);
         CHECK(map_len(u) == 40 && eqSet(u, t) && eqSet(t, u));
-        CHECK(((u8 *)u)[93] == 0 && ((u8 *)t)[93] == 0);
+        CHECK(((u8 *)u)[53] == 0 && ((u8 *)t)[53] == 0);
         map_update(u, u);
         CHECK(map_len(u) == 40 && eqSet(u, t));
     }
 
-    // map_clear must reset m->last to NONE (offset 88 in Map)
+    // a stack: what is removed at the end leaves marks in the index only, and they must not fill it
     {
-        Map *cm = map_new(&D_int, ATOMIC, ATOMIC);
-        u32 *last_p = (u32 *)((u8 *)cm + 88);
-        CHECK(*last_p == 0xffffffffu);
-        map_set(cm, 10, 100), map_set(cm, 20, 200);
-        CHECK(map_find(cm, 10) != 0 && *last_p == 0);
-        map_clear(cm);
-        CHECK(*last_p == 0xffffffffu && map_len(cm) == 0);
-        map_set(cm, 30, 300), map_set(cm, 40, 400);
-        CHECK(map_len(cm) == 2 && map_at(cm, 30) == 300 && map_at(cm, 40) == 400);
-        CHECK(map_getOr(cm, 40, 0) == 400 && *last_p == 1);
-        map_clear(cm);
-        CHECK(*last_p == 0xffffffffu);
-        map_set(cm, 30, 301);
-        CHECK(map_len(cm) == 1 && map_at(cm, 30) == 301);
+        Map *x = map_new(&D_int, ATOMIC, ATOMIC);
+        for (i64 i = 0; i < 20; i++) map_set(x, (u64)i, 1);
+        for (i64 i = 100; i < 20000; i += 10) {
+            for (i64 j = 0; j < 10; j++) map_set(x, (u64)(i + j), 1);
+            for (i64 j = 9; j >= 0; j--) CHECK(map_pop(x, (u64)(i + j)) == 1 && !map_has(x, (u64)(i + j)));
+            CHECK(map_len(x) == 20);
+        }
     }
+    // a set that was begun as a map (json.c, table.c) stays whole when it goes on as a set, and the other way round
+    for (int strings = 0; strings < 2; strings++)
+        for (int first = 0; first < 2; first++) {
+            Map *x = map_new(strings ? &D_str : &D_int, strings ? SCAN : ATOMIC, ATOMIC);
+            for (i64 i = 0; i < 60; i++) {
+                u64 k = strings ? (u64)rt_sprintf("%d", (int)i) : (u64)i;
+                if ((i / 5 % 2 == 0) == first) map_set(x, k, 0);
+                else set_add(x, k);
+                if (i > 10) set_add(x, k), map_set(x, k, 0);
+                CHECK(map_len(x) == i + 1);
+                for (i64 j = 0; j <= i; j++) CHECK(map_has(x, strings ? (u64)rt_sprintf("%d", (int)j) : (u64)j));
+            }
+            for (i64 i = 0; i < 60; i++) CHECK(set_pop(x) != 0 || (!strings && i == 0));
+            CHECK(map_len(x) == 0);
+        }
+    // after map_clear nothing is found that was there before, whether the map was small or had an index
+    for (int strings = 0; strings < 2; strings++)
+        for (i64 size = 1; size <= 40; size++) {
+#define KEY(i) (strings ? (u64)rt_sprintf("%d", (int)(i)) : (u64)(i))
+            Map *cm = map_new(strings ? &D_str : &D_int, strings ? SCAN : ATOMIC, ATOMIC);
+            for (i64 i = 0; i < size; i++) map_set(cm, KEY(i), (u64)i);
+            CHECK(map_find(cm, KEY(size - 1)) != 0);
+            map_clear(cm);
+            CHECK(map_len(cm) == 0 && map_next(cm, 0, 0) == -1);
+            for (i64 i = 0; i < size; i++) CHECK(!map_has(cm, KEY(i)) && map_find(cm, KEY(i)) == 0);
+            map_set(cm, KEY(size), 301);
+            CHECK(map_len(cm) == 1 && map_at(cm, KEY(size)) == 301 && !map_has(cm, KEY(0)) && map_getOr(cm, KEY(0), 5) == 5);
+#undef KEY
+        }
 }
 
 int main(int argc, char **argv) {
@@ -721,7 +818,8 @@ int main(int argc, char **argv) {
     D_is.a[0] = &D_int, D_is.a[1] = &D_str, D_tf.a[0] = (Desc *)&D_is, D_tf.a[1] = &D_float;
     for (u64 i = 0; i < 64; i++) variant[i] = i;
     D_set.kind = K_SET, D_map.kind = K_MAP;
-    hashes();
+    D_ii.kind = K_TUPLE, D_ii.n = 2, D_ii.a[0] = D_ii.a[1] = &D_int;
+    hashes(), slots(), short_texts();
     if (argc > 3) map_weak(), weak = true; // a third argument
     corners();
 #ifdef PLAIN_ALLOC

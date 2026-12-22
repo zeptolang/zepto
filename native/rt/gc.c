@@ -94,7 +94,10 @@ static u64 st_longest, st_paused;
 i64 rt_now(void); // wait.c
 static u8 *roots[3][2];
 static i64 last_changes; // rt_free: rt_arena_changes when it found its last arena
-static u8 *quiet[4][2]; // the tables of the collector itself among the roots, sorted: nothing to find there, and 0.3 MB to read
+#define NQUIET 8
+// What is not read among the global variables, sorted: the tables of the collector itself (0.3 MB), and numbers that can look like
+// an address: a quarter of the limit is 0x120000000 where the machine has 24 GB, and there macOS puts the heap.
+static u8 *quiet[NQUIET + 1][2];
 static u8 *stack_top;
 static RtStack *gc_stacks;
 static i64 hint; // where the search for a free page starts
@@ -129,7 +132,7 @@ static u64 stack_n, stack_cap;
 
 static void be_quiet(void *from, u64 size) {
     int k = 0;
-    while (k < 4 && quiet[k][0]) k++;
+    while (k < NQUIET && quiet[k][0]) k++;
     for (; k > 0 && quiet[k - 1][0] > (u8 *)from; k--) quiet[k][0] = quiet[k - 1][0], quiet[k][1] = quiet[k - 1][1];
     quiet[k][0] = from, quiet[k][1] = (u8 *)from + size;
 }
@@ -145,6 +148,7 @@ void rt_gc_init(u8 *globals, u8 *globals_end, u8 *rtdata, u8 *rtdata_end, void *
     }
     memset(quiet, 0, sizeof quiet); // the tests call this again
     be_quiet(arenas, sizeof arenas), be_quiet(all, sizeof all), be_quiet(slot_a, sizeof slot_a), be_quiet(store_arenas, sizeof store_arenas);
+    be_quiet(&rt_limit, 8), be_quiet(&rt_limit_one, 8), be_quiet(&rt_limit_grow, 8), be_quiet(&st_allocated, 8);
     rt_limit_init();
 }
 
@@ -808,8 +812,8 @@ GC_NO_ASAN static void scan(u8 *from, u8 *to) {
     stack_n = sn;
 }
 
-static void scan_roots(u8 *from, u8 *to) { // without the collector's own tables
-    for (int i = 0; i < 4; i++) {
+static void scan_roots(u8 *from, u8 *to) { // without what is quiet
+    for (int i = 0; quiet[i][0]; i++) {
         if (quiet[i][0] < from || quiet[i][1] > to) continue;
         scan(from, quiet[i][0]);
         from = quiet[i][1];

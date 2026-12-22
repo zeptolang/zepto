@@ -94,6 +94,7 @@ static void arena_give(Arena *a) {
     a->used = 0, a->next = freed, freed = a;
 }
 
+void rt_free_block(void *p, u64 size) { memset(p, 0xDB, size); } // nobody may still read it
 void *rt_alloc(u64 size, int kind) {
     (void)kind;
     allocated += size;

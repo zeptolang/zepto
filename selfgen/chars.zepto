@@ -298,6 +298,11 @@ fn is_literal(g: NG, x: int, v: str, prefix: bool, yes: int, no: int) {
         if prefix { g.jmp(yes) } else { g.brc(0, g.hdr(x, 0), no_reg, 0, yes, no) }
         return
     }
+    if n == 1 and not prefix {  # often it is the literal itself (a board of "."): then nothing is loaded, and the jump is known early
+        let other = g.new_block()
+        g.brc(0, x, g.str(v), 0, yes, other)
+        g.enter(other)
+    }
     let same = g.new_block()
     g.brc(if prefix { 5 } else { 0 }, g.hdr(x, 0), no_reg, n, same, no)
     g.enter(same)

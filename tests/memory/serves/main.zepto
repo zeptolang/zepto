@@ -1,10 +1,15 @@
+# Runs the steps that it gets: serve:PORT:FOLDER, clear (deletes all rows), own:NAME (adds one), call:NAME (adds one through the route).
 table Row { name: str }
 route POST "/add" (name: str) -> int { return Row.add(name=name).id }
 route GET "/rows" () -> [str] { return [r.name for r in Row] }
 fn main() {
-    let a = args()
-    for i in range(0, len(a), 2) {
-        try { serve(port=int(a[i]), data=a[i + 1]) } catch e { print(e) }
-        for r in Row { r.delete() }
+    for a in args() {
+        let p = a.split(":")
+        try {
+            if p[0] == "serve" { serve(port=int(p[1]), data=p[2]) }
+            elif p[0] == "clear" { for r in Row { r.delete() } }
+            elif p[0] == "own" { Row.add(name=p[1]) }
+            else { print("call", call("POST", f"/add?name={p[1]}").status) }
+        } catch e { print("failed:", e) }
     }
 }

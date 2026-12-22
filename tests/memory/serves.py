@@ -1,40 +1,81 @@
-"""serves.py BINARY   BINARY: tests/memory/serves, built. A program that calls serve() several times and deletes rows in between:
-what is stored in the folders stays, also when a serve() has failed because its port was taken."""
+"""serves.py BINARY   BINARY: tests/memory/serves, built. A program that calls serve() several times, also after one has failed, and changes
+rows in between: what is stored in the folders stays, and what is answered with 200 is in a file. Root leaves out the folders that cannot be written."""
 import http.client, os, signal, socket, subprocess, sys, tempfile, time
+from concurrent.futures import ThreadPoolExecutor
 exe = os.path.abspath(sys.argv[1])
+busy = socket.socket(); busy.bind(("127.0.0.1", 0)); busy.listen()
+
 def port():
     with socket.socket() as s: s.bind(("127.0.0.1", 0)); return s.getsockname()[1]
-def ask(p, method, path):
-    for _ in range(500):
-        try: c = http.client.HTTPConnection("127.0.0.1", p, timeout=10); c.request(method, path); return c.getresponse().read().decode().replace(" ", "")
+
+def ask(q, p, method, path):
+    while q.poll() is None:
+        try: c = http.client.HTTPConnection("127.0.0.1", p, timeout=10); c.request(method, path); return c.getresponse().read().decode().replace('"', "").replace(" ", "")
         except (OSError, http.client.HTTPException): time.sleep(.02)
-    return "no answer"
-def run(steps):  # (port, folder, names to add or None: this serve() fails)
-    args = [x for p, f, _ in steps for x in (str(p), f)]
-    log = tempfile.TemporaryFile()
-    q = subprocess.Popen([exe] + args, stderr=log, stdout=log); got = []
+    return "(ended)"
+
+class Taken(Exception):
+    """Another process has taken a port between port() and the program: the case begins anew."""
+
+def run(d, steps):
+    """The steps of main.zepto, but +FOLDER,NAME,NAME: serve(), add these rows, SIGTERM; @FOLDER: its port is taken; -FOLDER: it is refused."""
+    args, served = [], []
+    for s in steps.split():
+        folder, *names = s[1:].split(",")
+        if s[0] == "+": served.append((port(), names))
+        args.append(f"serve:{served[-1][0] if s[0] == '+' else busy.getsockname()[1] if s[0] == '@' else port()}:{d}/{folder}" if s[0] in "+@-" else s)
+    q = subprocess.Popen([exe] + args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     try:
-        for p, f, names in steps:
-            if names is None: continue
-            for n in names: ask(p, "POST", "/add?name=" + n)
-            got.append(ask(p, "GET", "/rows")); q.send_signal(signal.SIGTERM)
-        q.wait(20)
+        for p, names in served:
+            for n in names: ask(q, p, "POST", "/add?name=" + n)
+            rows = ask(q, p, "GET", "/rows"); q.poll() is None and q.send_signal(signal.SIGTERM)
+        out = q.communicate(timeout=60)[0].decode()
     finally:
         if q.poll() is None: q.kill()
-    log.seek(0); return got[-1], log.read().decode()
+    if any(f":{p}: bind: address already in use" in out for p, _ in served): raise Taken
+    return rows if served else "", [l[5:] for l in out.splitlines() if l.startswith("call ")], out
+
+CASES = [  # steps, what each call() answers, what is stored in b (before: b1, b2), in c (before: c1); ro (r1) and new (empty) cannot be written
+    ("+b,b3 clear +c,c2",       "",    "b1,b2,b3",   "c1,c2"),
+    ("@b clear +c,c2",          "",    "b1,b2",      "c1,c2"),
+    ("+b,b3 -b",                "",    "b1,b2,b3",   "c1"),     # refused: the lock is still held
+    ("@b call:x",               "200", "b1,b2,x",    "c1"),
+    ("@b -c call:x",            "200", "b1,b2,x",    "c1"),     # refused: rows are left
+    ("@b own:o -c call:x",      "200", "b1,b2,o,x",  "c1"),
+    ("@b clear -c/no/no call:x", "200", "x",         "c1"),     # c/no is a file: main has deleted the rows of b, and b is still open
+    ("@b clear -ro call:x",     "500", "b1,b2",      "c1"),
+    ("-ro call:x",              "500", "b1,b2",      "c1"),
+    ("@b clear -new call:x",    "500", "b1,b2",      "c1"),     # an empty folder in which no file can be made
+    ("-new call:x",             "500", "b1,b2",      "c1"),
+    ("+b,b3 clear -new call:x clear +c,c2", "500", "b1,b2,b3", "c1,c2"),
+    ("+b,b3 -c call:x",         "200", "b1,b2,b3",   "c1"),     # after a serve() that has ended the tables live only in memory
+    ("-ro call:x clear +c,c2",  "500", "b1,b2",      "c1,c2"),
+    ("@b clear @c clear +b2,z", "",    "b1,b2",      "c1"),
+]
+
+again = []
+
+def case(k):
+    for _ in range(5):
+        try: return once(k)
+        except Taken: again.append(k[0])
+    return False, f"{k[0]:35} its port was taken five times", ""
+
+def once(k):
+    steps, answers, b, c = k
+    with tempfile.TemporaryDirectory() as d:
+        d = os.path.realpath(d)
+        for s in ("+b,b1,b2", "+c,c1", "+ro,r1"): run(d, s)
+        open(d + "/c/no", "w").close(); os.chmod(d + "/ro/tables.jsonl", 0o400); os.mkdir(d + "/new", 0o500)
+        _, got, out = run(d, steps)
+        os.chmod(d + "/ro/tables.jsonl", 0o600); os.chmod(d + "/new", 0o700)
+        is_ = [",".join(got)] + [run(d, "+" + f)[0].strip("[]") for f in ("b", "c", "ro")]
+    return is_ == [answers, b, c, "r1"], f"{steps:35} call {is_[0] or '-':4} b {is_[1]:10} c {is_[2]:6} ro {is_[3]}", out
+
+if os.geteuid() == 0: CASES = [k for k in CASES if "-ro" not in k[0] and "-new" not in k[0]]; print("left out: the cases with a folder that cannot be written, for root can write everything")
 bad = 0
-def want(what, folder, rows):
-    global bad
-    got = run([(port(), folder, [])])[0]; bad += got != rows
-    print("ok  " if got == rows else "LOST", what, got)
-with tempfile.TemporaryDirectory() as d:
-    d = os.path.realpath(d); a, b, c, e = (d + "/" + x for x in "abce")
-    run([(port(), b, ["b1", "b2", "b3"])]); run([(port(), a, ["a1", "a2"]), (port(), b, ["b4"])])
-    want("two folders, the first:       ", a, '["a1","a2"]'); want("two folders, the second:      ", b, '["b1","b2","b3","b4"]')
-    run([(port(), c, ["c1", "c2"])]); run([(port(), e, ["e1", "e2", "e3"])])
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0)); s.listen(); r = run([(s.getsockname()[1], c, None), (port(), e, ["e4"])])
-    if "address already in use" not in r[1]: bad += 1; print("BAD  the port was not taken:", r[1])
-    want("port taken, the first folder: ", c, '["c1","c2"]'); want("port taken, the second folder:", e, '["e1","e2","e3","e4"]')
-    f = d + "/f"; run([(port(), f, ["f1", "f2"]), (port(), f, None)]); want("the same folder twice:        ", f, '["f1","f2"]')  # the second start is refused
+with ThreadPoolExecutor(2) as pool:
+    for k, (good, text, out) in zip(CASES, pool.map(case, CASES)):
+        bad += not good; print("ok  " if good else "BAD ", text, "" if good else f"  wanted {k[1:]}, the program says: {out[-300:]!r}", flush=True)
+if again: print("a port was taken by another process, begun anew:", again)
 print("SERVES OK" if not bad else f"serves: {bad} failed"); sys.exit(bad > 0)

@@ -1652,7 +1652,13 @@ declare hidden i64 @pw_check(ptr readonly) nofree norecurse nosync nounwind will
 ;;@pw_finish
 declare hidden void @pw_finish(ptr) nounwind
 ;;@pw_hash
-declare hidden ptr @pw_hash(ptr readonly) nounwind
+declare hidden ptr @pw_hash(ptr readonly, ptr readonly returned) nounwind
+;;@pw_hash_room @str_buf
+define available_externally hidden ptr @pw_hash_room() #0 {
+  %1 = alloca ptr, align 8
+  %2 = call ptr @str_buf(i64 118, ptr nonnull %1) nobuiltin nomerge nounwind
+  ret ptr %2
+}
 ;;@pw_keep_token
 declare hidden void @pw_keep_token(ptr) nounwind
 ;;@pw_token
@@ -3763,11 +3769,15 @@ define available_externally hidden i64 @tables_changing() nofree norecurse nosyn
   %1 = load i64, ptr getelementptr inbounds (i8, ptr @tx, i64 32), align 8
   ret i64 %1
 }
+;;@tables_empty @tx_commit
+define available_externally hidden void @tables_empty() #0 {
+  %1 = call i64 @tx_commit() nobuiltin nomerge
+  ret void
+}
 ;;@tables_init
 declare hidden void @tables_init(ptr) nounwind
-;;@tables_opened @data_is_open @tx_commit
-define available_externally hidden void @tables_opened() #0 {
-  %1 = call i64 @tx_commit() nobuiltin nomerge
+;;@tables_opened @data_is_open
+define available_externally hidden void @tables_opened() nofree norecurse nosync  willreturn #0 {
   store i1 true, ptr @data_is_open, align 1
   ret void
 }

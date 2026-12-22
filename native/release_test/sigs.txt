@@ -285,7 +285,8 @@ pw_begin_check	ptr	ptr,ptr	nounwind
 pw_begin_hash	ptr	ptr	nounwind
 pw_check	i64	ptr	nofree norecurse nosync nounwind willreturn memory(argmem: read)
 pw_finish	void	ptr	nounwind
-pw_hash	ptr	ptr	nounwind
+pw_hash	ptr	ptr,ptr	nounwind
+pw_hash_room	ptr		nounwind
 pw_keep_token	void	ptr	nounwind
 pw_step	i64	ptr,i64	nofree norecurse nosync nounwind memory(readwrite, inaccessiblemem: none)
 pw_token	ptr	i64	nofree norecurse nosync nounwind willreturn memory(readwrite, inaccessiblemem: none)
@@ -600,8 +601,9 @@ table_row	ptr	ptr,i64	nounwind
 table_set_last	void	ptr,i64	nofree norecurse nosync nounwind willreturn memory(readwrite, inaccessiblemem: none)
 table_size	i64	ptr	nofree norecurse nosync nounwind willreturn memory(read, inaccessiblemem: none)
 tables_changing	i64		nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)
+tables_empty	void		nounwind
 tables_init	void	ptr	nounwind
-tables_opened	void		nounwind
+tables_opened	void		nofree norecurse nosync nounwind willreturn memory(write, argmem: none, inaccessiblemem: none)
 tables_reset	void		nounwind
 tls_wire	void	ptr	nounwind
 today_	ptr		nounwind

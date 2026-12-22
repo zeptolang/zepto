@@ -63,6 +63,7 @@ def main():
         return n, first
 
     def one(patch):
+        if not os.path.exists(patch): sys.exit(f"{patch}: no such file")
         name = os.path.basename(patch)[:-6]
         dir = os.path.join(tmp, name)
         shutil.copytree(os.path.join(root, "selfnative"), os.path.join(dir, "selfnative"), ignore=shutil.ignore_patterns("tests"))

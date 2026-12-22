@@ -1,6 +1,6 @@
 # What is checked, what is assumed
 
-`tests/laws.py` fails when a function that this page names is no longer in the file it names.
+`tests/laws.py` fails when a function that this page names is no longer in the file it names. `laws.zepto` runs on both processors (x86-64 by Rosetta, `laws86`).
 
 ## Every rewriting of the compiler
 

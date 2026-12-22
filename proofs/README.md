@@ -16,7 +16,8 @@ several parts at a time on a Mac with 15 cores; one after the other they take fo
 
 The compiler is not proven, each result of it is checked. `irdump` is built from the compiler's own files, with one line added (x86-64: two), and writes
 down, for every function, the instructions (IR) before `optimize`, after it, and the machine code. `zcheck` compares them and accepts or refuses.
-The executable that `zc` makes of a program holds exactly this machine code (`tests/words.py` compares them). That what `zcheck` accepts is right is a theorem,
+The executable that `zc` makes of a program holds this machine code and no other; what is left to the linker are the addresses it fills in, and
+of those `tests/words.py` compares the ones between functions of the program. That what `zcheck` accepts is right is a theorem,
 for every function, every input and every state of memory:
 
 > **`checkFn_sound`** (ARM64), **`checkX86_sound`** (x86-64): if `zcheck` accepts a function, its machine code ends with a result exactly when
@@ -37,7 +38,7 @@ to understand it; no proof has to be read.
 | `meaning`, `meaning86` | the meaning that Lean gives to IR and machine code is that of the processor: 158,000 results. Every form that the decoders know occurs there, but not every result of each: `COVERAGE.md` (x86-64 by Rosetta; `--on linux` in the container) |
 | `dump`, `dump86` | `irdump` was built, for ARM64 and for x86-64: the added lines still find their places |
 | `known` | `zcheck` refuses what comes out of the one mistake of the compiler that is known and not repaired (`COVERAGE.md`, "Bugs found") |
-| `laws` | what is assumed about the runtime and the marks of the generator holds in the programs of the test |
+| `laws`, `laws86` | what is assumed about the runtime (each processor has its own file of it) and the marks of the generator holds in the programs of the test |
 
 By hand, after a change of the checker or its tests: `tests/rules.py` (without each rule of the checker a wrong pair in `Zepto/Cases.lean`,
 `CasesX86.lean` or `Example.lean` is accepted), `tests/planted.py`, `tests/planted_x86.py` (mistakes planted in the compiler are found),
@@ -51,7 +52,7 @@ a call changes the length or data pointer of a list; loads marked `hdr` read tho
 **Trusted.** Lean's kernel, and its compiler (`zcheck` runs compiled); the decoders `Zepto/Arm.lean`, `Zepto/X86.lean` and the meaning of the IR
 (`Zepto/IR.lean`), which `meaning` tests; `irdump` and the parser of its output (`programs` and `meaning` compare the code with that in the executables).
 
-**Not covered.** The front end (is the IR what the program says?), the linker, the runtime in C, the back end through LLVM; that the functions of a
+**Not covered.** The front end (is the IR what the program says?), the linker (addresses of the runtime, of data, and of functions in data; the first instructions of the program), the runtime in C, the back end through LLVM; that the functions of a
 module fit together (the theorems speak of one at a time); what a runtime function does with an address in the frame; the bits of a NaN; time and
 memory used. `framesOk` (writes beside the words of the frame) is a test, not a proof. The end of `Statement.lean` says it in full. A program that was
 never put through `zcheck` is not proven, only likely.

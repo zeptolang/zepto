@@ -1,11 +1,12 @@
 """Do the laws hold that the proof takes for granted about the runtime?
 
-usage: laws.py [--zc build/zc] [--irdump build/irdump] [--random 300] [--seed 1] [--keep DIR] [PATH...]
+usage: laws.py [--x86] [--zc build/zc] [--irdump build/irdump] [--random 300] [--seed 1] [--keep DIR] [PATH...]
 
 `zcheck` accepts what `optimize` made of a program under the laws of `Env` (Zepto/Term.lean): then the program must do the same with and
 without `optimize`, or a law does not hold in native/rt. So laws.zepto, random programs and the programs PATH are linked from the
 same IR once with `opt 0` and once with `opt 1` and run; and once more with a load at every place where the theorems assume that there is a
-header to read (`HeadersOk`): one through null ends the program. Also looked at, in the text of the code: functions that never return
+header to read (`HeadersOk`): one through null ends the program. --x86: the same for x86-64, whose runtime is another file, with code of its own in map.c
+(by Rosetta; without the early loads, the marks are the same). Also looked at, in the text of the code: functions that never return
 (`noret`), results narrower than 64 bits, where generated code stores, the places that COVERAGE.md names. Exit status 1 if anything is not as the proof says."""
 import concurrent.futures, glob, os, re, shutil, subprocess, sys, tempfile
 
@@ -118,8 +119,10 @@ def main():
     while a:
         x = a.pop(0)
         if x.startswith("--") and x[2:] in opt and a: opt[x[2:]] = a.pop(0)
-        elif x.startswith("--"): sys.exit(__doc__)
+        elif x.startswith("--") and x != "--x86": sys.exit(__doc__)
         else: paths.append(x)
+    x86 = "--x86" in paths
+    if x86: paths.remove("--x86")
     zc, irdump = os.path.abspath(opt["zc"]), os.path.abspath(opt["irdump"])
     tmp = opt["keep"] or tempfile.mkdtemp(prefix="laws-")
     bad = places()
@@ -132,14 +135,17 @@ def main():
         text, f = open(ir).read(), ir[:-3]
         syms.update(l.split()[11] for l in text.splitlines() if l.startswith("call "))
         if not re.search(r"^opt 1$", text, re.M): return [f"{ir}: no line `opt 1`"], 0, 0
-        more, n = with_early(ir)
-        plain, fast, loads = run(zc, f + "-0", text, 0), run(zc, f + "-1", text, 1), run(zc, f + "-2", more, 0)
+        if x86: text = re.sub(r"^target .*$", "target darwin/amd64", text, flags=re.M)
+        more, n = with_early(ir) if not x86 else (None, 0)
+        plain, fast = run(zc, f + "-0", text, 0), run(zc, f + "-1", text, 1)
+        loads = run(zc, f + "-2", more, 0) if more else plain
         out = []
         if plain != fast: out.append(f"{ir}: does something else without `optimize`")
         if plain != loads: out.append(f"{ir}: a marked load at a place where no header is")
         if open(f + "-0", "rb").read() == open(f + "-1", "rb").read(): out.append(f"{ir}: `opt` changes nothing")
         if plain[1].endswith(b"the laws hold\n"):
             held.append(ir)
+            if x86: return out, len(plain[1].splitlines()), n
             # the test of the test: a list that may be none, read before the program asks
             xs = re.search(r"^func f_maybe\nregs \w+\nparams (\d+)", text, re.M).group(1)
             if run(zc, f + "-3", early(text, [f"f_maybe 0 0 {xs} 0"]), 0)[0] == 0: out.append("a load through null does not show")
@@ -149,11 +155,11 @@ def main():
     with concurrent.futures.ThreadPoolExecutor(2) as ex:
         for out, n, m in ex.map(one, modules): bad += out; lines += n; loads += m
     bad += narrow(syms)
-    if loads < 300: bad.append(f"only {loads} early loads: does `zmean --early` still find the places?")
+    if loads < 300 and not x86: bad.append(f"only {loads} early loads: does `zmean --early` still find the places?")
     if len(held) != 1: bad.append("laws.zepto did not come to its end")
     if not opt["keep"]: shutil.rmtree(tmp)
     for b in bad: print(b)
-    print(f"{len(modules)} modules with and without optimize, {lines} lines of output, {loads} early loads of headers, {len(syms)} functions called, {len(bad)} things are not as the proof says")
+    print(f"{len(modules)} modules with and without optimize, {lines} lines of output, {loads} early loads of headers, {'x86-64, ' if x86 else ''}{len(syms)} functions called, {len(bad)} things are not as the proof says")
     sys.exit(1 if bad or not lines else 0)
 
 

@@ -67,8 +67,9 @@ compiler() {
         expect meaning; part meaning python3 proofs/tests/meaning.py --zc "$zc" --jobs "$jobs" & jobs_="$!"
     else echo "meaning: only on ARM64" >> "$work/left"; fi
     if arch -x86_64 /usr/bin/true 2> /dev/null; then
-        expect meaning86; part meaning86 python3 proofs/tests/meaning_x86.py --zc "$zc" --on darwin --jobs "$jobs" & jobs_="$jobs_ $!"
-    else echo "meaning86: only on a Mac with Rosetta (tests/meaning_x86.py --on linux: anywhere)" >> "$work/left"; fi
+        expect laws86; expect meaning86; part laws86 python3 proofs/tests/laws.py --x86 --zc "$zc" --random 50 & jobs_="$jobs_ $!"
+        part meaning86 python3 proofs/tests/meaning_x86.py --zc "$zc" --on darwin --jobs "$jobs" & jobs_="$jobs_ $!"
+    else echo "laws86, meaning86: only on a Mac with Rosetta (tests/meaning_x86.py --on linux: anywhere)" >> "$work/left"; fi
     wait $jobs_
 }
 [ $# -gt 0 ] || set -- compiler $(for d in proofs/journal proofs/cores; do [ ! -f "$d/check.sh" ] || basename "$d"; done)

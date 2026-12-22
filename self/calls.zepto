@@ -210,8 +210,15 @@ fn check_args(c: Checker, e: CallX) {
 # call_value calls a function stored in a variable, a field or returned by a call.
 fn call_value(c: Checker, e: CallX) -> Type {
     let t = c.check(e.callee, none)
-    if t.k == KVar {
-        let f = fn_of(new_var(), [c.check(a, none) for a in e.args])
+    let known = t.k != KVar
+    if not known {  # g => g(1): the arguments say what g takes
+        let ps: [Type] = []
+        for i, a in enumerate(e.args) {
+            let q = new_var()
+            c.conv(a, c.check(a, none), q, f"argument {i + 1}")
+            ps.append(q)
+        }
+        let f = fn_of(new_var(), ps)
         unify(t, f)
         t = f
     }
@@ -227,8 +234,10 @@ fn call_value(c: Checker, e: CallX) -> Type {
         check_args(c, e)
         return c.err(e.pos, "", f"this function takes {len(t.args)} argument(s), not {len(e.args)}")
     }
-    for i, a in enumerate(e.args) {
-        c.check_to(a, t.args[i], f"argument {i + 1}")
+    if known {
+        for i, a in enumerate(e.args) {
+            c.check_to(a, t.args[i], f"argument {i + 1}")
+        }
     }
     c.value_calls.add(e.key)
     return t.ret!
@@ -978,10 +987,9 @@ fn map_method(c: Checker, e: CallX, t: Type, name: str) -> Type? {
         if name == "get" and is_none(a[1]) {  # m.get(k, none)
             two = false
         } else {
-            if prune(v).k == KVar {
-                if c.check(a[1], none).k == KErr { return ty_err }
-            }
-            c.check_to(a[1], v, "the default")
+            let d = c.check(a[1], if prune(v).k == KVar { none } else { v })
+            if d.k == KErr and prune(v).k == KVar { return ty_err }
+            c.conv(a[1], d, v, "the default")
         }
     }
     if name == "keys" { return list_of(k) }

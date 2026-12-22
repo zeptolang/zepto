@@ -1,0 +1,20 @@
+void_type.zepto:2:15: error: there are no values of type `void`
+    struct S { a: void }
+                  ^
+    help: a function that gives nothing is written without `->`
+void_type.zepto:4:9: error: there are no values of type `void`
+    fn f(x: void, g: fn(int) -> void) -> void {
+            ^
+    help: a function that gives nothing is written without `->`
+... and 1 more "there are no values of type `void`" (line 15)
+void_type.zepto:16:20: error: argument 1 is missing: this expression has no value
+        let k = g => g(print(1))
+                       ^
+void_type.zepto:18:6: error: (int, int) values cannot be changed
+        t[0] = 5
+         ^
+    help: build a new one, or use a list
+void_type.zepto:19:13: error: a chained comparison needs values of one type, not int and float
+        print(1 < 2 in [2.0])
+                ^
+    help: split the chain with `and`

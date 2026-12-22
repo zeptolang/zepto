@@ -12,6 +12,18 @@ route PATCH "/part" (body: partial Part) -> str {
     return p.name
 }
 
+route PATCH "/parts" (body: partial Part) {
+    let b = Box.get(1)!
+    for p in b.parts {
+        body.apply(p)
+    }
+    let p = b.part
+    body.apply(p)
+    let q = Part("new")
+    body.apply(q)
+    b.parts.append(q)
+}
+
 fn main() {
     serve(port=8080, data="data")
 }

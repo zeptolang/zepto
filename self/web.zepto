@@ -169,7 +169,7 @@ fn route(c: Checker, r: RouteDecl) {
     let binds: [str] = []  # where each parameter comes from
     c.route_binds[pos_key(r.pos)] = binds
     for i, q in enumerate(r.params) {
-        let t = c.typ(q.te)
+        let t = if is_param_ident(q.def) in ["", "body"] { c.typ(q.te) } else { c.result_typ(q.te) }  # `k: void = staff`
         q.t = t
         binds.append(if q.name in in_path { "path" } elif is_param_ident(q.def) == "body" and c.lookup("body") == none { "field" } elif is_param_ident(q.def) != "" and c.lookup(is_param_ident(q.def)) != none and c.lookup(is_param_ident(q.def))!.decl != none { "call" } elif t.k == KStruct and t.sdecl!.name == "Request" { "req" } elif is_upload(if t.k == KOpt { t.elem() } else { t }) { "upload" } elif q.name == "body" { "body" } else { "query" })
         let inner = if t.k == KOpt { t.elem() } else { t }
@@ -219,7 +219,7 @@ fn route(c: Checker, r: RouteDecl) {
             c.err(r.pos, "leave out the status", "a route that sends events always answers with 200")
         }
     } elif r.ret != none {
-        ret = c.typ(r.ret)
+        ret = c.result_typ(r.ret)
     }
     let k = prune(ret)
     if k.k != KVoid and k.k != KHtml and not (k.k == KStruct and k.sdecl!.name == "Response") {

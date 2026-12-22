@@ -924,7 +924,7 @@ def many_unfinished_over_the_eighth(s):
 
 def bytes_behind_the_last_request(s):
     """a request with Connection: close and more bytes behind it: the client gets the whole answer and the end of the connection, not a
-    reset, which could take the answer from it. With nothing behind it the connection is closed at once."""
+    reset, which could take the answer from it. The service waits half a second then; with nothing behind it closes at once."""
     bad = []
     for body in (10, 12_000, 60_000):
         for more in (0, 1, 2, 100, 5000, 20_000):
@@ -945,6 +945,15 @@ def bytes_behind_the_last_request(s):
                     time.sleep(0.1)
                     k.send(b"x")
                     bad.append(f"{body} bytes: still open after the end")
+                except OSError:
+                    pass
+            elif more == 5000:
+                t = time.time()
+                try:
+                    while time.time() - t < 3:
+                        k.send(b"x")
+                        time.sleep(0.02)
+                    bad.append(f"{body} and {more} bytes: still open after 3 s")
                 except OSError:
                     pass
             k.close()
@@ -1005,6 +1014,49 @@ def bytes_behind_and_few_files(s):
     return None, "; ".join(bad) or None
 
 
+def bytes_behind_and_little_memory(s):
+    """1,000 clients at once take an answer of 60 KB, with bytes behind their request: those that wait to be closed leave the memory
+    (64 MB) to others"""
+    ks, req = [connect(s) for _ in range(1000)], get("/size?n=60000", b"Connection: close")
+    for k in ks:
+        k.sendall(req + b"z" * 9000)
+    time.sleep(0.05)
+    used, bad, short, end = memory(s.proc.pid), [], 0, b"x\r\n0\r\n\r\n"
+    if not ask(s.port, req, 5)[1].endswith(end):
+        bad.append("another client gets no answer")
+    for k in ks:
+        tail = b""
+        try:
+            while b := k.recv(1 << 17):
+                tail = (tail + b)[-20:]
+        except OSError:
+            pass
+        short += not tail.endswith(end)
+        k.close()
+    return None, "; ".join(bad + [f"{used:.0f} MB"] * (used > 45) + [f"{short} answers are not whole"] * (short > 0)) or None
+
+
+def bytes_behind_and_a_slow_client(s):
+    """an answer of 3 MB that a client takes slowly comes whole, however much it has sent behind its request"""
+    bad = []
+
+    def one(more):
+        k, n = connect(s, 16384), 0
+        k.settimeout(10)
+        push(k, get("/size?n=3000000", b"Connection: close") + b"z" * more, 1)
+        try:
+            while b := k.recv(65536):
+                n += len(b)
+                time.sleep(0.02)
+        except OSError as e:
+            bad.append(f"{more} bytes: {e!r}")
+        if n < 3_000_000:
+            bad.append(f"{more} bytes: {n} of 3000000")
+        k.close()
+    s.parallel([lambda more=more: one(more) for more in (2, 9000, 100_000, 1_000_000)])
+    return None, "; ".join(bad) or None
+
+
 def slow_download(s):
     """a client that needs 150 s for one answer gets all of it, and an answer to its next request, sent after the first
     answer or 50 s before its end. (0.2.6 cuts an answer after 60 s.)"""
@@ -1044,7 +1096,8 @@ def slow_download(s):
 CASES = [tiny_after_long_line, tiny_chunked_after_long_head, one_byte_chunks, chunk_extensions, trailers, bare_lf_in_chunks, many_header_lines,
          pipelined_without_reading, unread_after_write, unread_after_fetch, request_behind_big_answer, half_closed_unread,
          bytes_after_the_last_request, bytes_behind_the_last_request, readable_and_writable,
-         bytes_behind_and_few_files, body_behind_unread_answer, request_behind_long_body, half_closed_pipeline,
+         bytes_behind_and_few_files, bytes_behind_and_little_memory, bytes_behind_and_a_slow_client, body_behind_unread_answer,
+         request_behind_long_body, half_closed_pipeline,
          long_body_while_fetch_waits, gone_before_accept, long_body_ends_early,
          next_body_behind_held_answer, body_behind_events, many_unfinished_bodies, many_unfinished_chunks, many_unfinished_heads,
          many_unfinished_starts, many_unfinished_small, many_unfinished_promises, many_unfinished_and_others, many_unfinished_behind,
@@ -1080,7 +1133,8 @@ def main():
             continue
         if case.__name__.startswith("many_unfinished"):
             ports_free()
-        limits = {more_than_files: "ulimit -n 64; ", bytes_behind_and_few_files: "ulimit -n 64; ", soft_limit_of_files: "ulimit -S -n 64; "}.get(case, "export ZEPTO_MEMORY=64M; " * case.__name__.startswith("many_unfinished"))
+        limits = {more_than_files: "ulimit -n 64; ", bytes_behind_and_few_files: "ulimit -n 64; ", bytes_behind_and_little_memory: "export ZEPTO_MEMORY=64M; ",
+                  soft_limit_of_files: "ulimit -S -n 64; "}.get(case, "export ZEPTO_MEMORY=64M; " * case.__name__.startswith("many_unfinished"))
         more = " 40000000" * (case is many_unfinished_over_the_eighth)
         s = guard(Server(["sh", "-c", limits + 'exec "$0" "$@"' + more, binary]).start())
         try:

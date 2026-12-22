@@ -3204,11 +3204,17 @@ static void time_next(Conn *c) {
 // The last answer waits until work has seen the end of the body, as its head may still change (splice_close).
 static bool held(Conn *c) { return c->hold && c->drain; }
 
+enum { IN_ONCE = 65536 };
+static u8 *in_tmp; // of on_read, which every connection goes through first; nothing in it is needed once work has begun
+
 // Bytes of the client that nobody reads would turn the close into a reset, which can take the answer from a client that has not
 // read it yet: true if there are some behind the last request.
-static bool leftover(Conn *c) {
-    u8 b[4096];
-    return !c->eof && sys_read(c->fd, b, sizeof b) > 0;
+static bool leftover(Conn *c) { return !c->eof && sys_read(c->fd, in_tmp, IN_ONCE) > 0; }
+
+// The end of the 500 ms, or sooner if its file is needed: without a reset for what has come by now.
+static void end_linger(Conn *c) {
+    for (i64 k = 0; k < 64 && sys_read(c->fd, in_tmp, IN_ONCE) > 0; k++) {}
+    conn_close_ptr(c);
 }
 
 // Writes what can be written; false if the connection is finished and closed.
@@ -3255,6 +3261,8 @@ static bool flush_conn(Conn *c) {
             sc(0, 363, poll_fd, (i64)e, 2, 0, 0, 0);
         }
         c->linger = now_ms_() + 500, c->reading = false;
+        c->in = c->out = (Buf){0}, c->at = 0, c->body = 0; // many that wait must not take the memory from others
+        count_in(c);
         return false;
     }
     if (c->closing) {
@@ -3459,15 +3467,15 @@ static void on_read_active(Conn *c, bool err_hup) {
 
 static void on_more(void *c) { on_read_active(c, false); }
 
-enum { IN_ONCE = 65536 };
 static void on_read(void *p) {
     Conn *c = p;
     if (full(c) && !c->drain) { // flush_conn reads again when all is written
         poll_conn(c, false, true, false);
         return;
     }
-    static u8 *tmp; // not on the stack: what earlier calls have left there would stay alive in the part that is not written
-    if (!tmp && !(tmp = sys_mmap(IN_ONCE))) failc("out of memory");
+    // not on the stack: what earlier calls have left there would stay alive in the part that is not written
+    if (!in_tmp && !(in_tmp = sys_mmap(IN_ONCE))) failc("out of memory");
+    u8 *tmp = in_tmp;
     i64 total_read = 0;
     for (;;) {
         if (c->closed || c->active) return;
@@ -3709,7 +3717,7 @@ static void more_files(void) {
 static bool give_way(void) {
     bool any = false;
     for (i64 i = nconns - 1; i >= 0; i--)
-        if (conns[i]->linger) conn_close_ptr(conns[i]), any = true;
+        if (conns[i]->linger) end_linger(conns[i]), any = true;
     return any;
 }
 
@@ -4061,7 +4069,8 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             if (i >= nconns) continue;
             Conn *c = conns[i];
             if (c->active || c->qhead) continue;
-            if (c->linger ? ms >= c->linger : now > (c->due ? c->due : c->deadline)) conn_close_ptr(c);
+            if (c->linger && ms >= c->linger) end_linger(c);
+            else if (!c->linger && now > (c->due ? c->due : c->deadline)) conn_close_ptr(c);
         }
     }
     sync_and_flush();

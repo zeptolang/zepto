@@ -49,7 +49,10 @@ bool ids_room(Ids *x, i64 id) {
 bool ids_place(Ids *x, i64 id) { return byid_place(x, id); }
 void ids_set(Ids *x, i64 id, Row r) { byid_set(space(), x, id, r); }
 void ids_trim(Ids *x, i64 id) { byid_trim(space(), x, id); }
-void ids_free(Ids *x) { byid_free(space(), x, 0, 0); }
+void ids_free(Ids *x) {
+    byid_free(space(), x, 0, 0, 0);
+    *x = (Ids){0};
+}
 
 Row ids_after(Ids *x, i64 id, bool first) {
     if (!first && id == INT64_MAX) return 0;
@@ -117,7 +120,8 @@ Index *index_new(Desc *d, i64 col, Ids *rows) {
 }
 
 void index_free(Index *x) {
-    byval_free(space(), &x->ids);
+    byval_free(space(), x->ids, 0);
+    x->ids = 0;
     store_free(x);
 }
 

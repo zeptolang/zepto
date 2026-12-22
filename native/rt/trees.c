@@ -124,18 +124,18 @@ void byid_trim(Space *s, ById *x, i64 id) {
     }
 }
 
-static void drop_below(Space *s, const INode *n, i64 b, void (*row)(void *, const void *), void *arg) {
+static void drop_below(Space *s, const INode *n, i64 b, u64 since, void (*row)(void *, const void *), void *arg) {
+    if (n->made < since) return; // a node is never older than one below it
     for (u64 i = 0; (b || row) && i < FAN; i++) {
         if (!n->p[i]) continue;
-        if (b) drop_below(s, n->p[i], b - BITS, row, arg);
+        if (b) drop_below(s, n->p[i], b - BITS, since, row, arg);
         else row(arg, n->p[i]);
     }
     s->drop(s, n);
 }
 
-void byid_free(Space *s, ById *x, void (*row)(void *, const void *), void *arg) {
-    if (x->top) drop_below(s, x->top, x->shift, row, arg);
-    *x = (ById){0};
+void byid_free(Space *s, const ById *x, u64 since, void (*row)(void *, const void *), void *arg) {
+    if (x->top) drop_below(s, x->top, x->shift, since, row, arg);
 }
 
 void byid_scan(ByIdScan *c, const ById *x, i64 from) {
@@ -368,8 +368,9 @@ static void list_cut(Space *s, const void **x, i64 id) {
     }
 }
 
-static void list_free(Space *s, const LNode *b) {
-    for (u32 i = 0; !b->leaf && i < b->n; i++) list_free(s, kid(b, i));
+static void list_free(Space *s, const LNode *b, u64 since) {
+    if (b->made < since) return;
+    for (u32 i = 0; !b->leaf && i < b->n; i++) list_free(s, kid(b, i), since);
     s->drop(s, b);
 }
 
@@ -578,16 +579,12 @@ bool byval_single(ByVal x) {
     return true;
 }
 
-void byval_free(Space *s, ByVal *x) {
-    const HNode *n = *x;
-    if (!n) return;
-    for (u64 i = 0; i < taken(n->deeper); i++) {
-        ByVal below = n->w[i].p;
-        byval_free(s, &below);
-    }
-    for (u64 left = n->many; left; left &= left - 1) list_free(s, n->w[hash_at(n, left & -left) + 1].p);
+void byval_free(Space *s, ByVal x, u64 since) {
+    const HNode *n = x;
+    if (!n || n->made < since) return;
+    for (u64 i = 0; i < taken(n->deeper); i++) byval_free(s, n->w[i].p, since);
+    for (u64 left = n->many; left; left &= left - 1) list_free(s, n->w[hash_at(n, left & -left) + 1].p, since);
     s->drop(s, n);
-    *x = 0;
 }
 
 // --- for tests ---

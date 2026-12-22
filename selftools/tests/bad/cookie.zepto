@@ -1,0 +1,50 @@
+# expect: CHECK  POST /posts/{id}/delete changes a row of Post that somebody else added
+table User { name: str unique, password: str }
+table Session { hash: str unique, user_id: User.id cascade }
+table Post { user_id: User.id cascade, title: str, text: str }
+
+struct Login { name: str(2..30, "[a-z]+"), password: str(8..100) }
+struct PostIn { title: str(1..80), text: str(1..2000) }
+
+fn auth(req: Request) -> User {
+    let s = Session.find(hash=sha256(req.cookie("login") ?? "")) ?? fail(401, "log in first")
+    return User.get(s.user_id)!
+}
+
+route POST "/signup" (body: Login) -> Response {
+    if User.find(name=body.name) != none { fail(409, "this name is taken") }
+    User.add(name=body.name, password=hash_password(body.password))
+    return redirect("/login", status=303)
+}
+
+route POST "/login" (body: Login) -> Response {
+    let u = User.find(name=body.name)
+    if u == none or not check_password(body.password, u.password) {
+        fail(401, "wrong name or password")
+    }
+    let token = random_token()
+    Session.add(hash=sha256(token), user_id=u.id)
+    let r = redirect("/", status=303)
+    r.set_cookie("login", token)
+    return r
+}
+
+route POST "/posts" (me: User = auth, body: PostIn) -> 201 {str: int} {
+    return {"id": Post.add(user_id=me.id, title=body.title, text=body.text).id}
+}
+
+route POST "/posts/{id}/title" (me: User = auth, id: int, title: str(1..80) = body) {
+    let p = Post.get(id)
+    if p == none or p.user_id != me.id { fail(404, "no such post") }
+    p.title = title
+}
+
+# mistake: any user may delete any post
+route POST "/posts/{id}/delete" (me: User = auth, id: int) {
+    let p = Post.get(id) ?? fail(404, "no such post")
+    p.delete()
+}
+
+fn main() {
+    serve(port=8080, data="data")
+}

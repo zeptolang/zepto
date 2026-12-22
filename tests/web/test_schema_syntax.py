@@ -1,9 +1,12 @@
 """`was`, `drop` and `migrate`: what compiles, what is refused and why, how it is formatted, and what the
-generated program declares. The words are not keywords, so programs that use them as names keep working.
+program carries about it for the runtime. The words are not keywords, so programs that use them as names keep working.
 
     python3 test_schema_syntax.py path/to/zepto [-v]
 """
-import os, re, shutil, subprocess, sys, tempfile
+import os, shutil, subprocess, sys, tempfile
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import ir
 
 zepto, verbose = os.path.abspath(sys.argv[1]), "-v" in sys.argv
 tmp = tempfile.mkdtemp(prefix="schema-")
@@ -101,8 +104,7 @@ for extra, want in REFUSED:
     code, _, err = run("check", src)
     if verbose: print(f"--- {extra}\n{err}", end="")
     if code != 1 or want not in err or "error:" not in err: fail(f"`{extra}` should be refused with: {want}", err)
-    for cmd in "emit", "build":
-        if run(cmd, src)[0] != 1: fail(f"`zepto {cmd}` accepted: {extra}")
+    if run("build", src)[0] != 1: fail(f"`zepto build` accepted: {extra}")
 
 # a program that uses everything, written carelessly, and the same in the standard style
 MESSY = """enum Kind { Bug, Feature(points: int), Pair(int, str) }
@@ -168,34 +170,35 @@ got = open(os.path.join(tmp, "messy.zepto")).read()
 if code != 0 or got != TIDY: fail("zepto fmt", err + got)
 
 PINNED = ["1b281f70e3e2e892", "cad5a97abd363821"]
-DECLARED = [
-    'declared.tables = append(declared.tables, &schemaTable{name: "Task", was: "Todo", at: "p.zepto:5", cols: []schemaCol{'
-    '{name: "id", typ: "int", at: "p.zepto:5"}, {name: "title", typ: "str", at: "p.zepto:6", was: "name", unique: true}, {name: "seconds", typ: "int", at: "p.zepto:7"}, '
-    '{name: "kind", typ: "Kind", at: "p.zepto:8", def: true}, {name: "where", typ: "Addr?", at: "p.zepto:9", def: true}, {name: "tags", typ: "{str}", at: "p.zepto:10", def: true}, '
-    '{name: "extra", typ: "{str: Json}", at: "p.zepto:11", def: true}, {name: "pair", typ: "(int, [float])?", at: "p.zepto:12", was: "old_pair", def: true}}})',
-    'declared.tables = append(declared.tables, &schemaTable{name: "Comment", was: "", at: "p.zepto:15", cols: []schemaCol{'
-    '{name: "id", typ: "int", at: "p.zepto:15"}, {name: "task_id", typ: "int", at: "p.zepto:15"}, {name: "text", typ: "str", at: "p.zepto:15"}}})',
-    'declared.drops = append(declared.drops, schemaDrop{table: "Task", col: "notes", at: "p.zepto:16"})',
-    'declared.drops = append(declared.drops, schemaDrop{table: "Legacy", col: "", at: "p.zepto:17"})',
-    'name: "minutes to seconds", table: "Task", old: "OldTask", hash: "HASH", at: "p.zepto:19", sets: []string{"seconds"}, names: []string{"Comment"}, changes: []string{"Task.seconds", "+Comment", "Task.*"}, oldCols: []schemaCol{'
-    '{name: "minutes", typ: "float", at: "p.zepto:3"}, {name: "note", typ: "str", at: "p.zepto:3", def: true}}, '
-    'run: func(row any, old *jsonNode) { migrate_0(row.(*S_Task), jsonTo_OldTask(old)) }})',
-    'name: "tidy comments", table: "Comment", old: "", hash: "HASH", at: "p.zepto:29", sets: []string{"text"}, names: []string{}, changes: []string{"Comment.text"}, oldCols: []schemaCol{}, '
-    'run: func(row any, old *jsonNode) { migrate_1(row.(*S_Comment)) }})',
-    'declared.types["Kind"] = "enum{Bug, Feature(points: int), Pair(int, str)}"',
-    'declared.types["Addr"] = "struct{city: str, zip: str =}"',
-    'declared.types["Json"] = "json"',
-]
+# What the program carries about stored data, for the runtime to compare with the file (ProgramDecl in native/rt/table.h).
+def col(name, type, line, **more): return {"name": name, "type": type, "at": f"p.zepto:{line}", **more}
+DECLARED = {
+    "tables": [
+        {"name": "Task", "was": "Todo", "at": "p.zepto:5", "columns": [
+            col("id", "int", 5), col("title", "str", 6, was="name", unique=True), col("seconds", "int", 7), col("kind", "Kind", 8, default=True),
+            col("where", "Addr?", 9, default=True), col("tags", "{str}", 10, default=True), col("extra", "{str: Json}", 11, default=True),
+            col("pair", "(int, [float])?", 12, was="old_pair", default=True)]},
+        {"name": "Comment", "was": "", "at": "p.zepto:15", "columns": [col("id", "int", 15), col("task_id", "int", 15), col("text", "str", 15)]}],
+    "drops": [("Task", "notes", "p.zepto:16"), ("Legacy", "", "p.zepto:17")],
+    "migrates": [
+        {"name": "minutes to seconds", "table": "Task", "old": "OldTask", "at": "p.zepto:19", "sets": ["seconds"], "names": ["Comment"],
+         "changes": ["Task.seconds", "+Comment", "Task.*"], "columns": [col("minutes", "float", 3), col("note", "str", 3, default=True)], "run": "migrate_0"},
+        {"name": "tidy comments", "table": "Comment", "old": "", "at": "p.zepto:29", "sets": ["text"], "names": [], "changes": ["Comment.text"], "columns": [],
+         "run": "migrate_1"}],
+    "types": {"Kind": "enum{Bug, Feature(points: int), Pair(int, str)}", "Addr": "struct{city: str, zip: str =}", "Json": "json"},
+}
 
 def hashes(src):
-    code, out, err = run("emit", src)
-    if code != 0: fail("zepto emit", err)
-    return out, re.findall(r'hash: "([0-9a-f]{16})"', out)
+    path = os.path.join(tmp, "p.zepto")
+    with open(path, "w") as f: f.write(src)
+    try: stored = ir.emit(zepto, path).stored()
+    except ir.Failed as e: fail("a program with migrates is refused", str(e)); return {}, ["", ""]
+    return stored, [m.pop("hash") for m in stored["migrates"]]
 
 out, tidy = hashes(TIDY)
-flat = re.sub(r'hash: "[0-9a-f]{16}"', 'hash: "HASH"', out)
-for line in DECLARED:
-    if line not in flat: fail("the generated program does not declare:", line)
+if any(len(h) != 16 or h.strip("0123456789abcdef") for h in tidy): fail("a hash has 16 hexadecimal digits", str(tidy))
+for part, want in DECLARED.items():
+    if out.get(part) != want: fail(f"the {part} that the program declares:", f"{out.get(part)}\ninstead of\n{want}")
 if len(tidy) != 2 or tidy[0] == tidy[1]: fail("two migrates need two hashes", str(tidy))
 # formatting, comments and the spelling of quotes and elif do not make a new migrate; a change does
 if hashes(MESSY)[1] != tidy: fail("formatting changed the hash of a migrate")

@@ -22,6 +22,7 @@ usage:
   zepto replay --at RUN RECORDING [PATH]      show this run instead
   zepto replay --test FILE RECORDING [PATH]   also write a test that fails in the same way
   zepto diff OLD NEW RECORDING                run two versions of a program on one recording and compare them
+  zepto diff [--json] OLD NEW                 what the sources of two versions tell, without running them
 A service records when it is started with ZEPTO_RECORD=FOLDER. RECORDING is that folder or one log in it.
 END
     exit 2
@@ -105,6 +106,11 @@ wait=${ZEPTO_REPLAY_WAIT:-60}
 player= guard=
 cmd=$1
 [ $# = 0 ] || shift
+if [ "$cmd" = diff ] && { [ $# = 2 ] || [ "$1" = --json ]; }; then # without a recording: what the two sources tell
+    for f in "$(dirname "$0")/changes.sh" "$root/selftools/changes.sh"; do
+        [ ! -f "$f" ] || ZEPTO_ZC=$zc ZEPTO_RT=$rt exec sh "$f" "$@"
+    done
+fi
 at= test= first= second= third=
 while [ $# -gt 0 ]; do
     case $cmd,$1 in

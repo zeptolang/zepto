@@ -1,0 +1,16 @@
+# expect: ERROR  POST /orders answers 409, but a new row of Order stays
+table Order { item: str(1..20), count: int(1..100) }
+
+struct NewOrder { item: str(1..20), count: int(1..100) }
+
+route POST "/orders" (body: NewOrder) -> Response {
+    let o = Order.add(item=body.item, count=body.count)
+    if body.count > 50 {
+        return Response(to_json({"error": "too many"}), status=409, type="application/json")
+    }
+    return Response(to_json(o), status=201, type="application/json")
+}
+
+fn main() {
+    serve(port=8080, data="data")
+}

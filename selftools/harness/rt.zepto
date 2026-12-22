@@ -1,0 +1,333 @@
+# The harness of `zepto explore`: what the calls of the program to the runtime do instead (see selftools/patch.zepto).
+
+# The clock stands still during a request and goes on one second with every request. It starts on a Wednesday.
+fn zx_on_now_() -> int {
+    return zx_state().clock
+}
+
+fn zx_on_now_ms_() -> int {
+    return zx_state().clock * 1000
+}
+
+fn zx_on_today_() -> str {
+    return zx_rt_iso_time_(zx_state().clock)[:10]
+}
+
+fn zx_on_random_token_(n: int) -> str {
+    let z = zx_state()
+    z.tokens += 1
+    let s = "zq" + zx_rt_sha256_(f"token {z.tokens}")
+    while len(s) < n {
+        s += zx_rt_sha256_(s)
+    }
+    s = s[:max(n, 0)]
+    if n >= 6 { z.secrets.append(s) }
+    return s
+}
+
+fn zx_on_sha256_(s: str) -> str {
+    let z = zx_state()
+    let h = zx_rt_sha256_(s)
+    if len(z.hashes) < 40 {
+        z.hashes.append(h)
+        z.hash_of[h] = s
+    }
+    return h
+}
+
+# A real hash takes as long as thousands of requests. This one can be told from other texts in an answer.
+fn zx_on_hash_password_(p: str) -> str {
+    return "$zxpw$" + p
+}
+
+fn zx_on_check_password_(p: str, hash: str?) -> bool {
+    if hash == none { return false }  # the runtime spends the time of a real check, a test need not
+    if not hash.startswith("$zxpw$") { return false }
+    return zx_on_strEq(p, hash[6:])
+}
+
+fn zx_on_strEq(a: str, b: str) -> bool {
+    let same = zx_rt_strEq(a, b)
+    if not same {
+        let z = zx_state()
+        if z.busy and len(z.compared) < 60 { z.compared.append((a, b)) }
+    }
+    return same
+}
+
+# A text that is looked for in a list or a map is compared with what is there.
+fn zx_on_listHas(l: int, x: int, d: int) -> bool {
+    let z = zx_state()
+    if z.busy and zx_peek(d) == 4 and len(z.compared) < 60 {
+        let data = zx_peek(l + 16)
+        for i in range(min(8, zx_peek(l))) {
+            z.compared.append((zx_as_str(x), zx_as_str(zx_peek(data + 8 * i))))
+        }
+    }
+    return zx_rt_listHas(l, x, d)
+}
+
+fn zx_keys(m: int, k: int) {
+    let z = zx_state()
+    if not z.busy or len(z.compared) >= 60 or zx_peek(zx_peek(m + 56)) != 4 { return }
+    let n = zx_peek(m)
+    let i = zx_rt_map_next(m, 0, n)
+    let c = 0
+    while i >= 0 and c < 8 {
+        z.compared.append((zx_as_str(k), zx_as_str(zx_rt_map_key(m, i))))
+        i = zx_rt_map_next(m, i + 1, n)
+        c += 1
+    }
+}
+
+fn zx_on_map_has(m: int, k: int) -> bool {
+    zx_keys(m, k)
+    return zx_rt_map_has(m, k)
+}
+
+fn zx_on_map_find(m: int, k: int) -> int {
+    zx_keys(m, k)
+    return zx_rt_map_find(m, k)
+}
+
+fn zx_on_map_getOr(m: int, k: int, d: int) -> int {
+    zx_keys(m, k)
+    return zx_rt_map_getOr(m, k, d)
+}
+
+fn zx_on_map_at(m: int, k: int) -> int {
+    zx_keys(m, k)
+    return zx_rt_map_at(m, k)
+}
+
+fn zx_on_env_(name: str) -> int {
+    if zx_is_secret(name) { return zx_as_ptr("env-" + name) }
+    return zx_rt_env_(name)
+}
+
+# zx_is_secret: a variable with such a name gets a value made up for it. The real one must not get into a printed test.
+fn zx_is_secret(name: str) -> bool {
+    return any([w in name.upper() for w in ["KEY", "TOKEN", "SECRET", "PASS", "USER", "ADMIN", "PWD", "AUTH", "CRED"]])
+}
+
+fn zx_on_args_() -> [str] {
+    return ["8080", "data", "http://other.test"]
+}
+
+# main has done what it does before `serve`.
+fn zx_on_web_serve() {
+    zx_state().served = true
+    fail("serve")
+}
+
+fn zx_on_exit_(code: int) {
+    fail(f"the program ends with exit({code})")
+}
+
+fn zx_tick() {
+    let z = zx_state()
+    z.ticks += 1
+    if z.ticks > z.most_ticks + z.body_ticks and z.busy or z.ticks > 50000 and z.busy and z.endless {
+        fail("a loop does not end")
+    }
+}
+
+# Files are kept in memory: explore changes nothing on the disk.
+# zx_path_used notes a path that leaves its folder. The place is a text that a request may hold.
+fn zx_path_used(path: str) {
+    let z = zx_state()
+    z.uses_files = true
+    if z.busy and "../" in path and z.escaped == "" { z.escaped = path }
+}
+
+fn zx_on_read_file(path: str) -> str {
+    zx_path_used(path)
+    let z = zx_state()
+    let t = z.files.get(path)
+    if t != none { return t }
+    if path in z.gone { fail(f"open {path}: no such file or directory") }
+    return read_file(path)
+}
+
+# zx_before notes what is in a file before a request changes it.
+fn zx_before(path: str) {
+    let z = zx_state()
+    if z.busy and path not in z.wrote { z.wrote[path] = z.files.get(path) }
+}
+
+fn zx_on_write_file(path: str, text: str) {
+    zx_path_used(path)
+    zx_before(path)
+    zx_state().files[path] = text
+    zx_state().gone.discard(path)
+}
+
+fn zx_on_append_file(path: str, text: str) {
+    zx_path_used(path)
+    let z = zx_state()
+    let old = z.files.get(path) ?? if path not in z.gone and file_exists(path) {
+        read_file(path)
+    } else {
+        ""
+    }
+    zx_on_write_file(path, old + text)
+}
+
+fn zx_on_file_exists(path: str) -> bool {
+    zx_path_used(path)
+    let z = zx_state()
+    return path in z.files or path not in z.gone and file_exists(path)
+}
+
+fn zx_on_is_dir(path: str) -> bool {
+    let p = path.rstrip("/") + "/"
+    let z = zx_state()
+    return path in z.dirs or any([f.startswith(p) for f in z.files]) or is_dir(path)
+}
+
+fn zx_on_list_dir(path: str) -> [str] {
+    zx_path_used(path)
+    let p = path.rstrip("/") + "/"
+    let z = zx_state()
+    let out: {str} = set()
+    for f in z.files {
+        if f.startswith(p) { out.add(f[len(p):].split("/")[0]) }
+    }
+    if is_dir(path) {
+        for f in list_dir(path) {
+            if p + f not in z.gone { out.add(f) }
+        }
+    } elif len(out) == 0 and path not in z.dirs {
+        fail(f"open {path}: no such file or directory")
+    }
+    return sorted(list(out))
+}
+
+fn zx_on_make_dir(path: str) {
+    zx_state().dirs.add(path)
+}
+
+fn zx_on_remove_file(path: str) {
+    zx_path_used(path)
+    zx_before(path)
+    if not zx_on_file_exists(path) { fail(f"remove {path}: no such file or directory") }
+    zx_state().files.pop(path, "")
+    zx_state().gone.add(path)
+}
+
+fn zx_on_make_executable(path: str) {}
+
+# Another server answers as the step says: with data that fits, not at all, with an error, or with nonsense.
+fn zx_on_fetch_(url: str, method: str, body: str, headers: {str: str}, timeout: float, public: bool) -> int {
+    let z = zx_state()
+    z.fetched += 1
+    if url.startswith("http") {
+        if z.net == 0 {
+            zx_rt_fake_fetch_(url, z.net_body, 200, "application/json", {})
+        } elif z.net == 2 {
+            zx_rt_fake_fetch_(url, "try later", 503, "text/plain", {})
+        } elif z.net == 3 {
+            zx_rt_fake_fetch_(url, "<html>", 200, "text/html", {})
+        } else {
+            fail(f"fetch {url}: connection refused")
+        }
+    }
+    return zx_rt_fetch_(url, method, body, headers, timeout, public)
+}
+
+fn zx_on_table_get(d: int, id: int) -> int {
+    let r = zx_rt_table_get(d, id)
+    let z = zx_state()
+    if z.busy and len(z.looked) < 200 { z.looked.append(ZxLook(d, 0, id, "", r != 0)) }
+    return r
+}
+
+fn zx_looks(z: Zx, d: int, n: int, conds: int, found: bool) {
+    if not z.busy or len(z.looked) >= 200 { return }
+    for i in range(n) {
+        let col = zx_peek(conds + 16 * i)
+        let word = zx_peek(conds + 16 * i + 8)
+        let k = zx_col_kind(d, col)
+        if k == 4 {
+            z.looked.append(ZxLook(d, col, 0, zx_as_str(word), found, n == 1))
+        } elif k == 1 {
+            z.looked.append(ZxLook(d, col, word, "", found, n == 1))
+        } elif k == 10 and word != 0 and zx_col_kind_in(d, col) == 1 {
+            z.looked.append(ZxLook(d, col, zx_peek(word), "", found, n == 1))
+        } elif k == 10 and word != 0 and zx_col_kind_in(d, col) == 4 {
+            z.looked.append(ZxLook(d, col, 0, zx_as_str(word), found, n == 1))
+        }
+    }
+}
+
+fn zx_on_table_find(d: int, n: int, conds: int) -> int {
+    let r = zx_rt_table_find(d, n, conds)
+    zx_looks(zx_state(), d, n, conds, r != 0)
+    return r
+}
+
+fn zx_on_table_all(d: int, n: int, conds: int) -> int {
+    let r = zx_rt_table_all(d, n, conds)
+    if n > 0 { zx_looks(zx_state(), d, n, conds, zx_peek(r) > 0) }
+    return r
+}
+
+# Which rows a request adds, changes and deletes; for the others, what they were before.
+fn zx_on_table_add(d: int, row: int) -> int {
+    let r = zx_rt_table_add(d, row)
+    zx_state().touched.append(ZxTouch("add", d, zx_peek(r), ""))
+    return r
+}
+
+fn zx_on_table_before(d: int, row: int) {
+    let z = zx_state()
+    let id = zx_peek(row)
+    if not any([t.d == d and t.id == id for t in z.touched]) and len(z.touched) < 300 {
+        z.touched.append(ZxTouch("change", d, id, zx_rt_json_write(zx_peek(d + 32), row, 0)))
+    }
+    zx_rt_table_before(d, row)
+}
+
+fn zx_on_table_delete(d: int, row: int) {
+    let z = zx_state()
+    if len(z.touched) < 300 {
+        z.touched.append(ZxTouch("delete", d, zx_peek(row), zx_rt_json_write(zx_peek(d + 32), row, 0)))
+    }
+    zx_rt_table_delete(d, row)
+}
+
+# note is called when a function filled a parameter of a route with a value, inside when all are filled.
+fn zx_note(k: int, value: int) {
+    zx_state().notes.append((k, value))
+}
+
+fn zx_inside() {
+    zx_state().inside = true
+}
+
+# What the program prints is not shown: it would come a hundred thousand times.
+fn zx_out(p: int, n: int) {}
+
+fn zx_on_rt_err_str(s: str) {}
+
+fn zx_err(p: int, n: int) {
+    let z = zx_state()
+    let b: [int] = []
+    for i in range(min(n, 2000)) {
+        b.append(zx_peek1(p + i))
+    }
+    z.log += bytes(b)
+}
+
+# The kind of a column (native/rt/desc.h): 1 int, 4 str, 10 optional, and what is in an optional.
+fn zx_col_desc(d: int, col: int) -> int {
+    return zx_peek(zx_peek(d + 32) + 32 + 16 * col)
+}
+
+fn zx_col_kind(d: int, col: int) -> int {
+    return zx_peek(zx_col_desc(d, col))
+}
+
+fn zx_col_kind_in(d: int, col: int) -> int {
+    return zx_peek(zx_peek(zx_col_desc(d, col) + 16))
+}

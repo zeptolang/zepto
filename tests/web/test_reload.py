@@ -2,10 +2,10 @@
 without the lock meanwhile must not go on with the rows it read before (it answered 500 "this row of Item
 was deleted"): reading the tables back counts as a change, so the route runs again.
 
-    python3 tests/web/test_reload.py path/to/zepto      (builds with ZEPTO_RUNTIME_TESTS=1)
+    python3 tests/web/test_reload.py path/to/zepto      (needs the runtime of tests/test_runtime.sh, ZEPTO_TEST_RT)
 """
 import os, subprocess, tempfile, threading, time
-from hunt_lib import Checks, args, log_text
+from hunt_lib import Checks, args, hooks, log_text
 from webtest import Server
 
 SRC = '''table Item { name: str, hash: str = "" }
@@ -30,10 +30,12 @@ fn main() {
 def main():
     zepto, _ = args()
     c = Checks("test_reload")
+    hooked = hooks()
+    if not hooked:
+        return
     with tempfile.TemporaryDirectory() as d:
         open(f"{d}/p.zepto", "w").write(SRC)
-        r = subprocess.run([os.path.abspath(zepto), "build", f"{d}/p.zepto", "-o", f"{d}/p"], capture_output=True, text=True,
-                           env=dict(os.environ, ZEPTO_RUNTIME_TESTS="1"))
+        r = subprocess.run([os.path.abspath(zepto), "build", f"{d}/p.zepto", "-o", f"{d}/p"], capture_output=True, text=True, env=hooked)
         assert r.returncode == 0, r.stderr
         flag = f"{d}/fail"
         os.environ["ZEPTO_TEST_FSYNC"] = flag

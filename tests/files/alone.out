@@ -1,92 +1,92 @@
-main.zepto:6:11: error: `greeting` is not declared
+main.zepto:5:11: error: `greeting` is not declared
         print(greeting, limit, base, rate, started)
               ^
     help: `greeting` is declared in config.zepto; build the folder: zepto check .
-main.zepto:6:21: error: `limit` is not declared
+main.zepto:5:21: error: `limit` is not declared
         print(greeting, limit, base, rate, started)
                         ^
     help: `limit` is declared in config.zepto; build the folder: zepto check .
-main.zepto:6:28: error: `base` is not declared
+main.zepto:5:28: error: `base` is not declared
         print(greeting, limit, base, rate, started)
                                ^
     help: `base` is declared in users.zepto; build the folder: zepto check .
-main.zepto:6:34: error: `rate` is not declared
+main.zepto:5:34: error: `rate` is not declared
         print(greeting, limit, base, rate, started)
                                      ^
     help: `rate` is declared in config.zepto; build the folder: zepto check .
-main.zepto:6:40: error: `started` is not declared
+main.zepto:5:40: error: `started` is not declared
         print(greeting, limit, base, rate, started)
                                            ^
     help: `started` is declared in config.zepto; build the folder: zepto check .
-main.zepto:7:15: error: there is no function `User`
+main.zepto:6:15: error: there is no function `User`
         let ann = User("ann", Level.Admin)
                   ^
     help: `User` is declared in users.zepto; build the folder: zepto check .
-main.zepto:7:27: error: `Level` is not declared
+main.zepto:6:27: error: `Level` is not declared
         let ann = User("ann", Level.Admin)
                               ^
     help: `Level` is declared in users.zepto; build the folder: zepto check .
-main.zepto:8:69: error: there is no function `shout`
-        print(ann.label(), ann.level.rank(), strings.ToUpper(ann.name), shout("ok"))
-                                                                        ^
+main.zepto:7:60: error: there is no function `shout`
+        print(ann.label(), ann.level.rank(), ann.name.upper(), shout("ok"))
+                                                               ^
     help: `shout` is declared in users.zepto; build the folder: zepto check .
-main.zepto:9:13: error: there is no function `Order`
+main.zepto:8:13: error: there is no function `Order`
         let o = Order(ann, [Line("tea", 2, 250), Line("cup", 1, 990)])
                 ^
     help: `Order` is declared in orders/order.zepto; build the folder: zepto check .
-main.zepto:9:25: error: there is no function `Line`
+main.zepto:8:25: error: there is no function `Line`
         let o = Order(ann, [Line("tea", 2, 250), Line("cup", 1, 990)])
                             ^
     help: `Line` is declared in orders/order.zepto; build the folder: zepto check .
-main.zepto:9:46: error: there is no function `Line`
+main.zepto:8:46: error: there is no function `Line`
         let o = Order(ann, [Line("tea", 2, 250), Line("cup", 1, 990)])
                                                  ^
     help: `Line` is declared in orders/order.zepto; build the folder: zepto check .
-main.zepto:10:22: error: there is no function `describe`
+main.zepto:9:22: error: there is no function `describe`
         print(o.total(), describe(o), counter)
                          ^
     help: `describe` is declared in orders/order.zepto; build the folder: zepto check .
-main.zepto:10:35: error: `counter` is not declared
+main.zepto:9:35: error: `counter` is not declared
         print(o.total(), describe(o), counter)
                                       ^
     help: `counter` is declared in orders/order.zepto; build the folder: zepto check .
-main.zepto:11:5: error: there is no function `report`
+main.zepto:10:5: error: there is no function `report`
         report([o, Order(User("bob", Level.Guest), [])])
         ^
     help: `report` is declared in orders/report.zepto; build the folder: zepto check .
-main.zepto:11:16: error: there is no function `Order`
+main.zepto:10:16: error: there is no function `Order`
         report([o, Order(User("bob", Level.Guest), [])])
                    ^
     help: `Order` is declared in orders/order.zepto; build the folder: zepto check .
-main.zepto:11:22: error: there is no function `User`
+main.zepto:10:22: error: there is no function `User`
         report([o, Order(User("bob", Level.Guest), [])])
                          ^
     help: `User` is declared in users.zepto; build the folder: zepto check .
-main.zepto:11:34: error: `Level` is not declared
+main.zepto:10:34: error: `Level` is not declared
         report([o, Order(User("bob", Level.Guest), [])])
                                      ^
     help: `Level` is declared in users.zepto; build the folder: zepto check .
-main.zepto:12:11: error: `counter` is not declared
+main.zepto:11:11: error: `counter` is not declared
         print(counter, log)
               ^
     help: `counter` is declared in orders/order.zepto; build the folder: zepto check .
-main.zepto:12:20: error: the built-in function `log` needs arguments here
+main.zepto:11:20: error: the built-in function `log` needs arguments here
         print(counter, log)
                        ^
     help: call it, or wrap it: `x => log(x)`
-main.zepto:13:5: error: there is no function `stop`
+main.zepto:12:5: error: there is no function `stop`
         stop(args()[0], o)
         ^
     help: `stop` is declared in orders/report.zepto; build the folder: zepto check .
 users.zepto:1:1: error: there is no `fn main()`
-    import go "strings"
+    # Who orders: used by the files below this folder too.
     ^
     help: `main` is declared in main.zepto; build the folder: zepto check .
-users.zepto:19:31: error: `rate` is not declared
+users.zepto:18:31: error: `rate` is not declared
                 Admin => { return rate * 2 }
                                   ^
     help: `rate` is declared in config.zepto; build the folder: zepto check .
-users.zepto:24:12: error: `rate` is not declared
+users.zepto:23:12: error: `rate` is not declared
     let base = rate * 2
                ^
     help: `rate` is declared in config.zepto; build the folder: zepto check .

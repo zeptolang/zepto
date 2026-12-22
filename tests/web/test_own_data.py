@@ -7,10 +7,11 @@
 - rows without a stored value get a default of their own, also when the default is a global list;
 - a migrate may read a column through `x: Json`;
 - a row with id 0 (made by hand) that breaks a rule is refused like any other;
-- when the disk takes neither the lines nor the cut, the lost lines are not read back.
+- when the disk takes neither the lines nor the cut, the lost lines are not read back (this one needs the
+  runtime of tests/test_runtime.sh, ZEPTO_TEST_RT).
 """
 import json, os, re, subprocess, tempfile
-from hunt_lib import Checks, args
+from hunt_lib import Checks, args, hooks
 from webtest import Server
 
 END = '\nroute GET "/health" -> str { return "ok" }\nfn main() { serve(port=int(args()[0]), data=args()[1]) }\n'
@@ -106,9 +107,9 @@ def main():
     with tempfile.TemporaryDirectory() as d:
         os.environ["ZEPTO_TEST_FSYNC"] = flag = f"{d}/fail"
 
-        def build(name, src):
+        def build(name, src, env=None):
             open(f"{d}/{name}.zepto", "w").write(src + END)
-            r = subprocess.run([zepto, "build", f"{d}/{name}.zepto", "-o", f"{d}/{name}"], capture_output=True, text=True, env=dict(os.environ, ZEPTO_RUNTIME_TESTS="1"))
+            r = subprocess.run([zepto, "build", f"{d}/{name}.zepto", "-o", f"{d}/{name}"], capture_output=True, text=True, env=env)
             assert r.returncode == 0, r.stderr
             return f"{d}/{name}"
 
@@ -188,14 +189,17 @@ def main():
         c(got == "1 3 1 true", "the service starts again on what it stored", got)
         s.stop()
 
-        os.environ["ZEPTO_TEST_CUT"] = "1"
-        s = Server([build("lost", LOST)]).start()
-        c(s.get("/add/kept").status == 200, "a row that is stored")
-        open(flag, "w").close()
-        c(s.get("/add/lost").status == 500, "a row that the disk does not take")
-        got = s.get("/see").text
-        c(got == "kept", "the lost row is not read back, though its line could not be cut off", got)
-        s.close()
+        hooked = hooks("ZEPTO_TEST_CUT")
+        if hooked:
+            os.environ["ZEPTO_TEST_CUT"] = "1"
+            s = Server([build("lost", LOST, hooked)]).start()
+            c(s.get("/add/kept").status == 200, "a row that is stored")
+            open(flag, "w").close()
+            c(s.get("/add/lost").status == 500, "a row that the disk does not take")
+            c('"lost"' in open(f"{s.dir}/tables.jsonl").read(), "its line stands in the file still: the runtime obeys ZEPTO_TEST_CUT")
+            got = s.get("/see").text
+            c(got == "kept", "the lost row is not read back, though its line could not be cut off", got)
+            s.close()
     c.done()
 
 

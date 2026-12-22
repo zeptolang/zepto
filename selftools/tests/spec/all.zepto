@@ -1,0 +1,122 @@
+# A program with one of everything that `zepto spec` describes.
+
+struct Address { street: str(1..80), city: str }
+
+struct NewOrder {
+    items: [int](1..20)
+    mail: str(3..100, "[^@ ]+@[^@ ]+")
+    day: str(10..10)
+    kind: str("post" | "pickup") = "post"
+    to: Address? = none
+}
+
+struct OrderOut { id: int, state: str, total: int }
+
+table Customer { name: str unique, key_hash: str }
+
+table Order {
+    customer_id: Customer.id cascade
+    state: str = "new"
+    total: int = 0
+    mail: str? = none
+}
+
+fn auth(req: Request) -> Customer {
+    let t = req.bearer()
+    if t == "" { fail(401, "log in first") }
+    return Customer.find(key_hash=sha256(t)) ?? fail(401, "unknown key")
+}
+
+fn admin(req: Request) {
+    if req.headers.get("X-Admin-Key") != env("ADMIN_KEY") { fail(403, "only for admins") }
+}
+
+fn own(req: Request, id: int) -> Order {
+    let me = auth(req)
+    let o = Order.get(id) ?? fail(404, "no such order")
+    if o.customer_id != me.id { fail(404, "no such order") }
+    return o
+}
+
+fn out(o: Order) -> OrderOut {
+    return OrderOut(o.id, o.state, o.total)
+}
+
+route POST "/orders" (me: Customer = auth, body: NewOrder) -> 201 OrderOut {
+    if body.day < today() { fail(400, "the day is over") }
+    return out(Order.add(customer_id=me.id, total=sum(body.items), mail=body.mail))
+}
+
+route GET "/orders" (me: Customer = auth, state: str? = none, limit: int = 20) -> [OrderOut] {
+    return [out(o) for o in Order.all(customer_id=me.id) if state == none or o.state == state][:limit]
+}
+
+route GET "/orders/{id}" (o: Order = own) -> OrderOut {
+    return out(o)
+}
+
+route DELETE "/orders/{id}" (o: Order = own) {
+    if o.state != "new" { fail(409, f"the order is {o.state}") }
+    o.delete()
+}
+
+route GET "/rate" () -> str {
+    return fetch("https://rates.test/today").body
+}
+
+route GET "/" () -> Html {
+    return html"<h1>Orders: {Order.count()}</h1>"
+}
+
+# the code is worked out, both ways are known
+route POST "/orders/{id}/note" (id: int, text: str = body) {
+    let o = Order.get(id)
+    if o == none { fail(if id < 1 { 400 } else { 404 }, "no such order") }
+    o.state = text
+}
+
+fn refuse(code: int, why: str) {
+    fail(code, why)
+}
+
+# the code is worked out and stays unknown; the header has no fixed name
+fn head(req: Request, name: str) -> str {
+    return req.header(name) ?? ""
+}
+
+route POST "/orders/{id}/check" (id: int, req: Request) {
+    if head(req, "X-Way") == "" { refuse(428, "say how") }
+}
+
+# what a map outside functions holds is called too
+let jobs = {"close": close_order, "drop": drop_order}
+
+fn close_order(id: int) {
+    let o = Order.get(id) ?? fail(410, "this order is gone")
+    o.state = "closed"
+}
+
+fn drop_order(id: int) {
+    let c = Customer.get(id)
+    if c != none { c.delete() }
+}
+
+route POST "/orders/{id}/jobs/{job}" (id: int, job: str) {
+    jobs[job](id)
+}
+
+# a body that is no JSON, and answers with a status of their own
+route POST "/hook" (req: Request) -> Response {
+    if req.body == "" { return Response("empty", status=418) }
+    return redirect("/", status=307)
+}
+
+every 60 * 5 {
+    for o in Order {
+        if o.state == "old" { o.delete() }
+    }
+}
+
+fn main() {
+    serve(port=8080, data="data")
+}

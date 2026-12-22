@@ -1,14 +1,6 @@
-import go "net/http"
-import go "net/url"
-import go "regexp"
-import go "html"
-import go "io"
-import go "time"
-
 struct Broken { status: str, url: str, page: str }
 
-let client = http.Client(Timeout=5 * time.Second)
-let href_re = regexp.MustCompile("(?is)<a\\s[^>]*?href\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))")
+let NAMED = {"&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": "\"", "&#39;": "'"}
 let seen: {str} = set()
 let broken: [Broken] = []
 let queue: [(str, str)] = []
@@ -22,25 +14,17 @@ fn usage() {
     exit(2)
 }
 
-# fetch makes one request. It returns the status (0 if the request failed),
+# ask makes one request. It returns the status (0 if the request failed),
 # the Content-Type and the body (or the error message).
-fn fetch(link: str, method: str) -> (int, str, str) {
+fn ask(link: str, method: str) -> (int, str, str) {
     let status = 0
     let ctype = ""
     let body = ""
     try {
-        if method == "HEAD" {
-            let resp = client.Head(link)
-            status = resp.StatusCode
-            ctype = resp.Header.Get("Content-Type")
-            resp.Body.Close()
-        } else {
-            let resp = client.Get(link)
-            status = resp.StatusCode
-            ctype = resp.Header.Get("Content-Type")
-            body = io.ReadAll(resp.Body)
-            resp.Body.Close()
-        }
+        let resp = fetch(link, method=method, timeout=5.0)
+        status = resp.status
+        ctype = resp.headers.get("Content-Type", "")
+        if method != "HEAD" { body = resp.body }
     } catch e {
         status = 0
         body = e
@@ -48,28 +32,62 @@ fn fetch(link: str, method: str) -> (int, str, str) {
     return (status, ctype, body)
 }
 
+# parts splits an address into its scheme, its host and the rest.
+fn parts(link: str) -> (str, str, str) {
+    let at = link.find("://")
+    if at < 0 { return ("", "", link) }
+    let rest = link[at + 3:]
+    let slash = rest.find("/")
+    if slash < 0 { return (link[:at].lower(), rest.lower(), "/") }
+    return (link[:at].lower(), rest[:slash].lower(), rest[slash:])
+}
+
 # resolve turns an href found on page into an absolute http(s) URL without
 # its fragment. Anything else (mailto:, javascript:, bad syntax) gives none.
 fn resolve(page: str, href: str) -> str? {
-    let out: str? = none
-    try {
-        let target = url.Parse(page).Parse(href.strip())
-        if target.Scheme == "http" or target.Scheme == "https" {
-            out = target.String().split("#")[0]
+    let target = href.strip().split("#")[0]
+    let scheme, there, path = parts(page)
+    if target.startswith("http://") or target.startswith("https://") { return target }
+    if target.startswith("//") { return f"{scheme}:{target}" }
+    if ":" in target.split("/")[0] { return none }
+    if target.startswith("/") { return f"{scheme}://{there}{target}" }
+    let steps = path.split("?")[0].split("/")[:-1]
+    for step in target.split("/") {
+        if step == ".." {
+            if len(steps) > 1 { steps.pop() }
+        } elif step != "." {
+            steps.append(step)
         }
-    } catch e {
-        out = none
     }
-    return out
+    return f"{scheme}://{there}{"/".join(steps)}"
+}
+
+# hrefs are the addresses of all <a href> of a page, in quotes or without.
+fn hrefs(text: str) -> [str] {
+    let found: [str] = []
+    for tag in text.split("<a ")[1:] {
+        let inside = tag.split(">")[0]
+        let at = inside.lower().find("href=")
+        if at < 0 { continue }
+        let value = inside[at + 5:].strip()
+        if value == "" { continue }
+        value = match value[0] {
+            "\"" | "'" => value[1:].split(value[0])[0]
+            _ => value.split()[0]
+        }
+        for name, char in NAMED.items() { value = value.replace(name, char) }
+        found.append(value)
+    }
+    return found
 }
 
 # check fetches a link once. Same-host pages are read with GET and, if they
 # are HTML, queued for scanning. Other hosts only get a HEAD request.
 fn check(link: str, page: str) {
-    let same = url.Parse(link).Host == host
+    let same = parts(link).1 == host
     let method = "HEAD"
     if same { method = "GET" }
-    let status, ctype, body = fetch(link, method)
+    let status, ctype, body = ask(link, method)
     if status == 0 or status >= 400 {
         let label = "ERROR"
         if status > 0 { label = str(status) }
@@ -84,8 +102,8 @@ fn check(link: str, page: str) {
 
 # scan looks at every <a href> of a page and checks the links not seen yet.
 fn scan(page: str, text: str) {
-    for m in href_re.FindAllStringSubmatch(text, -1) {
-        let target = resolve(page, html.UnescapeString(m[1] + m[2] + m[3]))
+    for href in hrefs(text) {
+        let target = resolve(page, href)
         if target == none { continue }
         let link = target!
         if link in seen { continue }
@@ -97,15 +115,15 @@ fn scan(page: str, text: str) {
 fn main() {
     let argv = args()
     if len(argv) < 1 or len(argv) > 2 { usage() }
-    let root = url.Parse(argv[0])
-    if root.Scheme != "http" and root.Scheme != "https" { usage() }
+    let scheme, there, _ = parts(argv[0])
+    if scheme != "http" and scheme != "https" { usage() }
     if len(argv) == 2 {
         let m = parse_int(argv[1]) ?? 0
         if m < 1 { usage() }
         maxpages = m
     }
-    host = root.Host
-    let start = root.String().split("#")[0]
+    host = there
+    let start = argv[0].split("#")[0]
     seen.add(start)
     check(start, "(start)")
     while len(queue) > 0 {

@@ -1,0 +1,65 @@
+enum Kind { Bug, Feature(points: int), Pair(int, str) }
+struct Addr { city: str(1..40), zip: str = "" }
+table User { name: str unique, hash: str, home: Addr? = none }
+
+table Task {
+    user_id: User.id cascade
+    title: str(1..80)
+    kind: Kind = Kind.Bug
+    hours: float = 0.0
+    tags: [str] = []
+    extra: {str: int} = {}
+    due: str? = none
+    unique(user_id, title)
+}
+
+struct NewUser { name: str(1..40), password: str(8..100), home: Addr? = none }
+
+struct NewTask {
+    user_id: int
+    title: str(1..80)
+    kind: Kind = Kind.Bug
+    hours: float = 0.0
+    tags: [str] = []
+    extra: {str: int} = {}
+    due: str? = none
+}
+
+route POST "/users" (body: NewUser) -> 201 User {
+    return User.add(name=body.name, hash=hash_password(body.password), home=body.home)
+}
+
+route POST "/login" (body: NewUser) -> str {
+    let u = User.find(name=body.name)
+    if u == none or not check_password(body.password, u.hash) { fail(401, "no") }
+    return "ok"
+}
+
+route POST "/tasks" (body: NewTask) -> 201 Task {
+    return Task.add(user_id=body.user_id, title=body.title, kind=body.kind, hours=body.hours, tags=body.tags, extra=body.extra, due=body.due)
+}
+
+route DELETE "/tasks/{id}" (id: int) -> 204 {
+    let t = Task.get(id)
+    if t == none { fail(404, "no") }
+    t.delete()
+}
+
+route PATCH "/tasks/{id}" (id: int, hours: float) -> Task {
+    let t = Task.get(id)
+    if t == none { fail(404, "no") }
+    t.hours = hours
+    return t
+}
+
+route GET "/users" () -> [User] {
+    return User.all()
+}
+
+route GET "/tasks" () -> [Task] {
+    return Task.all()
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

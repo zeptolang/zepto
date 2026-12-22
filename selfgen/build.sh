@@ -21,6 +21,7 @@ cp selfgen/*.zepto "$dir/selfgen/"
 cp selfll/*.zepto "$dir/selfll/"  # the release build through LLVM (selfll/llgen.zepto)
 cp selfx86/*.zepto "$dir/selfx86/"  # the generator for x86-64
 cp selfreplay/*.zepto "$dir/selfreplay/"  # zepto replay and zepto diff
+sh selftools/pack.sh "$dir/selftools"  # spec, explore, test --hostile, with the texts they carry
 if [ -n "$ZEPTO" ] && [ "$VIA" = go ]; then  # VIA=go: through the Go backend of zepto (for work on the generator)
     "$ZEPTO" build "$dir" -o "${OUT:-build/zc}" || exit 1
 elif [ -n "$ZEPTO" ]; then

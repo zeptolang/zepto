@@ -1,0 +1,21 @@
+# expect: ERROR  GET /share answers 500
+# expect: ERROR  GET /first answers 500
+table Item { name: str(1..20), price: int(0..1000) }
+
+struct NewItem { name: str(1..20), price: int(0..1000) }
+
+route POST "/items" (body: NewItem) -> 201 Item {
+    return Item.add(name=body.name, price=body.price)
+}
+
+route GET "/share" (people: int) -> int {
+    return sum([i.price for i in Item.all()]) // people
+}
+
+route GET "/first" () -> Item {
+    return Item.all()[0]
+}
+
+fn main() {
+    serve(port=8080, data="data")
+}

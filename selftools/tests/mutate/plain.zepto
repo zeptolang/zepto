@@ -1,0 +1,91 @@
+# A program without routes: functions, methods, loops that no longer end.
+# expect: 4 bound Box.fits: `<` instead of `<=` in `w <= self.w`
+# expect: 4 if quit_if: what follows `if bad` is never done
+# expect: 4 none first_or: fails when `m.get(0)` is none, instead of taking `d`
+# expect: 4 turned Color.warm: the condition `self == Red` is turned round
+# expect: 5 sort ranked: `ps` is not sorted
+# expect: not run: halves
+# expect: left out: this one fails without any change
+struct Box {
+    w: int
+    items: [str] = []
+
+    fn put(self, x: str) {
+        self.items.append(x)
+    }
+
+    fn fits(self, w: int) -> bool {
+        return w <= self.w
+    }
+}
+
+enum Color {
+    Red
+    Blue
+
+    fn warm(self) -> str {
+        return if self == Red { "warm" } else { "cold" }
+    }
+}
+
+fn count_up(n: int) -> int {
+    let i = 0
+    let sum = 0
+    while i < n {
+        sum += i
+        i += 1
+    }
+    return sum
+}
+
+fn depth(n: int) -> int {
+    if n <= 0 { return 0 }
+    return 1 + depth(n - 1)
+}
+
+fn halves(x: float) -> float {
+    if x < 1.0 { return x }
+    return x / 2.0
+}
+
+fn first_or(xs: [str], d: str) -> str {
+    let m = {i: x for i, x in enumerate(xs)}
+    return m.get(0) ?? d
+}
+
+fn ranked(ps: [(str, int)]) -> [str] {
+    ps.sort(key=p => (-p.1, p.0))
+    return [p.0 for p in ps]
+}
+
+fn quit_if(bad: bool) -> int {
+    if bad { exit(3) }
+    return 1
+}
+
+test "loops" {
+    assert count_up(4) == 6
+    assert depth(3) == 3
+    assert depth(0) == 0
+}
+
+test "values" {
+    let b = Box(3)
+    b.put("a")
+    assert b.items == ["a"]
+    assert b.fits(2)
+    assert not b.fits(4)
+    assert first_or(["x"], "y") == "x"
+    assert Color.Red.warm() != ""
+    assert ranked([("a", 1)]) == ["a"]
+    assert quit_if(false) == 1
+}
+
+test "this one fails without any change" {
+    assert halves(3.0) == 2.0
+}
+
+fn main() {
+    print(count_up(3), depth(2), halves(2.5), first_or([], "none"), ranked([]), quit_if(false), Red.warm())
+    print(Box(1).fits(1))
+}

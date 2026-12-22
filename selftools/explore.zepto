@@ -1,0 +1,69 @@
+# zepto explore PATH -o OUT: builds the program that explores the service in PATH, and
+# zepto hostile PATH -o OUT the one that runs its tests under hostile conditions (see patch.zepto).
+
+fn build_with_harness(cmd: str, path: str, out: str, target: str, rt_path: str, tls_path: str) -> int {
+    let c, files, dir = checked_program(path)
+    if cmd == "explore" and len(c.prog.routes) == 0 {
+        eprint("zepto explore: the program has no routes")
+        return 1
+    }
+    if cmd == "hostile" and len(c.prog.tests) == 0 {
+        eprint("zepto test --hostile: the program has no tests (`zepto explore` needs none)")
+        return 1
+    }
+    let taken = [n for n in [f.name for f in c.prog.fns] + [s.name for s in c.prog.structs] + [e.name for e in c.prog.enums] + [t.name for t in c.prog.types] if n.startswith("zx_") or n.startswith("Zx")]
+    if len(taken) > 0 {
+        eprint(f"zepto {if cmd == "explore" { "explore" } else { "test --hostile" }}: the names of this tool begin with zx_ and Zx, so `{taken[0]}` needs another one")
+        return 1
+    }
+    let harness = if cmd == "explore" { explore_harness } else { hostile_harness }
+    let rt = read_runtime(rt_path)
+    let both = files + [Source("harness.zepto", harness)]
+    let res = compile_source(both, true, (name: str) => "", rt.syms, true)
+    if res.errors != "" {
+        eprint(res.errors, end="")
+        return res.status
+    }
+    let m = res.m!
+    m.target = target
+    let p = Patcher(m, len(files))
+    if cmd == "explore" {
+        p.run(to_json(service_model(c, files)))
+    } else {
+        p.hostile()
+    }
+    write_executable(out, read_ir(ir_text(m, target)), rt, rt_path, tls_path)
+    return 0
+}
+
+fn build_command(a: [str]) -> int {
+    let path = ""
+    let out = ""
+    let rt_path = env("ZEPTO_RT") ?? "native/rt/rt_arm64.elf"
+    let tls_path = ""
+    let target = host_target()
+    let i = 1
+    while i < len(a) {
+        let x = a[i]
+        if x in ["-o", "--rt", "--tls", "--target"] and i + 1 < len(a) {
+            let v = a[i + 1]
+            if x == "-o" { out = v }
+            if x == "--rt" { rt_path = v }
+            if x == "--tls" { tls_path = v }
+            if x == "--target" { target = v }
+            i += 2
+        } elif x.startswith("-") or path != "" {
+            path = ""
+            break
+        } else {
+            path = x
+            i += 1
+        }
+    }
+    if path == "" or out == "" {
+        let then = if a[0] == "explore" { "[--seed N] [--requests N]" } else { "[FILTER]" }
+        eprint(f"usage: zc {a[0]} PATH -o OUT [--target T] [--rt RUNTIME] [--tls TLS]   then run OUT {then}")
+        return 2
+    }
+    return build_with_harness(a[0], path, out, target, rt_path, tls_path)
+}

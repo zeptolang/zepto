@@ -44,6 +44,7 @@ static struct {
     i64 size;       // the length of the file: whole lines only
     i64 lines;      // the lines of the file, to see when it is mostly history
     i64 tried;      // so many lines had it when it could not be written anew
+    i64 header;     // 1: the first line, which reading does not count, is one of them
     i64 seq;        // the number of the last line
     i64 done;       // the last line that an fsync covers
     i64 done_size;  // the length of the file at that fsync
@@ -59,6 +60,7 @@ static struct {
 void journal_init(ProgramDecl *p) { program = p; }
 bool journal_open(void) { return journal.open; }
 i64 journal_last(void) { return journal.seq; }
+i64 journal_skip(void) { return ++journal.seq; }
 Str *journal_why(void) { return journal.why; }
 
 // --- system calls; the texts are those of Go's *PathError: "write d/tables.jsonl: no space left on device" ---
@@ -820,7 +822,7 @@ static i64 open_journal(Str *dir, Str *path) {
         if (e) journal_refuse_damaged(path, dir, e);
         data_check(path);
         journal_warn_edited(&c);
-        journal.lines = l.lines, journal.migrated = s->migrated;
+        journal.lines = l.lines, journal.header = 0, journal.migrated = s->migrated;
         if (mostly_history()) whole = journal_rewrite(path, s->migrated, 0);
         return whole;
     }
@@ -948,13 +950,13 @@ i64 journal_write(JournalLine *l) {
 // Makes the tables hold what the file holds.
 static void reload_tables(void) {
     journal.tried = 0;
-    i64 back = tables_back();
+    i64 back = tables_back(journal.lost_from);
     if (back < 0) {
         rt_err_str(rt_sprintf("%s: there is no memory to undo what could not be stored\n", journal.path));
         sys_exit(1);
     }
     if (back) {
-        journal.lines -= journal.lost_to - journal.lost_from;
+        journal.lines -= journal.lost_to - journal.lost_from + journal.header, journal.header = 0; // as many as reading would count
         return;
     }
     TryFrame f;
@@ -966,7 +968,7 @@ static void reload_tables(void) {
         // only so far: if the file could not be cut, lines that are lost still stand behind it
         e = journal_read(journal.path, journal.size, load_line, &l, &whole);
         if (e) fail(e);
-        journal.lines = l.lines;
+        journal.lines = l.lines, journal.header = 0;
         rt_try_leave(&f);
         return;
     }
@@ -1068,12 +1070,12 @@ i64 journal_rewrite(Str *path, RanList migrated, void (*keep)(Str *path)) {
     if (r < 0) failf("%s: %s", o.path, rt_errno_text(-r));
     sys_close(o.fd);
     rewriting = -1;
-    journal.lines = 1 + program->ntables + rows_in_tables(), journal.tried = 0, journal.migrated = migrated;
     journal_kill("written");
     if (keep) keep(path);
     journal_kill("kept");
     r = sys_rename(cpath(o.path), cpath(path));
     if (r < 0) failf("rename %s %s: %s", o.path, path, rt_errno_text(-r));
+    journal.header = 1, journal.lines = journal.header + program->ntables + rows_in_tables(), journal.tried = 0, journal.migrated = migrated;
     journal_kill("renamed");
     Str *e = sync_folder(path);
     if (e) { // after a power loss the old file could be back, without what is promised from here on

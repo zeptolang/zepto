@@ -1,0 +1,182 @@
+"""The same requests to the same program (same.zepto) with the tables of one process and with the shared ones (ZEPTO_WORKERS=1): every answer,
+what it prints, the exit code and the data file must be the same. On macOS and Linux.
+     same.py ZC RT_TEST [--seeds 1-6] [--only NAME] [--jobs 2]
+RT_TEST is the runtime built with HOOKS=RT_TEST sh native/rt/build.sh, or that of view.sh. The random requests start the program again and
+again, so that the first search in a column, which makes its index, often comes in the middle of a transaction."""
+import http.client, json, os, random, resource, shutil, signal, socket, subprocess, sys, tempfile, threading, time
+from concurrent.futures import ThreadPoolExecutor
+
+HERE = os.path.dirname(os.path.abspath(__file__)); ARGS = sys.argv[1:]
+def option(name, default):
+    if name not in ARGS: return default
+    i = ARGS.index(name); v = ARGS[i + 1]; del ARGS[i:i + 2]; return v
+SEEDS, ONLY, JOBS = option("--seeds", "1-6"), option("--only", ""), int(option("--jobs", 2))
+ZC, RT = (os.path.abspath(a) for a in ARGS)
+BOX = tempfile.mkdtemp(prefix="same-"); running = set(); resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+class Different(Exception): pass
+
+class Server:
+    def __init__(self, exe, folder, workers, **env):
+        self.folder, self.file, self.flag, self.workers = folder, folder + "/tables.jsonl", folder + ".flag", workers
+        if os.path.exists(self.flag): os.remove(self.flag) # nothing had to be stored any more
+        with socket.socket() as s: s.bind(("127.0.0.1", 0)); self.port = s.getsockname()[1]
+        self.out, self.err = open(folder + ".out", "ab"), open(folder + ".err", "ab")
+        self.p = subprocess.Popen([BOX + "/" + exe, str(self.port), folder], stdout=self.out, stderr=self.err,
+                                  env={**os.environ, "ZEPTO_WORKERS": str(workers), "ZEPTO_TEST_FSYNC": self.flag, **{k: str(v) for k, v in env.items()}})
+        running.add(self.p); self.c = None; end = time.time() + 60
+        while self.p.poll() is None and time.time() < end:
+            try: self.c = self.conn(); self.c.connect(); return
+            except OSError: time.sleep(.004)
+        raise Different(f"workers {workers}: it does not start ({self.p.poll()}): {self.said()}")
+
+    def said(self): return open(self.folder + ".err", errors="replace").read()[-500:]
+    def conn(self): return http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
+    def ask(self, method, path, body=None, c=None):
+        k = c or self.c
+        try: k.request(method, path, None if body is None else json.dumps(body), {"Content-Type": "application/json"} if body is not None else {}); r = k.getresponse(); return r.status, r.read().decode("utf-8", "replace")
+        except (OSError, http.client.HTTPException) as e:
+            k.close(); time.sleep(.05); return type(e).__name__, self.p.poll()
+    def run(self, *ops): return self.ask("POST", "/run", list(ops))
+    def rows(self): return [self.ask("GET", p) for p in ("/nodes", "/leaves", "/logs", "/held", "/held2")]
+    def lose(self): open(self.flag, "w").write("x") # the next fsync fails
+    def stop(self):
+        if self.p.poll() is None: self.p.send_signal(signal.SIGTERM)
+        late = threading.Timer(60, self.p.kill); late.start(); _, code, used = os.wait4(self.p.pid, 0); late.cancel()
+        self.p.returncode = os.waitstatus_to_exitcode(code); self.mb = used.ru_maxrss >> (20 if sys.platform == "darwin" else 10) # at most
+        running.discard(self.p); self.out.close(), self.err.close(); return self.p.returncode
+
+def lines(path): return open(path, "rb").read().split(b"\n", 1)[-1] # the first one has a key of its own in every folder
+
+def two(name): # a folder for each of the two
+    d = tempfile.mkdtemp(prefix=name + "-", dir=BOX); out = [f"{d}/{w}" for w in (0, 1)]; [os.mkdir(x) for x in out]; return out
+
+def both(what, folders, f, exe="new", **env): # f(server) with both side by side; returns what it gives without the switch
+    def one(w):
+        s = Server(exe, folders[w], w, **env)
+        try: a = f(s)
+        finally: code = s.stop(); getattr(s, "end", int)()
+        return a, code, open(folders[w] + ".out").read(), lines(s.file)
+    with ThreadPoolExecutor(2) as pool: x, y = pool.map(one, (0, 1))
+    for part, a, b in zip(("answers", "exit code", "output", "file"), x, y):
+        if a == b: continue
+        if part == "answers" and isinstance(a, list): i = next((i for i, (p, q) in enumerate(zip(a, b)) if p != q), 0); part, a, b = f"answer {i}", a[i], b[i]
+        raise Different(f"{what}: {part}\n    without: {str(a)[-300:]}\n    with:    {str(b)[-300:]}\n    {open(folders[1] + '.err', errors='replace').read()[-300:]}")
+    return x[0]
+
+# --- one case for each fault that was found here ---
+
+def o(k, id=0, n=0, m=0, s="", o=None, t=None): return {"k": k, "id": id, "n": n, "m": m, "s": s, "o": o, "t": t}
+FIVE = [o("node", s=f"p{i}", n=i) for i in range(1, 6)]
+
+def first_search(): # the index of a column is made inside of the transaction that has changed the column
+    for what, before, then in (
+            ("a new row takes the value of one that goes", [o("plain", s="x")], [o("replace", 1, 5), o("by w"), o("by qty")]),
+            ("a new row takes the reference of one that goes", [o("plain", s="x"), o("leaf", 1, 1)], [o("leaf", 1, 2), o("leaf gone", 1), o("others"), o("by n", n=2)]),
+            ("two rows change places", FIVE, [o("kind", 1, 2), o("kind", 2, 1), o("by kind", n=1), o("by kind", n=2), o("node gone", 1), o("by kind", n=2)]),
+            ("all move on by one", FIVE, [o("qty", i, i % 5) for i in range(1, 6)] + [o("by qty", n=i) for i in range(5)]),
+            ("a delete searches first, and the reference may be none", FIVE + [o("link", 5, o=1)], [o("link", 3, o=1), o("link", 4, o=1), o("link", 5, o=2), o("try node gone", 1), o("by link", o=1)]),
+            ("a delete searches first, and takes the others with it", FIVE + [o("parent", 5, o=1)], [o("parent", 3, o=1), o("parent", 4, o=1), o("parent", 5, o=2), o("try node gone", 1), o("by parent", o=1)])):
+        d = two("first"); got = both(what, d, lambda s: [s.run(*before)]); got += both(what, d, lambda s: [s.run(*then)] + s.rows()); both(what + ", and a new start", d, Server.rows)
+        if [a for a in got if a[0] != 200]: raise Different(f"{what}: this is no test: {got}")
+
+def migrated(): # rows that a migrate has put into variables can be changed
+    d = two("migrated"); both("the old data", d, lambda s: [s.run(*FIVE, o("leaf", 1, 1), o("spot", 2, 3, s="x"))], exe="old")
+    got = both("rows from a migrate", d, lambda s: s.rows() + [s.run(o("last name", s="new name"), o("held qty", n=1), o("held spot", n=2, s="y"), o("hold", 3), o("in", 3), o("by name", s="new name")), s.run(o("held gone", n=4), o("held name", n=5, s="z"))] + s.rows())
+    if got[5][0] != 200: raise Different(f"rows from a migrate: this is no test: {got[5]}")
+    both("rows from a migrate, and a new start", d, Server.rows)
+
+def after_serve(): # what the program changes when serve() has returned lives on in the memory
+    d = two("after"); both("after serve()", d, lambda s: [s.run(*FIVE)]); both("after serve(), rows that were read", d, lambda s: s.rows())
+    mb = []; both("after serve(), 600 MB of changes", two("much"), lambda s: [s.run(*FIVE), s.ask("POST", "/set?n=-3000"), setattr(s, "end", lambda: mb.append((s.workers, s.mb)))])
+    if len(mb) != 2 or max(mb)[1] > min(mb)[1] + 200: raise Different(f"after serve(), 600 MB of changes: with and without the switch it took so many MB: {mb}")
+    if len(open(d[0] + ".out").read().split("\n")) != 13: raise Different("after serve(): this is no test: " + open(d[0] + ".out").read())
+
+def half_stored(): # one line is on the disk, the fsync of the next one fails, and the server, which was busy, hears of both at once
+    for go in range(6):
+        d = two("half")[1]; s = Server("new", d, 1, ZEPTO_TEST_SYNC_MS=200); s.ask("POST", "/run", [o("node", s="zero")]); got = {}
+        def call(at, name, *a): time.sleep(at); got[name] = s.ask(*a, c=s.conn())
+        ts = [threading.Thread(target=call, args=a) for a in ((0, "A", "POST", "/run", [o("node", s="A")]), (.06, "B", "POST", "/run", [o("node", s="B")]), (.1, "slow", "GET", "/slow?ms=700"))]
+        [t.start() for t in ts]; time.sleep(.26); s.lose(); [t.join() for t in ts]
+        there = [r["name"] for r in json.loads(s.ask("GET", "/nodes")[1])]; want = ["zero"] + [n for n in "AB" if got[n][0] == 200]
+        more = s.run(o("node", s="C")); want += ["C"] * (more[0] == 200); code = s.stop(); s = Server("new", d, 1); rows = json.loads(s.ask("GET", "/nodes")[1]); s.stop()
+        if there != want[:len(there)] or [r["name"] for r in rows] != want or len({r["id"] for r in rows}) != len(rows) or code: raise Different(f"half stored: answered {got}, {more}; there were {there}, after a new start {rows} ({code})")
+        if got["A"][0] == 200 != got["B"][0]: return
+    raise Different("half stored: this is no test: the fsync did not fail at the right moment in 6 goes")
+
+def anew(): # at which change is the file written anew, if lines are lost before, or the new file cannot take the place?
+    def fill(s, k):
+        def some(i): c = s.conn(); return [s.ask("POST", f"/set?n={n}", c=c)[0] for n in range(i, k, 16)]
+        with ThreadPoolExecutor(16) as pool: return [a for x in pool.map(some, range(16)) for a in x if a != 200]
+    def go(s, loss, away):
+        out, n, size = [], 0, 0
+        while n < 1050:
+            n += 1
+            if n in loss: s.lose()
+            if n == away[0]: os.rename(s.file, s.file + ".away"), os.mkdir(s.file)
+            if n == away[1]: os.rmdir(s.file), os.rename(s.file + ".away", s.file)
+            a = s.ask("POST", f"/set?n={n}")[0]
+            if a != 200: out.append((n, a))
+            if n == 8: out += fill(s, 978); n += 978
+            now = os.path.getsize(s.file) if os.path.isfile(s.file) else size
+            if now < size - 5000: return out + [("anew", n)]
+            size = now
+        return out
+    for what, loss, away in (("a loss in a new folder", (5,), (0, 0)), ("no rename, and then a loss", (1012,), (990, 1008))):
+        got = both("written anew: " + what, two("anew"), lambda s: go(s, loss, away))
+        if not got or got[-1][0] != "anew" or len(got) != 1 + len(loss): raise Different(f"written anew: {what}: this is no test: {got}")
+
+# --- random requests ---
+
+TEXT = ["", "a", "b", "tag", "long text of more than sixteen bytes", "x" * 70]
+WRITE = "node|node|plain|clone|leaf|leaf|leaf|log|node gone|leaf gone|replace|replace|name|parent|link|tag|w|pos|kind|qty|qty more|code|spot|spot set|spot hit|spots hit|spot name|memo|swap|move|other|n|data|big|held name|held qty|held spot|held gone|held leaf|last name|loop|loop gone|loop add".split("|")
+READ = "hold|hold leaf|hold all|last|same|in|by tag|by kind|by parent|by link|by w|by pos|by qty|by code|by name|leaves|others|by n|logs|count".split("|")
+LEAF = {"leaf gone", "move", "other", "n", "data", "big", "hold leaf"}
+
+def some_op(r, nodes, leaves):
+    k = r.choice(WRITE if r.random() < .6 else READ); x = r.random(); k = "clear" if x < .01 else "fail" if x < .03 else "forget" if x < .04 else k
+    def pick(ids): return 100000 if r.random() < .03 else r.choice(ids) if r.random() < .8 else max(ids) + r.randint(1, 6)
+    a = o(k, pick(leaves if k in LEAF else nodes), pick(nodes) if k in ("move", "swap") else r.choice([0, 0, 1, 2, 3, r.randint(0, 40), pick(nodes)]), r.choice([0, 0, 1, 50, 100, 101]), r.choice(TEXT) if r.random() < .3 else f"n{r.randint(0, 30)}")
+    if r.random() < .6: a["o"] = pick(leaves if k in ("log", "logs") else nodes)
+    if r.random() < .6: a["t"] = r.choice(["a", "b", "c", "a longer tag of the row"])
+    if k != "fail" and r.random() < .97: a["k"] = "try " + k
+    return a
+
+def play(seed): # with every second seed the disk fails, too, and memory is collected all the time
+    r = random.Random(seed); d = two(f"seed{seed}"); nodes, leaves, asked = [1], [1], 0; env = {"STRESS": 9} if seed % 2 == 0 else {}
+    for life in range(12):
+        ss = [Server("new", d[w], w, **env) for w in (0, 1)]
+        try:
+            for turn in range(r.choice([1, 1, 1, 2, 3, 20])):
+                body = [some_op(r, nodes, leaves) for _ in range(r.choice([1, 2, 6, 15, 30]))]
+                if env and r.random() < .2: [s.lose() for s in ss]
+                for i, (x, y) in enumerate(zip(*([s.run(*body)] + s.rows() for s in ss))):
+                    asked += 1
+                    if x != y: raise Different(f"seed {seed}, life {life}, turn {turn}, answer {i} to {json.dumps(body)[:1500]}\n    without: {str(x)[:300]}\n    with:    {str(y)[:300]}\n    {ss[1].said()}")
+                    if i in (1, 2) and x[0] == 200: ids = [q["id"] for q in json.loads(x[1])] or [1]; nodes, leaves = (ids, leaves) if i == 1 else (nodes, ids)
+        finally: codes = [s.stop() for s in ss]
+        if codes[0] != codes[1] or codes[0] < 0: raise Different(f"seed {seed}, life {life}: exit codes {codes}: {ss[1].said()}")
+        if lines(ss[0].file) != lines(ss[1].file): raise Different(f"seed {seed}, life {life}: the files differ")
+        if open(d[0] + ".out").read() != open(d[1] + ".out").read(): raise Different(f"seed {seed}, life {life}: they print something else")
+    return asked
+
+def main():
+    text = open(HERE + "/same.zepto").read(); old = "\n".join(l for l in text.split("\n") if not l.startswith("migrate "))
+    def build(name, t): os.mkdir(f"{BOX}/{name}.src"); open(f"{BOX}/{name}.src/main.zepto", "w").write(t); subprocess.run([ZC, "build", f"{BOX}/{name}.src", "-o", f"{BOX}/{name}", "--rt", RT, "--tls", TLS], check=True)
+    for name, t in (("new", text), ("old", old)): build(name, t)
+    lo, hi = map(int, SEEDS.split("-")); cases = [(f.__name__, f) for f in (first_search, migrated, after_serve, half_stored, anew)] + [(f"seed {s}", lambda s=s: play(s)) for s in range(lo, hi + 1)]
+    cases = [c for c in cases if ONLY in c[0]]; bad = []
+    def one(c):
+        t = time.time()
+        try: n = c[1](); print(f"{c[0]}: ok" + f", {n} answers" * bool(n) + f" ({time.time() - t:.0f} s)", flush=True)
+        except Different as e: bad.append(c[0]); print(f"DIFFERENT: {e}", flush=True)
+    with ThreadPoolExecutor(JOBS) as pool: list(pool.map(one, cases))
+    print("SAME FAILED: " + ", ".join(bad) if bad else "SAME OK"); return bool(bad)
+
+def end(*_): [p.kill() for p in list(running)]; shutil.rmtree(BOX, ignore_errors=True)
+TLS = os.path.join(HERE, "../../native/rt/tls_arm64.elf")
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, lambda *_: (end(), os._exit(1)))
+    try: code = main()
+    finally: end()
+    sys.exit(code)

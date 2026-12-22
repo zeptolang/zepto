@@ -368,6 +368,11 @@ i64 jproc_put(const u8 *p, i64 n) {
     return 0;
 }
 
+static void turn_over(void) {
+    P.turn[P.first].end = 0; // a position in a large file looks like an address, and would keep what lies there from the collector
+    P.first = (P.first + 1) % TURNS, P.nturns--;
+}
+
 void jproc_go(i64 no) {
     // If the list is full the lines wait for the next turn. So many turns are on their way only if the disk is slow, and
     // then the lines of several turns share an fsync anyway.
@@ -381,7 +386,7 @@ i64 jproc_done(i64 *size, i64 *err, bool *sync) {
     i64 done = P.dead_error ? P.last_end : on_disk();
     while (P.nturns && P.turn[P.first].end <= done) {
         P.last_no = P.turn[P.first].no, P.last_end = P.turn[P.first].end;
-        P.first = (P.first + 1) % TURNS, P.nturns--;
+        turn_over();
     }
     *size = P.last_end;
     *err = P.dead_error ? P.dead_error : failed();
@@ -404,7 +409,10 @@ void jproc_leave(void) {
     if (P.pid && P.file) publish();
 }
 
-void jproc_forget(void) { P.nturns = 0, P.at = P.last_end, P.dead_error = 0; }
+void jproc_forget(void) {
+    while (P.nturns) turn_over();
+    P.at = P.last_end, P.dead_error = 0;
+}
 
 void jproc_stop(void) {
     if (!P.pid) return;

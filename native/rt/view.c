@@ -203,13 +203,16 @@ Index *view_index(Table *t, i64 c, Rec *changes) {
     if (!x) return 0;
     const Part *p = part_of(t);
     x->ids = p->by[c].ids, x->mixed = p->by[c].mixed;
-    for (Rec *k = changes; k; k = k->next) {
-        if (k->t != t) continue;
-        Row old = (Row)byid_get(&p->rows, k->id);
-        if (old && !k->deleted && rt_eq(x->d, old[c], k->filed[c])) continue;
-        if (!k->deleted && !index_add(x, k->filed[c], k->r)) view_lame = true;
-        if (old) index_cut(x, old[c], k->deleted ? old : k->r);
-    }
+    // First every old value goes, then the new ones come: t->rows shows the end of the transaction already, and there a value must
+    // not lead to a row that is gone or has another one.
+    for (i64 come = 0; come < 2; come++)
+        for (Rec *k = changes; k && !view_lame; k = k->next) {
+            if (k->t != t || (come && k->deleted)) continue;
+            Row old = (Row)byid_get(&p->rows, k->id);
+            if (old && !k->deleted && rt_eq(x->d, old[c], k->filed[c])) continue;
+            if (come && !index_add(x, k->filed[c], k->r)) view_lame = true;
+            if (!come && old) index_cut(x, old[c], old);
+        }
     if (!view_lame) return x;
     byval_free(space_view(), x->ids, VIEW);
     store_free(x);

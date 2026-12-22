@@ -586,19 +586,20 @@ static void go_on(Table *t, Rec *k) {
 
 i64 tx_commit(void) {
     table_give_up(0);
-    if (!tx.first || !journal_open()) {
+    bool line = journal_open(); // no: the data is being read, or serve() is over and the change only lives on in the memory
+    if (!tx.first || (!line && !view_on)) {
         tx_keep();
         rt_gc_poll();
         return journal_last();
     }
     JournalLine l = {0};
-    for (Rec *k = tx.first; k; k = k->next) journal_row(&l, k->t->d, k->id, k->deleted ? 0 : k->r);
+    for (Rec *k = tx.first; line && k; k = k->next) journal_row(&l, k->t->d, k->id, k->deleted ? 0 : k->r);
     Version *w = view_on ? view_commit(tx.first) : 0; // everything that needs memory comes before the line
     if (view_on && !w) {
         tx_undo();
         no_memory();
     }
-    i64 no = journal_write(&l); // fails with a status of its own
+    i64 no = line ? journal_write(&l) : journal_skip(); // fails with a status of its own
     if (no < 0) {
         if (w) commit_undo();
         tx_undo();
@@ -606,6 +607,7 @@ i64 tx_commit(void) {
         fail(journal_why());
     }
     if (w) w->end = (u64)no, commit_publish(w);
+    if (!line) view_synced(no); // no disk that this version could wait for
     tx_keep();
     journal_compact();
     rt_gc_poll();
@@ -1191,8 +1193,7 @@ static void spare_them(Doomed *all) {
 
 // The rows of p->from that refer to a row.
 static bool referring(struct Pointer *p, Row r, Rows *out) {
-    u64 id = r[0];
-    return rows_with(p->from, p->col, field_desc(p->from->d->row, p->col)->kind == K_OPT ? (u64)&id : id, out);
+    return rows_with(p->from, p->col, field_desc(p->from->d->row, p->col)->kind == K_OPT ? (u64)r : r[0], out); // r points to its id, and stays while out is walked
 }
 
 void table_delete(TableDecl *d, Row r) {
@@ -1468,16 +1469,26 @@ bool table_broken(TableDecl *d, i64 *id, Str **why, Str **fix) {
 
 bool tables_share(i64 stored) {
     if (!view_open(all_tables, program->ntables, stored)) return false;
-    tables_reset(); // the rows lie in the shared memory now
-    for (i64 i = 0; i < program->ntables; i++) all_tables[i]->v.touched = true;
+    for (i64 i = 0; i < program->ntables; i++) { // the rows lie in the shared memory now
+        Table *t = all_tables[i];
+        for (i64 c = 0; c < t->d->ncols; c++)
+            if (t->index[c]) index_drop(t, c);
+        // Those that were read are own rows from here on: a migrate may have put some into a variable.
+        t->v.own = t->rows, t->rows = (Ids){0}, t->v.touched = true;
+        ByIdScan all;
+        byid_scan(&all, &t->v.own, INT64_MIN);
+        for (Row r; (r = (Row)byid_next(&all));) view_loosen(t, r);
+    }
     view_on = true;
     view_reset();
+    rt_gc(); // all others go before anybody is served
     return true;
 }
 
-i64 tables_back(void) {
+i64 tables_back(i64 stored) {
     if (!view_on) return 0;
     tx_undo();
+    view_synced(stored); // it may have come further than anybody has been told
     return view_back() ? 1 : -1;
 }
 

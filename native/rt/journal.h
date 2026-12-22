@@ -15,6 +15,7 @@ typedef struct JournalLine {
 
 bool journal_open(void); // serve() has opened a data folder
 i64 journal_last(void);  // the number of the last line
+i64 journal_skip(void);  // a number without a line, for a change after the folder has been closed
 
 // One changed row: [["T", {"id": 1, ...}], ["T", 2]], the second one deleted. Fails with 400 if a text is not UTF-8.
 void journal_row(JournalLine *l, TableDecl *t, i64 id, Row r);
@@ -34,7 +35,7 @@ i64 table_last(TableDecl *t);               // the highest id that was ever used
 void table_set_last(TableDecl *t, i64 id);  // raises it, never lowers it
 Row table_stored(TableDecl *t, i64 id, bool first); // the row with the next higher id, or the first one, only to look at
 bool tables_share(i64 stored);              // the rows go where several workers see them; the lines up to `stored` are on the disk
-i64 tables_back(void);                      // after a failed fsync: 1: the tables are as on the disk again; 0: they must be read; -1: no memory
+i64 tables_back(i64 stored);                // after a failed fsync, with the last line that is on the disk: 1: the tables are as on the disk again; 0: they must be read; -1: no memory
 Row table_row(TableDecl *t, i64 id);        // or 0; unlike table_get also before serve() has opened the data
 void table_load(TableDecl *t, JNode *row);  // puts a row or replaces it; fails with "JSON: ..." if it is no row of t
 void table_drop(TableDecl *t, i64 id);      // deletes the row if it is there; the id is never used again

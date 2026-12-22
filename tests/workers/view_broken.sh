@@ -1,28 +1,37 @@
 #!/bin/sh
 # view_broken.sh ZC [NAME]    in the container: can the tests of the shared tables (native/rt/view.c) fail at all? Builds the runtime of view.sh with
-# one mistake at a time, and runs ../memory/model.py, the failing disk of server.py, and the model with memory that fails at every place
-# (--each). When a time limit ends a run, nothing has been found.
+# one mistake at a time, JOBS=3 side by side, and runs same.py, ../memory/model.py, the failing disk of server.py, and the model with memory that
+# fails at every place (--each). When a time limit ends a run, nothing has been found. NAME: only the mistakes with these words in their name.
 zc=$(realpath "$1"); only=$2; cd "$(dirname "$0")/../.." || exit 1
-t=$(mktemp -d); trap 'rm -rf "$t"' EXIT; bad=0; export ZEPTO_WORKERS=1; ulimit -c 0
-model() { "$zc" build tests/memory/model -o "$t/model" --rt "$1" --tls native/rt/tls_arm64.elf || exit 1; }
-runs() { # RUNTIME: 0: nothing is found; 1: something is; 124: the time was up
-    model "$1"
-    for a in "0 1-2" "25 3-4"; do STRESS=${a% *} timeout 200 python3 tests/memory/model.py "$t/model" --seeds "${a#* }" --steps 400 --wait 30 --port 8750 --dir "$t" > "$t/out" 2>&1 || return $?; done
-    for a in failing once twice; do timeout 100 python3 tests/workers/server.py "$zc" "$1" "$1" --only $a --rounds 1 > "$t/out" 2>&1 || return $?; done
-    timeout 900 python3 tests/memory/model.py "$t/model" --seeds 1-3 --steps 14 --wait 30 --port 8750 --dir "$t" --each > "$t/out" 2>&1
+here=$(pwd); export ZEPTO_WORKERS=1; ulimit -c 0
+runs() { # RUNTIME FOLDER PORT: 0: nothing is found; 1: something is; 124: the time was up
+    timeout 300 python3 tests/workers/same.py "$zc" "$1" --seeds 1-4 --jobs 1 > "$2/out" 2>&1 || return $?
+    "$zc" build tests/memory/model -o "$2/model" --rt "$1" --tls native/rt/tls_arm64.elf || exit 1
+    for a in "0 1-2" "25 3-4"; do STRESS=${a% *} timeout 300 python3 tests/memory/model.py "$2/model" --seeds "${a#* }" --steps 400 --wait 30 --port "$3" --dir "$2" > "$2/out" 2>&1 || return $?; done
+    for a in failing once twice; do timeout 150 python3 tests/workers/server.py "$zc" "$1" "$1" --only $a --rounds 1 > "$2/out" 2>&1 || return $?; done
+    timeout 900 python3 tests/memory/model.py "$2/model" --seeds 1-3 --steps 14 --wait 30 --port "$3" --dir "$2" --each > "$2/out" 2>&1
 }
+if [ "$2" = one ]; then # FOLDER NUMBER: one of the mistakes
+    d="$3/$4"; name=$(cat "$d/name")
+    RT="$d/rt" sh tests/workers/view.sh rt "$d/check.elf" > "$d/build" 2>&1 || { echo "DOES NOT BUILD: $name: $(grep -m1 error "$d/build" | cut -c1-150)"; exit 0; }
+    cp native/rt/tls_arm64.elf "$d"; runs "$d/check.elf" "$d" $((8000 + 20 * $4)); r=$?
+    case $r in 0) echo "NOT CAUGHT: $name" ;; 124) echo "TIME IS UP: $name" ;; *) echo "caught: $name: $(grep -a -m1 "VIEW:\|FOUND\|FAILED:\|DIFFERENT:" "$d/out" | cut -c1-150)" ;; esac
+    rm -rf "$d/rt" "$d/check.elf" "$d/model"; exit 0
+fi
+t=$(mktemp -d); trap 'rm -rf "$t"' EXIT; bad=0; n=0
 try() { # NAME FILE OLD NEW
-    [ -z "$only" ] || [ "$only" = "$1" ] || return 0
-    rm -rf "$t/rt"; mkdir "$t/rt" && cp native/rt/*.c native/rt/*.h native/rt/build.sh native/rt/tls_arm64.elf "$t/rt" || exit 1
-    python3 - "$t/rt/$2" "$3" "$4" <<'PY' || exit 1
+    case $1 in *"$only"*) ;; *) return 0 ;; esac
+    n=$((n + 1)); mkdir -p "$t/$n/rt"; echo "$1" > "$t/$n/name"; cp native/rt/*.c native/rt/*.h native/rt/build.sh native/rt/tls_arm64.elf "$t/$n/rt" || exit 1
+    python3 - "$t/$n/rt/$2" "$3" "$4" <<'PY' || { echo "for: $1"; bad=1; }
 import sys
-p, a, b = sys.argv[1:]; s = open(p).read(); assert s.count(a) == 1, (a, s.count(a)); open(p, "w").write(s.replace(a, b))
+p, a, b = sys.argv[1:]; s = open(p).read()
+if s.count(a) != 1: sys.exit(f"{s.count(a)} times: {a}")
+open(p, "w").write(s.replace(a, b))
 PY
-    RT="$t/rt" sh tests/workers/view.sh rt "$t/rt/check.elf" > "$t/build" 2>&1 || { echo "DOES NOT BUILD: $1"; tail -5 "$t/build"; bad=1; return; }
-    runs "$t/rt/check.elf"; r=$?
-    case $r in 0) echo "NOT CAUGHT: $1"; bad=1 ;; 124) echo "TIME IS UP: $1"; bad=1 ;; *) echo "caught: $1: $(grep -a -m1 "VIEW:\|FOUND\|FAILED:" "$t/out" | cut -c1-150 || true)" ;; esac
 }
-mkdir "$t/good" && sh tests/workers/view.sh rt "$t/good/check.elf" > /dev/null && cp native/rt/tls_arm64.elf "$t/good" && runs "$t/good/check.elf" && echo "without a mistake: ok" || { echo "FAILS WITHOUT A MISTAKE"; tail -5 "$t/out"; exit 1; }
+if [ -z "$only" ]; then
+    mkdir "$t/good" && sh tests/workers/view.sh rt "$t/good/check.elf" > /dev/null && cp native/rt/tls_arm64.elf "$t/good" && runs "$t/good/check.elf" "$t/good" 8000 && echo "without a mistake: ok" || { echo "FAILS WITHOUT A MISTAKE"; tail -5 "$t/good/out"; exit 1; }
+fi
 try "an own row does not wait for the collector" view.c 'view_remember(t, r), view_loosen(t, r);' 'view_remember(t, r);'
 try "an own row is not remembered" view.c 'view_remember(t, r), view_loosen(t, r);' 'view_loosen(t, r);'
 try "own rows that nobody has any more are not forgotten" view.c 'view_forget(t, gone[k]);' '(void)gone;'
@@ -42,8 +51,9 @@ try "a change does not touch the table" table.c '    k->t->v.touched = true;
 ' ''
 try "who has an index of a view keeps it when the version has none" view.c 'if (t->index[c] && !p->by[c].there) store_free(t->index[c]), t->index[c] = 0;' ''
 try "an index that was built is not in the view" view.c '    at = version_forward(RUNS); // the' '    version_forward(RUNS); // the'
-try "an index that was built does not know the changes of the transaction" view.c 'if (k->t != t) continue;' 'if (k->t == t) continue;'
-try "an index that was built: a deleted row is still in it" view.c 'if (old) index_cut(x, old[c], k->deleted ? old : k->r);' 'if (old && !k->deleted) index_cut(x, old[c], k->r);'
+try "an index that was built does not know the changes of the transaction" view.c 'if (k->t != t || (come && k->deleted)) continue;' 'if (k->t == t || (come && k->deleted)) continue;'
+try "an index that was built: a deleted row is still in it" view.c 'if (!come && old) index_cut(x, old[c], old);' 'if (!come && old && !k->deleted) index_cut(x, old[c], old);'
+try "an index that was built: the new values come before the old ones go" view.c 'for (i64 come = 0; come < 2; come++)' 'for (i64 come = 1; come >= 0; come--)'
 try "a row that is changed is not in the view" table.c '        ids_set(&k->t->rows, (i64)k->r[0], k->r); // who looks' '        // who looks'
 try "a row that is changed goes on waiting" table.c '        if (!REC(k->r)) view_hold(k->t, k->r);
 ' ''
@@ -75,4 +85,13 @@ try "after a failing disk the own rows stay" view.c '    forget_all();
 try "after a failing disk the view stays" view.c '    forget_all();
     view_reset();' '    forget_all();'
 try "after a failing disk lost rows are forgotten" view.c 'if (*b >= *(u64 *)arg) commit_drop(b, *b);' '(void)b, (void)arg;'
-[ $bad = 0 ] && echo "ALL CAUGHT" || echo "SOME NOT CAUGHT"; exit $bad
+try "after a failing disk the view goes back to where it was heard of last" table.c '    view_synced(stored); // it may' '    (void)stored; // it may'
+try "the rows that were read at the start are not own ones" table.c 't->v.own = t->rows, t->rows = (Ids){0}, ' 't->rows = (Ids){0}, '
+try "after serve() a change is no version" table.c 'if (!tx.first || (!line && !view_on)) {' 'if (!tx.first || !line) {'
+try "after serve() the versions wait for the disk" table.c '    if (!line) view_synced(no); // no' '    // no'
+try "after a loss the first line still counts" journal.c 'journal.lost_from + journal.header, journal.header = 0;' 'journal.lost_from;'
+try "after a loss the attempt that failed still counts" journal.c '    journal.tried = 0;
+    i64 back' '    i64 back'
+try "the lines of the new file count before it has its place" journal.c '    r = sys_rename(cpath(o.path), cpath(path));' '    journal.lines = 1 + program->ntables + rows_in_tables(), r = sys_rename(cpath(o.path), cpath(path));'
+seq "$n" | xargs -P "${JOBS:-3}" -n 1 sh "$here/tests/workers/view_broken.sh" "$zc" one "$t" > "$t/found"
+sort "$t/found"; [ $bad = 0 ] && [ "$(grep -c "^caught: " "$t/found")" = "$n" ] && echo "ALL $n CAUGHT" || { echo "SOME NOT CAUGHT"; exit 1; }

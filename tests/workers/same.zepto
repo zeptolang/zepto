@@ -1,0 +1,192 @@
+# For same.py: many kinds of columns, references with and without cascade, rows in variables. A request is a list of operations in one
+# transaction. The lines that begin with `migrate` are left out when same.py builds the program that writes the old data.
+enum Kind { New, Old, Other }
+
+struct Spot {
+    x: int
+    marks: [str] = []
+
+    fn hit(self, t: str) {
+        self.marks.append(t)
+        self.x += 1
+    }
+
+    fn hit_and_name(self, n: Node, t: str) {
+        self.marks.append(t)
+        n.name = t
+    }
+}
+
+table Node {
+    name: str unique
+    parent_id: Node.id? cascade
+    link_id: Node.id?
+    tag: str?
+    w: float = 0.0
+    pos: (int, str) = (0, "")
+    kind: Kind = New
+    qty: int(0..100) = 0
+    spots: [Spot] = []
+    spot: Spot = Spot(0)
+    memo: {str: int} = {}
+    code: int?
+    unique(tag, name)
+    unique(pos, w, qty)
+}
+
+table Leaf {
+    node_id: Node.id cascade
+    other_id: Node.id?
+    n: int
+    data: [str] = []
+    big: str = ""
+    unique(node_id, n)
+}
+
+migrate "count" (row: Node) { row.qty += 1; nodes.append(row) }
+migrate "one more" { last = Node.add(name="from migrate"); nodes.append(last!); for l in Leaf { l.data.append("m") } }
+
+table Log {
+    text: str
+    leaf_id: Leaf.id? cascade
+}
+
+struct Op { k: str, id: int = 0, n: int = 0, m: int = 0, s: str = "", o: int? = none, t: str? = none }
+
+let nodes: [Node] = []
+let leaves: [Leaf] = []
+let last: Node? = none
+let spots: [Spot] = []
+let later = 0
+
+fn node(id: int) -> Node { return Node.get(id) ?? fail(404, "no such node") }
+fn leaf(id: int) -> Leaf { return Leaf.get(id) ?? fail(404, "no such leaf") }
+fn kind(n: int) -> Kind { return if n % 3 == 0 { New } elif n % 3 == 1 { Old } else { Other } }
+fn ids(l: [Node]) -> str { return str([x.id for x in l]) }
+fn no(l: Node?) -> str { return if l == none { "none" } else { f"{l.id} {l.name}" } }
+fn lno(l: Leaf?) -> str { return if l == none { "none" } else { f"{l.id} {l.n}" } }
+
+fn one(o: Op) -> str {
+    let k = o.k
+    if k == "node" { return str(Node.add(name=o.s, parent_id=o.o, tag=o.t, kind=kind(o.n), qty=o.m, pos=(o.n, o.s), code=o.o).id) }
+    if k == "plain" { return str(Node.add(name=o.s).id) }
+    if k == "clone" { let d = node(o.id); return str(Node.add(name=o.s, parent_id=d.parent_id, tag=d.tag, kind=kind(o.n), spots=d.spots, spot=d.spot, memo=d.memo, w=d.w).id) }
+    if k == "leaf" { return str(Leaf.add(node_id=o.id, other_id=o.o, n=o.n, data=[o.s] * (o.m % 9)).id) }
+    if k == "log" { return str(Log.add(text=o.s, leaf_id=o.o).id) }
+    if k == "node gone" { node(o.id).delete() }
+    if k == "leaf gone" { leaf(o.id).delete() }
+    if k == "replace" {
+        let d = node(o.id)
+        let e = Node.add(name=d.name + "'", w=d.w, qty=d.qty, pos=(o.n, d.name), spots=d.spots)
+        d.delete()
+        return str(e.id) + " " + str(d.id) + " " + d.name
+    }
+    if k == "name" { node(o.id).name = o.s }
+    if k == "parent" { node(o.id).parent_id = o.o }
+    if k == "link" { node(o.id).link_id = o.o }
+    if k == "tag" { node(o.id).tag = o.t }
+    if k == "w" { node(o.id).w = if o.n == 0 { -0.0 } else { o.n / 4 } }
+    if k == "pos" { node(o.id).pos = (o.n, o.s) }
+    if k == "kind" { node(o.id).kind = kind(o.n) }
+    if k == "qty" { node(o.id).qty = o.n }
+    if k == "qty more" { node(o.id).qty += o.n }
+    if k == "code" { node(o.id).code = o.o }
+    if k == "spot" { node(o.id).spots.append(Spot(o.n, [o.s])) }
+    if k == "spot set" { node(o.id).spot = Spot(o.n, [o.s]) }
+    if k == "spot hit" { node(o.id).spot.hit(o.s) }
+    if k == "spots hit" { node(o.id).spots[o.n].hit(o.s) }
+    if k == "spot name" { node(o.id).spot.hit_and_name(node(o.id), o.s) }
+    if k == "memo" { node(o.id).memo[o.s] = o.n }
+    if k == "swap" {
+        let a = node(o.id)
+        let b = node(o.n)
+        let was = a.name
+        a.name = was + "~"
+        a.tag, b.tag = b.tag, a.tag
+        let w = b.name
+        b.name = was
+        a.name = w
+    }
+    if k == "move" { leaf(o.id).node_id = o.n }
+    if k == "other" { leaf(o.id).other_id = o.o }
+    if k == "n" { leaf(o.id).n = o.n }
+    if k == "data" { leaf(o.id).data.append(o.s) }
+    if k == "big" { leaf(o.id).big = o.s * o.n }
+    if k == "hold" { nodes.append(node(o.id)) }
+    if k == "hold leaf" { leaves.append(leaf(o.id)) }
+    if k == "hold all" { nodes = [n for n in Node] }
+    if k == "last" { last = Node.find(name=o.s) }
+    if k == "forget" { nodes = []; leaves = []; last = none }
+    if k == "held name" { nodes[o.n % len(nodes)].name = o.s }
+    if k == "held qty" { nodes[o.n % len(nodes)].qty += 1 }
+    if k == "held spot" { nodes[o.n % len(nodes)].spots.append(Spot(1, [o.s])) }
+    if k == "held gone" { nodes[o.n % len(nodes)].delete() }
+    if k == "held leaf" { leaves[o.n % len(leaves)].data.append(o.s) }
+    if k == "last name" { last!.name = o.s }
+    if k == "same" { return str(node(o.id) == nodes[o.n % len(nodes)]) + str(node(o.id) == node(o.id)) + str(Node.find(name=node(o.id).name) == node(o.id)) }
+    if k == "in" { return str(node(o.id) in nodes) + str(node(o.id) in Node.all()) }
+    if k == "by tag" { return ids(Node.all(tag=o.t)) + no(Node.find(tag=o.t)) }
+    if k == "by kind" { return ids(Node.all(kind=kind(o.n))) + no(Node.find(kind=kind(o.n), tag=o.t)) }
+    if k == "by parent" { return ids(Node.all(parent_id=o.o)) }
+    if k == "by link" { return ids(Node.all(link_id=o.o)) }
+    if k == "by w" { return ids(Node.all(w=o.n / 4)) }
+    if k == "by pos" { return ids(Node.all(pos=(o.n, o.s))) }
+    if k == "by qty" { return ids(Node.all(qty=o.n)) }
+    if k == "by code" { return ids(Node.all(code=o.o)) }
+    if k == "by name" { return no(Node.find(name=o.s)) }
+    if k == "leaves" { return str([l.id for l in Leaf.all(node_id=o.id)]) + lno(Leaf.find(node_id=o.id, n=o.n)) }
+    if k == "others" { return str([l.id for l in Leaf.all(other_id=o.o)]) }
+    if k == "by n" { return str([l.id for l in Leaf.all(n=o.n)]) }
+    if k == "logs" { return str([l.id for l in Log.all(leaf_id=o.o)]) + str([l.id for l in Log.all(text=o.s)]) }
+    if k == "count" { return str([len(Node), len(Leaf), len(Log), len(Node.all(kind=kind(o.n)))]) }
+    if k == "loop" {
+        let s = 0
+        for n in Node { n.qty = (n.qty + o.n) % 100; s += n.qty }
+        return str(s)
+    }
+    if k == "loop gone" { for n in Leaf { if n.n % 3 == o.n % 3 { n.delete() } } }
+    if k == "loop add" { for n in Leaf { if len(Leaf) < 60 { Leaf.add(node_id=n.node_id, n=n.n + 100 + len(Leaf)) } } }
+    if k == "clear" { for n in [n for n in Node if n.parent_id == none] { n.link_id = none }; for n in Node.all(parent_id=none) { n.delete() } }
+    if k == "fail" { fail(418, "undone") }
+    return "ok"
+}
+
+fn careful(o: Op) -> str {
+    try { return one(o) } catch e { return "caught " + e }
+}
+
+route POST "/run" (body: [Op]) -> [str] {
+    return [if o.k.startswith("try ") { careful(Op(o.k[4:], o.id, o.n, o.m, o.s, o.o, o.t)) } else { one(o) } for o in body]
+}
+route GET "/nodes" () -> [Node] { return [n for n in Node] }
+route GET "/leaves" () -> [Leaf] { return [n for n in Leaf] }
+route GET "/logs" () -> [Log] { return [n for n in Log] }
+route GET "/held" () -> [(int, str, str?, int, int, [str])] {
+    return [(n.id, n.name, n.tag, n.qty, len(n.spots), n.spot.marks) for n in nodes]
+}
+route GET "/held2" () -> [(int, int, [str])] {
+    return [(n.id, n.n, n.data) for n in leaves]
+}
+
+route POST "/set" (n: int) -> int { if n < 0 { later = -n }; (Log.get(1) ?? Log.add(text="")).text = str(n); return n }
+route GET "/slow" (ms: int) -> int { let end = now_ms() + ms; let n = 0; while now_ms() < end { n += 1 }; return ms }
+
+fn many(times: int) { for i in range(times) { call("POST", f"/long?n={i}") } }
+route POST "/long" (n: int) -> int { Log.get(1)!.text = "x" * (200000 + n); return n }
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1], max_body=20000000)
+    # The data is stored and the folder is closed. What happens now lives on in the memory only.
+    let n = Node.add(name="after serve", qty=3, pos=(-1, ""))
+    print(len(Node), [x.name for x in Node.all(qty=3)], Node.get(n.id) == n)
+    print(call("POST", "/set?n=1").status, len(Node), n.name) # a request stores what was changed before it, too
+    n.name = "again"
+    let m = Node.add(name="after serve", parent_id=n.id, pos=(-2, ""))
+    print(no(Node.find(name="again")), no(Node.find(name="after serve")), len(Node.all(parent_id=n.id)))
+    for i in range(300) { m.memo[f"{i % 7}"] = i }
+    try { m.name = "again" } catch e { print(e) }
+    print(call("POST", "/set?n=2").status, len(Log), Log.get(1)!.text)
+    n.delete()
+    if later > 0 { many(later) }
+    print(len(Node), str(m.memo), str(Node.get(m.id) == none))
+}

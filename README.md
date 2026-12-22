@@ -68,9 +68,9 @@ zepto run examples/polls 8000 data
 
 The last line starts a web service on port 8000 that keeps its tables in the folder `data`.
 
-Nothing else has to be installed, except for `zepto build --release`: on a Mac clang 17 or newer (`xcode-select --install`), on Linux clang and lld 18 or newer (`apt install clang lld`). Tested with clang 18 (Ubuntu 24.04) to 22. On x86-64 the tests of the language and of services pass on a real processor; the long tests ran on an emulated one only.
+Nothing else has to be installed, except for `zepto build --release`: on a Mac clang 17 or newer (`xcode-select --install`), on Linux clang 18 or newer (`apt install clang`). Tested with clang 18 (Ubuntu 24.04) to 22. On x86-64 the tests of the language and of services pass on a real processor; the long tests ran on an emulated one only.
 
-The compiler takes about 20 ms for `examples/shop.zepto` on an Apple processor, the whole command `zepto build` less than 0.2 seconds, and with `--release` 1 to 5 seconds. The first build with `--release` takes some seconds more, because it compiles the runtime once and keeps it in `~/.cache/zepto`. There is no Zepto for Intel Macs or Windows.
+The compiler takes about 20 ms for `examples/shop.zepto` on an Apple processor, the whole command `zepto build` less than 0.1 seconds, and with `--release` 0.1 to 0.3 seconds. There is no Zepto for Intel Macs or Windows.
 
 | command | |
 |---|---|
@@ -176,7 +176,7 @@ tests/run.sh build/zepto/bin/zepto
 
 The second line runs the tests, with Python 3.12, and says which it leaves out: those that make the disk fail need Linux, on ARM64 with GCC, on x86-64 with clang, lld and llvm.
 
-Four files in `native/rt/` are compiled ones, and the bootstrap takes them as they are: `rt_arm64.elf` and `rt_amd64.elf`, which `native/rt/build.sh` and `native/x86/build.sh` make again from the C beside them (with GCC 14.2 and LLVM 22.1.8 the same bytes), and `tls_arm64.elf` and `tls_amd64.elf`, which `native/tls/build.sh` makes with Rust.
+Five files in `native/rt/` are compiled ones, and the bootstrap takes them as they are: `rt_arm64.elf`, `rt_amd64.elf` and `rt_inline.ll`, which `release/rt_image.sh` makes again from the C beside them (with LLVM 22.1.8 the same bytes; `--check` compares), and `tls_arm64.elf` and `tls_amd64.elf`, which `native/tls/build.sh` makes with Rust.
 
 ## Name
 

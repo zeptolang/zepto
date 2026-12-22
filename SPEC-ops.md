@@ -6,7 +6,7 @@ An addition to [SPEC.md](SPEC.md): details that most programs do not need.
 
 `zepto build PATH -o PROGRAM` makes one file that needs nothing on the server, no libc either; only `fetch` over https needs root certificates (see below). Copy it there and start it; SIGTERM stops it after the requests that run have been answered (it waits one second for those that wait for something else).
 
-**`--release`** lets LLVM optimize the program. Results and errors are the same; plain code is up to twice as fast, and the file is smaller. It takes seconds and needs clang, and for Linux also `ld.lld`: Apple's clang on a Mac for the Mac itself, LLVM's for the rest. `ZEPTO_CLANG` and `ZEPTO_LLD` name other ones than those in `PATH`. The compiled runtime is kept in `~/.cache/zepto` (or `ZEPTO_CACHE`), which can be deleted at any time; without a home folder it is compiled for every build.
+**`--release`** lets LLVM optimize the program. Results and errors are the same; plain code is up to twice as fast. It takes longer than the ordinary build, about a tenth of a second for a small program, and needs clang, version 18 or newer (Apple's 17); `ZEPTO_CLANG` names another one than that in `PATH`. With `--target` every system compiles for every other.
 
 **`--target linux/arm64`, `linux/amd64` or `darwin/arm64`** builds for another system. Together with `--release`, `darwin/arm64` needs a Mac.
 

@@ -1368,7 +1368,8 @@ _Noreturn void play_differs(i64 rec, Str *what) {
     sys_exit(3);
 }
 
-static const char *kind_name(int k) {
+// (Not inlined: clang makes a table of these texts, which needs no relocations only if one place reads it.)
+static __attribute__((noinline)) const char *kind_name(int k) {
     switch (k) {
     case K_TIME: return "asked for the time";
     case REC_TOKEN: return "asked for a random token";

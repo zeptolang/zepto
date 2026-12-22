@@ -1,7 +1,7 @@
 # The table of places of a release build (LineTable of native/lllines.go and lltable/main.go of release-full):
 #   zc lltable DSYM OUT      from an ELF executable, or for macOS the flat dSYM file that dsymutil linked
 #   zc lltable -code PROGRAM where the code is, to compare two links: the sections of code (and on ELF the functions)
-# The table is {n as 8 bytes, n entries {address, line, file name, function name} of 4 bytes each, the names}: an
+# The table is {n as 8 bytes with the highest bit set, n entries {address, line, file name, function name} of 4 bytes each, the names}: an
 # address is the first byte, from the start of the image, of a range that reaches to the next address. A range whose
 # code was inlined has an entry for every function, the innermost first; one without a place has one entry with line 0.
 # It reads the DWARF 2 to 4 that clang writes (the module says version 4) as Go's debug/dwarf does; other versions
@@ -461,7 +461,10 @@ fn lt_trim(s: str) -> str {
 
 # lt_table is LineTable of native/lllines.go.
 fn lt_table(path: str) -> [int] {
-    let f = lt_open(path)
+    return lt_table_of(lt_open(path))
+}
+
+fn lt_table_of(f: LTFile) -> [int] {
     let pre = if f.elf { ".debug_" } else { "__debug_" }
     let d = LTDwarf(f.section(pre + "info"), f.section(pre + "abbrev"), f.section(pre + "str"), f.section(pre + "line"), f.section(pre + "ranges"))
     if len(d.info) == 0 { fail("lltable: no debug information") }
@@ -580,7 +583,8 @@ fn lt_table(path: str) -> [int] {
         }
     }
     let table: [int] = []
-    app_le(table, n, 8)
+    app_le(table, n, 7)
+    table.append(0x80)  # LINES_RANGES of native/rt/core.c: this is a table of ranges, not one of calls
     table.extend(out)
     table.extend(pool)
     return table

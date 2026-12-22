@@ -927,7 +927,8 @@ i64 str_count(Str *s, Str *x) {
     return count_of(s->p, s->len, x->p, x->len);
 }
 
-static __attribute__((noinline)) i64 eq_text(const u8 *p, const u8 *q, i64 n) { return eq_bytes(p, q, n); }
+// not static: str_startswith is inlined into programs too (release/rt_inline.sh)
+__attribute__((noinline)) i64 eq_text(const u8 *p, const u8 *q, i64 n) { return eq_bytes(p, q, n); }
 
 // Small enough to be compiled into its callers (LTO): most tests end at the first byte.
 i64 str_startswith(Str *s, Str *x) {

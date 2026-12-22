@@ -73,6 +73,8 @@ env_add	void	ptr,ptr,ptr	nounwind
 env_def	ptr	ptr,ptr	nounwind
 eqMap	i64	ptr,ptr,ptr	nounwind
 eqSet	i64	ptr,ptr	nounwind
+eq_same_len	i64	ptr,ptr,i64	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
+eq_text	i64	ptr,ptr,i64	nofree norecurse nosync nounwind memory(argmem: read)
 escapeHTML	ptr	ptr	nounwind
 exit_	void	i64	noreturn nounwind
 fail	void	ptr	noreturn nounwind
@@ -186,6 +188,7 @@ list_pop	i64	ptr	nounwind
 list_popAt	i64	ptr,i64	nounwind
 list_popFront	i64	ptr	nounwind
 list_push	void	ptr,i64	nounwind
+list_push_grow	void	ptr,i64	nounwind
 list_reverse	void	ptr	nofree norecurse nosync nounwind memory(readwrite, inaccessiblemem: none)
 make_dir	void	ptr	nounwind
 make_dirs	void	ptr,i64	nounwind

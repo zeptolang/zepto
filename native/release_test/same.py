@@ -2,7 +2,7 @@
 """Compares release builds with the own generator on a Mac: output, exit status, stderr with the lines "    at ..." (a
 program whose stderr differs only in these counts as "LINES"; LINES=0 does not look at them). Exit status 1 if any
 differs or is not built.
-usage: [TARGET=linux/amd64] RT=DIR same.py zepto WORKDIR tests|models|FILE.zepto... [VARIANT...]      variants: ll lto (default: ll)
+usage: [TARGET=linux/amd64] RT=DIR same.py zepto WORKDIR tests|models|FILE.zepto... [VARIANT...]      variants: rel (what users get, the default) ll lto
 Every program runs with its .in (a FILE.zepto also with FILE-*.in) or nothing; models are the programs that models wrote, with up to INPUTS (12) inputs.
 Exit status 1 if a program differs, or with CHECK=1 if something is not proved.
 """
@@ -13,9 +13,9 @@ from concurrent.futures import ThreadPoolExecutor
 here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.dirname(os.path.dirname(here))
 bench = os.path.dirname(os.path.dirname(root))  # the folder that holds wt, zepto-bench and langbench
-VARIANTS = {'ll': {'LTO': '0'}, 'lto': {'LTO': '1'}}
+VARIANTS = {'rel': {'LTO': ''}, 'll': {'LTO': '0'}, 'lto': {'LTO': '1'}}
 zepto, work = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
-variants = [a for a in sys.argv[3:] if a in VARIANTS] or ['ll']
+variants = [a for a in sys.argv[3:] if a in VARIANTS] or ['rel']
 jobs = []
 for a in sys.argv[3:]:
     if a in VARIANTS: continue

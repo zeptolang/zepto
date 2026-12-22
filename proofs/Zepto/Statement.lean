@@ -54,7 +54,11 @@ def x86Start (f : Fn) : List (Nat × Nat) :=
 `place` says for every register of the source which location of the machine holds its value at the start: for the parameters the one of the
 calling convention (`start`). Other registers matter only where the source reads one before it sets it; it finds then what lies in that place.
 Then for every environment and every state of the machine at the entry, if the marks are right and S does not read or write where nothing is:
-S does not end `wrong`, T ends with a result if and only if S does, with the same one, and it gives back the registers `kept` as it found them. -/
+S does not end `wrong`, T ends with a result if and only if S does, with the same one, and it gives back the registers `kept` as it found them.
+So T does not read or write where nothing is either, nor does it run on where no instruction is (`fault` and `wrong` are results, too).
+
+A program that runs forever has no result, but the claim speaks of it, too: `E` may be a world that writes down all calls and ends the process
+at any one of them (`Env.watch` in `Env.lean` makes one of every other), and up to there T did what S did. -/
 def Runs (S T : Prog) (entry : Nat) (start : List (Nat × Nat)) (kept : List Nat) : Prop :=
   ∃ place : Nat → Nat, (∀ l r, (l, r) ∈ start → place r = l) ∧
     ∀ (E : Env) (m : State E), m.tries = [] →

@@ -111,6 +111,7 @@ RULES = [
     (C, "readings: the place of the message is not kept", "!kept.contains excLoc &&", ""),
     (C, "readings: as many blocks", "P.blocks.size == Q.blocks.size &&\n", "\n"),
     (C, "collector: no value goes to the registers of floats, optimize", "same f.after && (f.tidy", "(f.tidy"),
+    (C, "collector: no value lives in the registers of floats", " && f.home.all (· < 32)", ""),
     (C, "collector: no value goes to the registers of floats, x86_tidy", "|| same f.tidy)", "|| true)"),
     (C, "collector: only the values that the program moved", "(casts c).all (casts f.before).contains && (List", "(List"),
     (C, "collector: registers keep their class", "&& (List.range f.before.float.size).all fun r => c.isFloat r == f.before.isFloat r", ""),

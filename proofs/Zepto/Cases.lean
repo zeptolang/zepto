@@ -289,10 +289,11 @@ def seen (float : Bool) : Op := .call (some "seen") [r 0] none { args := [float]
 
 /-! ## The claims at the start -/
 
--- a parameter that is not where the convention puts it; two names for one register; a value that a register need not have; another
+-- a parameter that is not where the convention puts it; two names for one register; a name and a value; a value that a register need not have; another
 -- place than the beginning; an active try; a message; a source whose registers calls change
 #guard !ok (prog [([], ret [r 0])]) (prog [([], ret [r 1])]) [(0, { at_ := (0, 0), rel := [(1, r 0)] })] [(0, 0)]
 #guard bad (prog [([], ret [r 0])]) (prog [([], ret [r 1])]) [(0, { at_ := (0, 0), rel := [(0, r 0), (1, r 0)] })]
+#guard bad (prog [([], ret [r 0])]) (prog [([], ret [r 1])]) [at_ 0 [0, 1] [(0, r 1)]]
 #guard bad (prog [([], ret [r 0])]) (prog [([], ret [n 5])]) [at_ 0 [0] [(0, n 5)]]
 #guard bad (prog [([], ret [n 5])]) (prog [([], ret [r 0])]) [(0, { at_ := (0, 0), rel := [(0, n 5)] })]
 #guard bad (prog [([], ret [n 1]), ([], ret [n 2])]) (prog [([], ret [n 1])]) [at_ 0]
@@ -310,10 +311,10 @@ def inTry := prog [([], ret [n 4]), ([leave_ 0], ret [])]
 
 def finds := prog [([call "map_find" [n 0x3000, r 0] (some 4), call "fma" [r 4, r 1, r 2] (some 5)], ret [r 5])]
 #guard ok finds finds.pure [at_ 0 [0, 1, 2]] (pure := true) && !ok finds finds.pure [at_ 0 [0, 1, 2]] && result finds == result finds.pure
-def step (S T : Prog) : Bool := (checkStep S T none fun w => .ok #[some { at_ := (w.S.blocks.size - 1, 0), rel := same [0, 1, 2] }]).toBool
+def step (S T : Prog) (rel := same [0, 1, 2]) : Bool := (checkStep S T none fun w => .ok #[some { at_ := (w.S.blocks.size - 1, 0), rel }]).toBool
 #guard step finds finds
 #guard !step finds { finds with killed := [1] }
-#guard !step (prog [([], ret [r 0])]) (prog [([], ret [r 3])])
+#guard !step (prog [([], ret [r 0])]) (prog [([], ret [r 3])]) && !step (prog [([], ret [r 0])]) (prog [([], ret [r 3])]) [(3, r 0)]
 
 /-! ## The two readings of the instructions: `bridge` -/
 
@@ -329,6 +330,7 @@ def apart (P Q : Prog) (kept : List Nat := [50]) : Bool :=
 #guard apart (plain [.set 3 (.hdr 0 (n 0x2000)), .store 8 (n 64) (n 9)] (ret [r 3])) (plain [.store 8 (n 64) (n 9), .set 3 (mem 64)] (ret [r 3, r 50]))
 #guard apart (plain [.set 3 (.hdr 0 (n 0x2000))] (ret [r 3])) (plain [.set 4 (.load 0 8 (n 64))] (ret [r 3, r 50]))
 #guard !bridge (plain [.set 3 (.hdr 0 (r 1))] (ret [r 3])) (plain [.set 3 (.load 0 8 (r 2))] (ret [r 3, r 50])) [50]
+#guard !bridge (plain [.set 3 (.hdr 0 (r 1))] (ret [r 3])) (plain [.set 4 (.load 0 8 (r 1))] (ret [r 3, r 50])) [50]
 #guard apart (plain [.set 3 (.op1 .known (r 1))] (ret [r 3])) (plain [.set 3 (r 2)] (ret [r 3, r 50]))
 #guard apart (plain [.set 3 (.op1 .known (r 1))] (ret [r 3])) (plain [.set 4 (r 1)] (ret [r 3, r 50]))
 #guard apart (plain [] (.ret (some true) [r 3])) (plain [] (ret [r 3, r 50])) || !bridge (plain [] (.ret (some true) [r 3])) (plain [] (ret [r 3, r 50])) [50]
@@ -368,6 +370,7 @@ def reclass (float : Array Bool) : Fn := { cast 0 0 with after := { (cast 0 0).a
 def newReg (op : String) (float : Array Bool) : Fn :=
   let f := cast 0 0
   { f with after := { blocks := f.after.blocks.map (·.map fun i => if i.op == "mov" then { i with op, dst := some 3, a := some 2 } else i), float } }
+#guard rootsOk { cast 0 0 with home := #[31, -40] } && !rootsOk { cast 0 0 with home := #[40, 0] }
 #guard rootsOk (newReg "mov" #[true, true, true, true]) && !rootsOk (newReg "mov" #[true, true, false, true])
 #guard (match checkFn (cast 0 1) with | .error m => m == "a value where the collector does not look" | .ok _ => false)
 

@@ -198,6 +198,7 @@ def mkFlag (cc : Nat) (f : Term) : Term :=
 
 def mkOp1 (o : Op1) (a : Term) : Term :=
   match o with
+  | .known => a
   | .xflag cc => mkFlag cc a
   | .fneg => mkOp2 .xor a (.cst minInt)
   | .fabs => mkOp2 .and a (.cst maxInt)

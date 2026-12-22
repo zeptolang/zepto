@@ -6,13 +6,14 @@ namespace Zepto
 def plainCall (f : Option String) : Bool :=
   f == some "map_getOr" || f == some "map_at" || f == some "map_set" || f == some "map_find" || f == some "fma"
 
-/-- E with someone who watches the calls and ends the process at the first one that `stop` picks: by its function, its arguments and
-the world, which may well hold a record of all calls before. The theorems hold for every `Env`, so for this one, too: a program that
+/-- E with someone who watches the calls and ends the process at the first one that `stop` picks: by its function, its arguments, its
+place and the world, which may well hold a record of all calls before. The theorems hold for every `Env`, so for this one, too: a program that
 runs forever and its machine code do the same calls with the same arguments in the same worlds in the same order. (The calls of the
 maps that are only a load or a store of one word are not seen, their effect on the world is; nor is that of `fma`, which has none.) -/
-def Env.watch (E : Env) (stop : E.World → Option String → List W → Pos → Bool) : Env :=
+def Env.watch (E : Env) (stop : E.World → Option String → List W → Site → Bool) : Env :=
   { E with
-    call := fun w f args pos => if !plainCall f && stop w f args pos then .stop w else E.call w f args pos
+    call := fun w f args pos => if !plainCall f && stop w f args { pos with dst := none } then .stop w else E.call w f args pos
+    call_drop := fun w f args pos => by dsimp only; split <;> simp [E.call_drop w f args pos]
     find_call := fun w m k pos => by simp [plainCall, E.find_call]
     fma_call := fun w a b c pos => by simp [plainCall, E.fma_call]
     noret_call := fun s w args pos h => by
@@ -29,8 +30,8 @@ def Env.watch (E : Env) (stop : E.World → Option String → List W → Pos →
     at_hit := fun w m k pos h => by simp [plainCall, E.at_hit w m k pos h]
     set_hit := fun w m k v pos h => by simpa [plainCall] using E.set_hit w m k v pos h }
 
-/-- A small world that fulfils all laws, so they do not contradict each other: a memory of words, where the addresses 8, 24, 40 ... are
-headers, which no store of the program changes, and every address is a map with one entry. -/
+/-- A small world that fulfils all laws, so they do not contradict each other: a memory of words, where null cannot be read, the addresses
+8, 24, 40 ... are headers, which no store of the program changes, and every address is a map with one entry. -/
 def Env.small : Env :=
   let isHeader (a : W) : Bool := a &&& 15 == 8
   let store (w : W → W) (a v : W) : W → W := if isHeader a then w else fun x => if x = a then v else w x
@@ -40,6 +41,8 @@ def Env.small : Env :=
     load := fun w _ a => w a
     hdr := fun w a => if isHeader a then w a else 0
     store := fun w _ a v => store w a v
+    canRead := fun _ k a => a != 0 && match k with | .bytes _ => true | .header => isHeader a
+    canWrite := fun _ _ a => a != 0
     call := fun w f args _ => match f, args with
       | some "map_getOr", [m, k, d] => if find w m k ≠ 0 then .ret (w (find w m k)) w else .ret d w
       | some "map_at", [m, k] => if find w m k ≠ 0 then .ret (w (find w m k)) w else .thrown 1 w
@@ -49,7 +52,13 @@ def Env.small : Env :=
       | some "overflow", _ => .thrown 1 w
       | some "badIndex", _ => .thrown 1 w
       | _, _ => .ret 0 w
-    junk := fun _ _ => 0, f1 := fun _ a => a, f2 := fun _ a b => a + b, f3 := fun _ a _ _ => a, frel := fun _ _ => .un, find := find
+    junk := fun _ _ _ => 0, f1 := fun _ a => a, f2 := fun _ a b => a + b, f3 := fun _ a _ _ => a, frel := fun _ _ => .un, find := find
+    hdr_load := by
+      intro w a h
+      simp only [Bool.and_eq_true, bne_iff_ne] at h
+      exact ⟨by simp [h.2], by simpa using h.1⟩
+    read_store := by intros; rfl
+    find_slot := by intro w m k h; exact ⟨by simpa using h, by simpa using h⟩
     hdr_store := by
       intro w _ a v x
       dsimp only [store]
@@ -64,6 +73,7 @@ def Env.small : Env :=
     fmul_comm := by intro a b; exact BitVec.add_comm a b
     fma_call := by intros; rfl
     find_call := by intros; rfl
+    call_drop := by intros; rfl
     noret_call := by
       intro s w args pos h
       simp only [noret, Bool.or_eq_true, beq_iff_eq] at h

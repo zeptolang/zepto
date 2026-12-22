@@ -5,9 +5,9 @@ namespace Zepto
 open Std (HashMap HashSet)
 
 /-- The first cut point that does not hold. -/
-def badCut (S T : Prog) (cs : Cuts) (stay : Nat × Nat → Bool) : Option String :=
+def badCut (w : Pair) (cs : Cuts) : Option String :=
   (List.range cs.size).findSome? fun j => match cs[j]? with
-    | some (some c) => match checkCut S T cs stay j c with
+    | some (some c) => match checkCut w cs j c with
       | .ok _ => none
       | .error m => some s!"cut {j}: {m}"
     | _ => none
@@ -15,29 +15,39 @@ def badCut (S T : Prog) (cs : Cuts) (stay : Nat × Nat → Bool) : Option String
 /-- The registers of the source whose value at the start the claims take from another register: read before they are written. -/
 def Cut.given (c : Cut) (r : Nat) : Bool := c.facts.any (·.1 == r)
 
-/-- At the start the claims are no more than names for the locations of the target, `start` among them: whatever these hold, there are
-values for the registers of the source with which the claims are true. -/
+/-- Where the claims at the start find the value of register r (any place, if they do not speak of r). -/
+def Cut.place (c : Cut) (r : Nat) : Nat :=
+  let at_ (r : Nat) : Nat := match c.rel.find? (·.2 == .reg r) with | some (l, _) => l | none => 0
+  match c.facts.find? (·.1 == r) with | some (_, .reg r') => at_ r' | _ => at_ r
+
+/-- At the start the claims are no more than names for the locations of the target, `start` among them: whatever these hold, the claims
+are true if every register of the source has the value of its `place`. -/
 def entryOk (S : Prog) (c : Cut) (start : List (Nat × Nat)) : Bool :=
   c.at_ == (S.blocks.size - 1, 0) && c.tries.isEmpty && !c.catches && start.all (fun (l, r) => c.rel.contains (l, .reg r)) &&
   c.rel.all (fun (l, t) => match t with | .reg r => !c.given r && c.rel.find? (·.2 == .reg r) == some (l, .reg r) | _ => false) &&
-  c.facts.all (fun (r, t) => t.regs.all (fun r => !c.given r) && c.facts.find? (·.1 == r) == some (r, t))
+  c.facts.all (fun (r, t) => match t with | .reg r' => !c.given r' && c.facts.find? (·.1 == r) == some (r, t) | _ => false)
+
+/-- The pair that is checked. `hs`: see `Pair.heads`. -/
+def pairOf (S T : Prog) (cs : Cuts) (hs : Option Heads := none) (pure stays : Bool := false) : Pair :=
+  { S, T, cut := cs.pos, stay := if stays then cs.stay else fun _ => false, heads := hs, pure }
 
 /-- Everything that the theorems need (`CheckProof.lean`); how the claims were found does not matter. -/
-def accept (S T : Prog) (cs : Cuts) (entry : Nat) (start : List (Nat × Nat)) (stay : Nat × Nat → Bool := fun _ => false) : Except String Unit :=
+def accept (S T : Prog) (cs : Cuts) (entry : Nat) (start : List (Nat × Nat)) (hs : Option Heads := none) (pure stays : Bool := false) :
+    Except String Unit :=
   match (cs[entry]?).join with
   | none => .error "no entry"
   | some c =>
     if !S.killed.isEmpty then .error "calls change locations of the source"
     else if !entryOk S c start then .error "the claims at the start are too strong"
-    else match badCut S T cs stay with
+    else if !(hs.all (headsOk S)) then .error "the claims on headers"
+    else match badCut (pairOf S T cs hs pure stays) cs with
       | some m => .error m
       | none => .ok ()
 
-/-- P with loads of headers and `map_find`, Q with plain loads and calls: otherwise the same (`Ins.ops`). -/
+/-- P with marks (loads of headers, values known to be a list, a string or a map), Q without: otherwise the same (`Ins.ops`). -/
 def sameOp : Op → Op → Bool
   | .set d (.hdr _ a), .set d' (.load _ 8 a') => d == d' && a == a'
-  | .set d (.find _ m k), .call (some "map_find") [m', k'] (some d') _ => d == d' && m == m' && k == k'
-  | .set d (.op3 .fmadd a b c), .call (some "fma") [a', b', c'] (some d') _ => d == d' && a == a' && b == b' && c == c'
+  | .set d (.op1 .known a), .set d' a' => d == d' && a == a'
   | o, o' => o == o'
 
 def sameOps : List Op → List Op → Bool
@@ -46,7 +56,7 @@ def sameOps : List Op → List Op → Bool
   | _, _ => false
 
 def sameExit (kept : List Nat) : Exit → Exit → Bool
-  | .ret vs, x => x == .ret (vs ++ kept.map .reg)
+  | .ret k vs, x => x == .ret k (vs ++ kept.map .reg)
   | x, x' => x' == x
 
 /-- The two readings of the instructions after `optimize` go together, and none of them writes the registers `kept`, which Q gives back
@@ -99,7 +109,8 @@ def placesOf (S T : Prog) (place : Array Nat) : Array (Option (Nat × Nat)) := I
 
 /-- The claims for a step from the instructions `before` to `after`: `at_` says which place of S each block of `after` is, `hs` are the
 blocks of S that catch errors and are still there. -/
-def stepCuts (f : Fn) (before after : Code) (S T : Prog) (at_ : Array (Option (Nat × Nat))) (hs : List Nat) : Except String Cuts := do
+def stepCuts (f : Fn) (before after : Code) (w : Pair) (at_ : Array (Option (Nat × Nat))) (hs : List Nat) : Except String Cuts := do
+  let (S, T) := (w.S, w.T)
   let entryT := T.blocks.size - 1
   let mut places := at_.set! entryT (some (S.blocks.size - 1, 0))
   for (h, h') in hs.zip T.handlers do places := places.set! h' (some (h, 0))
@@ -111,21 +122,23 @@ def stepCuts (f : Fn) (before after : Code) (S T : Prog) (at_ : Array (Option (N
   let more := (S.handlers.flatMap fun h => ls[h]!.toList) ++ T.handlers.flatMap fun h => lt[h]!.toList
   let with_ (l : List Nat) : List Nat := if more.isEmpty then l else ((HashSet.ofList l).insertMany more).toList
   let entry := (HashSet.ofList (lt[0]!.toList ++ f.params)).toList.map fun p => (p, Term.reg p)  -- both start from the same registers
-  findCuts S T places (fun j => match places[j]! with | some (k, p) => with_ (liveAt S ls k p) | none => []) (fun j => with_ lt[j]!.toList)
+  findCuts { w with cut := fun j => (places[j]?).join } places (fun j => match places[j]! with | some (k, p) => with_ (liveAt S ls k p) | none => []) (fun j => with_ lt[j]!.toList)
     one oneT before.float.size entryT entry
 
-/-- The claims for step 1. -/
-def optCuts (f : Fn) (S T : Prog) : Except String Cuts := do
-  if f.place.size ≠ f.before.blocks.size || f.place[0]? ≠ some 0 then throw "no places for the blocks"
-  stepCuts f f.before f.after S T (placesOf S T f.place) S.handlers
-
-/-- Step 1: the instructions before `optimize` and after it mean the same, started with the same registers. -/
-def checkOpt (f : Fn) : Except String Unit := do
-  let S ← f.before.prog false []
-  let T ← f.after.prog false []
-  let cs ← optCuts f S T
+/-- A step from instructions to instructions, `S` and `T` with marked loads, started with the same registers. `cuts` finds the claims. -/
+def checkStep (S T : Prog) (hs : Option Heads) (cuts : Pair → Except String Cuts) : Except String Unit := do
+  if !T.killed.isEmpty then throw "calls change locations of the target"
+  let T := T.pure
+  let cs ← cuts (pairOf S T #[] hs true)
   if !((cs[T.blocks.size - 1]?).join.any fun c => c.facts.isEmpty && c.rel.all fun (l, t) => t == .reg l) then throw "the claims at the start"
-  accept S T cs (T.blocks.size - 1) []
+  accept S T cs (T.blocks.size - 1) [] hs true
+
+/-- Step 1: the instructions before `optimize` and after it mean the same. It may read headers earlier than the program. -/
+def checkOpt (f : Fn) : Except String Unit := do
+  let S ← f.before.prog true []
+  let T ← f.after.prog true []
+  if f.place.size ≠ f.before.blocks.size || f.place[0]? ≠ some 0 then throw "no places for the blocks"
+  checkStep S T (some (headsOf S)) fun w => stepCuts f f.before f.after w (placesOf S w.T f.place) S.handlers
 
 /-- Where the code keeps the values: the registers that calls keep, and where the prologue saves them; the homes of the registers of the IR;
 the parameters and the kept registers at the start; and the places behind an instruction whose code takes several ways: block and
@@ -170,7 +183,7 @@ def homeCuts (f : Fn) (code : Code) (S T : Prog) (entryT : Nat) (sites : List (N
   let entry : Cut := { at_ := (S.blocks.size - 1, 0), rel }
   cuts := cuts.set! entryT (some entry)
   let go (cuts : Cuts) (j : Nat) (c : Cut) : Except String (List (Nat × Sym)) :=
-    walk S T cuts.pos stay fuel c.start (c.src S) T.blocks[j]!.ops T.blocks[j]!.exit
+    walk { S, T, cut := cuts.pos, stay } fuel c.start (c.src S) T.blocks[j]!.ops T.blocks[j]!.exit
   if !junk.isEmpty then  -- that is, after the parameters went to their homes
     if let (_, y) :: _ ← go cuts entryT entry then
       let facts := junk.filterMap fun r => match y.getT (home r) with | some t => if t = .reg r then none else some (r, t) | none => none
@@ -211,37 +224,17 @@ def armCuts (f : Fn) (S T : Prog) (entryT : Nat) (sites : List (Nat × Nat)) : E
 
 /-- The machine code means what the instructions after `optimize` mean. -/
 def checkArm (f : Fn) : Except String Unit := do
-  let P ← f.after.prog false []
-  let S ← f.after.prog true (keptLocs.map fun l => .reg (keptReg l))
+  let P ← f.after.prog true []
+  let S ← f.after.prog false (keptLocs.map fun l => .reg (keptReg l))
   if !bridge P S (keptLocs.map keptReg) then throw "the two readings of the instructions do not go together"
   let (T, entryT, sites) ← armProg f
   let cs ← armCuts f S T entryT sites
   accept S T cs entryT (armStart f)
 
-/-- **A test, not a part of the theorem.** In the meaning of this proof a load always gives something; on the machine one through a null
-pointer ends the program. Header loads are the only loads that `optimize` does earlier than the program asks for them. That is right for a
-list, which is never null, and wrong for the value of `xs: [int]?` before `if xs != none`: the translator marks the copy behind the question
-(`mov` with `hdr`). So every header is read through a register, or a plain copy of one, through which the source reads headers too. -/
-def basesOk (f : Fn) : Bool := Id.run do
-  let mut defs : HashMap Nat Nat := {}
-  for p in f.params do defs := defs.insert p 1
-  for b in f.before.blocks do for i in b do if let some d := i.dst then defs := defs.insert d (defs.getD d 0 + 1)
-  let mut copy : HashMap Nat Nat := {}
-  for b in f.before.blocks do for i in b do
-    if let (some d, some a) := (i.dst, i.a) then
-      if i.op == "mov" && !i.hdr && d ≠ a && defs.getD d 0 == 1 && defs.getD a 0 == 1 then copy := copy.insert d a
-  let root (r : Nat) : Nat := Id.run do
-    let mut x := r
-    for _ in [0:copy.size + 1] do match copy[x]? with | some y => x := y | none => return x
-    return x
-  let bases (c : Code) : List Nat := c.blocks.toList.flatMap fun b => b.toList.filterMap fun i => if i.op == "load" && i.hdr then i.a.map root else none
-  let known := HashSet.ofList (bases f.before)
-  return (bases f.after).all known.contains  -- `x86_tidy` reads through other copies, but moves no load
-
 /-- Words of a frame that `rt_try_enter` writes (`TryFrame`, native/rt/core.c). -/
 def tryWords : Nat := 22
 
-/-- **Another test, not a part of the theorem.** In the meaning of this proof the places of registers in the frame are no memory, so no store
+/-- **A test, not a part of the theorem.** In the meaning of this proof the places of registers in the frame are no memory, so no store
 can hit them. On the machine they stand beside the words that `frame` gives the address of: what is written there directly, or by
 `rt_try_enter`, must stay within these words. (What other functions of the runtime do with such an address is not looked at.) -/
 def framesOk (f : Fn) : Bool :=
@@ -254,10 +247,17 @@ def framesOk (f : Fn) : Bool :=
     | "call", _, some k :: _ => i.sym != "rt_try_enter" || within (8 * k) (8 * tryWords)
     | _, _, _ => true
 
+/-- **Another test, not a part of the theorem.** The collector finds the values that it must keep in the frame and in the registers x19-x28
+(rbx, r12-r15), not in those of floats: no step may put a value there that the program did not. -/
+def rootsOk (f : Fn) : Bool :=
+  let casts (c : Code) : Nat := c.blocks.foldl (init := 0) fun n b => n + b.countP fun i =>
+    i.op == "bitsf" || i.op == "mov" && i.dst.any c.isFloat && !i.a.any c.isFloat
+  casts f.after ≤ casts f.before && casts f.tidy ≤ casts f.before
+
 /-- Both steps: `zcheck` says nothing about a function for which this is `ok`. -/
 def checkFn (f : Fn) : Except String Unit := do
-  if !basesOk f then throw "a header is read through a register that may be null"
   if !framesOk f then throw "a write beside the words of the frame"
+  if !rootsOk f then throw "a value where the collector does not look"
   checkOpt f
   checkArm f
 

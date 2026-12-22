@@ -4,28 +4,6 @@ import Zepto.IR
 namespace Zepto
 open Std (HashMap HashSet)
 
-def Op.uses : Op → List Nat
-  | .set _ e => e.regs
-  | .store _ a v => a.regs ++ v.regs
-  | .guard c _ args _ => c.regs ++ args.flatMap Term.regs
-  | .call _ args _ _ => args.flatMap Term.regs
-
-def Op.dst? : Op → Option Nat
-  | .set d _ => some d
-  | .call _ _ d _ => d
-  | _ => none
-
-def Exit.uses : Exit → List Nat
-  | .br c _ _ => c.regs
-  | .ret vs => vs.flatMap Term.regs
-  | .enter a _ _ _ => a.regs
-  | _ => []
-
-def Exit.next : Exit → List Nat
-  | .jmp t => [t]
-  | .br _ t e | .enter _ _ t e => [t, e]
-  | _ => []
-
 /-- Where a block goes on. The two blocks behind an `rt_try_enter` test its result, which is known there. -/
 def Block.next (b : Block) : List Nat :=
   let known (v : W) (d : Nat) : List Nat := match b.exit with
@@ -67,6 +45,30 @@ def liveIn (p : Prog) : Array (HashSet Nat) := Id.run do
         live := live.set! p l
         if !queued[p]! then todo := todo.push p; queued := queued.set! p true
   return live
+
+/-- For every block the marked loads that may follow it, by the shortest way. -/
+def headsOf (p : Prog) : Heads := Id.run do
+  let n := p.blocks.size
+  let mut pred : Array (List Nat) := Array.replicate n []
+  let mut out : Heads := Array.replicate n []
+  let mut have_ : Array (HashSet Term) := Array.replicate n {}
+  let mut now : List (Nat × List Term) := []
+  for j in [0:n] do
+    let b := p.blocks[j]!
+    for t in b.exit.ahead do pred := pred.modify t (j :: ·)
+    now := (j, (Heads.from_ #[] b.exit b.ops).map (·.1)) :: now
+  let mut rank := 0
+  while !now.isEmpty do
+    let mut next : List (Nat × List Term) := []
+    for (j, l) in now do
+      let new := l.eraseDups.filter fun a => !have_[j]!.contains a
+      if new.isEmpty then continue
+      out := out.modify j (new.map (·, rank) ++ ·)
+      have_ := have_.modify j (·.insertMany new)
+      for i in pred[j]! do next := (i, p.blocks[i]!.ops.foldr (fun op l => l.filterMap op.back) new) :: next
+    now := next
+    rank := rank + 1
+  return out
 
 /-- Registers with one assignment that is a copy, a constant or a header word: what they equal as long as nothing changes it. -/
 def oneDefs (f : Code) (params : List Nat) : HashMap Nat Term := Id.run do
@@ -152,13 +154,13 @@ def claims (cs : List Same) : List (Nat × Term) × List (Nat × Term) := Id.run
 not hold on another way is taken away, until nothing changes. `known`, `oneT`: values of registers of source and target that are
 assigned once; `liveS`, `liveT`: what a cut has to speak about; the
 source has `nS` registers, those from there on are new in the target. -/
-def findCuts (S T : Prog) (places : Array (Option (Nat × Nat))) (liveS liveT : Nat → List Nat)
+def findCuts (w : Pair) (places : Array (Option (Nat × Nat))) (liveS liveT : Nat → List Nat)
     (one oneT : HashMap Nat Term) (nS entry : Nat) (entryRel : List (Nat × Term)) : Except String Cuts := do
+  let (S, T) := (w.S, w.T)
   let catching := T.handlers
   let mut cuts : Cuts := places.mapIdx fun j p => p.map fun p => { at_ := p, catches := catching.contains j }
   let mut same : HashMap Nat (List Same) := {}  -- by target block
-  let pos (j : Nat) : Option (Nat × Nat) := (places[j]?).join
-  let some p0 := pos entry | throw "no entry"
+  let some p0 := (places[entry]?).join | throw "no entry"
   cuts := cuts.set! entry (some { at_ := p0, rel := entryRel })
   let mut todo : Array Nat := #[entry]
   let mut steps := 0
@@ -168,7 +170,7 @@ def findCuts (S T : Prog) (places : Array (Option (Nat × Nat))) (liveS liveT : 
     steps := steps + 1
     if steps > 40 * places.size + 1000 then throw "the claims do not settle"
     let some c := (cuts[j]?).join | throw s!"no cut {j}"
-    let es ← match walk S T pos (fun _ => false) fuel c.start (c.src S) T.blocks[j]!.ops T.blocks[j]!.exit with
+    let es ← match walk w fuel c.start (c.src S) T.blocks[j]!.ops T.blocks[j]!.exit with
       | .ok es => .ok es
       | .error m => .error s!"target block {j} (source {c.at_.1}:{c.at_.2}): {m}\n  facts {repr c.facts}\n  rel {repr c.rel}"
     for (k, y) in es do

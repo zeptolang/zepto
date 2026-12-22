@@ -15,6 +15,7 @@ deriving DecidableEq, Repr, Inhabited, Hashable, Ord
 inductive Op1 | not | fneg | fabs | fsqrt | ffloor | fceil | itof | ftoi
   | flag (code : Nat)  -- 1 if the flags n z c v (bits 3 2 1 0) fulfil the ARM64 condition code, else 0
   | xflag (cc : Nat)   -- 1 if the flags of x86-64 (bits as in RFLAGS) fulfil the condition cc of jcc, setcc, cmovcc, else 0
+  | known              -- the same value; the translator says that it holds a list, a string or a map here (it may be none before)
   | cvtt               -- the float cut to an int, 0x8000000000000000 if it does not fit (cvttsd2si)
 deriving DecidableEq, Repr, Hashable, Ord
 
@@ -48,6 +49,19 @@ inductive Term
   | find (e : Nat) (m k : Term)
 deriving DecidableEq, Repr, Inhabited, Hashable, Ord
 
+/-- What a load reads: n bytes, or a header word of a list, a string or a map. -/
+inductive Access | bytes (n : Nat) | header
+deriving DecidableEq, Repr
+
+/-- The loads in t, with their addresses. -/
+def Term.reads : Term → List (Access × Term)
+  | .load _ n a => (.bytes n, a) :: a.reads
+  | .hdr _ a => (.header, a) :: a.reads
+  | .op1 _ a | .lo _ _ a => a.reads
+  | .op2 _ a b | .find _ a b => a.reads ++ b.reads
+  | .op3 _ a b c => a.reads ++ b.reads ++ c.reads
+  | _ => []
+
 def Term.regs : Term → List Nat
   | .reg r => [r]
   | .lo _ _ a | .op1 _ a | .load _ _ a | .hdr _ a => a.regs
@@ -63,11 +77,21 @@ def FRel.bit : FRel → Mask | .lt => 1 | .eq => 2 | .gt => 4 | .un => 8
 
 def FRel.swap : FRel → FRel | .lt => .gt | .gt => .lt | r => r
 
-abbrev Pos := Nat × Nat
+/-- Where a call stands in the program (its error names the line), and which of its arguments, and whether its result, are floats: with that
+and the values an environment knows everything that the other function can see. -/
+structure Site where
+  line : Nat := 0
+  file : Nat := 0
+  args : List Bool := []
+  dst : Option Bool := none
+deriving DecidableEq, Repr, Inhabited
 
 /-- `thrown v w`: an error; v is its message, as `rt_unwind` hands it to `catch`. `stop w`: the process ends in the call, by `exit`, a
 crash, or because someone who watches has seen enough: with it the theorems speak of programs that run forever, too (`Env.watch`). -/
 inductive Outcome (World : Type) | ret (v : W) (w : World) | thrown (v : W) (w : World) | stop (w : World)
+
+/-- What is left of it if nobody takes the value. -/
+def Outcome.dropped {World : Type} : Outcome World → Outcome World | .ret _ w => .ret 0 w | o => o
 
 def Outcome.returns {World : Type} : Outcome World → Bool | .ret .. => true | _ => false
 
@@ -83,8 +107,12 @@ structure Env where
   load : World → Nat → W → W
   hdr : World → W → W
   store : World → Nat → W → W → World
-  call : World → Option String → List W → Pos → Outcome World
-  junk : World → Nat → W
+  /-- Whether a load at this address gives something, and a store; else the processor ends the process there. -/
+  canRead : World → Access → W → Bool
+  canWrite : World → Nat → W → Bool
+  call : World → Option String → List W → Site → Outcome World
+  /-- What a location holds when nothing is known of it; the first number is another one each time. -/
+  junk : Nat → World → Nat → W
   f1 : Op1 → W → W
   f2 : Op2 → W → W → W
   f3 : Op3 → W → W → W → W
@@ -96,10 +124,17 @@ structure Env where
   fmul_comm : ∀ a b, f2 .fmul a b = f2 .fmul b a
   /-- `fma` of the runtime for x86-64 only computes. -/
   fma_call : ∀ w a b c pos, call w (some "fma") [a, b, c] pos = .ret (f3 .fmadd a b c) w
-  /-- A `store` of the generated code never changes a header word (only the runtime does). -/
+  /-- A header word is a word in memory like others, but a `store` of the generated code never changes one (only the runtime does), and never
+  changes what can be read. -/
+  hdr_load : ∀ w a, canRead w .header a = true → hdr w a = load w 8 a ∧ canRead w (.bytes 8) a = true
   hdr_store : ∀ w s a v x, hdr (store w s a v) x = hdr w x
+  read_store : ∀ w s a v k x, canRead (store w s a v) k x = canRead w k x
+  /-- What `map_find` gives is null or the address of a word. -/
+  find_slot : ∀ w m k, find w m k ≠ 0 → canRead w (.bytes 8) (find w m k) = true ∧ canWrite w 8 (find w m k) = true
   /-- `map_find` only looks. -/
   find_call : ∀ w m k pos, call w (some "map_find") [m, k] pos = .ret (find w m k) w
+  /-- Whether the caller takes the value, and as a float or not, changes nothing but the value. -/
+  call_drop : ∀ w f args pos, (call w f args { pos with dst := none }).dropped = (call w f args pos).dropped
   /-- `overflow` and `badIndex` do not return. -/
   noret_call : ∀ s w args pos, noret s = true → (call w (some s) args pos).returns = false
   /-- The message of an error is a text, never null. -/
@@ -210,6 +245,7 @@ def Env.round (E : Env) (r : FRel) (o : Op2) (a : W) : W :=
 def Env.e1 (E : Env) (o : Op1) (a : W) : W :=
   match o with
   | .not => ~~~a
+  | .known => a
   | .flag c => b2w (condHolds c a)
   | .xflag c => b2w (xHolds c a)
   | .fneg => a ^^^ minInt

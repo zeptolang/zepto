@@ -635,6 +635,7 @@ theorem mkFlag_eval {ρ : Rho E} {cc : Nat} {f : Term} {v : W} (h : f.eval ρ = 
 theorem mkOp1_eval {ρ : Rho E} {o : Op1} {a : Term} {v : W} (h : a.eval ρ = some v) : (mkOp1 o a).eval ρ = some (E.e1 o v) := by
   unfold mkOp1
   split
+  · exact h
   · exact mkFlag_eval h
   · exact mkOp2_eval h rfl
   · exact mkOp2_eval h rfl

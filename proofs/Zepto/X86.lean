@@ -7,8 +7,6 @@ reads a high half), the flags 64, the word at rsp + 8k is 100 + k, the k-th argu
 namespace Zepto
 open Std (HashMap HashSet)
 
-/-- Nothing writes here: what the manual calls undefined. As it is never known, code that depends on it is not accepted. -/
-def unknownLoc : Nat := 65
 /-- Holds a result while the operands are still read. -/
 def tmpLoc : Nat := 66
 
@@ -140,7 +138,7 @@ def XCtx.ins (c : XCtx) (i : Nat) : Except String (XIns × Nat) := do
   let i := i + 1
   let cc := op % 16
   let flags := Term.reg flagsLoc
-  let undefined := Op.set flagsLoc (.reg unknownLoc)
+  let undefined := Op.any flagsLoc
   -- d = o a b with its flags, or only the flags. After AND, OR, XOR and TEST CF and OF are 0, the others by the result: as after a subtraction of 0.
   let arith (o : Op2) (a b : Term) (put : Option (Term → Except String Op)) : Except String (List Op) := do
     let r := Term.op2 o a b
@@ -189,7 +187,7 @@ def XCtx.ins (c : XCtx) (i : Nat) : Except String (XIns × Nat) := do
       | 2 => return ← done [← toReg m (.op1 .not x)] next  -- NOT: no flags
       | 3 => return ← done (← arith .sub (.cst 0) x (some (toReg m))) next  -- NEG: 0 - x, also in the flags
       | 5 => return ← done [undefined, .set tmpLoc (.op2 .mul (.reg 0) x), .set 2 (.op2 .smulh (.reg 0) x), .set 0 (.reg tmpLoc)] next  -- rdx:rax = rax * x
-      | 7 => return ← done [undefined, .guard (.op3 .divBad (.reg 2) (.reg 0) x) "#DE" [] (0, 0),
+      | 7 => return ← done [undefined, .guard (.op3 .divBad (.reg 2) (.reg 0) x) "#DE" [] {},
           .set tmpLoc (.op3 .divq (.reg 2) (.reg 0) x), .set 2 (.op3 .remq (.reg 2) (.reg 0) x), .set 0 (.reg tmpLoc)] next
       | _ => bad
     | _ => bad
@@ -285,11 +283,11 @@ def x86Prog (f : Fn) : Except String (Prog × Nat × List (Nat × Nat)) := do
   let size := c.size
   let mut rel : HashMap Nat Rel := {}
   for r in f.rels do rel := rel.insert r.at_ r
-  let mut posAt : HashMap Nat Pos := {}
-  for (w, p) in f.lines do posAt := posAt.insert w p
-  let cls (r : Nat) : Bool := f.tidy.float[r]?.getD false
-  let args (l : List Nat) : List Nat := xArgLocs slotLoc (l.map cls)
-  let out := f.tidy.blocks.foldl (fun n b => b.foldl (fun n i => (args i.args).foldl (fun n l => if l ≥ slotLoc 0 then max n (l - slotLoc 0 + 1) else n) n) n) 0
+  let posAt ← linesOf f
+  if !increasing (f.rels.toList.map (·.at_)) || f.rels.any (·.sym == frameSym) then throw "the addresses are not in order"
+  let cls := f.tidy.isFloat
+  let calls := f.tidy.blocks.map fun b => sigsOf cls (xArgLocs slotLoc) b.toList
+  let out := stackWords (calls.toList.flatMap (·.map (·.args)))
   let ns := f.saved.length
   let words := (ns + f.slots + f.frameWords + out + 1) / 2 * 2
   let frameEnd := words - ns - f.slots
@@ -323,12 +321,17 @@ def x86Prog (f : Fn) : Except String (Prog × Nat × List (Nat × Nat)) := do
   let mut code : Array (Option (XIns × Nat)) := Array.replicate size none  -- by the byte where it begins; none in `code` and in `rets`: inside of one
   let mut rets : HashSet Nat := {}
   let mut leads : HashSet Nat := HashSet.ofList (start :: f.at_.toList)
+  let mut read := if overflow.isSome then 1 else 0  -- how many addresses are read
   let mut j := i
   for _ in [0:size] do
     if j ≥ size then break
     if is j up then rets := rets.insert j; j := j + up.length
     else
       let (x, next) ← ctx.ins j
+      for k in [j:next] do if rel.contains k && !({ ctx with rel := rel.erase k }.ins j).toBool then read := read + 1
+      -- a function of C with a result of 8 bits leaves anything above al: movzx eax, al must follow if the result is used
+      let small := match x with | .call s => f.low8.contains s | _ => false
+      let next := if small && is next [0x0f, 0xb6, 0xc0] then next + 3 else next
       code := code.set! j (some (x, next))
       match x with
       | .jmp t => leads := leads.insert t.toNat
@@ -337,27 +340,23 @@ def x86Prog (f : Fn) : Except String (Prog × Nat × List (Nat × Nat)) := do
       | _ => pure ()
       j := next
   if j ≠ size then throw "the last instruction goes beyond the end"
+  if read ≠ f.rels.size then throw "an address where no instruction reads one"
   for t in leads do if t ≠ start ∧ ((code[t]?).join).isNone ∧ !rets.contains t then throw s!"a jump into the middle of an instruction or out of the function: {t}"
   -- the calls of the IR, block by block, in the order in which the code has them
   let mut sigs : HashMap Nat (List Sig) := {}
-  let mut results : HashMap Nat (List Nat) := {}
+  let mut results : HashMap Nat (Option Bool) := {}
   let mut order : HashSet Nat := {}
   for h : k in [0:f.tidy.blocks.size] do
-    let b := f.tidy.blocks[k]
-    let mut l : List Sig := []
-    for x in b do
-      if x.op == "call" || x.op == "callr" then
-        l := { sym := if x.op == "call" then some x.sym else none, args := args x.args, dst := if x.dst.any cls then 32 else 0, used := x.dst.isSome } :: l
     let w := f.at_[k]!
-    sigs := sigs.insert w ((sigs.getD w []) ++ l.reverse)
+    sigs := sigs.insert w ((sigs.getD w []) ++ calls[k]!)
     order := order.insert w
-    if let some x := b.back? then if x.op == "ret" then results := results.insert w ((x.a.map fun a => if cls a then 32 else 0).toList)
+    if let some x := f.tidy.blocks[k].back? then if x.op == "ret" then results := results.insert w (x.a.map cls)
   let mut blocks : Array Block := Array.replicate (size + 1) {}
   let mut stackCall := false
   let mut cur : Option Nat := some start
   let mut ops : List Op := f.saved.zipIdx.reverse.map fun (r, k) => .set (save k) (.reg r)
   let mut todo : List Sig := []
-  let mut ret : Option (List Nat) := none
+  let mut ret : Option (Option Bool) := none
   let mut more : Array Block := #[]
   let mut sites : List (Nat × Nat) := []
   let close (blocks : Array Block) (cur : Option Nat) (ops : List Op) (exit : Exit) : Array Block :=
@@ -376,7 +375,7 @@ def x86Prog (f : Fn) : Except String (Prog × Nat × List (Nat × Nat)) := do
     if rets.contains i then
       let some r := ret | throw "a return where the IR has none"
       let back := f.saved.zipIdx.map fun (r, k) => Op.set r (.reg (save k))
-      blocks := close blocks cur (back ++ ops) (.ret ((r ++ xKept).map .reg))
+      blocks := close blocks cur (back ++ ops) (.ret r (((r.map fun _ => resultLoc r).toList ++ xKept).map .reg))
       cur := none; ops := []; i := i + up.length
       continue
     let some (x, next) := code[i]! | throw "no instruction"
@@ -388,33 +387,31 @@ def x86Prog (f : Fn) : Except String (Prog × Nat × List (Nat × Nat)) := do
     | .call _ | .callr _ =>
       let sym := match x with | .call s => some s | _ => none
       let target : List Term := match x with | .callr r => [.reg r] | _ => []
-      let pos := posAt.getD next (0, 0)
-      -- a function of C with a result of 8 bits leaves anything above al: movzx eax, al must follow if the result is used
-      let small := sym.any f.low8.contains
-      let after := if small && is next [0x0f, 0xb6, 0xc0] then next + 3 else next
+      let behind := i + (match x with | .call _ => 5 | _ => next - i)  -- the place that the call goes back to
+      let (line, file) := posAt.getD behind (0, 0)
       match todo with
       | s :: r =>
         if s.sym ≠ sym then throw s!"{repr sym} is called instead of {repr s.sym}"
-        if small && s.used && after = next then throw s!"the result of {repr sym} is only in al"
+        if behind = next && s.site.dst.isSome && sym.any f.low8.contains then throw s!"the result of {repr sym} is only in al"
         if sym = some "rt_try_enter" then
           let t := size + 1 + more.size
           more := (more.push { ops := [.set 0 (.cst 0)], exit := .jmp next }).push
             { ops := xKept.map (fun l => .set l (.reg (snapLoc i l))) ++ [.set 0 (.reg excLoc)], exit := .jmp next }
           sites := (t + 1, i) :: sites
-          blocks := close blocks cur (xKept.map (fun l => .set (snapLoc i l) (.reg l)) ++ ops) (.enter (.reg 7) pos t (t + 1))
+          blocks := close blocks cur (xKept.map (fun l => .set (snapLoc i l) (.reg l)) ++ ops) (.enter (.reg 7) { s.site with line, file } t (t + 1))
           cur := none; ops := []
-        else ops := .call sym (target ++ s.args.map .reg) (some s.dst) pos :: ops
+        else ops := .call sym (target ++ s.args.map .reg) (some (resultLoc s.site.dst)) { s.site with line, file } :: ops
         todo := r
       | [] => match sym with
-        | some "overflow" => ops := .call sym [] none pos :: ops
-        | some "badIndex" => ops := .call sym [.reg 7, .reg 6] none pos :: ops
+        | some "overflow" => ops := .call sym [] none { line, file } :: ops
+        | some "badIndex" => ops := .call sym [.reg 7, .reg 6] none { line, file, args := [false, false] } :: ops
         | some "rt_stack_overflow" =>
           if overflow ≠ some (i : Int) then throw "rt_stack_overflow"
           stackCall := true
-          ops := .call sym [] none pos :: ops  -- only the check that is left out leads here: the IR has no such call
+          ops := .call sym [] none { line, file } :: ops  -- only the check that is left out leads here: the IR has no such call
         | _ => throw s!"{repr sym} is called and the IR does not call it"
-      i := after
-  blocks := close blocks cur ops .trap
+      i := next
+  blocks := close blocks cur ops .nowhere  -- behind the last byte
   if !todo.isEmpty then throw "calls are missing"
   if overflow.isSome && !stackCall then throw "the check of the stack leads to something else"
   return ({ blocks := blocks.set! size { ops := [], exit := .jmp start } ++ more, killed := xKilled out }, size, sites.reverse)

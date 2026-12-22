@@ -9,7 +9,9 @@ structure Mem where
   heads : HashMap UInt64 W := {}
   out : Array Int := #[]
 
+/-- `heads`: the header words. They stand apart from the bytes, where no store finds them. -/
 def Mem.load (m : Mem) (size : Nat) (a : W) : W :=
+  if size = 8 ∧ (UInt64.ofBitVec a) ∈ m.heads then m.heads.getD (UInt64.ofBitVec a) 0 else
   (List.range size).foldl (fun v k => v ||| BitVec.ofNat 64 ((m.bytes.getD (UInt64.ofBitVec a + k.toUInt64) 0).toNat <<< (8 * k))) 0
 
 def Mem.store (m : Mem) (size : Nat) (a v : W) : Mem :=
@@ -98,14 +100,16 @@ theorem ended_ne {r : Outcome Mem} {v : W} {w : Mem} (h : ended r = .thrown v w)
   | thrown a b => exact safe_ne (r := .thrown a b) h
 
 /-- `find`: where the value of a key is, 0 if it is not there. `call`: the functions besides those of the maps. -/
-def Env.machine (sym : String → W) (find : W → W → W) (call : Mem → Option String → List W → Pos → Outcome Mem) : Env where
+def Env.machine (sym : String → W) (find : W → W → W) (call : Mem → Option String → List W → Site → Outcome Mem) : Env where
   World := Mem
   symAddr := sym
   pageAddr s o := (sym s + BitVec.ofInt 64 o) &&& ~~~0xFFF
   load := Mem.load
   hdr w a := w.heads.getD (UInt64.ofBitVec a) 0
   store := Mem.store
-  call w f args pos := match f, args with
+  canRead w k a := a != 0 && match k with | .bytes _ => true | .header => w.heads.contains (UInt64.ofBitVec a)
+  canWrite _ _ a := a != 0
+  call w f args pos := let pos := { pos with dst := none }; match f, args with
     | some "map_find", [m, k] => .ret (find m k) w
     | some "map_getOr", [m, k, d] => .ret (if find m k = 0 then d else w.load 8 (find m k)) w
     | some "map_at", [m, k] => if find m k = 0 then ended (call w f args pos) else .ret (w.load 8 (find m k)) w
@@ -114,7 +118,7 @@ def Env.machine (sym : String → W) (find : W → W → W) (call : Mem → Opti
     | some "overflow", _ => ended (call w f args pos)
     | some "badIndex", _ => ended (call w f args pos)
     | _, _ => safe (call w f args pos)
-  junk _ l := BitVec.ofNat 64 (0x1234567800000000 + l)  -- what a call leaves: nobody may look at it
+  junk n _ l := BitVec.ofNat 64 (0x1234567800000000 + 0x10000000 * n + l)  -- nobody may look at it
   -- the other operations are defined by these: `Env.e1`, `Env.e2`, `Env.e3`
   f1 o a := match o with | .fsqrt => bitsOf (fl a).sqrt | .itof => bitsOf (Int64.ofBitVec a).toFloat | .cvtt => cvtt a | _ => 0
   f2 o a b := match o with
@@ -126,8 +130,15 @@ def Env.machine (sym : String → W) (find : W → W → W) (call : Mem → Opti
   fadd_comm := either_comm _
   fmul_comm := either_comm _
   fma_call := by intros; rfl
+  hdr_load := by
+    intro w a h
+    simp only [Bool.and_eq_true, bne_iff_ne] at h
+    exact ⟨by simp only [Mem.load, HashMap.contains_iff_mem.1 h.2, and_self, ite_true], by simpa using h.1⟩
   hdr_store := by intros; rfl
+  read_store := by intros; rfl
+  find_slot := by intro w m k h; exact ⟨by simpa using h, by simpa using h⟩
   find_call := by intros; rfl
+  call_drop := by intros; rfl
   noret_call := by
     intro s w args pos h
     simp only [noret, Bool.or_eq_true, beq_iff_eq] at h

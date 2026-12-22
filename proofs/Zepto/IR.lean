@@ -12,7 +12,7 @@ structure Ins where
   cond : Cond
   size : Nat
   hdr : Bool
-  pos : Pos
+  pos : Nat × Nat  -- line and file
   sym : String
   t : Nat
   e : Nat
@@ -47,7 +47,7 @@ structure Fn where
   at_ : Array Nat := #[]
   code : Array Nat := #[]
   rels : Array Rel := #[]
-  lines : Array (Nat × Pos) := #[]
+  lines : Array (Nat × Nat × Nat) := #[]  -- of the calls: the place behind it, line, file
   -- only for x86-64: `after` is what `optimize` leaves, `tidy` what the code was made of
   tidy : Code := {}
   place2 : Array (Option Nat) := #[]  -- which block of `tidy` block k of `after` is, if it is one
@@ -138,47 +138,49 @@ def op1Of : String → Option Op1
 def op3Of : String → Option Op3
   | "fmadd" => some .fmadd | "fmsub" => some .fmsub | "fnmsub" => some .fnmsub | "fnmadd" => some .fnmadd | _ => none
 
-/-- What one instruction does. A division, a shift by 64 or more and so on mean what the ARM64 instruction does. With
-`plain`, a load of a header word is a load like any other and `map_find` and `fma` calls like any other. -/
-def Ins.ops (plain : Bool) (i : Ins) : Except String (List Op) := do
+def Code.isFloat (c : Code) (r : Nat) : Bool := c.float[r]?.getD false
+
+/-- The place of an instruction that calls, and what it passes. -/
+def Ins.site (float : Nat → Bool) (i : Ins) : Site := { line := i.pos.1, file := i.pos.2, args := i.args.map float, dst := i.dst.map float }
+
+/-- What one instruction does. A division, a shift by 64 or more and so on mean what the ARM64 instruction does. Without `marks`, a load of
+a header word is a load like any other. -/
+def Ins.ops (marks : Bool) (float : Nat → Bool) (i : Ins) : Except String (List Op) := do
   let need : Option Nat → Except String Nat := fun r => match r with | some r => .ok r | none => .error s!"{i.op}: an operand is missing"
   let r : Nat → Term := Term.reg
   let imm : Term := .cst (BitVec.ofInt 64 i.imm)
   let b : Term := match i.b with | some b => r b | none => imm
+  let overflow (o : Op2) (a b : Term) : Op := .guard (.op2 o a b) "overflow" [] { line := i.pos.1, file := i.pos.2 }
+  let sym : Except String Term := if i.sym = frameSym then .error "the address of the frame by its name" else .ok (.sym i.sym i.imm)
   match i.op with
   | "nop" => return []
   | "const" | "fconst" => return [.set (← need i.dst) imm]
-  | "addr" => return [.set (← need i.dst) (.sym i.sym i.imm)]
-  | "mov" | "fbits" | "bitsf" => return [.set (← need i.dst) (r (← need i.a))]
+  | "addr" => return [.set (← need i.dst) (← sym)]
+  | "mov" | "fbits" | "bitsf" => let a := r (← need i.a); return [.set (← need i.dst) (if i.hdr && marks then .op1 .known a else a)]
   | "frame" => return [.set (← need i.dst) (.sym frameSym (8 * i.imm))]
   | "set" => return [.set (← need i.dst) (.op2 (.cmp i.cond) (r (← need i.a)) b)]
   | "fset" => return [.set (← need i.dst) (.op2 (.fcmp i.cond) (r (← need i.a)) (r (← need i.b)))]
-  | "addv" => return [.guard (.op2 .ovfAdd (r (← need i.a)) b) "overflow" [] i.pos, .set (← need i.dst) (.op2 .add (r (← need i.a)) b)]
-  | "subv" => return [.guard (.op2 .ovfSub (r (← need i.a)) b) "overflow" [] i.pos, .set (← need i.dst) (.op2 .sub (r (← need i.a)) b)]
-  | "mulv" => return [.guard (.op2 .ovfMul (r (← need i.a)) b) "overflow" [] i.pos, .set (← need i.dst) (.op2 .mul (r (← need i.a)) b)]
+  | "addv" => return [overflow .ovfAdd (r (← need i.a)) b, .set (← need i.dst) (.op2 .add (r (← need i.a)) b)]
+  | "subv" => return [overflow .ovfSub (r (← need i.a)) b, .set (← need i.dst) (.op2 .sub (r (← need i.a)) b)]
+  | "mulv" => return [overflow .ovfMul (r (← need i.a)) b, .set (← need i.dst) (.op2 .mul (r (← need i.a)) b)]
   | "neg" => return [.set (← need i.dst) (.op2 .sub (.cst 0) (r (← need i.a)))]
-  | "negv" => return [.guard (.op2 .ovfSub (.cst 0) (r (← need i.a))) "overflow" [] i.pos, .set (← need i.dst) (.op2 .sub (.cst 0) (r (← need i.a)))]
+  | "negv" => return [overflow .ovfSub (.cst 0) (r (← need i.a)), .set (← need i.dst) (.op2 .sub (.cst 0) (r (← need i.a)))]
   | "min" => let a := r (← need i.a); let b := r (← need i.b); return [.set (← need i.dst) (.op3 .sel (.op2 (.cmp .lt) a b) a b)]
   | "max" => let a := r (← need i.a); let b := r (← need i.b); return [.set (← need i.dst) (.op3 .sel (.op2 (.cmp .gt) a b) a b)]
-  | "bound" => return [.guard (.op2 (.cmp .uge) (r (← need i.a)) b) "badIndex" [r (← need i.a), b] i.pos]
+  | "bound" =>
+    let a := r (← need i.a)
+    return [.guard (.op2 (.cmp .uge) a b) "badIndex" [a, b] { line := i.pos.1, file := i.pos.2, args := [false, false] }]
   | "load" | "store" =>
     let a := r (← need i.a)
     let addr : Term := match i.b with
       | some b => if i.size = 1 then .op2 .add a (r b) else .op2 .add a (.op2 .shl (r b) (.cst 3))
       | none => .op2 .add a imm
     if i.op == "store" then return [.store i.size addr (r (← need i.c))]
-    return [.set (← need i.dst) (if i.hdr && !plain then .hdr 0 addr else .load 0 i.size addr)]
-  | "loadg" => return [.set (← need i.dst) (.load 0 8 (.sym i.sym i.imm))]
-  | "storeg" => return [.store 8 (.sym i.sym i.imm) (r (← need i.a))]
-  | "call" =>
-    if i.sym == "map_find" && !plain then match i.args, i.dst with
-      | [m, k], some d => return [.set d (.find 0 (r m) (r k))]  -- it only looks (native/rt/map.c)
-      | _, _ => throw "map_find with other arguments"
-    if i.sym == "fma" && !plain then match i.args, i.dst with
-      | [a, b, c], some d => return [.set d (.op3 .fmadd (r a) (r b) (r c))]
-      | _, _ => throw "fma with other arguments"
-    return [.call (some i.sym) (i.args.map r) i.dst i.pos]
-  | "callr" => return [.call none (r (← need i.a) :: i.args.map r) i.dst i.pos]
+    return [.set (← need i.dst) (if i.hdr && marks then .hdr 0 addr else .load 0 i.size addr)]
+  | "loadg" => return [.set (← need i.dst) (.load 0 8 (← sym))]
+  | "storeg" => return [.store 8 (← sym) (r (← need i.a))]
+  | "call" => return [.call (some i.sym) (i.args.map r) i.dst (i.site float)]
+  | "callr" => return [.call none (r (← need i.a) :: i.args.map r) i.dst (i.site float)]
   | op => match op1Of op, op2Of op, op3Of op with
     | some o, _, _ => return [.set (← need i.dst) (.op1 o (r (← need i.a)))]
     | _, some o, _ => return [.set (← need i.dst) (.op2 o (r (← need i.a)) b)]
@@ -188,35 +190,37 @@ def Ins.ops (plain : Bool) (i : Ins) : Except String (List Op) := do
 def Ins.isEnter (i : Ins) : Bool := i.op == "call" && i.sym == "rt_try_enter"
 
 /-- `extra`: what a function gives back besides its result (registers that it must leave as they were). -/
-def Ins.exit? (extra : List Term) (i : Ins) : Option Exit :=
+def Ins.exit? (float : Nat → Bool) (extra : List Term) (i : Ins) : Option Exit :=
   let b : Term := match i.b with | some b => .reg b | none => .cst (BitVec.ofInt 64 i.imm)
   match i.op with
   | "jmp" => some (.jmp i.t)
   | "br" => i.a.map fun a => .br (.op2 (.cmp i.cond) (.reg a) b) i.t i.e
   | "fbr" => i.a.map fun a => .br (.op2 (.fcmp i.cond) (.reg a) b) i.t i.e
-  | "ret" => some (.ret ((i.a.map Term.reg).toList ++ extra))
+  | "ret" => some (.ret (i.a.map float) ((i.a.map Term.reg).toList ++ extra))
   | "dead" => some .trap
   | _ => none
 
-def Code.prog (plain : Bool) (extra : List Term) (c : Code) : Except String Prog := do
+/-- The instructions of a function as a program; the last block is where it begins. -/
+def Code.prog (marks : Bool) (extra : List Term) (c : Code) : Except String Prog := do
   let mut blocks := #[]
   let mut more : Array Block := #[]  -- behind them: after an rt_try_enter, then where its errors arrive
   for b in c.blocks do
     let some last := b.back? | throw "an empty block"
-    let some exit := last.exit? extra | throw s!"a block ends in {last.op}"
+    let some exit := last.exit? c.isFloat extra | throw s!"a block ends in {last.op}"
     let there := match exit with | .jmp t => t < c.blocks.size | .br _ t e => t < c.blocks.size && e < c.blocks.size | _ => true
     if !there then throw "a jump to a block that is not there"
     let mut out : Block := { ops := [], exit }
     for i in b.pop.reverse do
-      if (i.exit? extra).isSome then throw s!"{i.op} inside a block"
+      if (i.exit? c.isFloat extra).isSome then throw s!"{i.op} inside a block"
       if i.isEnter then
         let (some d, [a]) := (i.dst, i.args) | throw "rt_try_enter with other arguments"
         let t := c.blocks.size + more.size
         more := (more.push { out with ops := .set d (.cst 0) :: out.ops }).push { out with ops := .set d (.reg excLoc) :: out.ops }
-        out := { ops := [], exit := .enter (.reg a) i.pos t (t + 1) }
-      else out := { out with ops := (← i.ops plain) ++ out.ops }
+        out := { ops := [], exit := .enter (.reg a) (i.site c.isFloat) t (t + 1) }
+      else out := { out with ops := (← i.ops marks c.isFloat) ++ out.ops }
     blocks := blocks.push out
-  return { blocks := (blocks ++ more).push { ops := [], exit := .jmp 0 } }  -- the last block is where the function begins
+  if c.blocks.isEmpty then throw "no blocks"
+  return { blocks := (blocks ++ more).push { ops := [], exit := .jmp 0 } }
 
 /-- The blocks that catch errors, in the order of the tries. -/
 def Prog.handlers (p : Prog) : List Nat := p.blocks.toList.filterMap fun b => match b.exit with | .enter _ _ _ h => some h | _ => none

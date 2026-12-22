@@ -1,6 +1,6 @@
-"""The switches of the runtime tests (ZEPTO_TEST_KILL, ZEPTO_TEST_FSYNC, ZEPTO_TEST_CUT, ZEPTO_TEST_SECONDS,
+"""The switches of the runtime tests (ZEPTO_TEST_KILL, _FSYNC, _CUT and _NOBUFS, ZEPTO_TEST_SECONDS,
 ZEPTO_TEST_RESUME) do nothing in a program built the ordinary way: an environment variable must not kill a
-service, fail its writes or skip tests. The first three are not in the runtime of a release at all: only in
+service, fail its writes or skip tests. The first four are not in the runtime of a release at all: only in
 that of tests/test_runtime.sh (ZEPTO_TEST_RT); the other two are obeyed by a build with ZEPTO_RUNTIME_TESTS=1.
 
     python3 tests/web/test_hooks.py path/to/zepto
@@ -49,7 +49,7 @@ def main():
     hooked = hooks()
     with tempfile.TemporaryDirectory() as d:
         lib = os.path.join(os.path.dirname(os.path.realpath(zepto)), "../lib/zepto")
-        names = [(n, a) for n in ("KILL", "FSYNC", "CUT") for a in ("arm64", "amd64") if b"ZEPTO_TEST_" + n.encode() in open(f"{lib}/rt_{a}.elf", "rb").read()]
+        names = [(n, a) for n in ("KILL", "FSYNC", "CUT", "NOBUFS") for a in ("arm64", "amd64") if b"ZEPTO_TEST_" + n.encode() in open(f"{lib}/rt_{a}.elf", "rb").read()]
         c(names == [], "the runtime of a release does not know the switches", names)
         flag = os.path.join(d, "fail")
         open(flag, "w").close()

@@ -30,8 +30,9 @@ def places():
         if not re.search(r"^(?:\w+ )*_Noreturn (?:\w+ )*void " + s + r"\([^;]*\{", c, re.M): out.append(f"native/rt: {s} is no _Noreturn function any more")
     # law hdr_store: a list is written through elem_store or a literal, everything else goes to a new object, a box or a global
     # Which file calls how often what writes into memory: `Ins("store"`, `store(`, `elem_store(`, `storeg`, without the functions of these names.
-    # escape.zepto: only with ZEPTO_ESCAPE=check, into a place in the frame that holds no value which is read again
-    known = {"data.zepto": 9, "escape.zepto": 1, "gen.zepto": 5, "ncalls.zepto": 3, "obj.zepto": 3, "tables.zepto": 5, "test.zepto": 4, "web.zepto": 6}
+    # escape.zepto: with ZEPTO_ESCAPE=check into a place in the frame that holds no value which is read again; and `cap`, not a length nor a
+    # data pointer, of the places for lists and maps, where a function begins and no list is there yet
+    known = {"data.zepto": 9, "escape.zepto": 2, "gen.zepto": 5, "ncalls.zepto": 3, "obj.zepto": 3, "tables.zepto": 5, "test.zepto": 4, "web.zepto": 6}
     for f in sorted(glob.glob(os.path.join(root, "selfgen/*.zepto"))):
         n, want = len(re.findall(r'Ins\("storeg?"|[.](?:elem_)?store\(', open(f).read())), known.get(os.path.basename(f), 0)
         if n != want: out.append(f"{f}: {n} places write memory, {want} were looked at: does one of them write a length or a data pointer of a list, a string or a map that a program holds?")

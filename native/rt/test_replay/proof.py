@@ -253,6 +253,8 @@ def one_try(name):
                 if x == y: res["data_same"] += 1
                 elif x.startswith(y): res["data_prefix"] += 1
                 else: res["bad"].append(f"log {logs[0]}: another data file ({len(x)} bytes, recorded {len(y)})")
+            elif len(logs) == 1 and lines and lines[-1].get("end", 0) < lines[-1].get("first", 0): res["begun"] += 1 # killed when it had just begun this log, and those before it are gone
+            else: res["bad"].append(f"log {logs[0]}: no data file to compare: played {os.path.exists(a)}, recorded {os.path.exists(b)}")
         for i, logs in enumerate(g): # from the middle of a process: what older runs stored comes from the recording
             for no in logs[1:] if name != "s01-load" else []:
                 out = f"{w}/out{i}"

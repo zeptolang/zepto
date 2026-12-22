@@ -106,7 +106,7 @@ fn chained_fixups(nseg: int, seg: int, seg_off: int, starts: [int], imports: [st
     return b
 }
 
-fn build_macho(p: MachProgram, rt: RtImage, tls_img: TlsImage? = none) -> [int] {
+fn build_macho(p: MachProgram, rt: RtImage, tls_img: TlsImage? = none) -> str {
     let m = p.m
     let text_size = len(p.text) * p.unit
     # The runtime's adrp instructions need it at the same offset in a 4 KB page as in its image.
@@ -239,28 +239,29 @@ fn build_macho(p: MachProgram, rt: RtImage, tls_img: TlsImage? = none) -> [int] 
     head.extend(c.b)
     if len(head) > macho_head { fail("native: no room for the load commands") }
 
-    let out = [0] * sig_at
-    copy_into(out, 0, head, 0, len(head))
-    for i, w in enumerate(p.text) {
-        put_le(out, macho_head + i * p.unit, w, p.unit)
-    }
-    copy_into(out, rt_at + rt.text_start, rt.file, rt.text_start, rt.text_end)
-    copy_into(out, rt_data_off + rt_at + rt.data - rt_data, rt.file, rt.data_off, len(rt.file))
-    copy_into(out, data_off, d, 0, len(d))
+    let out = FileText()
+    out.add(bytes(head))
+    out.zeros(macho_head)
+    out.add(code_text(p))
+    out.zeros(rt_at + rt.text_start)
+    out.add(rt.file[rt.text_start:rt.text_end])
+    out.zeros(rt_data_off + rt_at + rt.data - rt_data)
+    out.add(rt.file[rt.data_off:])
+    out.zeros(data_off)
+    out.add(bytes(d))
     if tls != none {
         let t = tls!
-        copy_into(out, tls_off, t.text, 0, len(t.text))
-        copy_into(out, tls_data_off + tls_text + t.data_at - tls_data, t.data, 0, len(t.data))
+        out.zeros(tls_off)
+        out.add(t.text)
+        out.zeros(tls_data_off + tls_text + t.data_at - tls_data)
+        out.add(t.data)
     }
-    copy_into(out, link_off, fixups, 0, len(fixups))
-    out[str_at] = 32  # the string table starts with an empty name
-    # The UUID is a hash of the file, so that the same program gives the same file.
-    let sum = sha256_bytes(out, 0, len(out))
-    sum[6] = (sum[6] & 0x0f) | 0x40
-    sum[8] = (sum[8] & 0x3f) | 0x80
-    copy_into(out, 32 + uuid_at, sum, 0, 16)
-    append_signature(out, text_end)
-    return out
+    out.zeros(link_off)
+    out.add(bytes(fixups))
+    out.zeros(str_at)
+    out.add(" ")  # the string table starts with an empty name
+    out.zeros(sig_at)
+    return sign(out.text(), 32 + uuid_at, text_end)
 }
 
 # The ad-hoc signature, as Go's cmd/internal/codesign writes it: a SuperBlob with one CodeDirectory
@@ -273,10 +274,24 @@ fn signature_size(code_size: int) -> int {
     return 12 + 8 + cs_dir_size + len(macho_id) + 1 + pages * 32
 }
 
-fn append_signature(code: [int], text_end: int) {
+# hex_bytes are the bytes that a text of hexadecimal digits stands for.
+fn hex_bytes(h: str) -> [int] {
+    let d = h.bytes()
+    let b = [0] * (len(d) // 2)
+    for k in range(len(b)) {
+        b[k] = hex_value(d[2 * k]) * 16 + hex_value(d[2 * k + 1])
+    }
+    return b
+}
+
+# sign adds the signature to the program code, and the UUID at uuid_at: a hash of the hashes of all pages, made while it is
+# still zero, so that the same program gives the same file. Every page is hashed once, only the first one, which holds the
+# UUID, again.
+fn sign(code: str, uuid_at: int, text_end: int) -> str {
     let n = len(code)
+    let page = 1 << cs_page_bits
     let size = signature_size(n)
-    let pages = (n + (1 << cs_page_bits) - 1) >> cs_page_bits
+    let pages = (n + page - 1) >> cs_page_bits
     let hash_at = cs_dir_size + len(macho_id) + 1
     let sig: [int] = []
     app_be(sig, 0xfade0cc0, 4)  # CSMAGIC_EMBEDDED_SIGNATURE
@@ -295,9 +310,11 @@ fn append_signature(code: [int], text_end: int) {
     }
     app_str(sig, macho_id)
     sig.append(0)
-    let page = 1 << cs_page_bits
-    for p in range(0, n, page) {
-        sig.extend(sha256_bytes(code, p, min(p + page, n)))
-    }
-    code.extend(sig)
+    let hashes = [sha256(code[p:p + page]) for p in range(0, n, page)]
+    let uuid = hex_bytes(sha256("".join(hashes)))[:16]
+    uuid[6] = (uuid[6] & 0x0f) | 0x40
+    uuid[8] = (uuid[8] & 0x3f) | 0x80
+    let first = code[:uuid_at] + bytes(uuid) + code[uuid_at + 16:page]
+    hashes[0] = sha256(first)
+    return first + code[page:] + bytes(sig) + bytes(hex_bytes("".join(hashes)))
 }

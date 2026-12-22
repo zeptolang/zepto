@@ -70,6 +70,7 @@ Str *str_c(const char *c) {
     return str_new((const u8 *)c, n);
 }
 
+// not static: strEq is inlined into programs too (release/rt_inline.sh)
 __attribute__((noinline)) bool rt_same_bytes(const u8 *p, const u8 *q, i64 n) { return p == q || same_bytes(p, q, n); }
 
 // Small enough to be compiled into its callers (LTO): most comparisons end at the length or at the only byte.
@@ -78,7 +79,7 @@ i64 strEq(Str *a, Str *b) {
     i64 n = a->len;
     if (n != b->len) return 0;
     if (n == 1) return a->p[0] == b->p[0];
-    return n == 0 || same(a->p, b->p, n);
+    return n == 0 || rt_same_bytes(a->p, b->p, n);
 }
 
 static inline i64 cmp_u64_be(u64 x, u64 y) {

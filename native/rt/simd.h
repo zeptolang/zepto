@@ -143,9 +143,5 @@ static inline __attribute__((always_inline)) bool same_bytes(const u8 *p, const 
     }
     return n == 0 || p[0] == q[0];
 }
-// The same out of line, unless the length is known when the program is compiled (a comparison with a literal, --release).
-bool rt_same_bytes(const u8 *p, const u8 *q, i64 n);
-static inline __attribute__((always_inline)) bool same(const u8 *p, const u8 *q, i64 n) {
-    return __builtin_constant_p(n) && n <= 32 ? same_bytes(p, q, n) : rt_same_bytes(p, q, n);
-}
+bool rt_same_bytes(const u8 *p, const u8 *q, i64 n); // the same out of line (str.c)
 #endif

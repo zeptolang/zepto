@@ -1,0 +1,192 @@
+# The second half of a release build: the object file that clang made of the .ll of `zc build --release --inline FILE`
+# becomes the program, with the ready runtime native/rt/rt_arm64.elf or rt_amd64.elf, the one of every build:
+#   zc link --release PROGRAM.o -o OUT --target T --rt RUNTIME [--tls TLS]
+# The file is read as a MachProgram, the machine code of a module before its addresses are known, so that link.zepto and
+# macho.zepto write the executable as they write that of the own generator. It is always ELF, for macOS too: clang makes
+# the same code for both, and there is one reader. Only what clang writes for such a program is understood; anything
+# else is refused by name, and nothing is guessed.
+#
+# What the .ll promises (LLGen.own in llgen.zepto): the names "$main" and "$init" for the two functions that the start
+# calls, "$tls" for the data of fetch, and the section .bss.zepto for the globals of the program, which the runtime
+# clears between tests and which the collector reads.
+
+struct ObjSection {
+    name: str
+    type: int  # 1 PROGBITS, 4 RELA, 8 NOBITS
+    flags: int  # 2 is in memory, 4 is code
+    off: int
+    size: int
+    link: int
+    info: int
+    align: int
+    part: str = ""  # where it goes: "$text", "$data", "bss", or "" for the debug information
+    at: int = 0  # and at which byte of it
+}
+
+struct ObjSymbol {
+    name: str
+    section: int  # 0: not in this file
+    value: int
+}
+
+struct ObjFile {
+    img: [int]
+    arch: int  # 183 is ARM64, 62 x86-64
+    sections: [ObjSection] = []
+    symbols: [ObjSymbol] = []
+
+    # place says where a symbol is: a name for `resolve` in link.zepto, and the distance from it.
+    fn place(self, s: ObjSymbol, add: int) -> (str, int) {
+        if s.section == 0 {
+            # LLVM writes a memcmp whose result is only compared with 0 as a call of bcmp
+            return (if s.name == "bcmp" { "memcmp" } else { s.name }, add)
+        }
+        if s.section >= len(self.sections) { fail(f"native: the object file has a symbol of an unknown kind: {s.name}") }
+        let sec = self.sections[s.section]
+        return (sec.part, sec.at + s.value + add)
+    }
+}
+
+fn obj_read(text: str) -> ObjFile {
+    let img = text.bytes()
+    if len(img) < 64 or not text.startswith("\x7fELF") or img[4] != 2 or img[5] != 1 or lt_u(img, 16, 2) != 1 {
+        fail("native: clang wrote no 64-bit ELF object file")
+    }
+    let o = ObjFile(img, lt_u(img, 18, 2))
+    let shoff = lt_u(img, 40, 8)
+    let count = lt_u(img, 60, 2)
+    let names = lt_u(img, shoff + lt_u(img, 62, 2) * 64 + 24, 8)
+    let symtab = -1
+    for k in range(count) {
+        let h = shoff + k * 64
+        let s = ObjSection(lt_cstr(img, names + lt_u(img, h, 4)), lt_u(img, h + 4, 4), lt_u(img, h + 8, 8), lt_u(img, h + 24, 8),
+            lt_u(img, h + 32, 8), lt_u(img, h + 40, 4), lt_u(img, h + 44, 4), lt_u(img, h + 48, 8))
+        if s.type != 8 and s.off + s.size > len(img) { fail(f"native: the object file ends within {s.name}") }
+        if s.type == 2 { symtab = k }
+        o.sections.append(s)
+    }
+    if symtab < 0 { fail("native: the object file has no symbols") }
+    let strs = o.sections[o.sections[symtab].link].off
+    for k in range(o.sections[symtab].size // 24) {
+        let e = o.sections[symtab].off + 24 * k
+        o.symbols.append(ObjSymbol(lt_cstr(img, strs + lt_u(img, e, 4)), lt_u(img, e + 6, 2), lt_u(img, e + 8, 8)))
+    }
+    return o
+}
+
+# obj_word is the word of 8 bytes at `at` with its sign: the addend of a relocation.
+fn obj_word(img: [int], at: int) -> int {
+    return ll_s64(img, at)
+}
+
+# obj_program lays the sections out behind the start stub and turns their relocations into those of link.zepto.
+fn obj_program(o: ObjFile, m: Module) -> MachProgram {
+    let img = o.img
+    let arm = o.arch == 183
+    let darwin = m.target.startswith("darwin/")
+    let stub_rels: [Rel] = []
+    let text: [int] = []
+    if arm {
+        let c = start_stub(m, darwin)
+        text = c.w
+        stub_rels = c.rels
+    } else {
+        let c = x86_start(m, darwin)
+        text = c.w
+        stub_rels = c.rels
+    }
+    let unit = if arm { 4 } else { 1 }
+    let p = MachProgram(m, text, [Placed(0, stub_rels)], {}, unit)
+    for s in o.sections {
+        if s.flags & 2 == 0 or s.size == 0 { continue }
+        if s.align > 16 { fail(f"native: the section {s.name} of the object file wants to lie at a multiple of {s.align}") }
+        if s.flags & 4 != 0 {
+            while len(text) * unit % 16 != 0 { text.append(if arm { 0xd503201f } else { 0xcc }) }
+            s.part = "$text"
+            s.at = len(text) * unit
+            if arm {
+                for k in range(s.off, s.off + s.size, 4) {
+                    text.append(img[k] | (img[k + 1] << 8) | (img[k + 2] << 16) | (img[k + 3] << 24))
+                }
+            } else {
+                text.extend(img[s.off:s.off + s.size])
+            }
+        } elif s.name == ".bss.zepto" {
+            s.part = "bss"
+            m.bss = s.size
+        } else {
+            pad_to(m.data, 16)
+            s.part = "$data"
+            s.at = len(m.data)
+            if s.type == 8 { m.data.extend([0] * s.size) } else { m.data.extend(img[s.off:s.off + s.size]) }
+        }
+    }
+    m.data_sym["$data"] = 0
+    for s in o.symbols {
+        if s.section == 0 or not s.name.startswith("$") { continue }
+        let at = o.place(s, 0)
+        if at.0 == "$text" { p.fn_at[s.name] = at.1 // unit } else { m.data_sym[s.name] = at.1 }
+    }
+    for s in o.sections {
+        if s.type != 4 { continue }
+        let to = o.sections[s.info]
+        let rels: [Rel] = []
+        for r in range(s.off, s.off + s.size, 24) {
+            let off = lt_u(img, r, 8)
+            let kind = lt_u(img, r + 8, 4)
+            let sym = o.symbols[lt_u(img, r + 12, 4)]
+            let at = o.place(sym, obj_word(img, r + 16))
+            if to.part == "$text" {
+                rels.append(Rel((to.at + off) // unit, obj_kind(kind, arm), at.0, at.1))
+            } elif to.part == "$data" {
+                if kind != (if arm { 257 } else { 1 }) { fail(f"native: a relocation of the kind {kind} in {to.name} is not known") }
+                if (to.at + off) % 8 != 0 { fail("native: misaligned address in the data") }
+                m.data_rel.append(DataRel(to.at + off, at.0, at.1))
+            } elif to.name.startswith(".debug_") {  # places in .text, or in another section of the debug information
+                let n = if kind == (if arm { 257 } else { 1 }) { 8 } elif kind == (if arm { 258 } else { 10 }) { 4 } else { 0 }
+                if n == 0 { fail(f"native: a relocation of the kind {kind} in {to.name} is not known") }
+                put_le(img, to.off + off, at.1, n)
+            }
+        }
+        if len(rels) > 0 { p.all.append(Placed(0, rels)) }
+    }
+    return p
+}
+
+# The kinds of relocations of code, by their numbers in ELF, as link.zepto has them.
+let obj_arm = {282: REL_CALL, 283: REL_CALL, 275: REL_PAGE, 277: REL_LO12, 278: REL_LO12_1, 284: REL_LO12_2, 285: REL_LO12_4,
+    286: REL_LO12S, 299: REL_LO12_16}  # CALL26, JUMP26, ADR_PREL_PG_HI21, ADD_ABS_LO12_NC, LDST8, 16, 32, 64 and 128_ABS_LO12_NC
+let obj_x86 = {2: REL_X86_PC, 4: REL_X86_PC, 10: REL_X86_ABS, 11: REL_X86_ABS}  # PC32, PLT32, 32, 32S
+
+fn obj_kind(kind: int, arm: bool) -> int {
+    let k = if arm { obj_arm.get(kind, -1) } else { obj_x86.get(kind, -1) }
+    if k < 0 { fail(f"native: a relocation of the kind {kind} in the code is not known") }
+    return k
+}
+
+# obj_lines is the table of the places of errors (lltable.zepto), from the debug information of the object file.
+fn obj_lines(o: ObjFile) -> [int] {
+    let f = LTFile(o.img, "", true)
+    for s in o.sections {
+        if s.name.startswith(".debug_") { f.sections.append(LTSection(s.name, 0, s.size, s.off)) }
+    }
+    return lt_table_of(f)
+}
+
+fn obj_link(path: str, target: str, rt: RtImage, tls_path: str) -> str {
+    let o = obj_read(read_file(path))
+    let m = Module(target=target, main_fn="$main", init_fn="$init")
+    for s in o.symbols {
+        if s.name == "$tls" { m.tls = true }
+    }
+    if o.arch != (if target.endswith("/amd64") { 62 } else { 183 }) { fail(f"native: the object file is not one for {target}") }
+    if m.tls and tls_path == "" { fail("native: the program needs the TLS blob") }
+    let tls = if m.tls { load_tls(read_file(tls_path)) } else { none }
+    check_images(m, rt, tls, o.arch)
+    let p = obj_program(o, m)
+    pad_to(m.data, 8)
+    m.data_sym["$lines"] = len(m.data)
+    m.data.extend(obj_lines(o))
+    if target.startswith("darwin/") { return build_macho(p, rt, tls) }
+    return build_elf(p, rt, tls)
+}

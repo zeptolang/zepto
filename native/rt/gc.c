@@ -4,8 +4,8 @@
 // Nothing is moved. The collector is conservative: every word of the stack, of the saved registers,
 // of the global variables and of every SCAN block that looks like an address inside a block keeps
 // that block alive, so compiled code needs no bookkeeping at all. ATOMIC blocks (text, numbers) are
-// not read. A collection runs when as much has been allocated as was alive after the last one (at
-// least 16 MB), so its cost is proportional to the allocation it follows.
+// not read. A collection runs when as much has been allocated as was alive after the last one, or earlier if it
+// costs little (MADE_PER_CYCLE), so its cost is proportional to the allocation it follows.
 //
 // ZEPTO_GC_STATS=1 prints the totals and the pauses to stderr when the program ends (tests/native/leak.sh).
 #include "gc.h"
@@ -14,46 +14,60 @@
 #include "sys.h"
 
 #define HEAD_PAGES 3 // the arena's own table lives in its first pages
-#define NCLS 15
+#define NCLS 29
 #define MAX_SMALL 8192
+// How much may be made until the next collection: as much as is alive, or 16 MB. But less if the collection will cost little, because
+// little is alive or most of it are texts and numbers, which nobody reads: 16 bytes for every cycle of marking, and at least 8 MB.
 #define MIN_HEAP (16ull << 20)
+#define LEAST_MADE (8ull << 20)
+#define MADE_PER_CYCLE 16
 #define SLOT_SHIFT 21 // 2 MB slots relative to heap_lo; every arena is > 2 MB so at most 2 overlap any slot
 #define SLOT_N 8192   // covers 16 GB of virtual address span in O(1)
 #define SCAN_CHUNK_WORDS 512ull
 
 _Static_assert(sizeof(Arena) <= HEAD_PAGES * PAGE - 8, "Arena exceeds HEAD_PAGES");
 
-static const u16 class_size[NCLS] = {16, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 2048, 4096, 8192};
-static const u16 class_cnt[NCLS] = {1024, 512, 341, 256, 170, 128, 85, 64, 42, 32, 21, 16, 8, 4, 2};
-static const u8 class_words[NCLS] = {16, 8, 6, 4, 3, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1};
-static const u8 class_pinfo[NCLS] = {8, 10, 32, 12, 34, 14, 36, 16, 38, 18, 40, 20, 22, 24, 26};
-static const u64 class_last_mask[NCLS] = {
-    0xffffffffffffffffull, 0xffffffffffffffffull, 0x00000000001fffffull, 0xffffffffffffffffull,
-    0x000003ffffffffffull, 0xffffffffffffffffull, 0x00000000001fffffull, 0xffffffffffffffffull,
-    0x000003ffffffffffull, 0x00000000ffffffffull, 0x00000000001fffffull, 0x000000000000ffffull,
-    0x00000000000000ffull, 0x000000000000000full, 0x0000000000000003ull,
-};
-
-// Multiplicative inverse + slot count + size for the 5 non-power-of-2 classes (48, 96, 192, 384, 768).
+// Up to 64 bytes a class for every 8 (the first two are the same: a run of free blocks needs two words), then four between a power of two
+// and the next where programs have many blocks, fewer above. All but the powers of two are found by a multiplication.
+static const u16 class_size[NCLS] = {16, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 448, 512, 640, 768, 1024, 1360, 2048, 2720, 4096, 5456, 8192};
+static const u16 class_cnt[NCLS] = {1024, 1024, 682, 512, 409, 341, 292, 256, 204, 170, 146, 128, 102, 85, 73, 64, 51, 42, 36, 32, 25, 21, 16, 12, 8, 6, 4, 3, 2};
+static const u8 class_words[NCLS] = {16, 16, 11, 8, 7, 6, 5, 4, 4, 3, 3, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+static const u8 class_pinfo[NCLS] = {8, 8, 32, 10, 34, 36, 38, 12, 40, 42, 44, 14, 46, 48, 50, 16, 52, 54, 56, 18, 58, 60, 20, 62, 22, 64, 24, 66, 26};
+// Multiplicative inverse + slot count + size for the classes that are no powers of 2.
 typedef struct PInfo {
     u32 mul;
     u16 cnt;
     u16 size;
 } PInfo;
 
-static const PInfo nonpow2_tab[5] = {
+static const PInfo nonpow2_tab[18] = {
+    {178956971u, 682, 24},
+    {107374183u, 409, 40},
     {89478486u, 341, 48},
+    {76695845u, 292, 56},
+    {53687092u, 204, 80},
     {44739243u, 170, 96},
+    {38347923u, 146, 112},
+    {26843546u, 102, 160},
     {22369622u, 85, 192},
+    {19173962u, 73, 224},
+    {13421773u, 51, 320},
     {11184811u, 42, 384},
+    {9586981u, 36, 448},
+    {6710887u, 25, 640},
     {5592406u, 21, 768},
+    {3158065u, 12, 1360},
+    {1579033u, 6, 2720},
+    {787201u, 3, 5456},
 };
 
 typedef struct Bump {
     u64 cur, end;
+    u64 size; // of the class
+    u64 room;
 } Bump;
 
-static u8 class_of[MAX_SMALL / 16 + 1];
+static u8 class_of[MAX_SMALL / 8 + 1]; // by the size in words
 static Arena *arenas[MAX_ARENAS]; // of the heap, sorted by address
 static i64 narenas;
 static Arena *all[2 * MAX_ARENAS]; // with those of the tables, while marking
@@ -65,14 +79,22 @@ static u64 slot_span;
 // Direct-mapped 2 MB slot table relative to heap_lo:
 //   0 = empty; otherwise (u64)Arena* | flags (bit 0 = 2 overlapping arenas, bit 1 = oversized arena present).
 static u64 slot_a[SLOT_N];
-static void *freelist[NCLS][2];
-static Bump bump[NCLS][2];
-static u64 since_gc, threshold = MIN_HEAP, live_bytes;
+// The free blocks of a page lie in runs. The first two words of a run are the next run of its class and the end of this one, both as
+// complements, so that the collector never takes them for pointers. rt_alloc cuts blocks from one run after the other, as from a
+// new page. The rest of a SCAN run is zero; an ATOMIC one still holds what was there and is zeroed when it is taken.
+static u64 *runs[NCLS][2];
+#define OF(n) {{.size = n}, {.size = n}}
+static Bump bump[NCLS][2] = {OF(16), OF(16), OF(24), OF(32), OF(40), OF(48), OF(56), OF(64), OF(80), OF(96), OF(112), OF(128), OF(160), OF(192), OF(224), OF(256), OF(320), OF(384), OF(448), OF(512), OF(640), OF(768), OF(1024), OF(1360), OF(2048), OF(2720), OF(4096), OF(5456), OF(8192)};
+#undef OF
+static u64 since_gc, threshold = LEAST_MADE, live_bytes;
+static u64 work, roots_read; // about how many cycles it takes to mark what is alive; bytes of stacks, globals and requests to read
 static u64 st_collections, st_allocated, st_mapped, st_max_live;
 static u32 st_pauses[40 * 8]; // how many collections took so long: 8 steps for each power of two of nanoseconds
 static u64 st_longest, st_paused;
 i64 rt_now(void); // wait.c
 static u8 *roots[3][2];
+static i64 last_changes; // rt_free: rt_arena_changes when it found its last arena
+static u8 *quiet[4][2]; // the tables of the collector itself among the roots, sorted: nothing to find there, and 0.3 MB to read
 static u8 *stack_top;
 static RtStack *gc_stacks;
 static i64 hint; // where the search for a free page starts
@@ -105,15 +127,24 @@ typedef struct Item {
 static Item *stack;
 static u64 stack_n, stack_cap;
 
+static void be_quiet(void *from, u64 size) {
+    int k = 0;
+    while (k < 4 && quiet[k][0]) k++;
+    for (; k > 0 && quiet[k - 1][0] > (u8 *)from; k--) quiet[k][0] = quiet[k - 1][0], quiet[k][1] = quiet[k - 1][1];
+    quiet[k][0] = from, quiet[k][1] = (u8 *)from + size;
+}
+
 void rt_gc_init(u8 *globals, u8 *globals_end, u8 *rtdata, u8 *rtdata_end, void *top) {
     roots[0][0] = globals, roots[0][1] = globals_end;
     roots[1][0] = rtdata, roots[1][1] = rtdata_end;
     stack_top = top;
     int c = 0;
-    for (int i = 0; i <= MAX_SMALL / 16; i++) {
-        if ((u64)i * 16 > class_size[c]) c++;
+    for (int i = 0; i <= MAX_SMALL / 8; i++) {
+        if (i == 2 || (u64)i * 8 > class_size[c]) c++;
         class_of[i] = (u8)c;
     }
+    memset(quiet, 0, sizeof quiet); // the tests call this again
+    be_quiet(arenas, sizeof arenas), be_quiet(all, sizeof all), be_quiet(slot_a, sizeof slot_a), be_quiet(store_arenas, sizeof store_arenas);
     rt_limit_init();
 }
 
@@ -150,7 +181,11 @@ static void hold(u64 bytes) {
     if ((rt_held += bytes) > st_most_held) st_most_held = rt_held;
 }
 
-void rt_reserve(bool on) { saying = on; }
+bool rt_reserve(bool on) { // gives what it was
+    bool was = saying;
+    saying = on;
+    return was;
+}
 
 // May the heap and the requests have so much more from the system? The server itself may use an eighth more than a route.
 static bool fits(u64 bytes) {
@@ -339,16 +374,20 @@ static __attribute__((noinline)) void *large(u64 size, int kind) {
     return a->base + HEAD_PAGES * PAGE;
 }
 
+static __attribute__((noinline)) void *next_run(u64 c, u64 k) {
+    u64 *r = runs[c][k], end = ~r[1], sz = class_size[c];
+    runs[c][k] = (u64 *)~r[0];
+    since_gc += end - (u64)r;
+    if (k) memset(r, 0, end - (u64)r);
+    else r[0] = r[1] = 0;
+    bump[c][k].cur = (u64)r + sz, bump[c][k].end = end;
+    return r;
+}
+
 static __attribute__((noinline)) void *refill(int c, int kind) {
     if (since_gc >= threshold) {
         collect(0);
-        u64 *f = freelist[c][kind];
-        if (f) {
-            freelist[c][kind] = (void *)~*f;
-            *f = 0;
-            since_gc += class_size[c];
-            return f;
-        }
+        if (runs[c][kind]) return next_run((u64)c, (u64)kind);
     }
     Arena *a;
     u64 page;
@@ -359,6 +398,64 @@ static __attribute__((noinline)) void *refill(int c, int kind) {
     bump[c][kind].cur = (u64)p + sz;
     bump[c][kind].end = (u64)p + bytes;
     return p;
+}
+
+static void given_back(u64 size) { // no garbage for the next collection, but made it was (rt_made)
+    if (size > since_gc) size = since_gc;
+    since_gc -= size, st_allocated += size;
+}
+
+// rt_free gives a block back at once, without a collection. Only for what nothing else can still use: the buffer of a sort, the data
+// of a list or a map that has just moved to a larger block. size is what rt_alloc was asked for. If p is not the beginning of
+// such a block of the heap (the data can lie behind the header of its list, in the memory of a request, in the row of a
+// table, or pop(0) has moved it on), nothing happens.
+void rt_free_block(void *p, u64 size) {
+    static Arena *last; // where the last one was found; only compared until it is found among the arenas
+    if (rt_in_arena(p)) return;
+    Arena *a = 0;
+    if (last && (u64)p - (u64)last < ARENA_BYTES && last_changes == rt_arena_changes) a = last;
+    else {
+        i64 lo = 0, hi = narenas - 1;
+        while (lo < hi) { // the last arena that starts at or before p
+            i64 mid = (lo + hi + 1) >> 1;
+            if ((u64)arenas[mid] <= (u64)p) lo = mid;
+            else hi = mid - 1;
+        }
+        if (hi < 0 || (u64)p - (u64)arenas[lo] >= arenas[lo]->npages * PAGE) return;
+        a = arenas[lo];
+        if (a->npages != ARENA_PAGES) { // a mapping of its own
+            if ((u64)p != (u64)a + HEAD_PAGES * PAGE || a->lsize[HEAD_PAGES] != size) return;
+            for (narenas--; lo < narenas; lo++) arenas[lo] = arenas[lo + 1];
+            unmap_heap(a);
+            hint = 0;
+            given_back(size);
+            return;
+        }
+        last = a, last_changes = rt_arena_changes;
+    }
+    u64 off = (u64)p - (u64)a, pg = off >> PAGE_SHIFT;
+    off &= PAGE - 1;
+    if (a->state[pg] == P_LARGE) {
+        if (off || a->lsize[pg] != size) return;
+        u64 n = (size + PAGE - 1) >> PAGE_SHIFT;
+        for (u64 q = pg; q < pg + n; q++) {
+            a->dirty[q >> 6] |= 1ull << (q & 63);
+            a->state[q] = P_FREE;
+            a->pinfo[q] = 0;
+        }
+        a->free_pages += (u16)n;
+        if (pg < a->first_free) a->first_free = (u16)pg;
+    } else {
+        if (a->state[pg] != P_SMALL || size > MAX_SMALL || a->cls[pg] != class_of[(size + 7) >> 3]) return;
+        u64 c = a->cls[pg], k = a->atomic[pg], sz = class_size[c];
+        if ((u32)off % (u32)sz) return;
+        u64 *r = p;
+        if (!k) memset(r + 2, 0, sz - 16);
+        r[0] = ~(u64)runs[c][k], r[1] = ~((u64)p + sz);
+        runs[c][k] = r;
+        size = sz;
+    }
+    given_back(size);
 }
 
 // --- memory of a request (web.c) ---
@@ -422,7 +519,7 @@ static bool arena_grow(i64 h, u64 used) {
 
 static void *alloc_heap(u64 size, int kind) {
     if (size > MAX_SMALL) return large(size, kind);
-    u64 c = class_of[(size + 15) >> 4];
+    u64 c = class_of[(size + 7) >> 3];
     u64 k = kind != 0;
     u64 sz = class_size[c];
     Bump *b = &bump[c][k];
@@ -432,13 +529,7 @@ static void *alloc_heap(u64 size, int kind) {
         b->cur = next;
         return (void *)p;
     }
-    u64 *f = freelist[c][k];
-    if (f) {
-        freelist[c][k] = (void *)~*f;
-        *f = 0;
-        since_gc += sz;
-        return f;
-    }
+    if (runs[c][k]) return next_run(c, k);
     return refill((int)c, (int)k);
 }
 
@@ -463,32 +554,21 @@ static __attribute__((noinline)) void *alloc_slow(u64 size, int kind) {
 }
 
 void *rt_alloc(u64 size, int kind) {
-    u64 sm1 = size - 1;
-    u64 c, sz;
+    u64 sm1 = size - 1, c = sm1 >> 3;
     if (__builtin_expect((int)rt_arena_on | (sm1 >= 64), 0)) {
         if (__builtin_expect((int)rt_arena_on | (sm1 >= MAX_SMALL), 0))
             return alloc_slow(size, kind);
-        c = class_of[(sm1 >> 4) + 1];
-        sz = class_size[c];
-    } else {
-        c = sm1 >> 4;
-        sz = (c + 1) << 4;
+        c = class_of[c + 1];
     }
     u64 k = kind != 0;
     Bump *b = &bump[c][k];
     u64 p = b->cur;
-    u64 next = p + sz;
-    if (__builtin_expect(next <= b->end, 1)) {
+    u64 next = p + (__builtin_constant_p(size) && sm1 < 64 ? sm1 < 16 ? 16 : (sm1 | 7) + 1 : b->size);
+    if (__builtin_expect(next <= LONE(b->end), 1)) {
         b->cur = next;
         return (void *)p;
     }
-    u64 *f = freelist[c][k];
-    if (__builtin_expect(f != 0, 1)) {
-        freelist[c][k] = (void *)~*f;
-        *f = 0;
-        since_gc += sz;
-        return f;
-    }
+    if (runs[c][k]) return next_run(c, k);
     return refill((int)c, (int)k);
 }
 
@@ -578,6 +658,9 @@ static void build_slot_table(void) {
     sn++; \
 } while (0)
 
+// The word _w = *p comes from the words up to end. The texts of a split lie many to a block, and the list has them one after
+// the other: where a block of 1 KB or more without pointers is marked already, the next words that point into it are passed over.
+// Blocks are aligned from the start of the arena on, which itself is aligned to a page of the system only.
 #define MARK_REGULAR_ARENA(_a, _off, PUSH_SMALL_) do { \
     u64 _pg = (_off) >> PAGE_SHIFT; \
     u8 _info = (_a)->pinfo[_pg]; \
@@ -586,7 +669,11 @@ static void build_slot_table(void) {
         u64 _i = ((_off) & (PAGE - 1)) >> _sh; \
         u64 _bit = 1ull << (_i & 63); \
         u64 *_mw = &(_a)->mark[_pg][_i >> 6]; \
-        if (*_mw & _bit) break; \
+        if (*_mw & _bit) { \
+            if (_info > 20 && (_info & 1)) \
+                while (p + 1 < end && ((p[1] - (u64)(_a)) ^ (_off)) >> _sh == 0) p++; \
+            break; \
+        } \
         *_mw |= _bit; \
         if (!(_info & 1)) { \
             u64 _sz = 1ull << _sh; \
@@ -701,21 +788,32 @@ static void build_slot_table(void) {
 
 GC_NO_ASAN static void scan(u8 *from, u8 *to) {
     if (!from || from >= to) return;
+    roots_read += (u64)(to - from);
     u64 lo = heap_lo, span = heap_hi - lo;
     if (span == 0) return;
+    u64 *p = (u64 *)((u64)from & ~7ull), *end = (u64 *)((u64)to & ~7ull);
     Item *st = stack;
     u64 sn = stack_n, sc = stack_cap;
     if (__builtin_expect(slot_span <= SLOT_N, 1)) {
         const u64 *sa = slot_a;
-        for (u64 *p = (u64 *)((u64)from & ~7ull); (u8 *)p + 8 <= to; p++) {
+        for (; p < end; p++) {
             MARK_WORD_FAST(*p, PUSH_RANGE);
         }
     } else {
-        for (u64 *p = (u64 *)((u64)from & ~7ull); (u8 *)p + 8 <= to; p++) {
+        for (; p < end; p++) {
             MARK_WORD_SLOW(*p, PUSH_RANGE);
         }
     }
     stack_n = sn;
+}
+
+static void scan_roots(u8 *from, u8 *to) { // without the collector's own tables
+    for (int i = 0; i < 4; i++) {
+        if (quiet[i][0] < from || quiet[i][1] > to) continue;
+        scan(from, quiet[i][0]);
+        from = quiet[i][1];
+    }
+    scan(from, to);
 }
 
 GC_NO_ASAN static __attribute__((noinline)) void drain_mark_fast(void) {
@@ -763,9 +861,25 @@ GC_NO_ASAN static __attribute__((noinline, cold)) void drain_mark_slow(void) {
     stack_n = 0;
 }
 
+// The first of the bits i to n - 1 that is set, or with flip = ~0 that is not; n if there is none.
+static inline u64 next_bit(const u64 *bits, u64 i, u64 n, u64 flip) {
+    u64 w = (bits[i >> 6] ^ flip) >> (i & 63);
+    if (w) i += (u64)__builtin_ctzll(w);
+    else
+        for (i = (i | 63) + 1; i < n; i += 64)
+            if ((w = bits[i >> 6] ^ flip)) {
+                i += (u64)__builtin_ctzll(w);
+                break;
+            }
+    return i < n ? i : n;
+}
+
+static u64 to_mark(u64 size, bool atomic) { return atomic ? 8 : 4 + size / 2; } // cycles for one block, measured on an Apple M5
+
 static void sweep(void) {
-    for (int c = 0; c < NCLS; c++) freelist[c][0] = freelist[c][1] = 0;
-    live_bytes = 0;
+    u64 *tail[NCLS][2]; // the runs of a class stand in the order of their addresses
+    for (int c = 0; c < NCLS; c++) runs[c][0] = runs[c][1] = tail[c][0] = tail[c][1] = 0;
+    live_bytes = 0, work = roots_read / 2;
     i64 empty_count = 0;
     i64 out_n = 0;
     for (i64 k = 0; k < narenas; k++) {
@@ -774,6 +888,7 @@ static void sweep(void) {
             if (a->mark[HEAD_PAGES][0]) {
                 a->mark[HEAD_PAGES][0] = 0;
                 live_bytes += a->lsize[HEAD_PAGES];
+                work += to_mark(a->lsize[HEAD_PAGES], a->atomic[HEAD_PAGES]);
                 arenas[out_n++] = a;
             } else unmap_heap(a);
             continue;
@@ -794,6 +909,7 @@ static void sweep(void) {
                 if (a->mark[pg][0]) {
                     a->mark[pg][0] = 0;
                     live_bytes += a->lsize[pg];
+                    work += to_mark(a->lsize[pg], a->atomic[pg]);
                     used = true;
                 } else {
                     for (u64 q = pg; q < pg + n; q++) {
@@ -822,41 +938,22 @@ static void sweep(void) {
             }
             used = true;
             live_bytes += alive * size;
+            work += alive * to_mark(size, kind);
             if (alive == n) {
                 for (u64 w = 0; w < nwords; w++) mw[w] = 0;
                 continue;
             }
-            u64 last_mask = class_last_mask[c];
-            for (u64 w = 0; w < nwords; w++) {
-                u64 bits = mw[w];
-                mw[w] = 0;
-                u64 dead = (~bits) & (w + 1 == nwords ? last_mask : ~0ull);
-                while (dead) {
-                    u64 b = (u64)__builtin_ctzll(dead);
-                    dead &= dead - 1;
-                    u64 i = (w << 6) + b;
-                    u64 *obj = (u64 *)(page + i * size);
-                    switch (c) {
-                    case 0:
-                        obj[1] = 0;
-                        break;
-                    case 1:
-                        obj[1] = 0, obj[2] = 0, obj[3] = 0;
-                        break;
-                    case 2:
-                        obj[1] = 0, obj[2] = 0, obj[3] = 0, obj[4] = 0, obj[5] = 0;
-                        break;
-                    case 3:
-                        obj[1] = 0, obj[2] = 0, obj[3] = 0, obj[4] = 0, obj[5] = 0, obj[6] = 0, obj[7] = 0;
-                        break;
-                    default:
-                        memset(obj + 1, 0, size - 8);
-                        break;
-                    }
-                *obj = ~(u64)freelist[c][kind];
-                    freelist[c][kind] = obj;
-                }
+            for (u64 i = 0; (i = next_bit(mw, i, n, ~0ull)) < n;) {
+                u64 to = next_bit(mw, i, n, 0);
+                u64 *run = (u64 *)(page + i * size), end = (u64)page + to * size;
+                if (!kind) memset(run + 2, 0, end - (u64)run - 16);
+                run[0] = ~0ull, run[1] = ~end;
+                if (tail[c][kind]) tail[c][kind][0] = ~(u64)run;
+                else runs[c][kind] = run;
+                tail[c][kind] = run;
+                i = to;
             }
+            for (u64 w = 0; w < nwords; w++) mw[w] = 0;
         }
         a->free_pages = fp;
         a->first_free = ff;
@@ -963,11 +1060,12 @@ __attribute__((used)) void rt_gc_from(u8 *sp) {
         for (int k = 0; k < 2; k++) {
             since_gc -= bump[c][k].end - bump[c][k].cur;
             bump[c][k].cur = bump[c][k].end = 0;
-            freelist[c][k] = 0;
+            runs[c][k] = 0;
         }
     }
     st_allocated += since_gc;
     build_slot_table();
+    roots_read = 0;
     // If the route that runs could hold more than one request may, everything else is marked first: what its stack and its
     // arena reach after that is held by this request alone.
     i64 cur = rt_arena_on ? rt_arena_cur : -1;
@@ -977,7 +1075,7 @@ __attribute__((used)) void rt_gc_from(u8 *sp) {
     if (!one && stack_top && sp < stack_top) scan(sp, stack_top);
     for (RtStack *s = gc_stacks; s; s = s->next)
         if (s->saved_sp && (u8 *)s->saved_sp < s->hi && !(one && s->hi == stack_top)) scan((u8 *)s->saved_sp, s->hi);
-    for (int i = 0; i < 2; i++) scan(roots[i][0], roots[i][1]);
+    for (int i = 0; i < 2; i++) scan_roots(roots[i][0], roots[i][1]);
     for (i64 h = 0; h < AR_N; h++) // the memory of the requests that are held
         if (ar_held[h] && !(one && h == cur)) scan(ar_base + h * AR_SIZE, ar_base + h * AR_SIZE + ar_used[h]);
     if (rt_gc_more) rt_gc_more();
@@ -1001,6 +1099,7 @@ __attribute__((used)) void rt_gc_from(u8 *sp) {
     store_sweep();
     if (live_bytes > st_max_live) st_max_live = live_bytes;
     threshold = live_bytes > MIN_HEAP ? live_bytes : MIN_HEAP;
+    if (threshold > work * MADE_PER_CYCLE) threshold = work * MADE_PER_CYCLE > LEAST_MADE ? work * MADE_PER_CYCLE : LEAST_MADE;
     // What the request may still take, so that it is stopped in time, but at least an eighth of its share. If nobody has
     // measured what it holds, it can be all that is alive.
     u64 holds = one || !rt_in_route ? own : live_bytes, left = holds < rt_limit_one / 8 * 7 ? rt_limit_one - holds : rt_limit_one / 8;

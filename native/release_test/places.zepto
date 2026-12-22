@@ -1,0 +1,30 @@
+# Errors that a small function of the runtime finds, which LLVM has inlined into the program (native/rt/rt_inline.ll): the
+# place in the program and the calls that led to it must be named all the same. The input is the number of the error.
+fn letter(s: str, i: int) -> str { return s[i] }
+
+fn code(s: str, i: int) -> int { return ord(s[i]) }
+
+fn last(xs: [int]) -> int { return xs.pop() }
+
+fn nth(xs: [str], i: int) -> str { return xs[i] }
+
+fn number(s: str) -> int { return int(s) }
+
+fn key(d: {str: int}, k: str) -> int { return d[k] }
+
+fn part(s: str, sep: str) -> str { return s.split(sep)[1] }
+
+fn main() {
+    let k = int(read_all().strip())
+    let empty: [int] = []
+    if k == 1 { print(letter("abc", k + 2)) }
+    if k == 2 { print(letter("abc", 0 - k * 2)) }
+    if k == 3 { print(code("", k)) }
+    if k == 4 { print(last(empty)) }
+    if k == 5 { print(nth(["a"], k)) }
+    if k == 6 { print(number("x6")) }
+    if k == 7 { print(key({"a": 1}, "b")) }
+    if k == 8 { print(part("a-b", "")) }
+    if k == 9 { print(chr(0 - k)) }
+    print("no error")
+}

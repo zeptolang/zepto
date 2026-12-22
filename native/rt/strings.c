@@ -865,7 +865,7 @@ Str *strRepeat(Str *s, i64 n) {
 
 // --- searching ---
 
-Str *str_join(Str *sep, List *l) {
+static LONG_JOB Str *str_join_job(Str *sep, List *l) {
     i64 n = l->len;
     if (n == 0) return empty();
     Str **a = l->data;
@@ -909,6 +909,11 @@ Str *str_join(Str *sep, List *l) {
         q += al;
     }
     return r;
+}
+
+Str *str_join(Str *sep, List *l) {
+    rt_long_job(l->len * 16);
+    return str_join_job(sep, l);
 }
 
 i64 strHas(Str *s, Str *sub) { return index_of(s->p, s->len, sub->p, sub->len) >= 0; }
@@ -960,10 +965,10 @@ i64 str_startswith(Str *s, Str *x) {
     i64 n = x->len;
     if (s->len < n) return 0;
     if (n == 0) return 1;
-    return s->p[0] == x->p[0] && (n == 1 || same(s->p, x->p, n));
+    return s->p[0] == x->p[0] && (n == 1 || rt_same_bytes(s->p, x->p, n));
 }
 i64 str_endswith(Str *s, Str *x) {
-    return s->len >= x->len && same(s->p + s->len - x->len, x->p, x->len);
+    return s->len >= x->len && rt_same_bytes(s->p + s->len - x->len, x->p, x->len);
 }
 Str *str_removeprefix(Str *s, Str *x) { return str_startswith(s, x) ? slice(s, x->len, s->len) : s; }
 Str *str_removesuffix(Str *s, Str *x) { return str_endswith(s, x) ? slice(s, 0, s->len - x->len) : s; }
@@ -1249,7 +1254,7 @@ static List *split_byte(Str *s, u8 sep, i64 n) {
     return sb_finish(&sb);
 }
 
-static List *gen_split(Str *s, Str *sep, i64 n) {
+static LONG_JOB List *gen_split(Str *s, Str *sep, i64 n) {
     if (sep->len == 1) return split_byte(s, sep->p[0], n);
     if (n == 0) return list_new(0, 8, SCAN);
     if (n < 0) n = count_of(s->p, s->len, sep->p, sep->len) + 1;
@@ -1273,11 +1278,13 @@ static List *gen_split(Str *s, Str *sep, i64 n) {
 
 List *str_split__(Str *s, Str *sep, i64 n) {
     if (sep->len == 0) failc("empty separator (use list(s) for the characters)");
+    rt_long_job(s->len);
     return gen_split(s, sep, n < 0 ? -1 : (i64)((u64)n + 1));
 }
 
 List *str_split_(Str *s, Str *sep) {
     if (sep->len == 0) failc("empty separator (use list(s) for the characters)");
+    rt_long_job(s->len);
     return gen_split(s, sep, -1);
 }
 
@@ -1309,7 +1316,7 @@ static inline u64 spaces(const u8 *p, i64 n, i64 at) {
 }
 
 // The rest of str_split for more than 64 words: those in st and en, and what comes from byte at on.
-static __attribute__((noinline)) List *split_words(Str *s, i64 *st, i64 *en, i64 ks, i64 ke, i64 at, u64 was) {
+static LONG_JOB List *split_words(Str *s, i64 *st, i64 *en, i64 ks, i64 ke, i64 at, u64 was) {
     const u8 *p = s->p;
     i64 n = s->len;
     SplitBuf sb;
@@ -1343,7 +1350,10 @@ List *str_split(Str *s) {
         was = sp >> (V_BITS * 15);
         for (u64 b = ~sp & before & V_ONES; b; b &= b - 1) st[ks++] = at + v_at(b);
         for (u64 b = sp & ~before & V_ONES; b; b &= b - 1) en[ke++] = at + v_at(b);
-        if (__builtin_expect(ks > 64, 0)) return split_words(s, st, en, ks, ke, at + 16, was);
+        if (__builtin_expect(ks > 64, 0)) {
+            rt_long_job(n);
+            return split_words(s, st, en, ks, ke, at + 16, was);
+        }
     }
     if (ke < ks) en[ke] = n;
     if (ks == 0) return list_new(0, 8, SCAN);
@@ -1367,7 +1377,7 @@ static __attribute__((noinline)) i64 line_len(const u8 *s, i64 n) {
     return m ? i + v_at(m) : n;
 }
 
-List *str_splitlines(Str *s) {
+static LONG_JOB List *str_splitlines_job(Str *s) {
     const u8 *p = s->p;
     i64 n = s->len;
     if (n == 0) return list_new(0, 8, SCAN);
@@ -1399,6 +1409,11 @@ List *str_splitlines(Str *s) {
     }
     if (k == 1 && st[0] == 0 && en[0] == n) return split_single(s);
     return split_make_small_ranges(p, st, en, k);
+}
+
+List *str_splitlines(Str *s) {
+    rt_long_job(s->len);
+    return str_splitlines_job(s);
 }
 
 // The line of s that starts at byte *at, and *at moves to the next one; 0 at the end. `for line in read_lines()` takes

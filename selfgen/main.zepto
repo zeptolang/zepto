@@ -6,7 +6,9 @@
 # zc emit-ir [--test] PATH -o OUT [--target T] [--rt RUNTIME]                              the text of the module
 # zc link IR -o OUT [--rt RUNTIME] [--tls TLS]                                             the executable of a text of a module (selfnative)
 # zc build|test --release PATH -o OUT.ll | zc lltable DSYM OUT | zc lltable -code PROGRAM  the release build (selfll/, native/release_test/ll.sh)
+# zc build|test --release --inline FILE PATH -o OUT.ll | zc link --release OBJECT -o OUT --rt RUNTIME [--tls TLS]  the one of users (release/llvm.sh)
 # zc check|typed|tokens|ast|fmt ...                                                        the commands of self/
+# zc replay ... | zc diff ...                                                              the reports of recordings that are played back (selfreplay/)
 # zc spec|explore|hostile ...                                                              the tools of selftools/
 # zc backup DATA DEST | zc repair DATA                                                     copy or repair a service's tables.jsonl
 # T is linux/arm64, darwin/arm64, linux/amd64 or darwin/amd64 (selfx86/), else ZEPTO_TARGET or the system it runs on.
@@ -35,7 +37,7 @@ fn host_target() -> str {
 
 fn read_runtime(path: str) -> RtImage {
     try {
-        return load_rt(read_file(path).bytes())
+        return load_rt(read_file(path))
     } catch e {
         eprint(f"zc: the runtime {path}: {e}")
         exit(2)
@@ -51,6 +53,8 @@ fn main() {
         return
     }
     if cmd == "backup" or cmd == "repair" { exit(data_command(a)) }
+    if cmd == "replay" { exit(replay_command(a)) }  # selfreplay/
+    if cmd == "diff" { exit(diff_command(a)) }
     if cmd == "lltable" { exit(ll_table_main(a)) }  # selfll/lltable.zepto
     if is_tool(a) { exit(tools_command(a)) }  # selftools/main.zepto: spec, explore, hostile
     if cmd != "build" and cmd != "test" and cmd != "emit-ir" and cmd != "link" { zc_usage() }
@@ -61,6 +65,8 @@ fn main() {
     let tls_path = ""
     let testing = cmd == "test"
     let release = false  # build or test --release: the module as LLVM IR in OUT, for native/release_test/ll.sh (selfll/)
+    let player = false
+    let inline = ""  # --inline FILE: the same for `zc link --release`, with functions of the runtime from FILE (selfll/inline.zepto)
     let i = 1
     while i < len(a) {
         let x = a[i]
@@ -76,8 +82,14 @@ fn main() {
         } elif x == "--tls" and i + 1 < len(a) {
             tls_path = a[i + 1]
             i += 2
-        } elif x == "--release" and (cmd == "build" or cmd == "test") {
+        } elif x == "--inline" and i + 1 < len(a) {
+            inline = a[i + 1]
+            i += 2
+        } elif x == "--release" and cmd in ["build", "test", "link"] {
             release = true
+            i += 1
+        } elif x == "--player" and cmd == "build" {  # the program tells which rows a run reads (selfreplay/)
+            player = true
             i += 1
         } elif x == "--test" and cmd == "emit-ir" {
             testing = true
@@ -90,9 +102,16 @@ fn main() {
         }
     }
     if path == "" { zc_usage() }
+    if cmd == "link" and release {
+        if out == "" or rt_path == "" { zc_usage() }
+        let rt = read_runtime(rt_path)
+        write_program(out, () => obj_link(path, target, rt, tls_path))
+        return
+    }
     let linked = if cmd == "link" { read_ir(read_file(path)) } else { Module(target=target) }
     if rt_path == "" { rt_path = if linked.target.endswith("/amd64") and not release { "native/rt/rt_amd64.elf" } else { "native/rt/rt_arm64.elf" } }
     let rt = read_runtime(rt_path)
+    if player { rp_player(rt.syms) }
     if cmd == "link" {
         if out == "" { zc_usage() }
         write_executable(out, linked, rt, rt_path, tls_path)
@@ -130,7 +149,7 @@ fn main() {
     }
     if release {
         if out == "" { zc_usage() }
-        ll_release(out, read_ir(ir_text(m, target)), target, rt_path, tls_path)
+        ll_release(out, read_ir(ir_text(m, target)), target, rt_path, tls_path, inline)
         return
     }
     if out == "" {
@@ -148,15 +167,33 @@ fn main() {
 }
 
 fn write_executable(out: str, m: Module, rt: RtImage, rt_path: str, tls_path: str) {
-    try {
+    write_program(out, () => {
         let tls = load_tls_for(m, rt_path, tls_path)
-        let bin = if m.target.endswith("/amd64") { build_x86(m, rt, tls) } else { build(m, rt, tls) }  # selfx86/
-        # A new file, not new bytes in the old one: macOS kills a program whose file was changed while it ran, Linux refuses.
-        if file_exists(out) and not is_dir(out) and not out.startswith("/dev/") { remove_file(out) }
-        write_file(out, bytes(bin))
-        make_executable(out)
+        return if m.target.endswith("/amd64") { build_x86(m, rt, tls) } else { build(m, rt, tls) }  # selfx86/
+    })
+}
+
+fn write_program(out: str, make: fn() -> str) {
+    let bin = ""
+    try {
+        bin = make()
     } catch e {
         eprint(e)
         exit(1)
+    }
+    let begun = false
+    try {
+        # A new file, not new bytes in the old one: macOS kills a program whose file was changed while it ran, Linux refuses.
+        if file_exists(out) and not is_dir(out) and not out.startswith("/dev/") { remove_file(out) }
+        begun = not file_exists(out)
+        write_file(out, bin)
+        make_executable(out)
+    } catch e {
+        try {
+            if begun and file_exists(out) { remove_file(out) }  # half a program is worse than none
+        } catch e2 {}
+        let at = out.rfind(".new-")  # release/zepto.sh makes OUT.new-123 and moves it to OUT
+        eprint(f"zepto: cannot write the program to {if at > 0 { out[:at] } else { out }}: {e.removeprefix(out + ": ")}")
+        exit(2)
     }
 }

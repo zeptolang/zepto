@@ -47,7 +47,7 @@ fn main() {
         eprint("usage: irdump-x86 IR OUT RT")
         exit(2)
     }
-    let low8 = {s[5:] for s in load_rt(read_file(a[2]).bytes()).syms.keys() if s.startswith("ret8$")}
+    let low8 = {s[5:] for s in load_rt(read_file(a[2])).syms.keys() if s.startswith("ret8$")}
     let m = read_ir(read_file(a[0]))
     let out = ["low8 " + " ".join(sorted([s for s in low8])) + "\n"]
     for f in m.funcs {

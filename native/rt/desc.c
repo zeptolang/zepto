@@ -510,7 +510,8 @@ static void sort_by_int(List *l, List *keys, i64 rev) {
     }
 
     // Single ATOMIC allocation: l and keys remain rooted for the entire function.
-    KV64 *buf = rt_alloc((u64)n * 2 * sizeof(KV64), ATOMIC);
+    SCRATCH(room, (u64)n * 2 * sizeof(KV64));
+    KV64 *buf = room.p;
     KV64 *cur = buf, *alt = buf + n;
 
     if (n < 256 || n > 0x7fffffff) {
@@ -635,7 +636,8 @@ static void sort_by_float(List *l, List *keys, i64 rev) {
         for (i64 i = 0; i < n; i++) list_set(l, i, a[i].v);
         return;
     }
-    KVF64 *buf = rt_alloc((u64)n * 2 * sizeof(KVF64), ATOMIC);
+    SCRATCH(room, (u64)n * 2 * sizeof(KVF64));
+    KVF64 *buf = room.p;
     KVF64 *a = buf, *tmp = buf + n;
     for (i64 i = 0; i < n; i++) a[i].k = kd[i], a[i].v = list_get(l, i);
     memcpy(tmp, a, (size_t)n * sizeof(KVF64));
@@ -735,7 +737,8 @@ static void sort_by_str(List *l, List *keys, i64 rev) {
         return;
     }
 
-    StrKey *buf = rt_alloc((u64)n * 2 * sizeof(StrKey), ATOMIC);
+    SCRATCH(room, (u64)n * 2 * sizeof(StrKey));
+    StrKey *buf = room.p;
     StrKey *cur = buf, *alt = buf + n;
 
     if (n < 512) {
@@ -986,7 +989,8 @@ static void sort_by_intstr(List *l, List *keys, i64 rev) {
         return;
     }
 
-    IntStrKey *buf = rt_alloc((u64)n * 2 * sizeof(IntStrKey), ATOMIC);
+    SCRATCH(room, (u64)n * 2 * sizeof(IntStrKey));
+    IntStrKey *buf = room.p;
     IntStrKey *cur = buf, *alt = buf + n;
 
     if (n < 256) {
@@ -1127,7 +1131,8 @@ static void sort_by_int2(List *l, List *keys, i64 rev) {
         for (i64 i = 0; i < n; i++) list_set(l, i, a[i].v);
         return;
     }
-    Int2Key *buf = rt_alloc((u64)n * 2 * sizeof(Int2Key), ATOMIC);
+    SCRATCH(room, (u64)n * 2 * sizeof(Int2Key));
+    Int2Key *buf = room.p;
     Int2Key *a = buf, *tmp = buf + n;
     for (i64 i = 0; i < n; i++) {
         const u64 *t = (const u64 *)kd[i];
@@ -1159,12 +1164,14 @@ static void sort_by_bool(List *l, List *keys, i64 rev) {
     i64 p1 = rev ? 0 : zeros;
     if (l->esz == 8) {
         u64 *ld = (u64 *)l->data;
-        u64 *tmp = rt_alloc((u64)n * 8, ATOMIC);
+        SCRATCH(room, (u64)n * 8);
+        u64 *tmp = room.p;
         for (i64 i = 0; i < n; i++) tmp[kd[i] ? p1++ : p0++] = ld[i];
         memcpy(ld, tmp, (size_t)n * 8);
     } else {
         u8 *ld = (u8 *)l->data;
-        u8 *tmp = rt_alloc((u64)n, ATOMIC);
+        SCRATCH(room, (u64)n);
+        u8 *tmp = room.p;
         for (i64 i = 0; i < n; i++) tmp[kd[i] ? p1++ : p0++] = ld[i];
         memcpy(ld, tmp, (size_t)n);
     }
@@ -1231,7 +1238,8 @@ void sortByKeys(List *l, List *keys, Desc *kd, i64 rev) {
         }
         for (i64 i = 0; i < n; i++) list_set(l, i, a[i].v);
     } else {
-        KV64 *buf = rt_alloc((u64)n * 2 * sizeof(KV64), ATOMIC);
+        SCRATCH(room, (u64)n * 2 * sizeof(KV64));
+        KV64 *buf = room.p;
         KV64 *a = buf, *tmp = buf + n;
         for (i64 i = 0; i < n; i++) a[i].k = list_get(keys, i), a[i].v = list_get(l, i);
         memcpy(tmp, a, (size_t)n * sizeof(KV64));
@@ -1246,6 +1254,10 @@ void sortByKeys(List *l, List *keys, Desc *kd, i64 rev) {
     }
     // Keep l and keys rooted on stack/registers across ATOMIC scratch allocations.
     __asm__ volatile("" :: "r"(l), "r"(keys));
+    if (keys != l && keys->cap) { // the list of the keys was made for this sort only
+        rt_free(keys->data, (u64)keys->cap * (u64)keys->esz);
+        keys->data = 0, keys->len = keys->cap = 0;
+    }
 }
 
 // bestByKeys returns the index of the first smallest (sign -1) or largest (sign 1) key, or -1 for no keys.

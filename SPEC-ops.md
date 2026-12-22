@@ -6,7 +6,7 @@ An addition to [SPEC.md](SPEC.md): details that most programs do not need.
 
 `zepto build PATH -o PROGRAM` makes one file that needs nothing on the server, no libc either; only `fetch` over https needs root certificates (see below). Copy it there and start it; SIGTERM stops it after the requests that run have been answered (it waits one second for those that wait for something else).
 
-**`--release`** lets LLVM optimize the program. Results and errors are the same; plain code is up to twice as fast, and the file is smaller. It takes seconds and needs clang, and for Linux also `ld.lld`: Apple's clang on a Mac for the Mac itself, LLVM's for the rest. `ZEPTO_CLANG` and `ZEPTO_LLD` name other ones than those in `PATH`. The compiled runtime is kept in `~/.cache/zepto` (or `ZEPTO_CACHE`), which can be deleted at any time; without a home folder it is compiled for every build.
+**`--release`** lets LLVM optimize the program. Results and errors are the same; plain code is up to twice as fast. It takes longer than the ordinary build, about a tenth of a second for a small program, and needs clang, version 18 or newer (Apple's 17); `ZEPTO_CLANG` names another one than that in `PATH`. With `--target` every system compiles for every other.
 
 **`--target linux/arm64`, `linux/amd64` or `darwin/arm64`** builds for another system. Together with `--release`, `darwin/arm64` needs a Mac.
 
@@ -15,6 +15,8 @@ An addition to [SPEC.md](SPEC.md): details that most programs do not need.
 **Exit codes**, for scripts and CI. 0: nothing is wrong. 1: the program has an error, or the command found what it looks for: a test fails (`test`, also `--hostile`), a request goes wrong (`explore`: a finding marked ERROR; one marked CHECK, which may be meant so, leaves 0), a file is not in the standard style (`fmt --check`). 1 also means that there was nothing to do: no test, or no route for `explore`. 2: the command line, a file or the system.
 
 **`zepto mcp FOLDER`** refuses paths that lead out of the folder, also through links. But `run` and `test` start the program, and a program can read and write all that you can: an agent that you do not trust needs a container.
+
+**Recording.** Started with `ZEPTO_RECORD=FOLDER`, a service writes down every request and every value it gets from outside (time, tokens, `fetch`, files), in at most 64 MB (`ZEPTO_RECORD_MB`); the oldest part goes first. `zepto replay FOLDER` runs the program again on it, shows the request that failed with the rows it read, and with `--test FILE` writes a test that fails in the same way. `zepto diff OLD NEW FOLDER` runs two versions on the recorded requests and lists the answers and rows that differ, by route, and says what it could not judge or play. A recording holds your users' data. Its logs are encrypted with the key in `FOLDER.key`, passwords are replaced by made-up ones, but cookies and tokens are inside, and `*.tables` is a plain copy of the data: treat the folder like the data folder. A program that keeps changing globals can only be played back from its start. Exit codes: `diff` gives 1 for differences and 3 if some requests could not be judged; `replay` gives 3 if the program does something else than the recorded one.
 
 ## Data
 

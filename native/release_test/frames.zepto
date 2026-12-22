@@ -1,4 +1,4 @@
-# Linux: frame records that are only 8-aligned on the chain of a runtime error (lines.c must follow them).
+# Linux: frame records that are only 8-aligned on the chain of a runtime error (core.c must follow them).
 struct Box {
     xs: [int], s: str?
     fn at(self, i: int) -> int {

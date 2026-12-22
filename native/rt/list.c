@@ -153,7 +153,7 @@ u64 list_popAt(List *l, i64 i) {
     return x;
 }
 
-i64 listFind(List *l, u64 x, Desc *d) {
+static inline __attribute__((always_inline)) i64 find(List *l, u64 x, Desc *d) {
     i64 n = l->len;
     if (d->kind == K_INT || d->kind == K_STRUCT) {
         const u64 *a = (const u64 *)l->data;
@@ -179,10 +179,11 @@ i64 listFind(List *l, u64 x, Desc *d) {
     return -1;
 }
 
-i64 listHas(List *l, u64 x, Desc *d) { return listFind(l, x, d) >= 0; }
+i64 listFind(List *l, u64 x, Desc *d) { return find(l, x, d); }
+i64 listHas(List *l, u64 x, Desc *d) { return find(l, x, d) >= 0; }
 
 i64 listIndex(List *l, u64 x, Desc *d) {
-    i64 i = listFind(l, x, d);
+    i64 i = find(l, x, d);
     if (i < 0) failc("the value is not in the list");
     return i;
 }
@@ -694,7 +695,10 @@ static inline i128 pack_t2ii(const i64 *p) {
     return (i128)(((u128)(u64)p[0] << 64) | (u128)((u64)p[1] ^ SIGN64));
 }
 
-static inline void sift_down_t2ii(u64 *a, i64 n, i64 i, u64 v) {
+// For a large heap. The pairs are blocks of their own, so each step would wait for the two that it compares: the four of the next
+// step are fetched while it still works on these. Below some thousand pairs all of them are near, and it would only cost.
+// Not for heapify, which goes through them in the order in which most were made.
+static __attribute__((noinline)) void sift_down_t2ii_far(u64 *a, i64 n, i64 i, u64 v) {
     i128 vv = pack_t2ii((const i64 *)v);
     i64 full = (n - 1) >> 1;
     while (i < full) {
@@ -715,6 +719,34 @@ static inline void sift_down_t2ii(u64 *a, i64 n, i64 i, u64 v) {
         }
         a[i] = c;
         i = k;
+    }
+    i64 k = (i << 1) + 1;
+    if (k < n) {
+        u64 lk = a[k];
+        if (pack_t2ii((const i64 *)lk) < vv) {
+            a[i] = lk;
+            i = k;
+        }
+    }
+    a[i] = v;
+}
+
+static inline void sift_down_t2ii(u64 *a, i64 n, i64 i, u64 v) {
+    i128 vv = pack_t2ii((const i64 *)v);
+    i64 full = (n - 1) >> 1;
+    while (i < full) {
+        i64 k = (i << 1) + 1;
+        u64 lk = a[k], rk = a[k + 1];
+        i128 kv = pack_t2ii((const i64 *)lk);
+        i128 rv = pack_t2ii((const i64 *)rk);
+        bool right = rv < kv;
+        i128 cv = right ? rv : kv;
+        if (cv >= vv) {
+            a[i] = v;
+            return;
+        }
+        a[i] = right ? rk : lk;
+        i = k + right;
     }
     i64 k = (i << 1) + 1;
     if (k < n) {
@@ -899,7 +931,8 @@ u64 heappop(List *h, Desc *d) {
             u64 *a = (u64 *)h->data;
             u64 x = a[0], last = a[n];
             a[n] = 0;
-            if (n > 0) sift_down_t2ii(a, n, 0, last);
+            if (n > 8192) sift_down_t2ii_far(a, n, 0, last);
+            else if (n > 0) sift_down_t2ii(a, n, 0, last);
             return x;
         }
         if (d->kind == K_INT) {

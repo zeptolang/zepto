@@ -1,4 +1,4 @@
-# `in`, index and count over lists of texts, and heaps of pairs that are larger than 256, against slow loops.
+# `in`, index and count over lists of texts, and heaps of pairs up to more than 8192 (list.c: sift_down_t2ii_far), against slow loops.
 struct Random {
     x: int
 
@@ -49,7 +49,7 @@ fn main() {
     try { print(["a", "b"].index("c")) } catch e { message = e }
     print(hits, message, [""].index(""), ["a", ""].count(""), "" in ["a"])
 
-    for size in [1, 2, 3, 200, 255, 256, 257, 511, 512, 513, 514, 5000] {
+    for size in [1, 2, 3, 200, 255, 256, 257, 511, 512, 513, 514, 5000, 9000] {
         for keys in [5, 1000000] {
             let heap: [(int, int)] = []
             let all: [(int, int)] = []

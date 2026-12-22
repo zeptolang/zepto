@@ -1193,26 +1193,10 @@ declare hidden ptr @listConcat(ptr readonly, ptr readonly) nounwind
 declare hidden i64 @listCount(ptr readonly, i64, ptr) nounwind
 ;;@listFind
 declare hidden i64 @listFind(ptr readonly, i64, ptr) nounwind
-;;@listHas @listFind
-define available_externally hidden i64 @listHas(ptr readonly %0, i64 %1, ptr %2) #0 {
-  %4 = call i64 @listFind(ptr %0, i64 %1, ptr %2) nobuiltin nomerge
-  %5 = icmp sgt i64 %4, -1
-  %6 = zext i1 %5 to i64
-  ret i64 %6
-}
-;;@listIndex @failc @listFind @rt.c0c7f6205547
-define available_externally hidden i64 @listIndex(ptr readonly %0, i64 %1, ptr %2) #0 {
-  %4 = call i64 @listFind(ptr %0, i64 %1, ptr %2) nobuiltin nomerge
-  %5 = icmp slt i64 %4, 0
-  br i1 %5, label %6, label %7
-
-6:                                                ; preds = %3
-  call void @failc(ptr nonnull @rt.c0c7f6205547) nobuiltin nomerge noreturn nounwind
-  unreachable
-
-7:                                                ; preds = %3
-  ret i64 %4
-}
+;;@listHas
+declare hidden i64 @listHas(ptr readonly, i64, ptr) nounwind
+;;@listIndex
+declare hidden i64 @listIndex(ptr readonly, i64, ptr) nounwind
 ;;@listRemove
 declare hidden void @listRemove(ptr, i64, ptr) nounwind
 ;;@listRepeat
@@ -2168,8 +2152,6 @@ define internal void @rt.bad_index_str(i64 %0, i64 %1) cold noreturn #0 {
 @rt.bb0a056da19c = private unnamed_addr constant [26 x i8] c"sqrt of a negative number\00", align 1
 ;;@rt.c03c21f03464
 @rt.c03c21f03464 = private unnamed_addr constant [4 x i8] c", [\00", align 1
-;;@rt.c0c7f6205547
-@rt.c0c7f6205547 = private unnamed_addr constant [29 x i8] c"the value is not in the list\00", align 1
 ;;@rt.c3d24b5e0a39
 @rt.c3d24b5e0a39 = private unnamed_addr constant [12 x i8] c"unreachable\00", align 1
 ;;@rt.cc908e781a50

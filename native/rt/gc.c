@@ -660,6 +660,7 @@ static void build_slot_table(void) {
 
 // The word _w = *p comes from the words up to end. The texts of a split lie many to a block, and the list has them one after
 // the other: where a block of 1 KB or more without pointers is marked already, the next words that point into it are passed over.
+// Blocks are aligned from the start of the arena on, which itself is aligned to a page of the system only.
 #define MARK_REGULAR_ARENA(_a, _off, PUSH_SMALL_) do { \
     u64 _pg = (_off) >> PAGE_SHIFT; \
     u8 _info = (_a)->pinfo[_pg]; \
@@ -670,7 +671,7 @@ static void build_slot_table(void) {
         u64 *_mw = &(_a)->mark[_pg][_i >> 6]; \
         if (*_mw & _bit) { \
             if (_info > 20 && (_info & 1)) \
-                while (p + 1 < end && (p[1] ^ _w) >> _sh == 0) p++; \
+                while (p + 1 < end && ((p[1] - (u64)(_a)) ^ (_off)) >> _sh == 0) p++; \
             break; \
         } \
         *_mw |= _bit; \

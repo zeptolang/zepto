@@ -215,4 +215,4 @@ try:
         try_service(d / f"service-{way}", way)
 finally:
     shutil.rmtree(d)
-sys.exit(f"base64: {bad} FAILED" if bad else "")
+sys.exit(f"base64: {bad} FAILED" if bad else 0)

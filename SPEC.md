@@ -1,6 +1,6 @@
 # Zepto 0.2
 
-Zepto is a small statically typed language that compiles to a native program. It has braces like Rust and the everyday library of Python. **Where a name below also exists in Python, it behaves as in Python**, unless this sheet says otherwise.
+Zepto is a small statically typed, natively compiled language with braces like Rust and the everyday library of Python. **Where a name below also exists in Python, it behaves as in Python**, unless this sheet says otherwise.
 
 ```
 # Comments start with a hash. This program reads a playlist, one "title;seconds;rating" per line.
@@ -50,7 +50,7 @@ fn main() {
 ```
 
 ## Program
-- A program is one file, or a folder: all `.zepto` files in it and its subfolders are one program. Names are shared, order does not matter, there are no imports. `zepto run .`, `build`, `check`, `fmt` and `test` take the folder. Files hold `fn`, `struct`, `enum`, `type Name = T` and global `let` declarations. Execution starts at `fn main()`.
+- A program is one file, or all `.zepto` files in a folder and its subfolders. Names are shared, order does not matter, there are no imports. `zepto run .`, `build`, `check`, `fmt` and `test` take the folder. Files hold `fn`, `struct`, `enum`, `type Name = T` and global `let` declarations. Execution starts at `fn main()`.
 - A newline ends a statement, except inside `()` and `[]`, after a binary operator or comma, and before a line that starts with `.`, `and`, `or`.
 - Blocks always have braces. Conditions need no parentheses and must be `bool`: write `len(xs) > 0`, `x != none`.
 - Reserved words: `fn struct enum let if elif else while for in match return break continue try catch and or not true false none`. All other names are free.
@@ -66,7 +66,7 @@ fn main() {
 - `==` compares contents, except for structs, where it means "the same object". `<` works on numbers, strings (by byte), bools, lists and tuples.
 
 ## Variables and functions
-- `let x = 1` declares a variable, and `x = 2` changes it. `let xs: [int] = []` gives the type when unclear. `let a, b = pair`, `let x, y = line.split()` and `a, b = b, a` work.
+- `let x = 1` declares a variable, `x = 2` changes it. `let xs: [int] = []` gives the type when unclear. `let a, b = pair`, `let x, y = line.split()` and `a, b = b, a` work.
 - `fn add(a: int, b: int = 0) -> int { return a + b }`. Parameter types are required. Leave out `-> T` when nothing is returned.
 - Function values: `x => x + 1`, `(a, b) => a + b`, `(a: int) => { ...; return a }`. They can read and change the variables around them. So can an `fn` declared inside another `fn`.
 - There are no generics, classes or modules.
@@ -99,7 +99,7 @@ fn main() {
 - Methods: `split strip lstrip rstrip splitlines join replace find rfind count startswith endswith removeprefix removesuffix upper lower isdigit isalpha isalnum isspace isupper islower ljust rjust center zfill`. The `is...` methods look only at ASCII.
 
 ## Lists, maps, sets
-- Index and slice as in Python: `xs[0]`, `xs[-1]`, `xs[a:b]`, `xs[::-1]`. A slice is a copy. A negative index must be written literally: a computed index that turns out negative is a runtime error.
+- Index and slice as in Python: `xs[0]`, `xs[-1]`, `xs[a:b]`, `xs[::-1]`. A slice is a copy. A negative index must be written literally: a computed negative index is a runtime error.
 - Lists: `append extend insert pop remove index count sort reverse copy clear`. `pop(0)` is fast, so a list is also a queue.
 - Maps: `m[k]` fails if `k` is missing, `m.get(k)` gives `V?`, `m.get(k, d)` gives `V`. Also `keys values items pop setdefault update copy clear` and `k in m`. `keys()`, `values()` and `items()` return lists.
 - Sets: `{1, 2}`, `set()`, `set(xs)`, `add remove discard`, `| & - ^`, `x in s`.
@@ -120,7 +120,7 @@ fn main() {
 - For data of unknown shape there is `enum Json { JNull, JBool(value: bool), JInt(value: int), JFloat(value: float), JStr(value: str), JList(items: [Json]), JMap(items: {str: Json}) }`.
 
 ## Web services
-A service is tables and routes, split by topic into short files. Here is one for polls.
+A service is tables and routes, split by topic into short files, here for polls.
 
 `main.zepto`:
 ```
@@ -272,7 +272,7 @@ With `row` it runs for every stored row: `row` already holds what carries over, 
 
 **Answers.** `html"..."` is an f-string that escapes every inserted value; inserted `Html` and lists of `Html` stay as they are. Links that could run code become `#`. Values belong in text and in quoted attributes. `redirect(url, status=302)` and `Response(body, status=200, type="text/csv", headers={...})` can be returned from a route with the result type `Response`. `Response(body)` also takes `Html`. `r.set_cookie(name, value, max_age=none)` adds a cookie to a `Response` (`HttpOnly`, `SameSite=Lax`, `Secure`, for the whole site; `max_age=0` deletes it).
 
-**Helpers.** `hash_password(p)`, `check_password(p, hash)` (`none` for an unknown user: `false`, after the same time), `random_token(length=32)` (letters and digits), `sha256(s) -> str` (hexadecimal; store tokens this way), `now_ms()`, `now()` (Unix seconds), `iso_time(seconds) -> str` (`2026-05-01T12:00:00Z`), `csv_rows(text) -> [[str]]`, `csv_text(rows) -> str` (formulas in cells are made harmless), `quote_url(s)`.
+**Helpers.** `hash_password(p)`, `check_password(p, hash)` (`none` for an unknown user: `false`, after the same time), `random_token(length=32)` (letters and digits), `sha256(s) -> str` (hexadecimal; store tokens this way), `now_ms()`, `now()` (Unix seconds), `iso_time(seconds) -> str` (`2026-05-01T12:00:00Z`), `csv_rows(text) -> [[str]]`, `csv_text(rows) -> str` (formulas in cells are made harmless), `quote_url(s)`, `base64_encode(s, url=false)`, `base64_decode(s, url=false) -> str` (bad text fails; `url=true`: `-_`, unpadded, as in JWT).
 
 **Dates and times** are plain text in the forms above, in UTC, so `<` and `sort` work. `today() -> str`, `add_days("2026-02-27", 2) == "2026-03-01"` (a time of day stays), `days_between(a, b) -> int`, `weekday(d) -> int` (0 is Monday), `unix_time(d) -> int` (seconds); the parts are `int(d[:4])`, `int(d[5:7])`, `int(d[8:10])`.
 

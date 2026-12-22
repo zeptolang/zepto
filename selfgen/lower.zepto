@@ -183,9 +183,11 @@ fn calls_builtin(g: NG, name: str) -> bool {
 
 # compile_source is the whole front: read, check and lower a program; the errors of the checker as
 # `zepto` prints them, or the refusal.
+# places=false for who changes the module afterwards, as Patcher does (selftools/): escape adds a parameter to functions
+# that return a text, and a call that is put in later would not give it.
 struct NCompiled { m: Module? = none, errors: str = "", status: int = 0 }
 
-fn compile_source(files: [Source], dir: bool, hint: fn(str) -> str, rts: {str: int}, testing: bool = false) -> NCompiled {
+fn compile_source(files: [Source], dir: bool, hint: fn(str) -> str, rts: {str: int}, testing: bool = false, places: bool = true) -> NCompiled {
     let absent: {str} = set()
     let c: Checker? = none
     while true {
@@ -213,7 +215,7 @@ fn compile_source(files: [Source], dir: bool, hint: fn(str) -> str, rts: {str: i
     gen_refused = ""
     try {
         let m = lower(c!, files, rts, testing)
-        escape(m, rts)  # escape.zepto
+        if places { escape(m, rts) }  # escape.zepto
         return NCompiled(m)
     } catch e {
         if env("ZC_DEBUG") != none { eprint(f"zc: in {gen_func}, line {gen_line}: {e}") }

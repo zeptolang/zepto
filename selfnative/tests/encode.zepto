@@ -142,7 +142,7 @@ test "encode compare" {
     assert x_cmn_imm(16, 4095) == 0xb13ffe1f, "cmn x16, #4095"
     assert x_fcmp(29, 30) == 0x1e7e23a0, "fcmp d29, d30"
     assert CMP_SP_X16 == 0xeb3063ff, "cmp sp, x16"
-    assert CMP_X9_X8_ASR63 == 0xeb88fd3f, "cmp x9, x8, asr #63"
+    assert CMP_X9_ASR63 | (8 << 16) == 0xeb88fd3f, "cmp x9, x8, asr #63"
 }
 
 test "encode csel" {
@@ -187,6 +187,12 @@ test "encode calls and returns" {
     assert BRK_1 == 0xd4200020, "brk #1"
     assert STP_FP_LR == 0xa9bf7bfd, "stp x29, x30, [sp, #-16]!"
     assert LDP_FP_LR == 0xa8c17bfd, "ldp x29, x30, [sp], #16"
+    assert x_pair(STP_PRE, 29, 30, SP, -63) == 0xa9a0fbfd, "stp x29, x30, [sp, #-504]!"
+    assert x_pair(LDP_POST, 29, 30, SP, 63) == 0xa8dffbfd, "ldp x29, x30, [sp], #504"
+    assert x_pair(STP_X, 20, 19, SP, 2) == 0xa9014ff4, "stp x20, x19, [sp, #16]"
+    assert x_pair(LDP_X, 20, 19, SP, 63) == 0xa95fcff4, "ldp x20, x19, [sp, #504]"
+    assert x_pair(STP_D, 9, 8, SP, 4) == 0x6d0223e9, "stp d9, d8, [sp, #32]"
+    assert x_pair(LDP_D, 9, 8, SP, 0) == 0x6d4023e9, "ldp d9, d8, [sp]"
     assert BL == 0x94000000, "bl ."
     assert x_bl(4) == 0x94000004, "bl . + 16"
     assert x_bl(-0x2000000) == 0x96000000, "bl . - 0x8000000"

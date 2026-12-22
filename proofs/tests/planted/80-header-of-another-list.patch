@@ -1,0 +1,11 @@
+--- a/selfnative/tidy.zepto
++++ b/selfnative/tidy.zepto
+@@ -611,7 +611,7 @@
+     let same: {int: int} = {}
+     for x in range(r.first, r.end + 1) {
+         for k, h in enumerate(f.blocks[x].ins) {
+-            if h.op != "load" or not h.hdr or h.b != -1 or h.a in made or defs[h.dst] != 1 { continue }
++            if h.op != "load" or not h.hdr or h.b != -1 or defs[h.dst] != 1 { continue }
+             let old = loaded(f, h, low[r.first], from, low)
+             if old < 0 or old in made { continue }
+             let n = 0

@@ -12,8 +12,14 @@ def x86 := fnOf (include_str "../tests/example/amd64.dump")
 /-- `once` of `once.zepto`: a list that is needed only in a try, and a call there that collects and then fails. -/
 def onceArm := fnOf (include_str "../tests/example/once-arm64.dump")
 def onceX86 := fnOf (include_str "../tests/example/once-amd64.dump")
+/-- `soon` and `leaf` of `soon.zepto`: one often returns before its frame is made, one never makes any. -/
+def soonArm := fnOf (include_str "../tests/example/soon-arm64.dump")
+def soonX86 := fnOf (include_str "../tests/example/soon-amd64.dump")
+def leafArm := fnOf (include_str "../tests/example/leaf-arm64.dump")
+def leafX86 := fnOf (include_str "../tests/example/leaf-amd64.dump")
 
 #guard (checkFn arm).toBool && (checkX86 x86).toBool && (checkFn onceArm).toBool && (checkX86 onceX86).toBool
+#guard (checkFn soonArm).toBool && (checkX86 soonX86).toBool && (checkFn leafArm).toBool && (checkX86 leafX86).toBool
 
 /-- What the other functions do: the memory, which function, its arguments, the line, and what the collector finds. -/
 abbrev Others := Mem → Option String → List W → Site → List W → Outcome Mem
@@ -144,8 +150,8 @@ def both (f : Fn) (code : Code) (machine : Except String (Prog × Nat × List (N
   let T := T.show (listsOfCode P T (← steps.toOption) f.at_ sites (homes T P).of (homes T P).snap)
   guard (Rooted T regs)
   return { S := S.show l, T, entry, start, kept }
-def onArm (f : Fn) := both f f.after (armProg f) (armStart f) keptLocs armRoots (fun _ _ => armHomes f) (checkOpt f armRoots)
-def onX86 (f : Fn) := both f f.tidy (x86Prog f) (x86Start f) xKept xKept (x86Homes f) (do checkTidy f (← checkOpt f xKept))
+def onArm (f : Fn) := both f f.tidy (armProg f) (armStart f) keptLocs armRoots (fun _ _ => armHomes f) (do checkTidy f armRoots (← checkOpt f armRoots))
+def onX86 (f : Fn) := both f f.tidy (x86Prog f) (x86Start f) xKept xKept (x86Homes f) (do checkTidy f xKept (← checkOpt f xKept))
 
 /-- A call with these arguments: S and T, begun in the places that `Runs` speaks of. -/
 def runs (o : Others) (args : List W) (b : Both) : Option (List (String × Int × Array Int × Nat)) := do
@@ -170,6 +176,14 @@ def expect (o : Others) (arm x86 : Fn) (args : List W) (how : String) (v : Int) 
 #guard expect telling arm x86 [0x1000, 0] "thrown" 8 #[5] 10                   -- xs[-1] in line 8 fails outside of it
 #guard expect telling arm x86 [0x1000, 2 ^ 62] "thrown" 6 #[] 3                -- 5 * 2^62 overflows in line 6
 
+/-! `soon([5, 6, 7], k)` and `leaf([5, 6, 7], k)` -/
+#guard expect telling soonArm soonX86 [0x1000, 3] "ret" 3 #[] 1                -- before the frame is made
+#guard expect telling soonArm soonX86 [0x1000, 1] "ret" 4 #[] 3                -- there, too, after the check of an index
+#guard expect telling soonArm soonX86 [0x1000, 2 ^ 64 - 1] "thrown" 10 #[] 2    -- xs[-1] in line 10 fails there
+#guard expect telling soonArm soonX86 [0x1000, 0] "ret" (6 + 1 + 5) #[5, 0] 3  -- with a frame
+#guard expect telling leafArm leafX86 [0x1000, 3] "ret" 18 #[] 6
+#guard expect telling leafArm leafX86 [0x1000, 4] "thrown" 17 #[] 7                  -- xs[3] in line 17
+
 /-! ## What the collector finds: the other half of the theorems -/
 
 /-- `tell` writes only whether the collector finds the list. -/
@@ -190,30 +204,34 @@ def put (f : Fn) (i : Nat) (l : List Nat) : Fn := { f with code := l.zipIdx.fold
 def readsArm (f : Fn) : Bool := (armProg f).toBool
 def readsX86 (f : Fn) : Bool := (x86Prog f).toBool
 
-#guard readsArm (put arm 36 [0x18000000 + 19 - 36])       -- the jump at word 36 as it is: back to the head of the loop
-#guard !readsArm (put arm 36 [0x14000000 + 103 - 36])     -- behind the last word
-#guard !readsArm (put arm 36 [0x18000000 + 2 - 36])       -- into the prologue
-#guard !readsArm (put arm 36 [0x14000000 + 89 - 36])      -- into the epilogue, between its three words
-#guard !readsArm (put arm 5 [0x54000003 + 32 * (92 - 5)]) -- the check of the stack leads to another error
+#guard readsArm (put arm 45 [0x14000000 + 50 - 45])       -- the jump at word 45 as it is: over the block that catches
+#guard !readsArm (put arm 45 [0x14000000 + 89 - 45])      -- behind the last word
+#guard !readsArm (put arm 45 [0x18000000 + 2 - 45])       -- into the prologue
+#guard !readsArm (put arm 45 [0x18000000 + 0 - 45])       -- to where the frame is made
+#guard !readsArm (put arm 45 [0x14000000 + 73 - 45])      -- into the epilogue, between its two words
+#guard !readsArm (put arm 3 [0x54000003 + 32 * (77 - 3)]) -- the check of the stack leads to another error
+#guard !readsArm (put arm 3 [0x54000003 + 32 * (76 - 3)]) -- or to the call without the record before it
 #guard readsX86 (put x86 13 [270 - 17, 0]) && !readsX86 (put x86 13 [(275 - 17) % 256, (275 - 17) / 256])
 /-- What the check of the stack leads to is not the call, but a word that stops. -/
 def lost (f : Fn) : Fn := { f with rels := f.rels.filter (·.sym != "rt_stack_overflow") }
-#guard !readsArm (put (lost arm) 91 [0xD4200020])
+#guard !readsArm (put (lost arm) 76 [0xD4200020])
 #guard !readsX86 (put (lost x86) 270 [0x0f, 0x0b, 0x48, 0x8b, 0xc0])
--- an overflow that leads to the message about the stack: words that can be read, and code that is wrong
-#guard readsArm (put arm 29 [0x540007C1]) && !(checkFn (put arm 29 [0x540007C1])).toBool
+#guard !readsArm (put (put (lost arm) 74 [0xD4200020, 0xD4200020, 0xD4200020]) 3 [0x54000003 + 32 * (77 - 3)])  -- to an overflow, and nothing speaks of the stack
+-- an overflow that leads to the message about the stack, or to that of another line: words that can be read, and code that is wrong
+#guard !readsArm (put arm 23 [0x54000001 + 32 * (74 - 23)])
+#guard readsArm (put arm 23 [0x54000001 + 32 * (79 - 23)]) && !(checkFn (put arm 23 [0x54000001 + 32 * (79 - 23)])).toBool
 #guard readsX86 (put x86 75 [270 - 79]) && !(checkX86 (put x86 75 [270 - 79])).toBool
 -- a call into the middle of a function, a stack limit from another place
 #guard !readsArm { arm with rels := arm.rels.map fun r => if r.sym == "f_tell" then { r with add := 4 } else r }
-#guard !readsArm { arm with rels := arm.rels.map fun r => if r.at_ == 2 then { r with add := 4096 } else r }
-#guard !readsArm { arm with rels := arm.rels.map fun r => if r.at_ == 3 then { r with add := 8 } else r }
+#guard !readsArm { arm with rels := arm.rels.map fun r => if r.at_ == 0 then { r with add := 4096 } else r }
+#guard !readsArm { arm with rels := arm.rels.map fun r => if r.at_ == 1 then { r with add := 8 } else r }
 
 -- addresses that the linker writes where no instruction has its place for one, twice at one place, or of the frame under its name
 def withRels (f : Fn) (g : List Rel → List Rel) : Fn := { f with rels := (g f.rels.toList).toArray }
 def address (at_ : Nat) (sym := "f_tell") : Rel := { arm.rels[3]! with at_, sym }
-#guard readsArm (withRels arm id) && !readsArm (withRels arm (· ++ [address 102])) && !readsX86 (withRels x86 (· ++ [address 321]))
-#guard !readsArm (withRels arm (address 0 :: ·)) && !readsX86 (withRels x86 (address 0 :: ·))
-#guard !readsArm (withRels arm fun l => l.map fun r => if r.at_ = 49 then { r with kind := 1 } else r)
+#guard readsArm (withRels arm id) && !readsArm (withRels arm (· ++ [address 89])) && !readsX86 (withRels x86 (· ++ [address 321]))
+#guard !readsArm (withRels arm fun l => l.take 2 ++ [address 2] ++ l.drop 2) && !readsX86 (withRels x86 (address 0 :: ·))
+#guard !readsArm (withRels arm fun l => l.map fun r => if r.at_ = 38 then { r with kind := 1 } else r)
 #guard !readsArm (withRels arm (· ++ [arm.rels.back!])) && !readsX86 (withRels x86 (· ++ [x86.rels.back!]))
 /-- `work` with the address of a symbol in the first register. -/
 def addrArm (sym : String) : Fn :=
@@ -226,7 +244,7 @@ def addrX86 (sym : String) : Fn := withRels (put x86 105 [0x48, 0x8d, 0x3d, 0, 0
 #guard readsArm (put arm 62 [0xF8617800]) && !readsArm (put arm 62 [0xF8617BE0])
 #guard readsArm (put arm 62 [0xAA1103E0]) && !readsArm (put arm 62 [0xAA1203E0])
 -- a call with more arguments than the frame has room for
-def many : Fn := { arm with after := { arm.after with blocks := arm.after.blocks.map (·.map fun i => if i.sym == "f_tell" then { i with args := List.replicate 9 1 } else i) } }
+def many : Fn := { arm with tidy := { arm.tidy with blocks := arm.tidy.blocks.map (·.map fun i => if i.sym == "f_tell" then { i with args := List.replicate 9 1 } else i) } }
 #guard match armProg many with | .error m => m == "no room for the arguments of calls" | .ok _ => false
 -- a function of C that leaves its result in the lowest 8 bits only
 #guard !readsX86 { x86 with low8 := ["f_tell"] }
@@ -241,10 +259,47 @@ def ends (code : Except String (Prog × Nat × List (Nat × Nat))) (n : Nat) : B
 
 /-- `work` without its check of the stack, everything else right. -/
 def unchecked : Fn := { arm with
-  code := (arm.code.extract 0 2 ++ arm.code.extract 6 arm.code.size).set! 87 0xD4200020, at_ := arm.at_.map (· - 4)
+  code := (arm.code.extract 4 arm.code.size).set! 72 0xD4200020, at_ := arm.at_.map (· - 4)
   rels := (arm.rels.filter fun r => r.sym != "rt_stack_limit" && r.sym != "rt_stack_overflow").map fun r => { r with at_ := r.at_ - 4 }
   lines := arm.lines.map fun (w, p) => (w - 4, p) }
 #guard match armProg unchecked with | .error m => m == "no check of the stack" | .ok _ => false
+
+/-! Code without a frame: `soon` makes its frame at word 15; before it, and in what words 41 and 45 begin, sp, x29 and x30 are the caller's. -/
+#guard says (armProg (put soonArm 8 [0xF94003ED])) "sp + 0 is no place for a value"       -- a load at sp
+#guard says (armProg (put soonArm 8 [0xF9400BAD])) "a wrong access at x29"                 -- what its caller got on the stack
+#guard says (armProg (put soonArm 8 [0x910003ED])) "sp without a frame"
+#guard readsArm (put soonArm 25 [0xF9400FED]) && !readsArm (put soonArm 25 [0xF94003ED])   -- behind it: a word of the frame, but not the place of x29
+#guard readsArm (put soonArm 25 [0xF9401BAD]) && !readsArm (put soonArm 25 [0xF9400BAD])   -- what the caller left there begins at x29 + 48
+/-- A call of `tell` at word i. -/
+def calls (f : Fn) (i : Nat) : Fn := withRels (put f i [0x94000000]) fun l => l.filter (·.at_ < i) ++ [address i] ++ l.filter (·.at_ > i)
+#guard says (armProg (calls soonArm 8)) "a call without a frame" && !readsArm (calls soonArm 42)
+#guard says (armProg (calls leafArm 8)) "a call without a frame"
+#guard !readsArm (put soonArm 35 [0xD65F03C0])                                             -- `ret` alone where there is a frame
+#guard !readsArm (put soonArm 13 [0xA8C37BFD, 0xD65F03C0])                                 -- and the end of a frame where there is none
+#guard !readsArm (put soonArm 6 [0x54000002 + 32 * (47 - 6)])                              -- an error without the record before it
+#guard !readsArm (put soonArm 6 [0x54000002 + 32 * (44 - 6)])                              -- into the part with a frame, not through its beginning
+#guard !readsArm (put soonArm 10 [0x54000001 + 32 * (23 - 10)]) && !readsArm (put soonArm 10 [0x54000001 + 32 * (19 - 10)])
+#guard !readsArm (put soonArm 31 [0x54000006 + 32 * (41 - 31)])                            -- from there to an error that makes a record
+#guard !readsArm (put soonArm 31 [0x54FFFC26]) && !readsArm (put soonArm 31 [0x54FFFE06])  -- and back to words 0 and 15
+#guard !readsArm { soonArm with enter := 0 } && !readsArm { soonArm with enter := 14 } && !readsArm { soonArm with enter := 50 }
+#guard !readsArm { leafArm with enter := 0 }
+-- a frame of another size at its beginning than at its end; the registers it keeps, in another order or a pair of the same
+#guard !readsArm (put soonArm 36 [0xA8C27BFD]) && !readsArm (put soonArm 19 [0xA9BE7BFD])
+#guard readsArm (put soonArm 34 [0xA94157F4]) && !(checkFn (put soonArm 34 [0xA94157F4])).toBool && !readsArm (put soonArm 34 [0xA94153F4])
+#guard !readsArm (put soonArm 21 [0xA93F53F5]) && !readsArm (put soonArm 21 [0xA90053F5])  -- below sp, over x29 and x30
+
+-- behind the message about the stack comes that about the overflow, and the overflow leads to the first
+def through : Fn := put (put soonArm 12 [0x54000006 + 32 * (38 - 12)]) 41 [0xAA0903E9, 0xAA0903E9]
+#guard readsArm through && !(checkFn through).toBool
+#guard says (armProg (put soonArm 38 [0xAA0903E9, 0xAA0903E9])) "rt_stack_overflow"         -- the message about the stack without a record
+#guard says (armProg (withRels (put soonArm 8 [0x94000000]) fun l => [address 8 "overflow"] ++ l)) "a call without a frame"
+#guard !readsArm (withRels (put soonArm 49 [0xD65F03C0]) (·.filter (·.at_ ≠ 49)))          -- `ret` behind the record of an error
+/-- stp x29, x30, [sp, #-16]!; mov x29, sp; sub sp, sp, #16; the word w; add sp, sp, #16; ldp x29, x30, [sp], #16; ret. -/
+def twoSlots (w : Nat) : Fn :=
+  let c : Code := { float := #[false], blocks := #[#[{ arm.before.blocks[0]![0]! with op := "ret", dst := none, a := some 0, b := none, c := none, args := [] }]] }
+  { params := [0], before := c, after := c, tidy := c, place := #[0], place2 := #[some 0], home := #[0], slots := 2, at_ := #[3]
+    code := #[0xA9BF7BFD, 0x910003FD, 0xD10043FF, w, 0x910043FF, 0xA8C17BFD, 0xD65F03C0] }
+#guard (checkFn (twoSlots 0xA90007E0)).toBool && says (armProg (twoSlots 0xA93F87E0)) "a pair below sp"  -- stp x0, x1, [sp]; stp x0, x1, [sp, #-8]
 
 /-- The IR of `work` with another jump at the end of its first block. -/
 def jumps (t : Nat) : Except String Prog := { arm.before with blocks := arm.before.blocks.modify 0 fun b => b.modify (b.size - 1) ({ · with t }) }.prog true []

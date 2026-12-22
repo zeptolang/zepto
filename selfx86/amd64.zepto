@@ -248,7 +248,7 @@ fn compile_x86(f: Func, low8: {str}) -> Compiled {
     }
     let scratch = [r for r in x86_scratch if not (shifts and r == RCX or divides and r == RDX)]
     let pools = Pools([x86_saved, []], [scratch, x86_scratch_float], [[], []])
-    x86_wishes(f, pools)
+    wishes(f, pools, x86_args, -1, true)
     let al = allocate(f, pools)
     c.home = al.home
     c.nslots = al.nslots

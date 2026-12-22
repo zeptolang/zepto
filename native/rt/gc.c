@@ -4,8 +4,8 @@
 // Nothing is moved. The collector is conservative: every word of the stack, of the saved registers,
 // of the global variables and of every SCAN block that looks like an address inside a block keeps
 // that block alive, so compiled code needs no bookkeeping at all. ATOMIC blocks (text, numbers) are
-// not read. A collection runs when as much has been allocated as was alive after the last one (at
-// least 16 MB), so its cost is proportional to the allocation it follows.
+// not read. A collection runs when as much has been allocated as was alive after the last one, or earlier if it
+// costs little (MADE_PER_CYCLE), so its cost is proportional to the allocation it follows.
 //
 // ZEPTO_GC_STATS=1 prints the totals and the pauses to stderr when the program ends (tests/native/leak.sh).
 #include "gc.h"
@@ -16,7 +16,11 @@
 #define HEAD_PAGES 3 // the arena's own table lives in its first pages
 #define NCLS 15
 #define MAX_SMALL 8192
+// How much may be made until the next collection: as much as is alive, or 16 MB. But less if the collection will cost little, because
+// little is alive or most of it are texts and numbers, which nobody reads: 16 bytes for every cycle of marking, and at least 8 MB.
 #define MIN_HEAP (16ull << 20)
+#define LEAST_MADE (8ull << 20)
+#define MADE_PER_CYCLE 16
 #define SLOT_SHIFT 21 // 2 MB slots relative to heap_lo; every arena is > 2 MB so at most 2 overlap any slot
 #define SLOT_N 8192   // covers 16 GB of virtual address span in O(1)
 #define SCAN_CHUNK_WORDS 512ull
@@ -63,7 +67,8 @@ static u64 slot_a[SLOT_N];
 // new page. The rest of a SCAN run is zero; an ATOMIC one still holds what was there and is zeroed when it is taken.
 static u64 *runs[NCLS][2];
 static Bump bump[NCLS][2];
-static u64 since_gc, threshold = MIN_HEAP, live_bytes;
+static u64 since_gc, threshold = LEAST_MADE, live_bytes;
+static u64 work, roots_read; // about how many cycles it takes to mark what is alive; bytes of stacks, globals and requests to read
 static u64 st_collections, st_allocated, st_mapped, st_max_live;
 static u32 st_pauses[40 * 8]; // how many collections took so long: 8 steps for each power of two of nanoseconds
 static u64 st_longest, st_paused;
@@ -756,6 +761,7 @@ static void build_slot_table(void) {
 
 GC_NO_ASAN static void scan(u8 *from, u8 *to) {
     if (!from || from >= to) return;
+    roots_read += (u64)(to - from);
     u64 lo = heap_lo, span = heap_hi - lo;
     if (span == 0) return;
     Item *st = stack;
@@ -840,10 +846,12 @@ static inline u64 next_bit(const u64 *bits, u64 i, u64 n, u64 flip) {
     return i < n ? i : n;
 }
 
+static u64 to_mark(u64 size, bool atomic) { return atomic ? 8 : 4 + size / 2; } // cycles for one block, measured on an Apple M5
+
 static void sweep(void) {
     u64 *tail[NCLS][2]; // the runs of a class stand in the order of their addresses
     for (int c = 0; c < NCLS; c++) runs[c][0] = runs[c][1] = tail[c][0] = tail[c][1] = 0;
-    live_bytes = 0;
+    live_bytes = 0, work = roots_read / 2;
     i64 empty_count = 0;
     i64 out_n = 0;
     for (i64 k = 0; k < narenas; k++) {
@@ -852,6 +860,7 @@ static void sweep(void) {
             if (a->mark[HEAD_PAGES][0]) {
                 a->mark[HEAD_PAGES][0] = 0;
                 live_bytes += a->lsize[HEAD_PAGES];
+                work += to_mark(a->lsize[HEAD_PAGES], a->atomic[HEAD_PAGES]);
                 arenas[out_n++] = a;
             } else unmap_heap(a);
             continue;
@@ -872,6 +881,7 @@ static void sweep(void) {
                 if (a->mark[pg][0]) {
                     a->mark[pg][0] = 0;
                     live_bytes += a->lsize[pg];
+                    work += to_mark(a->lsize[pg], a->atomic[pg]);
                     used = true;
                 } else {
                     for (u64 q = pg; q < pg + n; q++) {
@@ -900,6 +910,7 @@ static void sweep(void) {
             }
             used = true;
             live_bytes += alive * size;
+            work += alive * to_mark(size, kind);
             if (alive == n) {
                 for (u64 w = 0; w < nwords; w++) mw[w] = 0;
                 continue;
@@ -1026,6 +1037,7 @@ __attribute__((used)) void rt_gc_from(u8 *sp) {
     }
     st_allocated += since_gc;
     build_slot_table();
+    roots_read = 0;
     // If the route that runs could hold more than one request may, everything else is marked first: what its stack and its
     // arena reach after that is held by this request alone.
     i64 cur = rt_arena_on ? rt_arena_cur : -1;
@@ -1059,6 +1071,7 @@ __attribute__((used)) void rt_gc_from(u8 *sp) {
     store_sweep();
     if (live_bytes > st_max_live) st_max_live = live_bytes;
     threshold = live_bytes > MIN_HEAP ? live_bytes : MIN_HEAP;
+    if (threshold > work * MADE_PER_CYCLE) threshold = work * MADE_PER_CYCLE > LEAST_MADE ? work * MADE_PER_CYCLE : LEAST_MADE;
     // What the request may still take, so that it is stopped in time, but at least an eighth of its share. If nobody has
     // measured what it holds, it can be all that is alive.
     u64 holds = one || !rt_in_route ? own : live_bytes, left = holds < rt_limit_one / 8 * 7 ? rt_limit_one - holds : rt_limit_one / 8;

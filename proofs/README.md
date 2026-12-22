@@ -34,6 +34,7 @@ to understand it; no proof has to be read.
 | `refuses` | the program `zcheck` that the other parts run says no to wrong code |
 | `programs`, `numbers`, `programs86`, `numbers86` | `zcheck` accepts what this compiler makes of all tests, examples, itself, random programs, and every number at which a generator chooses another instruction. Proven for exactly these functions |
 | `meaning`, `meaning86` | the meaning that Lean gives to IR and machine code is that of the processor: 158,000 results. Every form that the decoders know occurs there, but not every result of each: `COVERAGE.md` (x86-64 by Rosetta; `--on linux` in the container) |
+| `known` | `zcheck` refuses what comes out of the one mistake of the compiler that is known and not repaired (`COVERAGE.md`, "Bugs found") |
 | `laws` | what is assumed about the runtime and the marks of the generator holds in the programs of the test |
 
 By hand, after a change of the checker or its tests: `tests/rules.py` (without each rule of the checker a wrong pair in `Zepto/Cases.lean`,

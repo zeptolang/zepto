@@ -570,7 +570,7 @@ static void no_room(void) {
             }
     }
     CHECK(failed > 1000);
-    // While entries are removed: a pop that fails may have removed its entry, but no other one, and what is left is found.
+    // While entries are removed: after a pop that fails the map is as it was, and the next one works.
     failed = 0;
     for (i64 from = 20; from < 2000; from = from * 5 / 4) {
         Map *m = map_new(&D_int, ATOMIC, ATOMIC);
@@ -582,7 +582,8 @@ static void no_room(void) {
             i64 seen = 0, len = map_len(m); // a loop sees just the entries there are
             for (i64 j = 0; (j = map_next(m, j, len)) >= 0; j++, seen++) CHECK(map_key(m, j) == (u64)(from - len + seen) * 7);
             CHECK(seen == len && ((List *)map_keys(m))->len == len);
-            if (no && len == from - i) map_pop(m, (u64)i * 7);
+            CHECK(len == from - i - !no && map_getOr(m, (u64)i * 7, 9999) == (no ? (u64)i : 9999));
+            if (no) CHECK(map_pop(m, (u64)i * 7) == (u64)i);
             failed += no;
             CHECK(map_len(m) == from - i - 1 && !map_has(m, (u64)i * 7));
             for (i64 j = i + 1; j < from; j += 1 + j / 16) CHECK(map_getOr(m, (u64)j * 7, 9999) == (u64)j);

@@ -91,7 +91,8 @@ static __attribute__((noinline)) Str *cat_heap(TextPlace *to, Str *a, Str *b) {
 Str *strConcatN_at(TextPlace *to, Str **parts, i64 n);
 Str *strCat_at(TextPlace *to, Str *a, Str *b) {
     i64 al = a->len, n = al + b->len;
-    if (!to || n > PLACE_TEXT) return cat_heap(to, a, b);
+    // If one of them is empty the result is the other one itself: who keeps it needs no new block for it.
+    if (!to || n > PLACE_TEXT || __builtin_expect((al == 0) | (n == al), 0)) return cat_heap(to, a, b);
     u8 *q = to->bytes;
     const u8 *p = a->p;
     if (p != q && inside(to, p)) { // a number lies at the end of its place
@@ -110,10 +111,13 @@ static __attribute__((noinline)) Str *cats_heap(TextPlace *to, Str **parts, i64 
     return grow ? strCatN(parts, n) : strConcatN(parts, n);
 }
 static inline Str *cats(TextPlace *to, Str **parts, i64 n, bool grow) {
-    i64 len = 0;
+    i64 len = 0, some = 0;
     bool here = false; // one that is not the first lies in the place
-    for (i64 i = 0; i < n; i++) len += parts[i]->len, here |= inside(to, parts[i]->p) && (i > 0 || parts[i]->p != to->bytes);
-    if (!to || len > PLACE_TEXT) return cats_heap(to, parts, n, len, grow);
+    for (i64 i = 0; i < n; i++) {
+        i64 k = parts[i]->len;
+        len += k, some += k != 0, here |= inside(to, parts[i]->p) && (i > 0 || parts[i]->p != to->bytes);
+    }
+    if (!to || len > PLACE_TEXT || some < 2) return cats_heap(to, parts, n, len, grow);
     u8 tmp[PLACE_TEXT], *b = here ? tmp : to->bytes, *q = b;
     i64 k = parts[0]->len;
     if (parts[0]->p != q) move_bytes(q, parts[0]->p, k);

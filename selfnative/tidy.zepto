@@ -13,8 +13,11 @@ fn tidy(f: Func) {
     for b in f.blocks {
         tidy_powers(b, defs, uses)
         tidy_copies(f, b, defs, uses)
+        let n = len(b.ins)
+        if n > 1 and asks(b.ins[n - 1]) and uses[b.ins[n - 1].a] == 1 { join_test(f, b) }  # who else read the answer may be gone now
     }
     tidy_loops(f)
+    tidy_rounds(f)
 }
 
 # can_fail: the instruction may leave the block for a catch.
@@ -210,6 +213,30 @@ fn asks(i: Ins) -> bool {
     return i.op == "br" and i.b == -1 and i.imm == 0 and i.cond < 2
 }
 
+# joins: the last branch of b asks for what the instruction before it computes, and could compare by itself.
+fn joins(f: Func, b: IrBlock) -> bool {
+    let d = b.ins[len(b.ins) - 2]
+    return d.dst == b.ins[-1].a and (d.op == "set" or d.op == "fset" or (d.op == "mov" and f.cls[d.a] == 0))
+}
+
+# join_test: it does so, if that is what it is about. Nobody else may read the answer.
+fn join_test(f: Func, b: IrBlock) {
+    if not joins(f, b) { return }
+    let br = b.ins.pop()
+    let n = copy_ins(b.ins.pop())
+    let mov = n.op == "mov"
+    n.op = if n.op == "fset" { "fbr" } else { "br" }
+    n.dst = -1
+    n.t = if br.cond == 1 { br.t } else { br.e }
+    n.e = if br.cond == 1 { br.e } else { br.t }
+    if mov {
+        n.cond = 1
+        n.imm = 0
+        n.hdr = false
+    }
+    b.ins.append(n)
+}
+
 # tidy_tests: `if a and b` stores each answer as 0 or 1, and a block of its own asks for it. Who jumps there from a branch on the same
 # register knows the answer, and who jumps there at all can ask by itself; then the comparison before the branch becomes the branch.
 # Gives how often each register is read then.
@@ -252,34 +279,20 @@ fn tidy_tests(f: Func) -> [int] {
         for b in f.blocks {
             let n = len(b.ins)
             if n < 2 or not asks(b.ins[n - 1]) { continue }
-            let d = b.ins[n - 2]
-            if d.dst != b.ins[n - 1].a or (d.op != "set" and d.op != "fset" and (d.op != "mov" or f.cls[d.a] == 1)) { continue }
-            uses[d.dst] -= 1
+            if not joins(f, b) { continue }
+            uses[b.ins[n - 1].a] -= 1
             ends.append(b)
         }
         let still: [int] = []
         some = false
         for b in ends {
             let br = b.ins[-1]
-            let d = b.ins[len(b.ins) - 2]
             if uses[br.a] != 0 {
                 still.append(br.a)
                 continue
             }
-            b.ins.pop()
-            b.ins.pop()
-            let n = copy_ins(d)
-            n.op = if d.op == "fset" { "fbr" } else { "br" }
-            n.dst = -1
-            n.t = if br.cond == 1 { br.t } else { br.e }
-            n.e = if br.cond == 1 { br.e } else { br.t }
-            if d.op == "mov" {
-                n.cond = 1
-                n.imm = 0
-                n.hdr = false
-            }
-            b.ins.append(n)
-            if len(b.ins) == 1 and asks(n) { some = true }  # now this block only asks, too
+            join_test(f, b)
+            if len(b.ins) == 1 and asks(b.ins[0]) { some = true }  # now this block only asks, too
         }
         for r in still {
             uses[r] += 1
@@ -456,4 +469,338 @@ fn tidy_values(f: Func, defs: [int], uses: [int]) {
             }
         }
     }
+}
+
+# What round_checks made of a loop, for the checker in proofs/: what holds at the beginning of its blocks, as branches that would go to t, and
+# copies of blocks, each with the block that it is a copy of.
+struct Fast {
+    blocks: [IrBlock]
+    known: [Ins]
+    copies: [(IrBlock, IrBlock)]
+}
+
+let opposite = [1, 0, 5, 4, 3, 2, 7, 6]  # of each condition
+
+struct Round {  # `while i < n`, or `i <= n`
+    first: int  # its blocks
+    end: int
+    i: int
+    n: int  # or -1: imm
+    imm: int
+    less: bool
+    at: int = -1  # where i changes in the last block, and nowhere else
+}
+
+# round_of reads the branch at the end of b that goes to block `first` as long as i < n.
+fn round_of(b: IrBlock, first: int, end: int) -> Round? {
+    let br = b.ins[-1]
+    if br.op != "br" or br.t == br.e { return none }
+    let cond = if br.t == first { br.cond } else { opposite[br.cond] }
+    if cond == 2 or cond == 3 { return Round(first, end, br.a, br.b, br.imm, cond == 2) }  # lt, le
+    if (cond == 4 or cond == 5) and br.b >= 0 { return Round(first, end, br.b, br.a, 0, cond == 4) }  # gt, ge
+    return none
+}
+
+# tidy_rounds: in loops `while i < n` whose body adds to i at its end and nowhere else, who reads a copy of i reads i. If nothing is called there,
+# a header word that was loaded before the loop is not loaded again, and the lengths are compared with n once, before the loop.
+fn tidy_rounds(f: Func) {
+    let nb = len(f.blocks)
+    let loops: [(int, int)] = []  # from the first block to the last
+    for k, b in enumerate(f.blocks) {
+        let br = b.ins[-1]
+        if br.op != "br" { continue }
+        if br.t <= k { loops.append((br.t, k)) } elif br.e <= k { loops.append((br.e, k)) }
+    }
+    if len(loops) == 0 { return }
+    let from = [0] * nb
+    let low = [nb] * nb  # the first block that leads there, and the last
+    let high = [-1] * nb
+    for k, b in enumerate(f.blocks) {
+        let last = b.ins[-1]
+        for s in [last.t, last.e] {
+            if s >= 0 {
+                from[s] += 1
+                low[s] = min(low[s], k)
+                high[s] = max(high[s], k)
+            }
+        }
+    }
+    let uses = count_uses(f)
+    let defs = count_defs(f)
+    let quiet: [Round] = []  # the innermost ones that call nothing
+    let made: [{int: bool}] = []  # and the registers that each computes
+    for l in loops {
+        let first, end = l
+        if from[first] != 2 or low[first] >= first or high[first] != end { continue }
+        let r = round_of(f.blocks[end], first, end)
+        let r0 = round_of(f.blocks[low[first]], first, end)
+        if r == none or r0 == none { continue }
+        if r.i != r0.i or r.n != r0.n or r.imm != r0.imm or r.less != r0.less { continue }
+        let good = true
+        let inner = true
+        let size = 0
+        for x in range(first, end + 1) {
+            size += len(f.blocks[x].ins)
+            if x > first {
+                if from[x] == 0 or low[x] < first or high[x] > end { good = false }
+                if high[x] >= x { inner = false }
+            }
+        }
+        if not good or size > 400 { continue }
+        let new: {int: bool} = {}
+        let changes = 0
+        for x in range(first, end + 1) {
+            let ins = f.blocks[x].ins
+            for k, d in enumerate(ins) {
+                if d.dst == r.i {
+                    changes += 1
+                    if x == end { r.at = k }
+                }
+                if d.dst >= 0 { new[d.dst] = true }
+                if (is_call(d.op) or d.op == "frame") and ins[-1].op != "dead" { inner = false }
+            }
+        }
+        if changes != 1 or r.at < 0 or r.n in new { continue }
+        round_copies(f, r, defs, uses)
+        if inner and size <= 80 {
+            quiet.append(r)
+            made.append(new)
+        }
+    }
+    let before: {int: [IrBlock]} = {}
+    let behind: {int: [IrBlock]} = {}
+    for k, r in enumerate(quiet) {
+        round_headers(f, r, made[k], from, low, defs, uses)
+        round_constants(f, r, f.blocks[low[r.first]], defs, uses)
+        round_checks(f, r, made[k], from, low, defs, before, behind)
+    }
+    if len(before) + len(behind) == 0 {
+        for r in quiet {
+            for x in range(r.first, r.end + 1) {
+                f.blocks[x].ins = [i for i in f.blocks[x].ins if i.op != "nop"]
+            }
+        }
+        if len(f.fast) == 0 { return }
+    }
+    let out: [IrBlock] = []
+    for k, b in enumerate(f.blocks) {
+        if k in before { out.extend(before[k]) }
+        out.append(b)
+        if k in behind { out.extend(behind[k]) }
+    }
+    f.blocks = out
+    tidy_blocks(f, true)
+}
+
+# round_copies: `x = i` at the beginning of a round, and all that read x do so before i changes: they read i.
+fn round_copies(f: Func, r: Round, defs: [int], uses: [int]) {
+    let reads = (t: int, to: int) => {  # how often the loop reads t before i changes; if `to` is a register, it reads that one now
+        let n = 0
+        for x in range(r.first, r.end + 1) {
+            for k, i in enumerate(f.blocks[x].ins) {
+                if x == r.end and k > r.at { break }
+                let here = reads_of(i, t)
+                if here == 0 { continue }
+                n += here
+                if to >= 0 {
+                    if i.a == t { i.a = to }
+                    if i.b == t { i.b = to }
+                    if i.c == t { i.c = to }
+                    for q in range(len(i.args)) {
+                        if i.args[q] == t { i.args[q] = to }
+                    }
+                }
+            }
+        }
+        return n
+    }
+    for x in range(r.first, r.end + 1) {
+        for k, m in enumerate(f.blocks[x].ins) {
+            if x == r.end and k >= r.at { break }
+            if m.op != "mov" or m.a != r.i or m.hdr or defs[m.dst] != 1 { continue }
+            if reads(m.dst, -1) != uses[m.dst] { continue }
+            reads(m.dst, r.i)
+            uses[r.i] += uses[m.dst] - 1
+            uses[m.dst] = 0
+            defs[m.dst] = 0
+            f.blocks[x].ins[k] = new_ins("nop")
+        }
+    }
+}
+
+# round_headers: a header word loaded in a loop without calls is still the one that was loaded before the loop.
+fn round_headers(f: Func, r: Round, made: {int: bool}, from: [int], low: [int], defs: [int], uses: [int]) {
+    let same: {int: int} = {}
+    for x in range(r.first, r.end + 1) {
+        for k, h in enumerate(f.blocks[x].ins) {
+            if h.op != "load" or not h.hdr or h.b != -1 or h.a in made or defs[h.dst] != 1 { continue }
+            let old = loaded(f, h, low[r.first], from, low)
+            if old < 0 or old in made { continue }
+            let n = 0
+            for y in range(r.first, r.end + 1) {
+                for i in f.blocks[y].ins {
+                    n += reads_of(i, h.dst)
+                }
+            }
+            if n != uses[h.dst] { continue }
+            same[h.dst] = old
+            f.blocks[x].ins[k] = new_ins("nop")
+        }
+    }
+    if len(same) == 0 { return }
+    for x in range(r.first, r.end + 1) {
+        for i in f.blocks[x].ins {
+            i.a = same.get(i.a, i.a)
+            i.b = same.get(i.b, i.b)
+            i.c = same.get(i.c, i.c)
+            for q in range(len(i.args)) {
+                i.args[q] = same.get(i.args[q], i.args[q])
+            }
+        }
+    }
+}
+
+# round_constants: up to three constants of a loop without calls are loaded once, before it.
+fn round_constants(f: Func, r: Round, head: IrBlock, defs: [int], uses: [int]) {
+    let left = 3
+    for x in range(r.first, r.end + 1) {
+        for k, c in enumerate(f.blocks[x].ins) {
+            if (c.op != "const" and c.op != "fconst") or defs[c.dst] != 1 or left == 0 { continue }
+            let n = 0
+            for y in range(r.first, r.end + 1) {
+                for i in f.blocks[y].ins {
+                    n += reads_of(i, c.dst)
+                }
+            }
+            if n != uses[c.dst] or f.blocks[x].ins[-1].op == "dead" { continue }
+            head.ins.insert(len(head.ins) - 1, copy_ins(c))
+            f.blocks[x].ins[k] = new_ins("nop")
+            left -= 1
+        }
+    }
+}
+
+# loaded is the register that holds the header word h at the end of block x, or -1: it was loaded there, or in the blocks that lead to x alone, and nothing
+# was called since.
+fn loaded(f: Func, h: Ins, x: int, from: [int], low: [int]) -> int {
+    let new: {int: bool} = {}
+    for step in range(6) {
+        let ins = f.blocks[x].ins
+        for k in range(len(ins) - 1, -1, -1) {
+            let i = ins[k]
+            if i.op == "load" and i.hdr and i.b == -1 and i.a == h.a and i.imm == h.imm { return if i.dst in new { -1 } else { i.dst } }
+            if is_call(i.op) or i.dst == h.a { return -1 }
+            if i.dst >= 0 { new[i.dst] = true }
+        }
+        if from[x] != 1 or x == 0 { return -1 }
+        x = low[x]
+    }
+    return -1
+}
+
+# round_checks: where an index is i or i + 1, and its list does not change, no round can fail if i >= 0 and the length is at least n. That is asked once,
+# before the loop, which then does not look at indices; if the answer is no, a copy of the loop as it was runs, and the error comes in the round in
+# which it belongs. The same for a sum i + 1, which cannot overflow below n.
+fn round_checks(f: Func, r: Round, made: {int: bool}, from: [int], low: [int], defs: [int], before: {int: [IrBlock]}, behind: {int: [IrBlock]}) {
+    let i = r.i
+    let inc = f.blocks[r.end].ins[r.at]
+    if inc.a != i { return }
+    if inc.op == "add" {
+        if inc.b != -1 or inc.imm != 1 or not r.less { return }
+    } elif inc.op != "addv" or (if inc.b == -1 { inc.imm <= 0 } else { inc.b in made }) {
+        return
+    }
+    let plus = {i: 0}  # the registers that hold i, or i + 1
+    let need: {int: bool} = {}  # lengths, and whether n must be less (or may be equal)
+    let drop: [Ins] = []
+    let some = false
+    for x in range(r.first, r.end + 1) {
+        for k, d in enumerate(f.blocks[x].ins) {
+            if x == r.end and k >= r.at { break }
+            let a = -1
+            if d.op == "mov" and d.a == i and defs[d.dst] == 1 {
+                plus[d.dst] = 0
+            } elif (d.op == "add" or d.op == "addv") and d.b == -1 and d.imm == 1 and r.less and plus.get(d.a, 1) == 0 and defs[d.dst] == 1 {
+                plus[d.dst] = 1
+                if d.op == "addv" { drop.append(d) }
+            } elif d.op == "bound" or (d.op == "br" and d.cond == 6 and f.blocks[d.e].ins[-1].op == "dead") {
+                a = d.a
+            }
+            if not (a in plus) or d.b < 0 or d.b in made { continue }
+            let less = plus[a] == 1 or not r.less
+            if d.b == r.n {
+                if less { continue }
+            } else {
+                if not (d.b in need) and len(need) == 4 { continue }
+                need[d.b] = need.get(d.b, false) or less
+            }
+            drop.append(d)
+            some = true
+        }
+    }
+    if not some { return }
+    let known: [Ins] = []
+    let head = f.blocks[low[r.first]]
+    if not round_start(f, i, head, from) { known.append(Ins("br", a=i, cond=5)) }  # i >= 0
+    if inc.b >= 0 { known.append(Ins("br", a=inc.b, cond=5)) }
+    for l, less in need.items() {
+        known.append(Ins("br", a=l, b=r.n, imm=r.imm, cond=if less { 4 } else { 5 }))
+    }
+    let blocks = [f.blocks[x] for x in range(r.first, r.end + 1)]
+    let copies: [(IrBlock, IrBlock)] = []
+    if len(known) > 0 {
+        let n = len(blocks)
+        let id = (len(f.blocks) + 8) * (r.first + 2)  # numbers that no other block has
+        let to = (x: int) => if x >= r.first and x <= r.end { id + x - r.first } else { x }
+        for b in blocks {
+            let c = IrBlock(to(b.id), [copy_ins(q) for q in b.ins])
+            c.ins[-1].t = to(c.ins[-1].t)
+            c.ins[-1].e = to(c.ins[-1].e)
+            copies.append((c, b))
+        }
+        behind[r.end] = [c.0 for c in copies]
+        let tests: [IrBlock] = []
+        for k, q in enumerate(known) {
+            let t = copy_ins(q)
+            t.cond = opposite[q.cond]
+            t.t = id
+            t.e = if k + 1 < len(known) { id + n + k + 1 } else { r.first }
+            tests.append(IrBlock(id + n + k, [t]))
+        }
+        before[r.first] = tests
+        let br = head.ins[-1]
+        if br.t == r.first { br.t = id + n } else { br.e = id + n }
+    }
+    for d in drop {
+        if d.op == "bound" {
+            d.op = "nop"
+            d.a = -1
+            d.b = -1
+        } elif d.op == "br" {
+            d.op = "jmp"
+            d.a = -1
+            d.b = -1
+            d.e = -1
+        } else {
+            d.op = "add"
+        }
+    }
+    if inc.op == "addv" and inc.b == -1 and inc.imm == 1 and r.less { inc.op = "add" }
+    known.append(Ins("br", a=i, b=r.n, imm=r.imm, cond=if r.less { 2 } else { 3 }))
+    if known[0].a != i or known[0].cond != 5 { known.append(Ins("br", a=i, cond=5)) }
+    f.fast.append(Fast(blocks, known, copies))
+}
+
+# round_start: i is set to a constant that is not negative right before the loop, in the block at whose end it is entered.
+fn round_start(f: Func, i: int, head: IrBlock, from: [int]) -> bool {
+    let b = head
+    for step in range(2) {
+        for k in range(len(b.ins) - 1, -1, -1) {
+            if b.ins[k].dst == i { return b.ins[k].op == "const" and b.ins[k].imm >= 0 }
+        }
+        if b.id == 0 or from[b.id] != 1 { return false }
+        b = f.blocks[b.id - 1]
+        if b.ins[-1].op != "jmp" or b.ins[-1].t != head.id { return false }  # tidy_blocks will join them
+    }
+    return false
 }

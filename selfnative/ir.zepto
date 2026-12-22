@@ -32,6 +32,7 @@ struct Func {
     frame_words: int = 0
     noregs: bool = false
     where_name: str = ""
+    fast: [Fast] = []  # tidy.zepto: loops that do not check their indices
 }
 
 struct DataRel {

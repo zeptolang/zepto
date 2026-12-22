@@ -1,0 +1,113 @@
+# tidy_rounds: loops whose indices are checked once before them. What they compute, and where they fail, stays the same.
+
+fn round_upto(xs: [int], i: int, n: int) -> int {
+    let s = 0
+    while i < n {
+        s = s * 10 + xs[i]
+        i += 1
+    }
+    return s
+}
+
+fn round_through(xs: [int], i: int, n: int) -> int {
+    let s = 0
+    while i <= n {
+        s = s * 10 + xs[i]
+        i += 1
+    }
+    return s
+}
+
+fn round_pairs(xs: [int], n: int) -> int {
+    let s = 0
+    let i = 0
+    while i < n {
+        s += xs[i] * xs[i + 1]
+        i += 1
+    }
+    return s
+}
+
+fn round_steps(xs: [int], n: int, step: int, seen: [int]) {
+    let i = 0
+    while i < n {
+        seen[xs[i]] += 1
+        i += step
+    }
+}
+
+fn round_dot(xs: [int], ys: [int], out: [int]) -> int {
+    let done = 0
+    let i = 0
+    while i < len(xs) {
+        out[i] = xs[i] * ys[i]
+        done = i + 1
+        i += 1
+    }
+    return done
+}
+
+fn round_find(text: str, c: str) -> int {
+    let i = 0
+    while i < len(text) {
+        if text[i] == c { return i }
+        i += 1
+    }
+    return -1
+}
+
+fn round_message(f: fn() -> int) -> str {
+    try { return f"{f()}" } catch e { return e }
+}
+
+test "a loop up to a length" {
+    let xs = [1, 2, 3, 4]
+    assert round_upto(xs, 0, 4) == 1234
+    assert round_upto(xs, 2, 3) == 3
+    assert round_upto(xs, 4, 4) == 0
+    assert round_upto(xs, 9, 4) == 0
+    assert round_upto(xs, -9, -9) == 0
+    assert round_message(() => round_upto(xs, 0, 5)) == "index out of range [4] with length 4"
+    assert round_message(() => round_upto(xs, -1, 4)) == "index out of range [-1]"
+    assert round_message(() => round_upto([], 0, 1)) == "index out of range [0] with length 0"
+}
+
+test "a loop that includes its end" {
+    let xs = [1, 2, 3, 4]
+    assert round_through(xs, 0, 3) == 1234
+    assert round_through(xs, 3, 2) == 0
+    assert round_message(() => round_through(xs, 0, 4)) == "index out of range [4] with length 4"
+    assert round_message(() => round_through(xs, 9223372036854775807, 9223372036854775807)) == "index out of range [9223372036854775807] with length 4"
+}
+
+test "the next element" {
+    assert round_pairs([1, 2, 3], 2) == 8
+    assert round_message(() => round_pairs([1, 2, 3], 3)) == "index out of range [3] with length 3"
+}
+
+test "a step from outside" {
+    let seen = [0] * 4
+    round_steps([0, 1, 2, 3], 4, 2, seen)
+    assert seen == [1, 0, 1, 0]
+    assert round_message(() => { round_steps([0, 1], 1, -1, seen); return 0 }) == "index out of range [-1]"
+    assert seen == [2, 0, 1, 0]
+    assert round_message(() => { round_steps([0, 9], 2, 1, seen); return 0 }) == "index out of range [9] with length 4"
+}
+
+test "what was done before the error stays" {
+    let out = [0] * 3
+    assert round_dot([1, 2, 3], [4, 5, 6], out) == 3
+    assert out == [4, 10, 18]
+    out = [0] * 3
+    assert round_message(() => round_dot([1, 2, 3], [4, 5], out)) == "index out of range [2] with length 2"
+    assert out == [4, 10, 0]
+    out = [0]
+    assert round_message(() => round_dot([1, 2, 3], [4, 5], out)) == "index out of range [1] with length 1"
+    assert out == [4]
+}
+
+test "a text" {
+    assert round_find("zepto", "t") == 3
+    assert round_find("zepto", "x") == -1
+    assert round_find("", "x") == -1
+}

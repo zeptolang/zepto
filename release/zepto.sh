@@ -67,10 +67,9 @@ notemp() {
 
 temp() {
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/zepto-XXXXXX" 2> /dev/null) || notemp
-    trap 'rm -rf "$tmp"; [ -z "$new" ] || rm -f "$new"' EXIT
-    trap 'exit 129' HUP
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
+    still='trap "" HUP INT TERM' # a second signal must not stop the rm
+    trap "$still"'; rm -rf "$tmp"; [ -z "$new" ] || rm -f "$new"' EXIT
+    trap "$still; exit 129" HUP; trap "$still; exit 130" INT; trap "$still; exit 143" TERM
 }
 
 # compile build|test PATH OUT: with the generator of the compiler itself, or through LLVM where that was asked for.

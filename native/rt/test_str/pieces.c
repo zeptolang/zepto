@@ -1,8 +1,6 @@
 // The functions of strings.c and str.c that make many strings at once or put the bytes of a string behind its header,
 // against plain models: split, splitlines, characters, slices, strConcatN, strCatN and s + x in a loop, comparisons.
-//   clang -std=gnu11 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Inative/rt \
-//       native/rt/test_str/pieces.c native/rt/strings.c native/rt/str.c -o build/pieces && build/pieces [CASES] [SEED]
-// and once more with -DSB_COPY=3000: the pieces of texts longer than that stay slices (else only those of over 64 MB).
+// Run by pieces.sh, also with -DSB_COPY=3000: the pieces of texts longer than that stay slices (else only of over 64 MB).
 // Every block comes from calloc, so a byte outside of one is an error. A string is also checked as the collector sees
 // it: if the bytes are in another block than the header, the block of the header has to be one that is read (SCAN).
 #include <setjmp.h>

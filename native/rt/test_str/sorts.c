@@ -1,7 +1,5 @@
 // sortList, sorted and sortByKeys of desc.c and list.c for texts, pairs with a text and pairs of ints, against a plain
-// stable sort. Every block and every text has exactly its size, so the sanitizers see a byte read too far.
-//   clang -std=gnu11 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Inative/rt native/rt/test_str/sorts.c \
-//       native/rt/desc.c native/rt/list.c native/rt/str.c native/rt/strings.c -o build/sorts && build/sorts [LISTS] [SEED]
+// stable sort. Every block and every text has exactly its size, so the sanitizers see a byte read too far. Run by pieces.sh.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

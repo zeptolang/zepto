@@ -163,11 +163,11 @@ class Server:
         running.append(self)
         if self.a.each: self.at(0)
         self.p = subprocess.Popen([self.a.service, str(self.port), self.folder], stderr=open(self.folder + ".err", "ab"), env={**os.environ, "HURT_AT": self.folder + ".at"} if self.a.each else None)
-        for _ in range(600):
+        for _ in range(7500):
             try: return self.ask("GET", "/health")
             except (ConnectionError, http.client.HTTPException, OSError):
                 if self.p.poll() is not None: raise Exception(f"the service ended with {self.p.returncode}")
-                self.c = None; time.sleep(.05)
+                self.c = None; time.sleep(.004)
         raise Exception("the service does not answer")
 
     def ask(self, method, path, body=None):

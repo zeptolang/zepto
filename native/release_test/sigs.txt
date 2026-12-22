@@ -286,7 +286,6 @@ parts_of	ptr	ptr,i64,ptr	nounwind
 parts_roots	void	ptr	nounwind
 parts_share	ptr	ptr,ptr	nounwind
 play_again	i1		nounwind
-play_differs	void	i64,ptr	noreturn nounwind
 play_next	void	ptr	nounwind
 play_ready	i1	i64	nofree norecurse nosync nounwind willreturn memory(read, inaccessiblemem: none)
 play_req_info	void	i64,ptr,ptr,ptr	nounwind
@@ -398,6 +397,7 @@ rt_cmp	i64	ptr,i64,i64	nounwind
 rt_coro_prep	ptr	ptr,ptr,ptr	nounwind memory(argmem: write)
 rt_eq	i64	ptr,i64,i64	nounwind
 rt_err_str	void	ptr	nounwind
+rt_errno_name	ptr	i64	nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)
 rt_errno_text	ptr	i64	nounwind
 rt_fetch_test	void		nofree norecurse nosync nounwind willreturn memory(write, argmem: none, inaccessiblemem: none)
 rt_free_block	void	ptr,i64	nounwind
@@ -631,6 +631,7 @@ tables_empty	void		nounwind
 tables_init	void	ptr	nounwind
 tables_opened	void		nofree norecurse nosync nounwind willreturn memory(write, argmem: none, inaccessiblemem: none)
 tables_reset	void		nounwind
+tables_start	void		nounwind
 text_own	ptr	ptr	nounwind
 text_ret	ptr	ptr,ptr,i64,ptr	nounwind
 tls_wire	void	ptr	nounwind

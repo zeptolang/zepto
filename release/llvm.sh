@@ -50,7 +50,9 @@ link() { "$lib/zc" link --release "$1" -o "$out" --target "$target" --rt "$lib/r
 # A shell that is told to stop first waits for what it reads here, and zc holds that open: when this script
 # ends, nothing of it still writes OUT, and zepto.sh can remove it. (clang does not write OUT, and may be a wrapper that
 # leaves a server running.)
-trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
+# A second signal must not stop what is removed at the end.
+still='trap "" HUP INT TERM'
+trap "$still; exit 129" HUP; trap "$still; exit 130" INT; trap "$still; exit 143" TERM
 # The three side by side, without files between them. If one fails, the next has nothing to read and fails too.
 if said=$({ emit /dev/stdout 2>&3 | "$clang" "$@" $inner - -o - 2> /dev/null 3>&- | link /dev/stdin 2> /dev/null; } 3>&1); then
     [ -z "$said" ] || printf '%s\n' "$said" >&2
@@ -61,7 +63,7 @@ fi
 emit /dev/null || exit # a mistake in the program, most often
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/zepto-llvm-XXXXXX" 2> /dev/null) ||
     die "cannot make a folder for temporary files in ${TMPDIR:-/tmp}" "set TMPDIR to a folder that can be written"
-trap 'rm -rf "$tmp"' EXIT
+trap "$still"'; rm -rf "$tmp"' EXIT
 said=$(emit "$tmp/p.ll" 2>&1) ||
     die "cannot write temporary files in ${TMPDIR:-/tmp}: ${said##*: }" "set TMPDIR to a folder with room for them"
 full=$("$clang" --version 2> /dev/null | head -n 1)

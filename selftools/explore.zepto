@@ -19,7 +19,7 @@ fn build_with_harness(cmd: str, path: str, out: str, target: str, rt_path: str, 
     let harness = if cmd == "explore" { explore_harness } else { hostile_harness }
     let rt = read_runtime(rt_path)
     let both = files + [Source("harness.zepto", harness)]
-    let res = compile_source(both, true, (name: str) => "", rt.syms, true)
+    let res = compile_source(both, true, (name: str) => "", rt.syms, true, places=false)
     if res.errors != "" {
         eprint(res.errors, end="")
         return res.status

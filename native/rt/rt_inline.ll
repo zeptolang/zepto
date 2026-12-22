@@ -11,11 +11,11 @@ declare hidden ptr @add_days_(ptr, i64) nounwind
 ;;@address
 declare hidden ptr @address(i64, ptr readonly) nounwind
 ;;@allOf
-declare hidden i64 @allOf(ptr readonly) nofree norecurse nosync nounwind
+declare hidden i64 @allOf(ptr readonly) nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 ;;@alloc_slow
 declare hidden ptr @alloc_slow(i64, i32) nounwind
 ;;@anyOf
-declare hidden i64 @anyOf(ptr readonly) nofree norecurse nosync nounwind
+declare hidden i64 @anyOf(ptr readonly) nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 ;;@append_file
 declare hidden void @append_file(ptr, ptr) nounwind
 ;;@ar_base
@@ -122,7 +122,7 @@ declare hidden ptr @bigDiv_at(ptr writeonly, ptr, ptr) nounwind
 ;;@bigGCD
 declare hidden ptr @bigGCD(ptr, ptr) nounwind
 ;;@bigHash
-declare hidden i64 @bigHash(ptr readonly) nofree norecurse nosync nounwind
+declare hidden i64 @bigHash(ptr readonly) nofree norecurse nosync nounwind memory(argmem: read)
 ;;@bigLCM
 declare hidden ptr @bigLCM(ptr, ptr) nounwind
 ;;@bigLit
@@ -218,7 +218,7 @@ declare hidden ptr @bigShl(ptr, i64) nounwind
 ;;@bigShr
 declare hidden ptr @bigShr(ptr, i64) nounwind
 ;;@bigSign
-define available_externally hidden i64 @bigSign(ptr readonly %0) nofree norecurse nosync  willreturn #0 {
+define available_externally hidden i64 @bigSign(ptr readonly %0) nofree norecurse nosync  willreturn memory(argmem: read) #0 {
   %2 = load i64, ptr %0, align 8
   %3 = icmp eq i64 %2, 0
   br i1 %3, label %9, label %4
@@ -241,7 +241,7 @@ declare hidden ptr @bigSub(ptr readonly, ptr readonly) nounwind
 ;;@bigText
 declare hidden ptr @bigText(ptr, i64) nounwind
 ;;@bigToFloat
-declare hidden double @bigToFloat(ptr readonly) nofree norecurse nosync nounwind
+declare hidden double @bigToFloat(ptr readonly) nofree norecurse nosync nounwind memory(argmem: read)
 ;;@bigToInt @failc @rt.493c782e6982
 define available_externally hidden i64 @bigToInt(ptr readonly %0) #0 {
   %2 = load i64, ptr %0, align 8
@@ -283,7 +283,7 @@ declare hidden ptr @big_ret(ptr, ptr, i64, ptr writeonly) nounwind
 ;;@bin
 declare hidden ptr @bin(i64) nounwind
 ;;@boolInt
-define available_externally hidden i64 @boolInt(i64 %0) nofree norecurse nosync  willreturn #0 {
+define available_externally hidden i64 @boolInt(i64 %0) nofree norecurse nosync  willreturn memory(none) #0 {
   %2 = icmp ne i64 %0, 0
   %3 = zext i1 %2 to i64
   ret i64 %3
@@ -356,7 +356,7 @@ declare hidden ptr @chr(i64) nounwind
 ;;@class_of
 @class_of = external hidden global [1025 x i8], align 4
 ;;@cmpBig
-declare hidden i64 @cmpBig(ptr readonly, ptr readonly) nofree norecurse nosync nounwind
+declare hidden i64 @cmpBig(ptr readonly, ptr readonly) nofree norecurse nosync nounwind memory(argmem: read)
 ;;@cookie_
 declare hidden ptr @cookie_(ptr, ptr) nounwind
 ;;@copyWords @memcpy @rt_alloc
@@ -428,7 +428,7 @@ define available_externally hidden void @data_close() #0 {
   ret void
 }
 ;;@data_in_doubt @journal
-define available_externally hidden i1 @data_in_doubt() nofree norecurse nosync  willreturn #0 {
+define available_externally hidden i1 @data_in_doubt() nofree norecurse nosync  willreturn memory(read, argmem: none, inaccessiblemem: none) #0 {
   %1 = load i8, ptr getelementptr inbounds (i8, ptr @journal, i64 80), align 8
   %2 = trunc i8 %1 to i1
   ret i1 %2
@@ -436,12 +436,12 @@ define available_externally hidden i1 @data_in_doubt() nofree norecurse nosync  
 ;;@data_is_open
 @data_is_open = external hidden global [1 x i8], align 1
 ;;@data_losses @journal
-define available_externally hidden i64 @data_losses() nofree norecurse nosync  willreturn #0 {
+define available_externally hidden i64 @data_losses() nofree norecurse nosync  willreturn memory(read, argmem: none, inaccessiblemem: none) #0 {
   %1 = load i64, ptr getelementptr inbounds (i8, ptr @journal, i64 88), align 8
   ret i64 %1
 }
 ;;@data_lost @journal
-define available_externally hidden i1 @data_lost(i64 %0) nofree norecurse nosync  willreturn #0 {
+define available_externally hidden i1 @data_lost(i64 %0) nofree norecurse nosync  willreturn memory(read, argmem: none, inaccessiblemem: none) #0 {
   %2 = load i64, ptr getelementptr inbounds (i8, ptr @journal, i64 64), align 8
   %3 = icmp sgt i64 %0, %2
   %4 = load i64, ptr getelementptr inbounds (i8, ptr @journal, i64 72), align 8
@@ -483,9 +483,9 @@ define available_externally hidden i64 @eqSet(ptr readonly %0, ptr readonly %1) 
   ret i64 %9
 }
 ;;@eq_same_len
-declare hidden i64 @eq_same_len(ptr readonly, ptr readonly, i64) nofree norecurse nosync nounwind
+declare hidden i64 @eq_same_len(ptr readonly, ptr readonly, i64) nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 ;;@eq_text
-declare hidden i64 @eq_text(ptr readonly, ptr readonly, i64) nofree norecurse nosync nounwind
+declare hidden i64 @eq_text(ptr readonly, ptr readonly, i64) nofree norecurse nosync nounwind memory(argmem: read)
 ;;@errno_darwin
 @errno_darwin = external hidden constant [5350 x i8], align 1
 ;;@errno_linux
@@ -850,17 +850,17 @@ define available_externally hidden i64 @idiv(i64 %0, i64 %1) #0 {
   ret i64 %20
 }
 ;;@ids_after
-declare hidden ptr @ids_after(ptr readonly, i64, i1 zeroext) nofree norecurse nosync nounwind
+declare hidden ptr @ids_after(ptr readonly, i64, i1 zeroext) nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 ;;@ids_free
 declare hidden void @ids_free(ptr) nounwind
 ;;@ids_get
-declare hidden ptr @ids_get(ptr readonly, i64) nofree norecurse nosync nounwind
+declare hidden ptr @ids_get(ptr readonly, i64) nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 ;;@ids_place
-declare hidden i1 @ids_place(ptr readonly, i64) nofree norecurse nosync nounwind
+declare hidden i1 @ids_place(ptr readonly, i64) nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 ;;@ids_room
 declare hidden i1 @ids_room(ptr, i64) nounwind
 ;;@ids_set
-declare hidden void @ids_set(ptr readonly, i64, ptr) nofree norecurse nosync nounwind
+declare hidden void @ids_set(ptr readonly, i64, ptr) nofree norecurse nosync nounwind memory(readwrite, inaccessiblemem: write)
 ;;@ids_trim
 declare hidden void @ids_trim(ptr, i64) nounwind
 ;;@imod @failc @rt.143b04d3d0ad
@@ -1055,27 +1055,27 @@ declare hidden ptr @joinHtml(ptr readonly) nounwind
 ;;@journal_compact
 declare hidden void @journal_compact() nounwind
 ;;@journal_init @program
-define available_externally hidden void @journal_init(ptr %0) nofree norecurse nosync  willreturn #0 {
+define available_externally hidden void @journal_init(ptr %0) nofree norecurse nosync  willreturn memory(write, argmem: none, inaccessiblemem: none) #0 {
   store ptr %0, ptr @program, align 8
   ret void
 }
 ;;@journal_kill
-define available_externally hidden void @journal_kill(ptr readnone %0) nofree norecurse nosync  willreturn #0 {
+define available_externally hidden void @journal_kill(ptr readnone %0) nofree norecurse nosync  willreturn memory(none) #0 {
   ret void
 }
 ;;@journal_last @journal
-define available_externally hidden i64 @journal_last() nofree norecurse nosync  willreturn #0 {
+define available_externally hidden i64 @journal_last() nofree norecurse nosync  willreturn memory(read, argmem: none, inaccessiblemem: none) #0 {
   %1 = load i64, ptr getelementptr inbounds (i8, ptr @journal, i64 40), align 8
   ret i64 %1
 }
 ;;@journal_open @journal
-define available_externally hidden i1 @journal_open() nofree norecurse nosync  willreturn #0 {
+define available_externally hidden i1 @journal_open() nofree norecurse nosync  willreturn memory(read, argmem: none, inaccessiblemem: none) #0 {
   %1 = load i8, ptr @journal, align 8
   %2 = trunc i8 %1 to i1
   ret i1 %2
 }
 ;;@journal_peek @journal
-define available_externally hidden void @journal_peek(ptr writeonly %0, ptr writeonly %1, ptr writeonly %2) nofree norecurse nosync  willreturn #0 {
+define available_externally hidden void @journal_peek(ptr writeonly %0, ptr writeonly %1, ptr writeonly %2) nofree norecurse nosync  willreturn memory(read, argmem: write, inaccessiblemem: none) #0 {
   %4 = load i8, ptr @journal, align 8
   %5 = trunc i8 %4 to i1
   %6 = load ptr, ptr getelementptr inbounds (i8, ptr @journal, i64 16), align 8
@@ -1131,7 +1131,7 @@ declare hidden ptr @journal_take(ptr, i64) nounwind
 ;;@journal_warn_edited
 declare hidden void @journal_warn_edited(ptr readonly) nounwind
 ;;@journal_why @journal
-define available_externally hidden ptr @journal_why() nofree norecurse nosync  willreturn #0 {
+define available_externally hidden ptr @journal_why() nofree norecurse nosync  willreturn memory(read, argmem: none, inaccessiblemem: none) #0 {
   %1 = load ptr, ptr getelementptr inbounds (i8, ptr @journal, i64 96), align 8
   ret ptr %1
 }
@@ -1148,7 +1148,7 @@ declare hidden void @json_broken(ptr readonly, ptr) noreturn nounwind
 ;;@json_conv
 declare hidden i64 @json_conv(ptr, ptr readonly) nounwind
 ;;@json_field
-declare hidden ptr @json_field(ptr readonly, ptr readonly) nofree norecurse nosync nounwind
+declare hidden ptr @json_field(ptr readonly, ptr readonly) nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 ;;@json_int
 declare hidden i64 @json_int(ptr) nounwind
 ;;@json_missing
@@ -1164,7 +1164,7 @@ declare hidden ptr @json_request(ptr readonly, i1 zeroext, ptr readonly, ptr rea
 ;;@json_row
 declare hidden i1 @json_row(ptr, ptr readonly, ptr writeonly, ptr) nounwind
 ;;@json_space
-declare hidden void @json_space(ptr) nofree norecurse nosync nounwind
+declare hidden void @json_space(ptr) nofree norecurse nosync nounwind memory(read, argmem: readwrite, inaccessiblemem: none)
 ;;@json_str
 declare hidden ptr @json_str(ptr readonly) nounwind
 ;;@json_value
@@ -1282,7 +1282,7 @@ define available_externally hidden void @list_push(ptr %0, i64 %1) alwaysinline 
 ;;@list_push_grow
 declare hidden void @list_push_grow(ptr, i64) nounwind
 ;;@list_reverse
-declare hidden void @list_reverse(ptr readonly) nofree norecurse nosync nounwind
+declare hidden void @list_reverse(ptr readonly) nofree norecurse nosync nounwind memory(readwrite, inaccessiblemem: none)
 ;;@llvm.abs.i64
 declare i64 @llvm.abs.i64(i64, i1 immarg)
 ;;@llvm.ceil.f64
@@ -1334,7 +1334,7 @@ declare hidden i64 @map_getOr(ptr, i64, i64) nounwind
 ;;@map_has
 declare hidden i64 @map_has(ptr readonly, i64) nounwind
 ;;@map_key
-define available_externally hidden i64 @map_key(ptr readonly %0, i64 %1) nofree norecurse nosync  willreturn #0 {
+define available_externally hidden i64 @map_key(ptr readonly %0, i64 %1) nofree norecurse nosync  willreturn memory(read, inaccessiblemem: none) #0 {
   %3 = getelementptr inbounds i8, ptr %0, i64 24
   %4 = load ptr, ptr %3, align 8
   %5 = getelementptr inbounds i8, ptr %0, i64 93
@@ -1398,7 +1398,7 @@ declare hidden i64 @map_next(ptr readonly, i64, i64) nounwind
 ;;@map_pack
 declare hidden void @map_pack(ptr readonly, ptr) nounwind
 ;;@map_packed
-declare hidden i64 @map_packed(ptr readonly) nofree norecurse nosync nounwind
+declare hidden i64 @map_packed(ptr readonly) nofree norecurse nosync nounwind memory(argmem: read)
 ;;@map_pop
 declare hidden i64 @map_pop(ptr, i64) nounwind
 ;;@map_popOr
@@ -1428,7 +1428,7 @@ declare hidden void @map_spread(ptr, ptr, i64) nounwind
 ;;@map_update
 declare hidden void @map_update(ptr, ptr readonly) nounwind
 ;;@map_val
-define available_externally hidden i64 @map_val(ptr readonly %0, i64 %1) nofree norecurse nosync  willreturn #0 {
+define available_externally hidden i64 @map_val(ptr readonly %0, i64 %1) nofree norecurse nosync  willreturn memory(read, inaccessiblemem: none) #0 {
   %3 = getelementptr inbounds i8, ptr %0, i64 24
   %4 = load ptr, ptr %3, align 8
   %5 = getelementptr inbounds i8, ptr %0, i64 93
@@ -1445,70 +1445,70 @@ declare hidden ptr @map_values(ptr readonly, i64) nounwind
 ;;@mathResult
 declare hidden double @mathResult(double returned, ptr, i64, double, double) nounwind
 ;;@math_Abs @llvm.fabs.f64
-define available_externally hidden double @math_Abs(double %0) nofree norecurse nosync  willreturn #0 {
+define available_externally hidden double @math_Abs(double %0) nofree norecurse nosync  willreturn memory(none) #0 {
   %2 = call double @llvm.fabs.f64(double %0)
   ret double %2
 }
 ;;@math_Acos
-declare hidden double @math_Acos(double) nofree norecurse nosync nounwind willreturn
+declare hidden double @math_Acos(double) nofree norecurse nosync nounwind willreturn memory(none)
 ;;@math_Asin
-declare hidden double @math_Asin(double) nofree norecurse nosync nounwind willreturn
+declare hidden double @math_Asin(double) nofree norecurse nosync nounwind willreturn memory(none)
 ;;@math_Atan
-declare hidden double @math_Atan(double) nofree norecurse nosync nounwind willreturn
+declare hidden double @math_Atan(double) nofree norecurse nosync nounwind willreturn memory(none)
 ;;@math_Atan2
-declare hidden double @math_Atan2(double, double) nofree norecurse nosync nounwind willreturn
+declare hidden double @math_Atan2(double, double) nofree norecurse nosync nounwind willreturn memory(none)
 ;;@math_Ceil @llvm.ceil.f64
-define available_externally hidden double @math_Ceil(double %0) nofree norecurse nosync  willreturn #0 {
+define available_externally hidden double @math_Ceil(double %0) nofree norecurse nosync  willreturn memory(none) #0 {
   %2 = call double @llvm.ceil.f64(double %0)
   ret double %2
 }
 ;;@math_Cos
-declare hidden double @math_Cos(double) nofree norecurse nosync nounwind willreturn
+declare hidden double @math_Cos(double) nofree norecurse nosync nounwind willreturn memory(none)
 ;;@math_Exp
-declare hidden double @math_Exp(double) nofree norecurse nosync nounwind willreturn
+declare hidden double @math_Exp(double) nofree norecurse nosync nounwind willreturn memory(none)
 ;;@math_Floor @llvm.floor.f64
-define available_externally hidden double @math_Floor(double %0) nofree norecurse nosync  willreturn #0 {
+define available_externally hidden double @math_Floor(double %0) nofree norecurse nosync  willreturn memory(none) #0 {
   %2 = call double @llvm.floor.f64(double %0)
   ret double %2
 }
 ;;@math_Log
-declare hidden double @math_Log(double) nofree norecurse nosync nounwind willreturn
+declare hidden double @math_Log(double) nofree norecurse nosync nounwind willreturn memory(none)
 ;;@math_Log10
-declare hidden double @math_Log10(double) nofree norecurse nosync nounwind willreturn
+declare hidden double @math_Log10(double) nofree norecurse nosync nounwind willreturn memory(none)
 ;;@math_Log2
-declare hidden double @math_Log2(double) nofree norecurse nosync nounwind willreturn
+declare hidden double @math_Log2(double) nofree norecurse nosync nounwind willreturn memory(none)
 ;;@math_Mod
-declare hidden double @math_Mod(double, double) nofree norecurse nosync nounwind
+declare hidden double @math_Mod(double, double) nofree norecurse nosync nounwind memory(none)
 ;;@math_Pow
-declare hidden double @math_Pow(double, double) nofree norecurse nosync nounwind
+declare hidden double @math_Pow(double, double) nofree norecurse nosync nounwind memory(none)
 ;;@math_Round
-declare hidden double @math_Round(double) nofree norecurse nosync nounwind willreturn
+declare hidden double @math_Round(double) nofree norecurse nosync nounwind willreturn memory(none)
 ;;@math_RoundToEven
-declare hidden double @math_RoundToEven(double) nofree norecurse nosync nounwind willreturn
+declare hidden double @math_RoundToEven(double) nofree norecurse nosync nounwind willreturn memory(none)
 ;;@math_Sin
-declare hidden double @math_Sin(double) nofree norecurse nosync nounwind willreturn
+declare hidden double @math_Sin(double) nofree norecurse nosync nounwind willreturn memory(none)
 ;;@math_Sqrt @llvm.sqrt.f64
-define available_externally hidden double @math_Sqrt(double %0) nofree norecurse nosync  willreturn #0 {
+define available_externally hidden double @math_Sqrt(double %0) nofree norecurse nosync  willreturn memory(none) #0 {
   %2 = call double @llvm.sqrt.f64(double %0)
   ret double %2
 }
 ;;@math_Tan
-declare hidden double @math_Tan(double) nofree norecurse nosync nounwind willreturn
+declare hidden double @math_Tan(double) nofree norecurse nosync nounwind willreturn memory(none)
 ;;@math_Trunc @llvm.trunc.f64
-define available_externally hidden double @math_Trunc(double %0) nofree norecurse nosync  willreturn #0 {
+define available_externally hidden double @math_Trunc(double %0) nofree norecurse nosync  willreturn memory(none) #0 {
   %2 = call double @llvm.trunc.f64(double %0)
   ret double %2
 }
 ;;@media_type_of
 declare hidden ptr @media_type_of(ptr readonly, ptr writeonly) nounwind
 ;;@memcmp
-declare hidden i32 @memcmp(ptr readonly, ptr readonly, i64) nofree norecurse nosync nounwind
+declare hidden i32 @memcmp(ptr readonly, ptr readonly, i64) nofree norecurse nosync nounwind memory(argmem: read)
 ;;@memcpy
-declare hidden ptr @memcpy(ptr returned writeonly, ptr readonly, i64) nofree norecurse nosync nounwind
+declare hidden ptr @memcpy(ptr returned writeonly, ptr readonly, i64) nofree norecurse nosync nounwind memory(argmem: readwrite)
 ;;@memmove
-declare hidden ptr @memmove(ptr returned, ptr, i64) nofree norecurse nosync nounwind
+declare hidden ptr @memmove(ptr returned, ptr, i64) nofree norecurse nosync nounwind memory(argmem: readwrite)
 ;;@memset
-declare hidden ptr @memset(ptr returned writeonly, i32, i64) nofree norecurse nosync nounwind
+declare hidden ptr @memset(ptr returned writeonly, i32, i64) nofree norecurse nosync nounwind memory(argmem: write)
 ;;@multipart_form
 declare hidden i1 @multipart_form(ptr readonly, ptr, i64, ptr, ptr, ptr, ptr) nounwind
 ;;@net_close
@@ -1522,7 +1522,7 @@ declare hidden ptr @net_local(i64) nounwind
 ;;@net_parse_ip
 declare hidden i64 @net_parse_ip(ptr readonly, i64, ptr) nounwind
 ;;@net_pending @rt_os
-define available_externally hidden i1 @net_pending(i64 %0) nofree norecurse nosync  willreturn #0 {
+define available_externally hidden i1 @net_pending(i64 %0) nofree norecurse nosync  willreturn memory(read, argmem: none, inaccessiblemem: none) #0 {
   %2 = load i64, ptr @rt_os, align 8
   %3 = icmp eq i64 %2, 0
   %4 = select i1 %3, i64 -115, i64 -36
@@ -1561,7 +1561,7 @@ define available_externally hidden i64 @net_wait(ptr %0, i64 %1, i64 %2) #0 {
   ret i64 %14
 }
 ;;@net_would_block @rt_os
-define available_externally hidden i1 @net_would_block(i64 %0) nofree norecurse nosync  willreturn #0 {
+define available_externally hidden i1 @net_would_block(i64 %0) nofree norecurse nosync  willreturn memory(read, argmem: none, inaccessiblemem: none) #0 {
   %2 = load i64, ptr @rt_os, align 8
   %3 = icmp eq i64 %2, 0
   %4 = select i1 %3, i64 -11, i64 -35
@@ -1613,7 +1613,7 @@ declare hidden i64 @parts_back(ptr, i64, i64) nounwind
 ;;@parts_drop
 declare hidden void @parts_drop(ptr) nounwind
 ;;@parts_keep
-define available_externally hidden ptr @parts_keep(ptr returned %0) nofree norecurse nosync  willreturn #0 {
+define available_externally hidden ptr @parts_keep(ptr returned %0) nofree norecurse nosync  willreturn memory(argmem: readwrite) #0 {
   %2 = icmp eq ptr %0, null
   br i1 %2, label %7, label %3
 
@@ -1650,12 +1650,10 @@ declare hidden ptr @parts_share(ptr, ptr) nounwind
 @pl = external hidden global [3712 x i8], align 8
 ;;@play_again
 declare hidden i1 @play_again() nounwind
-;;@play_differs
-declare hidden void @play_differs(i64, ptr readonly) noreturn nounwind
 ;;@play_next
 declare hidden void @play_next(ptr) nounwind
 ;;@play_ready %struct.Ev @pl
-define available_externally hidden i1 @play_ready(i64 %0) nofree norecurse nosync  willreturn #0 {
+define available_externally hidden i1 @play_ready(i64 %0) nofree norecurse nosync  willreturn memory(read, inaccessiblemem: none) #0 {
   %2 = icmp sgt i64 %0, -1
   br i1 %2, label %3, label %14
 
@@ -1683,11 +1681,13 @@ declare hidden i64 @play_step(ptr readonly) nounwind
 ;;@play_unbegun
 declare hidden ptr @play_unbegun(i64) nounwind
 ;;@play_unsynced
-declare hidden i1 @play_unsynced(i64, i1 zeroext) nofree norecurse nosync nounwind
+declare hidden i1 @play_unsynced(i64, i1 zeroext) nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 ;;@program
 @program = external hidden global [8 x i8], align 8
+;;@program.1054
+@program.1054 = external hidden global [8 x i8], align 8
 ;;@pw_again
-define available_externally hidden void @pw_again(ptr writeonly %0) nofree norecurse nosync  willreturn #0 {
+define available_externally hidden void @pw_again(ptr writeonly %0) nofree norecurse nosync  willreturn memory(argmem: write) #0 {
   %2 = getelementptr inbounds i8, ptr %0, i64 8
   store i64 0, ptr %2, align 8
   ret void
@@ -1697,7 +1697,7 @@ declare hidden ptr @pw_begin_check(ptr readonly, ptr readonly) nounwind
 ;;@pw_begin_hash
 declare hidden ptr @pw_begin_hash(ptr readonly) nounwind
 ;;@pw_check
-declare hidden i64 @pw_check(ptr readonly) nofree norecurse nosync nounwind willreturn
+declare hidden i64 @pw_check(ptr readonly) nofree norecurse nosync nounwind willreturn memory(argmem: read)
 ;;@pw_finish
 declare hidden void @pw_finish(ptr) nounwind
 ;;@pw_hash
@@ -1711,7 +1711,7 @@ define available_externally hidden ptr @pw_hash_room() #0 {
 ;;@pw_keep_token
 declare hidden void @pw_keep_token(ptr) nounwind
 ;;@pw_token
-declare hidden ptr @pw_token(i64) nofree norecurse nosync nounwind willreturn
+declare hidden ptr @pw_token(i64) nofree norecurse nosync nounwind willreturn memory(readwrite, inaccessiblemem: none)
 ;;@quote
 declare hidden ptr @quote(ptr readonly) nounwind
 ;;@quote_url_
@@ -1779,17 +1779,17 @@ declare hidden void @rec_again() nounwind
 ;;@rec_answer
 declare hidden void @rec_answer(i64, i64, ptr readonly) nounwind
 ;;@rec_answering
-declare hidden void @rec_answering(i64) nofree norecurse nosync nounwind
+declare hidden void @rec_answering(i64) nofree norecurse nosync nounwind memory(readwrite, argmem: read, inaccessiblemem: none)
 ;;@rec_args
 declare hidden ptr @rec_args() nounwind
 ;;@rec_bytes
 declare hidden void @rec_bytes(ptr, i64) nounwind
 ;;@rec_compact
-declare hidden i1 @rec_compact() nofree norecurse nosync nounwind
+declare hidden i1 @rec_compact() nofree norecurse nosync nounwind memory(readwrite, inaccessiblemem: none)
 ;;@rec_compacted
 declare hidden void @rec_compacted(ptr) nounwind
 ;;@rec_date @pl @rec_on @w
-define available_externally hidden void @rec_date(ptr %0) nofree norecurse nosync  willreturn #0 {
+define available_externally hidden void @rec_date(ptr %0) nofree norecurse nosync  willreturn memory(readwrite, inaccessiblemem: none) #0 {
   %2 = load i64, ptr @rec_on, align 8
   switch i64 %2, label %13 [
     i64 1, label %3
@@ -1822,7 +1822,7 @@ define available_externally hidden void @rec_date(ptr %0) nofree norecurse nosyn
 ;;@rec_done
 declare hidden void @rec_done(i64, ptr readonly, i1 zeroext) nounwind
 ;;@rec_enter
-declare hidden void @rec_enter(i64) nofree norecurse nosync nounwind willreturn
+declare hidden void @rec_enter(i64) nofree norecurse nosync nounwind willreturn memory(readwrite, argmem: read, inaccessiblemem: none)
 ;;@rec_env
 declare hidden i1 @rec_env(ptr, ptr writeonly) nounwind
 ;;@rec_env_put
@@ -1842,13 +1842,13 @@ declare hidden void @rec_file_put(i32, ptr, i64, ptr readonly, i64) nounwind
 ;;@rec_finish
 declare hidden void @rec_finish() nounwind
 ;;@rec_hash
-declare hidden i64 @rec_hash(ptr readonly, i64) nofree norecurse nosync nounwind
+declare hidden i64 @rec_hash(ptr readonly, i64) nofree norecurse nosync nounwind memory(argmem: read)
 ;;@rec_io
 declare hidden i64 @rec_io(i64) nounwind
 ;;@rec_known
 declare hidden ptr @rec_known(i32) nounwind
 ;;@rec_leave @io_calls @pl @rec_on @rec_run @rt_limit @rt_limit_grow @rt_limit_one @rt_limit_words
-define available_externally hidden void @rec_leave() nofree norecurse nosync  willreturn #0 {
+define available_externally hidden void @rec_leave() nofree norecurse nosync  willreturn memory(readwrite, argmem: none, inaccessiblemem: none) #0 {
   store i64 0, ptr @io_calls, align 8
   store i64 0, ptr @rec_run, align 8
   %1 = load i64, ptr @rec_on, align 8
@@ -1959,13 +1959,13 @@ declare hidden i64 @roots_read(ptr readonly, ptr writeonly) nounwind
 ;;@roots_stamp
 declare hidden i64 @roots_stamp() nounwind
 ;;@roots_system
-declare hidden i1 @roots_system() nofree norecurse nosync nounwind
+declare hidden i1 @roots_system() nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 ;;@roots_system_check
 declare hidden i32 @roots_system_check(ptr readonly, i64, ptr readonly) nounwind
 ;;@roots_system_open
 declare hidden i1 @roots_system_open(ptr readonly, ptr writeonly) nounwind
 ;;@roots_system_status @mac_status
-define available_externally hidden i64 @roots_system_status() nofree norecurse nosync  willreturn #0 {
+define available_externally hidden i64 @roots_system_status() nofree norecurse nosync  willreturn memory(read, argmem: none, inaccessiblemem: none) #0 {
   %1 = load i64, ptr @mac_status, align 8
   ret i64 %1
 }
@@ -2148,7 +2148,7 @@ define internal ptr @rt.errno_text(i64 %0) #0 {
 ;;@rt.f88bc66d7847
 @rt.f88bc66d7847 = private unnamed_addr constant [24 x i8] c"negative slice bound %d\00", align 1
 ;;@rt.how_of_tuple
-define internal i32 @rt.how_of_tuple(ptr readonly %0) nofree norecurse nosync #0 {
+define internal i32 @rt.how_of_tuple(ptr readonly %0) nofree norecurse nosync  memory(read, inaccessiblemem: none) #0 {
   %2 = getelementptr inbounds i8, ptr %0, i64 8
   %3 = load i64, ptr %2, align 8
   %4 = icmp sgt i64 %3, 0
@@ -2276,7 +2276,7 @@ define internal void @rt.path_fail(ptr %0, i64 %1) noreturn #0 {
   unreachable
 }
 ;;@rt.rnum
-define internal void @rt.rnum(ptr nonnull %0) nofree norecurse nosync #0 {
+define internal void @rt.rnum(ptr nonnull %0) nofree norecurse nosync  memory(read, argmem: readwrite, inaccessiblemem: none) #0 {
   %2 = getelementptr inbounds i8, ptr %0, i64 8
   %3 = load ptr, ptr %2, align 8
   %4 = load ptr, ptr %0, align 8
@@ -2412,9 +2412,9 @@ define available_externally hidden ptr @rt_cat_at(ptr %0, ptr %1, ptr %2) #0 {
   ret ptr %4
 }
 ;;@rt_cat_forget
-declare hidden void @rt_cat_forget(ptr readnone, ptr readnone) nofree norecurse nosync nounwind willreturn
+declare hidden void @rt_cat_forget(ptr readnone, ptr readnone) nofree norecurse nosync nounwind willreturn memory(readwrite, argmem: none, inaccessiblemem: none)
 ;;@rt_cat_swap
-declare hidden void @rt_cat_swap(ptr) nofree norecurse nosync nounwind willreturn
+declare hidden void @rt_cat_swap(ptr) nofree norecurse nosync nounwind willreturn memory(readwrite, inaccessiblemem: none)
 ;;@rt_catch_alrm
 declare hidden void @rt_catch_alrm() nounwind
 ;;@rt_catch_overflow
@@ -2422,11 +2422,27 @@ declare hidden void @rt_catch_overflow() nounwind
 ;;@rt_cmp
 declare hidden i64 @rt_cmp(ptr readonly, i64, i64) nounwind
 ;;@rt_coro_prep
-declare hidden ptr @rt_coro_prep(ptr writeonly, ptr, ptr) nounwind
+declare hidden ptr @rt_coro_prep(ptr writeonly, ptr, ptr) nounwind memory(argmem: write)
 ;;@rt_eq
 declare hidden i64 @rt_eq(ptr readonly, i64, i64) nounwind
 ;;@rt_err_str
 declare hidden void @rt_err_str(ptr readonly) nounwind
+;;@rt_errno_name @errno_darwin @errno_linux @rt.55be21a98b62 @rt_os
+define available_externally hidden ptr @rt_errno_name(i64 %0) nofree norecurse nosync  willreturn memory(read, argmem: none, inaccessiblemem: none) #0 {
+  %2 = load i64, ptr @rt_os, align 8
+  %3 = icmp eq i64 %2, 0
+  %4 = add i64 %0, -1
+  %5 = icmp ult i64 %4, 133
+  %6 = and i1 %5, %3
+  %7 = getelementptr inbounds [50 x i8], ptr @errno_linux, i64 %0
+  %8 = select i1 %6, ptr %7, ptr @rt.55be21a98b62
+  %9 = icmp ne i64 %2, 0
+  %10 = icmp ult i64 %4, 106
+  %11 = and i1 %10, %9
+  %12 = getelementptr inbounds [50 x i8], ptr @errno_darwin, i64 %0
+  %13 = select i1 %11, ptr %12, ptr %8
+  ret ptr %13
+}
 ;;@rt_errno_text @errno_darwin @errno_linux @rt.55be21a98b62 @rt.e3cb9f1f5539 @rt_os @rt_sprintf @str_c
 define available_externally hidden ptr @rt_errno_text(i64 %0) #0 {
   %2 = load i64, ptr @rt_os, align 8
@@ -2464,7 +2480,7 @@ define available_externally hidden ptr @rt_errno_text(i64 %0) #0 {
 ;;@rt_fetch_changed
 @rt_fetch_changed = external hidden global [8 x i8], align 8
 ;;@rt_fetch_test @fakes @in_test
-define available_externally hidden void @rt_fetch_test() nofree norecurse nosync  willreturn #0 {
+define available_externally hidden void @rt_fetch_test() nofree norecurse nosync  willreturn memory(write, argmem: none, inaccessiblemem: none) #0 {
   store i1 true, ptr @in_test, align 1
   store ptr null, ptr @fakes, align 8
   ret void
@@ -2478,7 +2494,7 @@ declare hidden void @rt_gc_from(ptr) nounwind
 ;;@rt_gc_init
 declare hidden void @rt_gc_init(ptr, ptr, ptr, ptr, ptr) nounwind
 ;;@rt_gc_owe @since_gc
-define available_externally hidden void @rt_gc_owe(i64 %0) nofree norecurse nosync  willreturn #0 {
+define available_externally hidden void @rt_gc_owe(i64 %0) nofree norecurse nosync  willreturn memory(readwrite, argmem: none, inaccessiblemem: none) #0 {
   %2 = load i64, ptr @since_gc, align 8
   %3 = add i64 %2, %0
   store i64 %3, ptr @since_gc, align 8
@@ -2501,12 +2517,12 @@ define available_externally hidden void @rt_gc_poll() #0 {
 ;;@rt_gc_scan
 declare hidden void @rt_gc_scan(ptr, ptr) nounwind
 ;;@rt_gc_set_stack @stack_top
-define available_externally hidden void @rt_gc_set_stack(ptr %0) nofree norecurse nosync  willreturn #0 {
+define available_externally hidden void @rt_gc_set_stack(ptr %0) nofree norecurse nosync  willreturn memory(write, argmem: none, inaccessiblemem: none) #0 {
   store ptr %0, ptr @stack_top, align 8
   ret void
 }
 ;;@rt_gc_stack_add @gc_stacks
-define available_externally hidden void @rt_gc_stack_add(ptr %0) nofree norecurse nosync  willreturn #0 {
+define available_externally hidden void @rt_gc_stack_add(ptr %0) nofree norecurse nosync  willreturn memory(readwrite, argmem: write, inaccessiblemem: none) #0 {
   %2 = getelementptr inbounds i8, ptr %0, i64 16
   store ptr null, ptr %2, align 8
   %3 = load ptr, ptr @gc_stacks, align 8
@@ -2525,7 +2541,7 @@ define available_externally hidden void @rt_gc_stack_add(ptr %0) nofree norecurs
   ret void
 }
 ;;@rt_gc_stack_del
-declare hidden void @rt_gc_stack_del(ptr) nofree norecurse nosync nounwind willreturn
+declare hidden void @rt_gc_stack_del(ptr) nofree norecurse nosync nounwind willreturn memory(readwrite, inaccessiblemem: none)
 ;;@rt_gc_stats
 declare hidden void @rt_gc_stats() nounwind
 ;;@rt_gc_try @gc_debt @gc_ended @rt_gc @rt_limit @rt_now @since_gc
@@ -2553,7 +2569,7 @@ define available_externally hidden void @rt_gc_try() #0 {
   ret void
 }
 ;;@rt_globals_zero
-declare hidden void @rt_globals_zero() nofree norecurse nosync nounwind
+declare hidden void @rt_globals_zero() nofree norecurse nosync nounwind memory(readwrite, argmem: write, inaccessiblemem: none)
 ;;@rt_go_quote
 declare hidden ptr @rt_go_quote(ptr readonly) nounwind
 ;;@rt_hash
@@ -2563,7 +2579,7 @@ declare hidden i64 @rt_hash(ptr readonly, i64) nounwind
 ;;@rt_http_date
 declare hidden ptr @rt_http_date() nounwind
 ;;@rt_in_arena @ar_base
-define available_externally hidden i1 @rt_in_arena(ptr %0) nofree norecurse nosync  willreturn #0 {
+define available_externally hidden i1 @rt_in_arena(ptr %0) nofree norecurse nosync  willreturn memory(read, argmem: none, inaccessiblemem: none) #0 {
   %2 = load ptr, ptr @ar_base, align 8
   %3 = icmp ne ptr %2, null
   %4 = ptrtoint ptr %0 to i64
@@ -2593,7 +2609,7 @@ define available_externally hidden i1 @rt_is_no_memory(ptr readonly %0) #0 {
   ret i1 %10
 }
 ;;@rt_is_time
-declare hidden i64 @rt_is_time(ptr readonly, i64) nofree norecurse nosync nounwind willreturn
+declare hidden i64 @rt_is_time(ptr readonly, i64) nofree norecurse nosync nounwind willreturn memory(read, argmem: readwrite, inaccessiblemem: none)
 ;;@rt_limit
 @rt_limit = external hidden global [8 x i8], align 8
 ;;@rt_limit_grow
@@ -2601,7 +2617,7 @@ declare hidden i64 @rt_is_time(ptr readonly, i64) nofree norecurse nosync nounwi
 ;;@rt_limit_init
 declare hidden void @rt_limit_init() nounwind
 ;;@rt_limit_is_off @rt_limit
-define available_externally hidden i1 @rt_limit_is_off() nofree norecurse nosync  willreturn #0 {
+define available_externally hidden i1 @rt_limit_is_off() nofree norecurse nosync  willreturn memory(read, argmem: none, inaccessiblemem: none) #0 {
   %1 = load i64, ptr @rt_limit, align 8
   %2 = icmp ugt i64 %1, 1152921504606846975
   ret i1 %2
@@ -2615,16 +2631,16 @@ declare hidden ptr @rt_limit_text() nounwind
 ;;@rt_limit_words
 @rt_limit_words = external hidden global [8 x i8], align 8
 ;;@rt_line_end
-declare hidden i64 @rt_line_end(ptr readonly, i64, ptr writeonly) nofree norecurse nosync nounwind
+declare hidden i64 @rt_line_end(ptr readonly, i64, ptr writeonly) nofree norecurse nosync nounwind memory(read, argmem: readwrite, inaccessiblemem: none)
 ;;@rt_made @since_gc @st_allocated
-define available_externally hidden i64 @rt_made() nofree norecurse nosync  willreturn #0 {
+define available_externally hidden i64 @rt_made() nofree norecurse nosync  willreturn memory(read, argmem: none, inaccessiblemem: none) #0 {
   %1 = load i64, ptr @st_allocated, align 8
   %2 = load i64, ptr @since_gc, align 8
   %3 = add i64 %2, %1
   ret i64 %3
 }
 ;;@rt_mark @rt_seen
-define available_externally hidden void @rt_mark() nofree norecurse nosync  willreturn #0 {
+define available_externally hidden void @rt_mark() nofree norecurse nosync  willreturn memory(write, argmem: none, inaccessiblemem: none) #0 {
   store i8 1, ptr @rt_seen, align 1
   ret void
 }
@@ -2686,13 +2702,13 @@ declare hidden void @rt_out_str(ptr readonly) nounwind
 ;;@rt_pad
 declare hidden ptr @rt_pad(ptr, ptr readonly, i64, i64) nounwind
 ;;@rt_parse_float
-declare hidden i64 @rt_parse_float(ptr readonly, i64, ptr writeonly) nofree norecurse nosync nounwind
+declare hidden i64 @rt_parse_float(ptr readonly, i64, ptr writeonly) nofree norecurse nosync nounwind memory(argmem: readwrite)
 ;;@rt_read_to_end
 declare hidden ptr @rt_read_to_end(i64, i64, ptr writeonly) nounwind
 ;;@rt_regex
 declare hidden i64 @rt_regex(ptr readonly, ptr readonly) nounwind
 ;;@rt_reserve @saying
-define available_externally hidden i1 @rt_reserve(i1 zeroext %0) nofree norecurse nosync  willreturn #0 {
+define available_externally hidden i1 @rt_reserve(i1 zeroext %0) nofree norecurse nosync  willreturn memory(readwrite, argmem: none, inaccessiblemem: none) #0 {
   %2 = zext i1 %0 to i8
   %3 = load i8, ptr @saying, align 1
   %4 = trunc i8 %3 to i1
@@ -2710,7 +2726,7 @@ declare hidden i1 @rt_room_to_grow() nounwind
 ;;@rt_run_tests
 declare hidden void @rt_run_tests(ptr) noreturn nounwind
 ;;@rt_runecount
-declare hidden i64 @rt_runecount(ptr readonly) nofree norecurse nosync nounwind
+declare hidden i64 @rt_runecount(ptr readonly) nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 ;;@rt_seen
 @rt_seen = external hidden global [1 x i8], align 1
 ;;@rt_show
@@ -2748,18 +2764,18 @@ declare hidden void @rt_stack_overflow() noreturn nounwind
 ;;@rt_start
 declare hidden void @rt_start(i64, ptr, ptr, ptr readonly) noreturn nounwind
 ;;@rt_str_init_empty
-declare hidden ptr @rt_str_init_empty() cold nofree norecurse nosync nounwind
+declare hidden ptr @rt_str_init_empty() cold nofree norecurse nosync nounwind memory(write, inaccessiblemem: none)
 ;;@rt_str_init_one
-declare hidden ptr @rt_str_init_one(i8 zeroext) cold nofree norecurse nosync nounwind
+declare hidden ptr @rt_str_init_one(i8 zeroext) cold nofree norecurse nosync nounwind memory(write, inaccessiblemem: none)
 ;;@rt_str_tab
 @rt_str_tab = external hidden global [4368 x i8], align 8
 ;;@rt_tls_link @link_
-define available_externally hidden void @rt_tls_link(ptr %0) nofree norecurse nosync  willreturn #0 {
+define available_externally hidden void @rt_tls_link(ptr %0) nofree norecurse nosync  willreturn memory(write, argmem: none, inaccessiblemem: none) #0 {
   store ptr %0, ptr @link_, align 8
   ret void
 }
 ;;@rt_try_leave @rt_try_top
-define available_externally hidden void @rt_try_leave(ptr readonly %0) nofree norecurse nosync  willreturn #0 {
+define available_externally hidden void @rt_try_leave(ptr readonly %0) nofree norecurse nosync  willreturn memory(write, argmem: read, inaccessiblemem: none) #0 {
   %2 = load ptr, ptr %0, align 8
   store ptr %2, ptr @rt_try_top, align 8
   ret void
@@ -2982,7 +2998,7 @@ declare hidden ptr @sha256_(ptr) nounwind
 ;;@showBig
 declare hidden ptr @showBig(ptr) nounwind
 ;;@showBool @rt.9788ebfb7682 @rt.df370b759a4a @showBool.bool_strs
-define available_externally hidden ptr @showBool(i64 %0) nofree norecurse nosync  willreturn #0 {
+define available_externally hidden ptr @showBool(i64 %0) nofree norecurse nosync  willreturn memory(readwrite, argmem: none, inaccessiblemem: none) #0 {
   %2 = icmp eq i64 %0, 0
   br i1 %2, label %7, label %3
 
@@ -3082,10 +3098,10 @@ define available_externally hidden i1 @st_json(ptr readonly %0, ptr %1) #0 {
 }
 ;;@st_known
 declare hidden ptr @st_known(ptr readonly) nounwind
-;;@st_mapped.929
-@st_mapped.929 = external hidden global [8 x i8], align 8
+;;@st_mapped.916
+@st_mapped.916 = external hidden global [8 x i8], align 8
 ;;@st_named
-define available_externally hidden i1 @st_named(ptr readonly %0) nofree nosync #0 {
+define available_externally hidden i1 @st_named(ptr readonly %0) nofree nosync  memory(read, inaccessiblemem: none) #0 {
   %2 = getelementptr inbounds i8, ptr %0, i64 16
   %3 = load i64, ptr %2, align 8
   %4 = icmp sgt i64 %3, 0
@@ -3141,21 +3157,21 @@ define available_externally hidden ptr @st_unseen() #0 {
 ;;@store_alloc
 declare hidden ptr @store_alloc(i64) nounwind
 ;;@store_block
-declare hidden ptr @store_block(ptr readonly, i64) nofree norecurse nosync nounwind
+declare hidden ptr @store_block(ptr readonly, i64) nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 ;;@store_clone
 declare hidden i1 @store_clone(ptr readonly, i64, ptr writeonly) nounwind
 ;;@store_free
 declare hidden void @store_free(ptr) nounwind
-;;@store_held @st_given @st_mapped.929
-define available_externally hidden i64 @store_held() nofree norecurse nosync  willreturn #0 {
-  %1 = load i64, ptr @st_mapped.929, align 8
+;;@store_held @st_given @st_mapped.916
+define available_externally hidden i64 @store_held() nofree norecurse nosync  willreturn memory(read, argmem: none, inaccessiblemem: none) #0 {
+  %1 = load i64, ptr @st_mapped.916, align 8
   %2 = load i64, ptr @st_given, align 8
   %3 = sub i64 %1, %2
   ret i64 %3
 }
-;;@store_holes @st_given @st_mapped.929 @st_used
-define available_externally hidden i64 @store_holes() nofree norecurse nosync  willreturn #0 {
-  %1 = load i64, ptr @st_mapped.929, align 8
+;;@store_holes @st_given @st_mapped.916 @st_used
+define available_externally hidden i64 @store_holes() nofree norecurse nosync  willreturn memory(read, argmem: none, inaccessiblemem: none) #0 {
+  %1 = load i64, ptr @st_mapped.916, align 8
   %2 = load i64, ptr @st_given, align 8
   %3 = load i64, ptr @st_used, align 8
   %4 = add i64 %2, %3
@@ -3163,7 +3179,7 @@ define available_externally hidden i64 @store_holes() nofree norecurse nosync  w
   ret i64 %5
 }
 ;;@store_mark
-declare hidden i1 @store_mark(ptr, i64, ptr writeonly, ptr writeonly) nofree norecurse nosync nounwind willreturn
+declare hidden i1 @store_mark(ptr, i64, ptr writeonly, ptr writeonly) nofree norecurse nosync nounwind willreturn memory(read, argmem: readwrite, inaccessiblemem: none)
 ;;@store_pack
 declare hidden i1 @store_pack(ptr readonly, i64, ptr writeonly) nounwind
 ;;@store_release
@@ -3175,7 +3191,7 @@ declare hidden i64 @store_room(ptr) nounwind
 ;;@store_same
 declare hidden i1 @store_same(ptr readonly, i64, i64) nounwind
 ;;@store_size
-declare hidden i64 @store_size(i64) nofree norecurse nosync nounwind
+declare hidden i64 @store_size(i64) nofree norecurse nosync nounwind memory(readwrite, argmem: none, inaccessiblemem: none)
 ;;@store_stats
 declare hidden void @store_stats() nounwind
 ;;@store_sweep
@@ -3258,13 +3274,13 @@ declare hidden ptr @strCat_at(ptr, ptr, ptr) nounwind
 ;;@strChars
 declare hidden ptr @strChars(ptr readonly) nounwind
 ;;@strCmp
-declare hidden i64 @strCmp(ptr readonly, ptr readonly) nofree norecurse nosync nounwind
+declare hidden i64 @strCmp(ptr readonly, ptr readonly) nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 ;;@strConcatN
 declare hidden ptr @strConcatN(ptr readonly, i64) nounwind
 ;;@strConcatN_at
 declare hidden ptr @strConcatN_at(ptr, ptr, i64) nounwind
 ;;@strEq @eq_same_len
-define available_externally hidden i64 @strEq(ptr readonly %0, ptr readonly %1) nofree norecurse nosync #0 {
+define available_externally hidden i64 @strEq(ptr readonly %0, ptr readonly %1) nofree norecurse nosync  memory(read, inaccessiblemem: none) #0 {
   %3 = icmp eq ptr %0, %1
   br i1 %3, label %20, label %4
 
@@ -3300,7 +3316,7 @@ define available_externally hidden i64 @strEq(ptr readonly %0, ptr readonly %1) 
   ret i64 %21
 }
 ;;@strHas
-declare hidden i64 @strHas(ptr readonly, ptr readonly) nofree norecurse nosync nounwind
+declare hidden i64 @strHas(ptr readonly, ptr readonly) nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 ;;@strHasLower
 declare hidden i64 @strHasLower(ptr, ptr readonly) nounwind
 ;;@strRepeat
@@ -3308,7 +3324,7 @@ declare hidden ptr @strRepeat(ptr readonly, i64) nounwind
 ;;@strRepeat_at
 declare hidden ptr @strRepeat_at(ptr, ptr, i64) nounwind
 ;;@strRuneLen
-declare hidden i64 @strRuneLen(ptr readonly, i64) nofree norecurse nosync nounwind
+declare hidden i64 @strRuneLen(ptr readonly, i64) nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 ;;@strSlice @llvm.smax.i64 @llvm.smin.i64 @rt_bad_bound @slice_cut @slice_step
 define available_externally hidden ptr @strSlice(ptr %0, i64 %1, i64 %2, i64 %3, i64 %4, i64 %5) #0 {
   %7 = icmp eq i64 %5, 1
@@ -3444,15 +3460,15 @@ declare hidden ptr @str_center(ptr, i64) nounwind
 ;;@str_center_
 declare hidden ptr @str_center_(ptr, i64, ptr readonly) nounwind
 ;;@str_count
-declare hidden i64 @str_count(ptr readonly, ptr readonly) nofree norecurse nosync nounwind
+declare hidden i64 @str_count(ptr readonly, ptr readonly) nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 ;;@str_endswith
-declare hidden i64 @str_endswith(ptr readonly, ptr readonly) nofree norecurse nosync nounwind
+declare hidden i64 @str_endswith(ptr readonly, ptr readonly) nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 ;;@str_find
-declare hidden i64 @str_find(ptr readonly, ptr readonly) nofree norecurse nosync nounwind
+declare hidden i64 @str_find(ptr readonly, ptr readonly) nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 ;;@str_find_
 declare hidden i64 @str_find_(ptr readonly, ptr readonly, i64) nounwind
 ;;@str_isalnum
-define available_externally hidden i64 @str_isalnum(ptr readonly %0) nofree norecurse nosync #0 {
+define available_externally hidden i64 @str_isalnum(ptr readonly %0) nofree norecurse nosync  memory(read, inaccessiblemem: none) #0 {
   %2 = load i64, ptr %0, align 8
   %3 = icmp sgt i64 %2, 0
   br i1 %3, label %4, label %20
@@ -3489,7 +3505,7 @@ define available_externally hidden i64 @str_isalnum(ptr readonly %0) nofree nore
   ret i64 %24
 }
 ;;@str_isalpha
-define available_externally hidden i64 @str_isalpha(ptr readonly %0) nofree norecurse nosync #0 {
+define available_externally hidden i64 @str_isalpha(ptr readonly %0) nofree norecurse nosync  memory(read, inaccessiblemem: none) #0 {
   %2 = load i64, ptr %0, align 8
   %3 = icmp sgt i64 %2, 0
   br i1 %3, label %4, label %17
@@ -3523,7 +3539,7 @@ define available_externally hidden i64 @str_isalpha(ptr readonly %0) nofree nore
   ret i64 %21
 }
 ;;@str_isdigit
-define available_externally hidden i64 @str_isdigit(ptr readonly %0) nofree norecurse nosync #0 {
+define available_externally hidden i64 @str_isdigit(ptr readonly %0) nofree norecurse nosync  memory(read, inaccessiblemem: none) #0 {
   %2 = load i64, ptr %0, align 8
   %3 = icmp sgt i64 %2, 0
   br i1 %3, label %4, label %16
@@ -3556,9 +3572,9 @@ define available_externally hidden i64 @str_isdigit(ptr readonly %0) nofree nore
   ret i64 %20
 }
 ;;@str_islower
-declare hidden i64 @str_islower(ptr readonly) nofree norecurse nosync nounwind
+declare hidden i64 @str_islower(ptr readonly) nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 ;;@str_isspace
-define available_externally hidden i64 @str_isspace(ptr readonly %0) nofree norecurse nosync #0 {
+define available_externally hidden i64 @str_isspace(ptr readonly %0) nofree norecurse nosync  memory(read, inaccessiblemem: none) #0 {
   %2 = load i64, ptr %0, align 8
   %3 = icmp sgt i64 %2, 0
   br i1 %3, label %4, label %14
@@ -3596,7 +3612,7 @@ define available_externally hidden i64 @str_isspace(ptr readonly %0) nofree nore
   ret i64 %18
 }
 ;;@str_isupper
-declare hidden i64 @str_isupper(ptr readonly) nofree norecurse nosync nounwind
+declare hidden i64 @str_isupper(ptr readonly) nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 ;;@str_join
 declare hidden ptr @str_join(ptr readonly, ptr readonly) nounwind
 ;;@str_ljust
@@ -3631,7 +3647,7 @@ define available_externally hidden ptr @str_replace(ptr %0, ptr readonly %1, ptr
 ;;@str_replace_
 declare hidden ptr @str_replace_(ptr readonly, ptr readonly, ptr readonly, i64) nounwind
 ;;@str_rfind
-declare hidden i64 @str_rfind(ptr readonly, ptr readonly) nofree norecurse nosync nounwind
+declare hidden i64 @str_rfind(ptr readonly, ptr readonly) nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 ;;@str_rjust
 declare hidden ptr @str_rjust(ptr, i64) nounwind
 ;;@str_rjust_
@@ -3651,7 +3667,7 @@ declare hidden ptr @str_split__(ptr, ptr readonly, i64) nounwind
 ;;@str_splitlines
 declare hidden ptr @str_splitlines(ptr) nounwind
 ;;@str_startswith @eq_text
-define available_externally hidden i64 @str_startswith(ptr readonly %0, ptr readonly %1) nofree norecurse nosync #0 {
+define available_externally hidden i64 @str_startswith(ptr readonly %0, ptr readonly %1) nofree norecurse nosync  memory(read, inaccessiblemem: none) #0 {
   %3 = load i64, ptr %1, align 8
   %4 = load i64, ptr %0, align 8
   %5 = icmp slt i64 %4, %3
@@ -3723,9 +3739,9 @@ define available_externally hidden ptr @sumBig(ptr readonly %0) #0 {
   br i1 %18, label %9, label %7
 }
 ;;@sumFloat
-declare hidden double @sumFloat(ptr readonly) nofree norecurse nosync nounwind
+declare hidden double @sumFloat(ptr readonly) nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 ;;@sumFloatFrom
-declare hidden double @sumFloatFrom(ptr readonly, double) nofree norecurse nosync nounwind
+declare hidden double @sumFloatFrom(ptr readonly, double) nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 ;;@sumInt @iadd
 define available_externally hidden i64 @sumInt(ptr readonly %0) #0 {
   %2 = load i64, ptr %0, align 8
@@ -3789,7 +3805,7 @@ declare hidden ptr @table_get(ptr readonly, i64) nounwind
 ;;@table_give_up
 declare hidden void @table_give_up(i64) nounwind
 ;;@table_last
-define available_externally hidden i64 @table_last(ptr readonly %0) nofree norecurse nosync  willreturn #0 {
+define available_externally hidden i64 @table_last(ptr readonly %0) nofree norecurse nosync  willreturn memory(read, inaccessiblemem: none) #0 {
   %2 = load ptr, ptr %0, align 8
   %3 = getelementptr inbounds i8, ptr %2, i64 40
   %4 = load i64, ptr %3, align 8
@@ -3821,7 +3837,7 @@ define available_externally hidden ptr @table_row(ptr readonly %0, i64 %1) #0 {
   ret ptr %11
 }
 ;;@table_set_last
-define available_externally hidden void @table_set_last(ptr readonly %0, i64 %1) nofree norecurse nosync  willreturn #0 {
+define available_externally hidden void @table_set_last(ptr readonly %0, i64 %1) nofree norecurse nosync  willreturn memory(readwrite, inaccessiblemem: none) #0 {
   %3 = load ptr, ptr %0, align 8
   %4 = getelementptr inbounds i8, ptr %3, i64 40
   %5 = load i64, ptr %4, align 8
@@ -3836,14 +3852,14 @@ define available_externally hidden void @table_set_last(ptr readonly %0, i64 %1)
   ret void
 }
 ;;@table_size
-define available_externally hidden i64 @table_size(ptr readonly %0) nofree norecurse nosync  willreturn #0 {
+define available_externally hidden i64 @table_size(ptr readonly %0) nofree norecurse nosync  willreturn memory(read, inaccessiblemem: none) #0 {
   %2 = load ptr, ptr %0, align 8
   %3 = getelementptr inbounds i8, ptr %2, i64 32
   %4 = load i64, ptr %3, align 8
   ret i64 %4
 }
 ;;@tables_changing @tx
-define available_externally hidden i64 @tables_changing() nofree norecurse nosync  willreturn #0 {
+define available_externally hidden i64 @tables_changing() nofree norecurse nosync  willreturn memory(read, argmem: none, inaccessiblemem: none) #0 {
   %1 = load i64, ptr getelementptr inbounds (i8, ptr @tx, i64 32), align 8
   ret i64 %1
 }
@@ -3855,12 +3871,27 @@ define available_externally hidden void @tables_empty() #0 {
 ;;@tables_init
 declare hidden void @tables_init(ptr) nounwind
 ;;@tables_opened @data_is_open
-define available_externally hidden void @tables_opened() nofree norecurse nosync  willreturn #0 {
+define available_externally hidden void @tables_opened() nofree norecurse nosync  willreturn memory(write, argmem: none, inaccessiblemem: none) #0 {
   store i1 true, ptr @data_is_open, align 1
   ret void
 }
 ;;@tables_reset
 declare hidden void @tables_reset() nounwind
+;;@tables_start @program.1054 @tables_init @tables_start.none
+define available_externally hidden void @tables_start() #0 {
+  %1 = load ptr, ptr @program.1054, align 8
+  %2 = icmp eq ptr %1, null
+  br i1 %2, label %3, label %4
+
+3:                                                ; preds = %0
+  call void @tables_init(ptr nonnull @tables_start.none) nobuiltin nomerge
+  br label %4
+
+4:                                                ; preds = %3, %0
+  ret void
+}
+;;@tables_start.none
+@tables_start.none = external hidden global [72 x i8], align 8
 ;;@text_own
 declare hidden ptr @text_own(ptr) nounwind
 ;;@text_ret
@@ -3876,7 +3907,7 @@ declare hidden ptr @today_() nounwind
 ;;@tx
 @tx = external hidden global [56 x i8], align 8
 ;;@tx_changed @tx
-define available_externally hidden i1 @tx_changed() nofree norecurse nosync  willreturn #0 {
+define available_externally hidden i1 @tx_changed() nofree norecurse nosync  willreturn memory(read, argmem: none, inaccessiblemem: none) #0 {
   %1 = load ptr, ptr getelementptr inbounds (i8, ptr @tx, i64 8), align 8
   %2 = icmp ne ptr %1, null
   ret i1 %2
@@ -3888,7 +3919,7 @@ declare hidden void @tx_undo() nounwind
 ;;@unix_time_
 declare hidden i64 @unix_time_(ptr) nounwind
 ;;@valid_utf8_str
-declare hidden i1 @valid_utf8_str(ptr readonly) nofree norecurse nosync nounwind
+declare hidden i1 @valid_utf8_str(ptr readonly) nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 ;;@value_changes
 declare hidden i1 @value_changes(ptr) nounwind
 ;;@value_copy
@@ -3896,7 +3927,7 @@ declare hidden i64 @value_copy(ptr, i64) nounwind
 ;;@w
 @w = external hidden global [42064 x i8], align 16
 ;;@walk_next
-declare hidden ptr @walk_next(ptr) nofree norecurse nosync nounwind willreturn
+declare hidden ptr @walk_next(ptr) nofree norecurse nosync nounwind willreturn memory(read, argmem: readwrite, inaccessiblemem: none)
 ;;@web_answer @rt_alloc
 define available_externally hidden ptr @web_answer(i64 %0, ptr %1, ptr %2, ptr %3) #0 {
   %5 = call ptr @rt_alloc(i64 64, i32 0) nobuiltin nomerge nounwind
@@ -3937,7 +3968,7 @@ define available_externally hidden ptr @web_body(ptr readonly %0) #0 {
 ;;@web_call
 declare hidden ptr @web_call(ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr) nounwind
 ;;@web_call_reset @coro_cur @rt_fetch_changed @rt_in_route
-define available_externally hidden void @web_call_reset() nofree norecurse nosync  willreturn #0 {
+define available_externally hidden void @web_call_reset() nofree norecurse nosync  willreturn memory(write, argmem: none, inaccessiblemem: none) #0 {
   store ptr null, ptr @coro_cur, align 8
   store i8 0, ptr @rt_in_route, align 1
   store ptr null, ptr @rt_fetch_changed, align 8
@@ -3993,7 +4024,7 @@ define available_externally hidden i64 @web_events_begin(ptr readonly %0) #0 {
   ret i64 %11
 }
 ;;@web_inside
-define available_externally hidden void @web_inside(ptr writeonly %0, i64 %1) nofree norecurse nosync  willreturn #0 {
+define available_externally hidden void @web_inside(ptr writeonly %0, i64 %1) nofree norecurse nosync  willreturn memory(argmem: write) #0 {
   %3 = icmp ne i64 %1, 0
   %4 = getelementptr inbounds i8, ptr %0, i64 106
   %5 = zext i1 %3 to i8
@@ -4083,7 +4114,7 @@ declare hidden i64 @web_upload(ptr, ptr, i64) nounwind
 ;;@weekday_
 declare hidden i64 @weekday_(ptr) nounwind
 ;;@wrap64
-define available_externally hidden i64 @wrap64(ptr readonly %0) nofree norecurse nosync  willreturn #0 {
+define available_externally hidden i64 @wrap64(ptr readonly %0) nofree norecurse nosync  willreturn memory(argmem: read) #0 {
   %2 = load i64, ptr %0, align 8
   %3 = icmp eq i64 %2, 0
   br i1 %3, label %12, label %4

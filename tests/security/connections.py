@@ -725,7 +725,7 @@ def many_unfinished_all_together(s):
 
 
 def many_unfinished_and_a_full_memory(s):
-    """When a route gets a 500 because the memory is full, small requests that do not end are refused too, though their share is free."""
+    """When a route gets a 500 because the memory is full, small requests that do not end may still take a 64th of it, but not more."""
     ask(s.port, request("GET", "/grow?n=200000"), 20)
     with answering(None) as slow:
         ks, got = [], []
@@ -739,13 +739,60 @@ def many_unfinished_and_a_full_memory(s):
             wait(15000)
             if i % 15 == 14 and "500" in [answer(k, 0.01) for k in ks[-15:]]:
                 break
-        for _ in range(20):
+        for _ in range(200):
             ks.append(connect(s))
             push(ks[-1], b"GET /health HTTP/1.1\r\nX: " + b"a" * 8300, 1)
-            got.append(answer(ks[-1], 0.1))
+            got.append(answer(ks[-1], 0.02))
         for k in ks:
             k.close()
-    return None, f"after {i + 1} small ones only {got.count('503')} of 20 are refused" * (got.count("503") < 10)
+    first, last = got[:20].count("503"), got[-50:].count("503")
+    return None, "; ".join([f"{first} of the first 20 are refused"] * (first > 0) + [f"after {i + 1} small ones only {last} of the last 50 are refused"] * (last < 25))
+
+
+def unread(s, sizes=(900000,)):
+    """clients that ask for large answers and read nothing, until the memory is full of them"""
+    ks = []
+    for n in sizes:
+        for _ in range(400):  # Linux takes more of the answers itself than a Mac
+            ks.append(connect(s, small=True))
+            push(ks[-1], b"GET /size?n=%d HTTP/1.1\r\nHost: x\r\n\r\n" % n, 1)
+            ks[-1].settimeout(0.2)
+            try:
+                if ks[-1].recv(12) != b"HTTP/1.1 200":
+                    break
+            except OSError:
+                break
+    return ks
+
+
+def many_unfinished_beside_unread(s):
+    """the memory is full of answers that nobody reads: small requests whose body comes after the head are served all the same"""
+    ks = unread(s)
+    bad = not_200(statuses(s, [1000, 15000] * 5, True))
+    for k in ks:
+        k.close()
+    return None, f"apart, beside {len(ks)} that do not read: {bad}" if bad else ""
+
+
+def many_unfinished_after_a_full_memory(s):
+    """Unread answers and idle clients fill the memory to the last; then routes end that had half a request behind them: the service goes on."""
+    said = []
+    for _ in range(3):  # each time it depends on where the last gap is
+        with answering(None) as slow:
+            ks, fill = [connect(s) for _ in range(60)], b"GET /health HTTP/1.1\r\nHost: x\r\nX: "
+            for i, k in enumerate(ks):
+                push(k, b"POST /late?port=%d HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\n\r\na" % slow.port + (fill + b"a" * 15000 + b"\r\n\r\n") * 3
+                     + HEAD + b"Content-Length: 15000\r\n\r\n" + b"y" * (4000 + i * 150 % 9000), 1)
+            ks += unread(s, (900000, 250000))
+            for _ in range(1500):
+                ks.append(connect(s))
+                if push(ks[-1], fill + b"a" * 3500 + b"\r\n\r\n", 1) == 0:
+                    break
+        time.sleep(1)  # the routes have ended with their `fetch`
+        for k in ks:
+            k.close()
+        said.append(ask(s.port, request("GET", "/health"), 10)[1][-2:])
+    return None, f"{said}" * (said != [b"ok"] * 3), 0
 
 
 def many_unfinished_and_full_tables(s):
@@ -900,8 +947,8 @@ CASES = [tiny_after_long_line, tiny_chunked_after_long_head, one_byte_chunks, ch
          next_body_behind_held_answer, body_behind_events, many_unfinished_bodies, many_unfinished_chunks, many_unfinished_heads,
          many_unfinished_starts, many_unfinished_small, many_unfinished_promises, many_unfinished_and_others, many_unfinished_behind,
          many_unfinished_idle, many_unfinished_rests, many_unfinished_after_a_wait, many_unfinished_after_a_change, many_unfinished_behind_an_error,
-         many_unfinished_all_together, many_unfinished_and_a_full_memory, many_unfinished_and_full_tables,
-         many_unfinished_and_a_large_heap, many_unfinished_and_read_away,
+         many_unfinished_all_together, many_unfinished_and_a_full_memory, many_unfinished_beside_unread,
+         many_unfinished_after_a_full_memory, many_unfinished_and_full_tables, many_unfinished_and_a_large_heap, many_unfinished_and_read_away,
          many_unfinished_whole_ones, many_unfinished_over_the_eighth,
          more_than_files, soft_limit_of_files]
 

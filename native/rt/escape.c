@@ -326,12 +326,16 @@ void list_drop(List *l) {
 }
 List *list_new_at(ListPlace *to, i64 len, i64 esz, int kind) {
     List *l = &to->l;
-    i64 need = len * esz, have = l->cap ? l->cap * l->esz : 0;
-    if (__builtin_expect(l->data == to->words || !have, 1)) have = 0;
-    if (have && (have < need || l->kind != kind || (have > 4096 && have / 8 > l->len * l->esz))) rt_free(l->data, have), have = 0;
-    if (have) memset(l->data, 0, kind == SCAN ? l->len * esz : need); // behind the last element all is 0 already where the collector reads
-    else if (need <= (i64)sizeof to->words) l->data = to->words, have = sizeof to->words, memset(to->words, 0, sizeof to->words);
-    else l->data = rt_alloc((u64)need, kind), have = need;
-    l->len = len, l->cap = have / esz, l->esz = esz, l->kind = kind;
+    i64 need = len * esz;
+    void *d = l->data;
+    if (__builtin_expect(l->cap != 0 && d != to->words, 0)) list_drop(l);
+    l->len = len, l->esz = esz, l->kind = kind, l->data = to->words;
+    if (__builtin_expect(need > (i64)sizeof to->words, 0)) {
+        l->cap = 0; // rt_alloc can fail or collect
+        l->data = rt_alloc((u64)need, kind), l->cap = len;
+        return l;
+    }
+    l->cap = esz == 8 ? PLACE_LIST : PLACE_LIST * 8;
+    for (i64 i = 0; i < need; i += 8) to->words[i / 8] = 0;
     return l;
 }

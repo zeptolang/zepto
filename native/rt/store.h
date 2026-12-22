@@ -20,16 +20,16 @@ u64 store_room(void *p);     // the same for a block that is there
 void store_free(void *p);
 void store_retire(void *p);
 
-typedef struct MapHead { // the beginning of the struct in map.c
-    i64 count, n, cap;
+typedef struct MapHead { // the struct in map.c
+    i64 count;
+    u32 n, cap;
     u64 *es;
     u32 *idx;
-    i64 isize, used;
-    Desc *kd;
-    i64 kkind, vkind;
     u64 *dead;
-    u32 last;
-    u8 how, pair;
+    Desc *kd;
+    u32 isize;
+    u8 how, pair, kkind, vkind;
+    u64 used;
 } MapHead;
 
 // --- values (pack.c) ---

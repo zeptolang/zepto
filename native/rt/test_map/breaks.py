@@ -1,69 +1,108 @@
-# Breaks map.c in one place at a time; test.c must fail, stop or never end each time.   usage: breaks.py DIR (for the programs)
+# Breaks map.c in one place at a time; test.c must fail, stop or never end each time.   usage: breaks.py DIR [part of a name]
+# DIR is for the programs. The forms of the test run one after another until one of them notices.
 import subprocess, sys, os
 from concurrent.futures import ThreadPoolExecutor
 d = sys.argv[1]
 src = open('../map.c').read()
-BREAKS = [  # what is wrong then, the text, its replacement
+BREAKS = [  # what is wrong then, the text, its replacement, and perhaps another text and its replacement
     ('0.0 and -0.0 are two keys', 'hash_word(bits_float(v) == 0 ? 0 : v)', 'hash_word(v)'),
+    ('nans in one place', 'hash_word(++nans)', 'hash_word(1)'),
     ('a nan is compared by its bits', 'if (d->kind != K_TUPLE) return rt_eq(d, a, b);', 'if (d->kind != K_TUPLE) return a == b || rt_eq(d, a, b);'),
     ('tuples that are one object are equal', 'static bool same_value(Desc *d, u64 a, u64 b) { // rt_eq, quicker for tuples', 'static bool same_value(Desc *d, u64 a, u64 b) {\n    if (a == b) return true;'),
-    ('the last bytes of a text are not compared', 'return load8(p + n - 8) == load8(q + n - 8);', 'return true;'),
-    ('the middle of a text of 4 to 7 bytes', 'return load4(p) == load4(q) && load4(p + n - 4) == load4(q + n - 4);', 'return load4(p) == load4(q);'),
-    ('the bytes of a text of 1 to 3', 'if (p[i] != q[i]) return false;', 'if (i == 0 && p[i] != q[i]) return false;'),
+    ('a hash without random numbers', 'seed[0] = s[0] ^ 0x9e3779b97f4a7c15ull, seed[1] = s[1] ^ 0xbf58476d1ce4e5b9ull;', 'seed[0] = 0x9e3779b97f4a7c15ull, seed[1] = 0xbf58476d1ce4e5b9ull;'),
+    ('one product for an int', 'return mum(mum(x ^ s0, s1), s1);', 'return mum(x ^ s0, s1);'),
+    ('the length is not in the code of a short text', '(64 - 8 * n) | (u64)n | 0x80;', '(64 - 8 * n) | 0x80;'),
+    ('the bytes behind a text are in its code', 'return w << (64 - 8 * n) |', 'return (n > 3 ? w << 8 : w << (64 - 8 * n)) |'),
+    ('a short text at the end of a page, 4 to 7 bytes', 'w = load4(p) | load4(p + n - 4) << 8 * (n - 4);', 'w = load4(p);'),
+    ('a short text at the end of a page, 2 and 3 bytes', '(u64)p[n >> 1] << 8 * (n >> 1) |', ''),
+    ('a long text can have the code of a short one', 'INLINE u64 long_code(u64 h) { return h | LONG_CODE; }', 'INLINE u64 long_code(u64 h) { return h >> 60 ? h | LONG_CODE : 0x80; }'),
+    ('the end of a text is not in its hash', 'mum(load8(p) ^ s1, load8(p + n - 8) ^ s0)', 'mum(load8(p) ^ s1, s0)'),
+    ('texts with the same hash are the same', 'if (how == STR) return same_long((Str *)es[i << pair], (Str *)k);', 'if (how == STR) return true;'),
+    ('the last bytes of a text are not compared', '| (load8(p + n - 8) ^ load8(q + n - 8))) == 0;', ') == 0;'),
+    ('the first bytes of a text are not compared', '((load8(p) ^ load8(q)) | ', '('),
+    ('the middle of a long text is not compared', 'if (load8(p + i) != load8(q + i)) return false;', ''),
+    ('the length of a text is not compared', '    if (n != b->len) return false;\n    const u8', '    const u8'),
     ('the first word of a tuple is not compared', 'while (n > 0 && a[n - 1]', 'while (n > 1 && a[n - 1]'),
-    ('a tuple of a str is compared by words', 'if (how_of(d->args[i]) != WORD) return OTHER;', 'if (how_of(d->args[i]) == OTHER) return OTHER;'),
-    ('a removed small entry keeps its tag', 'else m->used &= ~(i64)((u64)0xff << 8 * i);', ''),
-    ('a removed slot ends a search', 'if (m->isize) m->idx[slot] = 1;', 'if (m->isize) m->idx[slot] = 0;'),
-    ('the last entry found outlives its removal', 'm->count--, m->last = NONE;', 'm->count--;'),
+    ('a tuple of a str is compared by words', 'if (!is_word(d->args[i]->kind)) return OTHER;', 'if (!is_word(d->args[i]->kind) && d->args[i]->kind != K_STR) return OTHER;'),
+    ('the tag of a new small entry is missing', '    else m->tags |= tag_of(c) << 8 * i;\n', ''),
+    ('a removed small entry keeps its tag', 'm->tags &= ~(0xffull << (8 * i & 63));', ';'),
+    ('only the first small entry with a tag is tried', 'hit; hit &= hit - 1) { // (or', 'hit; hit = 0) { // (or'),
+    ('the code of a short text is not compared', 'if (how == SHORT) return CODE(es, i) == c;', 'if (how == SHORT) return true;'),
+    ('a search ends after 8 slots', 'if (LIKELY(grp_has_empty(grp))) return 0;', 'return 0;'),
+    ('only the first of 8 slots with a tag is tried', 'hit &= ~(GRP_LANE_MASK << (j << GRP_SHIFT));', 'break;'),
+    ('a removed slot becomes empty', 'm->idx[slot_of(m, h, i)] = 1;', 'm->idx[slot_of(m, h, i)] = 0;'),
+    ('a removed entry keeps its slot', 'm->idx[slot_of(m, h, i)] = 1;', '(void)h;'),
+    ('slots in use are not counted', '*used += idx[p] == 0;', ''),
+    ('the tag overlaps the number', 'idx[p] = (slot_tag(h) & ~mask) | (u32)i;', 'idx[p] = (slot_tag(h) & ~(mask >> 1)) | (u32)i;'),
+    ('the index is never made larger', '+ 1) * 2 > m->isize', '+ 1) * 2 > m->isize * 4'),
+    ('a small map gets a ninth entry', 'n >= SMALL :', 'n > SMALL :'),
+    ('a reused index keeps old slots', 'if (size && size == m->isize) memset(idx, 0, size * 4);', 'if (size && size == m->isize) ;'),
+    ('the hash is not made when the first index is', 'append(m, k, v, c, m->how == WORD ? hash_word(c) : code_hash(c));', 'append(m, k, v, c, 0);'),
+    ('the tags are not made again', 'EACH(m, i) m->tags |= tag_of(', 'if (false) EACH(m, i) m->tags |= tag_of('),
+    ('a slot in use is taken again', 'if (UNLIKELY(idx[p] >> 31))', 'if (false)'),
     ('no squeezing', 'm->count < m->n / 2) squeeze(m);', 'false) squeeze(m);'),
     ('squeezing too early', 'if (m->n > 16 && m->count', 'if (m->n > 12 && m->count'),
     ('squeezing one later', 'm->count < m->n / 2) squeeze', 'm->count < m->n / 2 - 1) squeeze'),
-    ('removed marks stay after squeezing', 'm->cap = cap, m->dead = 0;', 'm->cap = cap;'),
+    ('squeezing moves no codes', '        if (coded(m)) CODE(es, n) = CODE(from, i);\n', ''),
+    ('squeezing changes the map before it has the memory', 'u32 *idx = index_for(m, size); // before anything changes', '',
+     '    use_index(m, idx, size);\n}\n\nNOINLINE', '    use_index(m, index_for(m, size), size);\n}\n\nNOINLINE'),
+    ('a removal changes the map before it has the memory', '    if (UNLIKELY(!m->dead) && i != (i64)m->n - 1) need_dead(m); // before anything changes: there may be no memory\n', '',
+     'NOINLINE void cut_slow_dead(Map *m, i64 i) {\n', 'NOINLINE void cut_slow_dead(Map *m, i64 i) {\n    if (!m->dead) need_dead(m);\n'),
+    ('an emptied map is packed with its index', '    if (r->n == 0) { // no index', '    if (false) { // no index', '    if (m->count == 0) return sizeof(Map);\n', ''),
+    ('removed marks stay after squeezing', 'm->cap = (u32)cap, m->dead = 0;\n    use_index', 'm->cap = (u32)cap;\n    use_index'),
     ('the marks do not grow', 'if (m->dead) dead = rt_alloc((cap + 63) / 64 * 8, ATOMIC);', 'if (m->dead) dead = rt_alloc((m->cap + 63) / 64 * 8, ATOMIC);'),
-    ('the marks are lost when the map grows', 'if (m->dead) memcpy(dead, m->dead, (m->n + 63) / 64 * 8);', ''),
-    ('the last one removed is marked', 'if (i == m->n - 1) {\n        m->n--;', 'if (i == m->n - 1) {\n        if (m->dead) m->dead[i >> 6] |= (u64)1 << (i & 63);\n        m->n--;'),
+    ('the marks are lost when the map grows', 'if (m->dead) memcpy(dead, m->dead, ((i64)m->n + 63) / 64 * 8);', ''),
+    ('the last one removed is marked', 'if (i == (i64)m->n - 1) m->n--;', 'if (i == (i64)m->n - 1) { if (m->dead) m->dead[i >> 6] |= (u64)1 << (i & 63); m->n--; }'),
+    ('growing loses the codes', '    if (coded(m)) memcpy(to - n, from - n, n * 8);\n', ''),
     ('update goes over what it adds', 'for (i64 i = live(o, 0); i < n; i = live(o, i + 1)) {', 'for (i64 i = live(o, 0); i < o->n && i < 100000; i = live(o, i + 1)) {'),
-    ('a copy shares the index', 'r->idx = rt_alloc(m->isize * 4, ATOMIC);\n            memcpy(r->idx, m->idx, m->isize * 4);', 'r->idx = m->idx;'),
-    ('a copy shares the entries', 'r->es = rt_alloc(m->n * 8 << m->pair, m->kkind && (!m->pair || m->vkind));\n        memcpy(r->es, m->es, m->n * 8 << m->pair);', 'r->es = m->es;'),
-    ('entries with pointers are not scanned', '(i64)0', None),
-    ('one size for a loop that changes it', 'if (m->count != n) failc(', 'if (m->count < n) failc('),
-    ('the index is never made larger', '> m->isize) {\n        reindex(m);', '> m->isize * 4) {\n        reindex(m);'),
-    ('the number of an entry is one off', '    m->idx[p] = ((u32)(h >> 32) & ~mask) | (u32)(i + 2);', '    m->idx[p] = ((u32)(h >> 32) & ~mask) | (u32)(i + 3);'),
-    ('the tag overlaps the number', 'tag = (u32)(h >> 32) & ~mask;', 'tag = (u32)(h >> 32) & ~(mask >> 1);'),
-    ('a new entry has no slot after reindexing', 'reindex(m);\n        if (m->isize) put_slot(m, h, i);\n        else m->used |= (i64)(small_tag(h) << 8 * i);', 'reindex(m);'),
-    ('reindexing back to small calls put_slot', 'if (m->isize) put_slot(m, h, i);\n        else m->used |= (i64)(small_tag(h) << 8 * i);', 'put_slot(m, h, i);'),
+    ('a copy shares the index', 'r->idx = rt_alloc((u64)m->isize * 4, ATOMIC);\n            memcpy(r->idx, m->idx, (u64)m->isize * 4);', 'r->idx = m->idx;'),
+    ('a copy shares the entries', '        copy_entries(m, r->es, m->es, n);\n', '        r->es = m->es;\n'),
+    ('a copy without the removed entries has no codes', 'if (coded(m)) CODE(r->es, r->n) = CODE(m->es, i);', ''),
+    ('entries with pointers are not scanned', 'rt_alloc(room_bytes(m, cap), m->kkind && (!m->pair || m->vkind));', 'rt_alloc(room_bytes(m, cap), ATOMIC);'),
+    ('one size for a loop that changes it', 'if (UNLIKELY(m->count != n)) changed();', 'if (UNLIKELY(m->count < n)) changed();'),
+    ('a loop goes over removed entries', 'if (UNLIKELY(m->dead)) return map_next_live(m, i);', ''),
+    ('keys() has removed entries', 'if (m->dead) EACH(m, i) *to++ = e[i << pair];', 'if (false) ;'),
     ('bool keys list has 8-byte elements', 'if (m->kd->kind == K_BOOL) {', 'if (false) {'),
-    ('clear leaves last entry set', 'm->es = 0, m->idx = 0, m->dead = 0, m->last = NONE;', 'm->es = 0, m->idx = 0, m->dead = 0;'),
-    ('a reused index keeps old slots', 'memset(idx = m->idx, 0, size * 4);', 'idx = m->idx;'),
-    ('a hash without random numbers', 'seed[0] = s[0] ^ 0x9e3779b97f4a7c15ull, seed[1] = s[1] ^ 0xbf58476d1ce4e5b9ull;', 'seed[0] = 0x9e3779b97f4a7c15ull, seed[1] = 0xbf58476d1ce4e5b9ull;'),
-    ('a key that a loop of get and set did not find', 'm->last = (u32)i;\n    return i < 0 ? d', 'm->last = 0;\n    return i < 0 ? d'),
-    ('set trusts the entry found last', 'if (m->pair && same_key(m, m->last, k, m->how)) {', 'if (m->pair) {'),
-    ('one product for an int', 'return mum(mum(x ^ seed[0], seed[1]), seed[1]);', 'return mum(x ^ seed[0], seed[1]);'),
-    ('a set makes pairs', 'if (s->cap == 0) s->pair = 0;', 'if (s->cap == 0) s->pair = 1;'),
-    ('a map without values', 'if (m->cap == 0) m->pair = 1;', ''),
-    ('nans in one place', 'hash_word(++nans)', 'hash_word(1)'),
+    ('clear leaves the index', 'm->count = m->n = m->cap = m->isize = 0, m->tags = 0;', 'm->count = m->n = m->cap = 0;'),
+    ('clear leaves the tags', 'm->count = m->n = m->cap = m->isize = 0, m->tags = 0;', 'm->count = m->n = m->cap = m->isize = 0;'),
+    ('a map without values', '        m->pair = 1;\n', ''),
+    ('a set filled as a map', 'if (s->cap) { // a set that was filled by map_set', 'if (false) {'),
+    ('a map of an empty set', 'if (m->cap) { // a set', 'if (false) {'),
     ('difference is intersection', 'return pick(s, o, false); }\nMap *set_symmetric', 'return pick(s, o, true); }\nMap *set_symmetric'),
     ('issubset looks the wrong way', 'return set_issubset(o, s); }', 'return set_issubset(s, o); }'),
 ]
-src_scan = 'i64 cap = m->cap ? m->cap * 2 : 4;\n    u64 *es = rt_alloc(cap * 8 << m->pair, m->kkind && (!m->pair || m->vkind))'
+FORMS = [('p', '', '60000'), ('p', '', '6000 1 weak'), ('s', '-DPLAIN_ALLOC -fsanitize=address,undefined -fno-sanitize-recover=all', '20000')]
+
+def build(p, m, form, flags):
+    return subprocess.run(['sh', 'build.sh', p, 'test.c', m] + flags.split(), capture_output=True, text=True, env=dict(os.environ, OBJS=f'{d}/objs-{form}'))
+
 def run(a):
-    i, (name, old, new) = a
-    if new is None: old, new = src_scan, src_scan.replace('m->kkind && (!m->pair || m->vkind)', 'ATOMIC')
-    if src.count(old) != 1: return f'?? {name}: the text is there {src.count(old)} times'
-    m, p = f'{d}/m{i}.c', f'{d}/m{i}'
-    open(m, 'w').write(src.replace(old, new))
-    r = []
-    for flags, ops in (('', '60000'), ('', '6000 1 weak'), ('-DPLAIN_ALLOC -fsanitize=address,undefined -fno-sanitize-recover=all', '20000')):
-        c = subprocess.run(['sh', 'build.sh', p, 'test.c', m] + flags.split(), capture_output=True, text=True)
-        if c.returncode: return f'?? {name}: {c.stderr[:300]}'
+    i, (name, *texts) = a
+    text = src
+    for old, new in zip(texts[::2], texts[1::2]):
+        if text.count(old) != 1: return f'?? {name}: the text is there {text.count(old)} times'
+        text = text.replace(old, new)
+    m, built = f'{d}/m{i}.c', set()
+    open(m, 'w').write(text)
+    for form, flags, ops in FORMS:
+        p = f'{d}/m{i}{form}'
+        if form not in built:
+            c = build(p, m, form, flags)
+            if c.returncode: return f'?? {name}: {c.stderr[:300]}'
+            built.add(form)
+            if form == 'p' and len({subprocess.run([p, '0'], capture_output=True, text=True).stdout for _ in range(2)}) == 1: return f'noticed {name}: the same hash in two processes'
         try: q = subprocess.run([p] + ops.split(), capture_output=True, text=True, timeout=60, env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0'))
-        except subprocess.TimeoutExpired: r.append('never ends'); continue
-        out = (q.stdout + q.stderr).strip().split('\n')
-        r.append('-' if q.returncode == 0 else next((l for l in out if 'WRONG' in l or 'ERROR: Addr' in l or 'runtime error' in l), f'exit {q.returncode}')[:110])
-    subprocess.run(['sh', 'build.sh', p, 'test.c', m], capture_output=True)
-    if len({subprocess.run([p, '0'], capture_output=True, text=True).stdout for _ in range(2)}) == 1: r.append('the same hash in two processes')
-    return ('noticed ' if any(x != '-' for x in r) else 'MISSED  ') + name + ': ' + ' | '.join(r)
-with ThreadPoolExecutor(5) as ex: res = list(ex.map(run, enumerate(BREAKS)))
+        except subprocess.TimeoutExpired: return f'noticed {name}: never ends'
+        if q.returncode:
+            out = (q.stdout + q.stderr).strip().split('\n')
+            return f'noticed {name}: ' + next((l for l in out if 'WRONG' in l or 'ERROR: Addr' in l or 'runtime error' in l), f'exit {q.returncode}')[:110]
+    return 'MISSED  ' + name
+
+for form, flags, _ in FORMS[1:]: # the objects, and the map as it is
+    c = build(f'{d}/whole', '../map.c', form, flags)
+    if c.returncode: sys.exit(c.stderr)
+todo = [b for b in BREAKS if len(sys.argv) < 3 or sys.argv[2] in b[0]]
+with ThreadPoolExecutor(int(os.environ.get('J', '5'))) as ex: res = list(ex.map(run, enumerate(todo)))
 print('\n'.join(res))
 ok = all(r.startswith('noticed') for r in res)
 print(f'{sum(r.startswith("noticed") for r in res)} of {len(res)} noticed:', 'BREAKS OK' if ok else 'BREAKS FAILED')

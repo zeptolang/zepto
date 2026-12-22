@@ -100,24 +100,23 @@ play() {
         ZEPTO_REPLAY_EVERYS="${7-}" "$1" > /dev/null 2> "$tmp/err" < /dev/null 3<&- &
     player=$!
     rm -f "$tmp/stuck"
-    # Without the trap for a moment: the shell of Debian (dash) loses a signal that comes before a new process has put the traps
-    # of its parent away, and a short playback is over that soon. Then it would wait for the guard, and call the program stuck.
-    trap - TERM
+    plays=$((plays + 1))
+    # The guard sees by itself that it is not needed any more: the shell of Debian (dash) loses a signal that comes before a new
+    # process has put the traps of its parent away, and a short playback is over that soon.
     (
         still=0 was=
-        while sleep 1; do
+        while sleep 1 && [ -d "$tmp" ] && [ ! -f "$tmp/ended-$plays" ]; do
             now=$(wc -c < "$4")
             if [ "$now" = "$was" ]; then still=$((still + 1)); else still=0 was=$now; fi
             [ $still -lt "$wait" ] || { : > "$tmp/stuck"; kill -9 $player; exit; }
         done
     ) > /dev/null 2>&1 3<&- &
     guard=$!
-    trap 'exit 143' TERM
     wait $player 2> /dev/null
     code=$?
     player= # ended: its number may soon belong to another program, so nothing may send it a signal
+    : > "$tmp/ended-$plays"
     kill $guard 2> /dev/null
-    wait $guard 2> /dev/null
     guard=
     if [ -f "$tmp/stuck" ]; then
         echo "zepto $cmd: stopped after $wait s without progress; the last run did not end:" >&2
@@ -133,7 +132,7 @@ play() {
 }
 
 wait=${ZEPTO_REPLAY_WAIT:-60}
-player= guard=
+player= guard= plays=0
 cmd=$1
 [ $# = 0 ] || shift
 if [ "$cmd" = diff ] && { [ $# = 2 ] || [ "$1" = --json ]; }; then # without a recording: what the two sources tell
@@ -158,11 +157,13 @@ diff) [ -n "$third" ] || usage; recording=${third%/} ;;
 *) usage ;;
 esac
 [ -e "$recording" ] || say "there is no $recording"
+# The folder holds a copy of the key: it goes in every case. A second signal, or the same one for the rm, must not stop that.
+tmp=
+trap 'trap "" HUP INT TERM; [ -z "$player" ] || kill $player $guard 2> /dev/null; [ -z "$tmp" ] || rm -rf "$tmp"' EXIT
+trap 'trap "" HUP INT TERM; exit 129' HUP
+trap 'trap "" HUP INT TERM; exit 130' INT
+trap 'trap "" HUP INT TERM; exit 143' TERM
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/zepto-XXXXXX") || exit 2
-trap '[ -z "$player" ] || kill $player $guard 2> /dev/null; rm -rf "$tmp"' EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
 snapshot
 logs > "$tmp/logs"
 [ -s "$tmp/logs" ] || say "$shown holds no recording (*.zrec)"

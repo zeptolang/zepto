@@ -609,7 +609,8 @@ def crowded():  # a global holds nearly all of the memory, and so many requests 
             try: st = int(c.recv(12)[9:] or 0) or "closed"
             except OSError: st = "closed"
             got[st] = got.get(st, 0) + 1; c.close()
-        assert ask("GET", "/rows") == (200, "0")
+        end = time.time() + 20  # until the memory of those that have gone is free again
+        while ask("GET", "/rows") != (200, "0"): assert time.time() < end, got; time.sleep(0.1)
     assert got.get(200) and got.get(500), got
     subprocess.run([s.w + "/app"], env={"ZEPTO_REPLAY": s.rec + "/000001.zrec", "ZEPTO_REPLAY_DATA": s.w + "/d", "ZEPTO_REPLAY_OUT": s.w + "/o"}, capture_output=True, timeout=60)
     bad = [l["failed"] for l in map(json.loads, open(s.w + "/o", encoding="utf-8")) if "had not begun" in l.get("why", "")]; assert bad, got
@@ -710,7 +711,36 @@ def cuts():  # long texts go into the report in parts: no character is cut, and 
     assert len(got) == len(sent), len(got)
     for g, b in zip(got, sent): assert g == text(b), (len(b), [(k, x, y) for k, (x, y) in enumerate(zip(g, text(b))) if x != y][:3])
 
-ALL = [near, cuts, rows, killed, tests, secrets, passwords, bodies, files, limit, folder, endless, later, everys, exported, itself, pauses, pruned, places, open_stream, kept, forms, holes, two, live, first_env, asked, chain, nested, shapes, letters, ends, more, bounded, unread, unlisted, memory, unwritten, filling, crowded, hashed, refused]
+def interrupted():  # Ctrl-C and TERM at any moment: no folder with a copy of the key stays, and no program goes on
+    s = Service("interrupted", 'route POST "/n" (req: Request) -> int { return len(req.body) }\n' + MAIN)
+    with s: [s.ask("POST", "/n", b"x") for _ in range(20)]
+    tmp = s.w + "/tmp"; os.mkdir(tmp); rnd = random.Random(3); env = {**os.environ, "TMPDIR": tmp}; bad = []; ended = 0
+    def once(shell, sig, args, wait):
+        p = subprocess.Popen([shell, sh, *args], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+        time.sleep(wait); early = p.poll() is None
+        try: os.killpg(p.pid, sig) if sig == signal.SIGINT else p.send_signal(sig)  # Ctrl-C reaches every program of the terminal
+        except ProcessLookupError: pass
+        return early, p.wait(30)
+    for shell in [x for x in ("/bin/sh", "/bin/dash") if os.path.exists(x)]:
+        t = time.time(); assert once(shell, 0, ["diff", s.main, s.main, s.rec], 0)[1] == 0; whole = time.time() - t
+        for k in range(40):
+            early, code = once(shell, (signal.SIGINT, signal.SIGTERM)[k % 2], ["diff", s.main, s.main, s.rec], rnd.random() * whole); ended += early
+            left = os.listdir(tmp); bad += [(shell, k, code, left)] if left else []; [shutil.rmtree(tmp + "/" + d, ignore_errors=True) for d in left]
+            assert code in (0, 130, 143, -2, -15), code
+    assert not bad, f"{len(bad)} left something: {bad[:3]}"; assert ended > 20, ended
+    def running():  # programs of this case; without ps where there is /proc
+        if not os.path.isdir("/proc/self"): return [l for l in subprocess.run(["ps", "-axo", "command"], capture_output=True, text=True).stdout.split("\n") if s.w in l]
+        out = []
+        for p in os.listdir("/proc"):
+            try: c = open(f"/proc/{p}/cmdline", "rb").read().decode(errors="replace") if p.isdigit() else ""
+            except OSError: continue
+            out += [c] if s.w in c else []
+        return out
+    end = time.time() + 20
+    while running() and time.time() < end: time.sleep(0.2)
+    assert not running(), running()
+
+ALL = [near, cuts, interrupted, rows, killed, tests, secrets, passwords, bodies, files, limit, folder, endless, later, everys, exported, itself, pauses, pruned, places, open_stream, kept, forms, holes, two, live, first_env, asked, chain, nested, shapes, letters, ends, more, bounded, unread, unlisted, memory, unwritten, filling, crowded, hashed, refused]
 def one(f):
     for k in range(8):
         try: f(); return None

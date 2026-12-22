@@ -21,6 +21,8 @@ table Order {
     mail: str? = none
 }
 
+table Parcel { status: str = "packed" }
+
 fn auth(req: Request) -> Customer {
     let t = req.bearer()
     if t == "" { fail(401, "log in first") }
@@ -109,6 +111,12 @@ route POST "/orders/{id}/jobs/{job}" (id: int, job: str) {
 route POST "/hook" (req: Request) -> Response {
     if req.body == "" { return Response("empty", status=418) }
     return redirect("/", status=307)
+}
+
+# a column with the name of a field of Response
+route POST "/parcels/{id}/sent" (id: int) {
+    let p = Parcel.get(id) ?? fail(404, "no such parcel")
+    p.status = "sent"
 }
 
 every 60 * 5 {

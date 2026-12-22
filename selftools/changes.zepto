@@ -2744,7 +2744,7 @@ struct ChCompare {
                 continue
             }
             told.add(text)
-            if not hard and self.unsure(d, like) {
+            if not hard and (self.unsure(d, like) or len(like) > 0 and ch_words(like[0].show) == ch_words(d.show)) {
                 self.count("refusals that are calculated in another way")
                 continue
             }

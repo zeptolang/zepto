@@ -50,6 +50,10 @@ try "free runs do not become one" 'if (KIND(after) == FREE) pull' 'if (false) pu
 try "the run before is not joined" 'if (KIND(before) == FREE || KIND(before) == FREE_END) pg' 'if (KIND(before) == FREE) pg'
 try "a large block keeps the mark of a free end" '        put(&page(pg + n - 1)->what, INSIDE);
 ' ''
+try "new pages are not counted" '    if (pg + n > head->top) head->top = pg + n;
+' ''
+try "the bound is not looked at" 'if (!pg || pg + n > most_pages) return 0;' 'if (!pg) return 0;'
+try "the bound does not count what is there already" 'npages - head->top ? head->top + more / SPAGE' 'npages - head->top ? 1 + more / SPAGE'
 try "no room for notes is not looked at" 'if (!calm() || size > npages' 'if (size > npages'
 try "no memory, although a longer run is free" 'for (Word *b = own + 1; !pg && b <' 'for (Word *b = own + 1; !pg && !at && b <'
 try "no memory, although the list has one that is long enough" 'for (; !pg && at; at' 'for (; !pg && at && 0; at'

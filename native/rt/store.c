@@ -487,8 +487,9 @@ void store_sweep(void) {
     give_back(false);
 }
 
-u64 store_held(void) { return st_mapped - st_given; }
-u64 store_holes(void) { return st_mapped - st_given - st_used; } // free, and of the system all the same
+u64 store_shared, store_shared_free;
+u64 store_held(void) { return st_mapped - st_given + store_shared; }
+u64 store_holes(void) { return st_mapped - st_given - st_used + store_shared_free; } // free, and of the system all the same
 
 void store_stats(void) {
     Str *s = rt_sprintf("tables: %d bytes in rows, values and indexes, %d bytes at most, %d of them wait for a collection, %d bytes of the system\n",

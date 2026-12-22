@@ -26,6 +26,7 @@ typedef struct Head {
     u64 version; // that this commit will publish
     u64 notes;   // how many there are; 0 between commits
     Word used; // bytes in blocks
+    u64 top;   // the pages from here on nobody ever had. It is not taken back with a commit: the system has given them all the same
     Word room[CLASSES]; // the first page of this size that has a free block
     Word runs[BINS];    // the first free run of 2^i pages or more, but fewer than twice as many
 } Head;
@@ -58,6 +59,7 @@ static Note *notes;
 static Page *pages; // the first one is never used, so 0 means none
 static u8 *data;
 static u64 npages, most_notes;
+static u64 most_pages; // `top` may come so far
 static u64 *last; // the word that was noted last
 
 #ifdef SHARED_TEST
@@ -188,7 +190,8 @@ static u64 take_run(u64 n) { // 0: there is none
     for (Word *b = own + 1; !pg && b < head->runs + BINS; b++) pg = b->v; // here all are long enough
     for (; !pg && at; at = NEXT(pages[at].links)) // the rest of the first list
         if (PAGES(pages[at].what) >= n) pg = at;
-    if (!pg) return 0;
+    if (!pg || pg + n > most_pages) return 0;
+    if (pg + n > head->top) head->top = pg + n;
     u64 has = PAGES(pages[pg].what);
     pull(bin(has), pg);
     if (has > n) free_run(pg + n, has - n);
@@ -274,6 +277,8 @@ u64 shared_size(const void *at) {
 }
 
 u64 shared_used(void) { return head->used.v; }
+u64 shared_held(void) { return head->top * SPAGE; }
+void shared_most(u64 more) { most_pages = more / SPAGE < npages - head->top ? head->top + more / SPAGE : npages; }
 
 // --- the start ---
 
@@ -329,6 +334,7 @@ bool shared_open(u64 bytes) {
         while (sizes[c] < i * 16) c++;
         class_of[i] = (u8)c;
     }
+    head->top = 1, most_pages = npages;
     shared_begin(1);
     free_run(1, npages - 1);
     shared_done();
@@ -355,6 +361,7 @@ const char *shared_check(void (*each)(void *arg, const void *p, u64 size), void 
         u64 what = pages[pg].what, c = CLASS(what), live = 0;
         n = PAGES(what);
         if (!n || pg + n > npages) return "a run has no length";
+        if (KIND(what) != FREE && pg + n > head->top) return "a block lies in pages that nobody has counted";
         if (KIND(what) == FREE) {
             free++;
             if (n > 1 && pages[pg + n - 1].what != (FREE_END | n << 32)) return "a free run has another end";

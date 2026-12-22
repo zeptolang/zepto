@@ -1381,7 +1381,7 @@ void tables_empty(void) {
         ids_free(&t->rows);
     }
     view_on = false;
-    shared_close(); // before the next journal process is forked, which would keep it
+    view_close(); // before the next journal process is forked, which would keep the shared memory
 }
 
 void table_set_last(TableDecl *d, i64 id) {

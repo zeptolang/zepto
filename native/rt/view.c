@@ -1,4 +1,5 @@
 // The tables of a worker on the shared versions (view.h).
+#include "limit.h"
 #include "view.h"
 #include "gc.h"
 #include "store.h"
@@ -103,6 +104,23 @@ static void forget_dead(void) {
     }
 }
 
+// --- the limit of the program ---
+
+// What the shared memory has from the system counts in it (limit.h). A commit cannot collect, so it is told before how far it may go.
+static void count(void) {
+    extern u64 st_most_held;
+    u64 held = shared_held(), all = rt_limit + rt_limit / 8;
+    rt_held += held - store_shared, store_took += held - store_shared;
+    if (rt_held > st_most_held) st_most_held = rt_held;
+    store_shared = held, store_shared_free = held - shared_used();
+    shared_most(all > rt_held ? all - rt_held : 0);
+}
+
+void view_close(void) {
+    shared_close();
+    rt_held -= store_shared, store_shared = store_shared_free = 0;
+}
+
 // --- the view ---
 
 static void show(Table *t, i64 c) { // the index as it is in the version
@@ -132,6 +150,7 @@ void view_reset(void) {
             show(t, c);
         }
     }
+    count();
     view_lame = false;
 }
 
@@ -168,6 +187,7 @@ static bool change(Space *s, Version *w, Rec *k) {
 
 Version *view_commit(Rec *changes) {
     Space s;
+    count();
     Version *w = view_lame ? 0 : commit_begin(&s);
     if (!w) return 0;
     bool ok = true;
@@ -179,6 +199,7 @@ Version *view_commit(Rec *changes) {
 
 static bool build(Table *t, i64 c) { // an index, by a commit of its own
     Space s;
+    count();
     Version *w = commit_begin(&s);
     if (!w) return false;
     Part *p = commit_part(w, t->v.no, part_size(t));
@@ -289,5 +310,6 @@ bool view_open(Table **all, i64 n, i64 stored) {
         if (!move(tables[i], (u64)stored)) return false;
     }
     rt_gc_dead = forget_dead;
+    while (rt_limit_look()) {}
     return true;
 }

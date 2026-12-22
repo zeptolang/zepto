@@ -35,6 +35,8 @@ void shared_repair(u64 published);
 
 u64 shared_size(const void *p);   // how much room a block has
 u64 shared_used(void);            // bytes in blocks
+u64 shared_held(void);            // bytes in all pages that ever had a block: the system does not get them back
+void shared_most(u64 more);       // shared_held may grow by so much from here on, then shared_take finds no memory. At first there is no such bound
 // What is wrong with it, or 0; for tests. each: called for every block.
 const char *shared_check(void (*each)(void *arg, const void *p, u64 size), void *arg);
 #endif

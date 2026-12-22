@@ -50,6 +50,7 @@ void store_stats(void);
 u64 store_held(void); // what the tables have from the system
 u64 store_holes(void); // so much of it is in no block
 extern u64 store_took; // all that they ever took from the system
+extern u64 store_shared, store_shared_free; // the memory that workers share (view.c), which counts in all of these: what it has from the system, and what of that is in no block
 void rt_gc_try(void);  // near the limit: a collection, unless the last ones took too long
 
 // gc.c for store.c and table.c.

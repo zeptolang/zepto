@@ -31,6 +31,7 @@ Index *view_index(Table *t, i64 col, Rec *changes); // for a column that has non
 // The next version, with these changes: only w->end is missing, and then commit_publish cannot fail. Or 0: no memory, and
 // nothing has happened. Afterwards view_reset.
 Version *view_commit(Rec *changes);
+void view_close(void); // the shared memory goes back to the system
 void view_reset(void); // the view is the newest version, and nothing of a transaction is left
 
 void view_synced(i64 no); // the lines of the journal are on the disk up to this one

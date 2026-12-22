@@ -78,7 +78,7 @@ static bool commit(u64 version, u64 how, i64 most) {
 
 static u8 *before, *after; static u64 admin;
 static void picture(u8 *to) { // all of the administration but what is allowed to differ
-    memcpy(to, head, sizeof(Head)); Head *h = (Head *)to; h->attempt = h->version = h->notes = h->used.noted = 0;
+    memcpy(to, head, sizeof(Head)); Head *h = (Head *)to; h->attempt = h->version = h->notes = h->used.noted = 0, h->top = 0;
     for (int i = 0; i < CLASSES; i++) h->room[i].noted = 0;
     for (int i = 0; i < BINS; i++) h->runs[i].noted = 0;
     memcpy(to + sizeof(Head), pages, npages * sizeof(Page)); memcpy(to + sizeof(Head) + npages * sizeof(Page), shared_area(), 8 * WORDS);
@@ -114,7 +114,20 @@ static void steps(u64 start, i64 commits) {
     printf("steps: %lld commits, %lld deaths, %lld times no memory, %lld times no room for notes\n", (long long)commits, (long long)deaths, (long long)(full - notes_full), (long long)notes_full);
 }
 
+static void bound(void) { // ten pages may come and no more, and those that were there before count only once
+    void *q[16]; shared_begin(2); shared_most(10 * SPAGE + 5);
+    for (int again = 0; again < 3; again++) {
+        i64 k = 0; while (k < 16 && (q[k] = shared_take(SPAGE))) k++; // (get would say that there is more)
+        if (k != 10 || shared_held() != 11 * SPAGE) DIE("the bound: %lld pages, %llu bytes held", (long long)k, (unsigned long long)shared_held());
+        while (k--) put_back(to_read(q[k]));
+        if (again) shared_most(0);
+    }
+    shared_most(~(u64)0); if (!(q[0] = get(30 * SPAGE)) || shared_held() != 31 * SPAGE) DIE("no bound: %llu bytes held", (unsigned long long)shared_held());
+    put_back(to_read(q[0])); shared_done(); compare("the bound");
+}
+
 static void runs(i64 commits) {
+    bound();
     i64 none = 0, m = 0; static void *p[1 << 16]; // a long run behind many short ones, and nothing else is free
     shared_begin(2); p[m++] = get(7 * SPAGE); for (i64 i = 0; i < 80; i++) p[m++] = get((i % 2 ? 4 : 1) * SPAGE); while ((p[m] = get(SPAGE))) m++;
     put_back(to_read(p[0])); for (i64 i = 2; i <= 80; i += 2) put_back(to_read(p[i])), p[i] = 0;

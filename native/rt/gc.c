@@ -240,7 +240,7 @@ bool rt_room(u64 bytes) { return below(&rt_limit, !rt_in_route, bytes); }
 bool rt_room_to_grow(void) {
     static u64 seen; // store_took when a row was let in last. Not when one was refused: its pages are free now, but no holes
     if (store_took == seen) return true;
-    if (!below(&rt_limit_grow, 0, 0) && !(rt_held <= rt_limit_grow + rt_limit / 32 && store_holes() > rt_limit / 32)) return false;
+    if (!below(&rt_limit_grow, 0, 0) && !(rt_held - store_shared_free <= rt_limit_grow + rt_limit / 32 && store_holes() > rt_limit / 32)) return false;
     seen = store_took;
     return true;
 }

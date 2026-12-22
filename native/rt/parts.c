@@ -252,12 +252,17 @@ void parts_apart(Parts *x, Desc *row, i64 ncols, u64 *r, const u64 *before, cons
 #undef CHANGED
 }
 
-u64 parts_back(Parts *x, i64 col, u64 v) {
-    i64 top = 0;
-    while (top < x->n && x->a[top].up < 0 && x->a[top].col != col) top++;
-    if (top == x->n || x->a[top].up >= 0) return v; // a value without parts
+static i64 top_of(Parts *x, i64 col) { // the part that is the value of the column, or -1 for a value without parts
+    for (i64 i = 0; i < x->n && x->a[i].up < 0; i++)
+        if (x->a[i].col == col) return i;
+    return -1;
+}
+
+void parts_ready(Parts *x, i64 col, u64 v) { // finds the double of every part, and makes it what the part was
+    i64 top = top_of(x, col);
+    if (top < 0) return;
     x->a[top].slot = (u64 *)v;
-    for (i64 i = top; i < x->n; i++) { // the doubles become what the parts were; this may find no memory, and has changed nothing yet
+    for (i64 i = top; i < x->n; i++) {
         Part *a = &x->a[i];
         if (a->col != col) continue;
         if (a->dead) map_spread(a->slot, a->dead, a->len); // a loop over the map goes on where it was
@@ -266,12 +271,21 @@ u64 parts_back(Parts *x, i64 col, u64 v) {
         i64 kid = a->kids;
         for (u64 *slot; (slot = next_kid(&k, &d)); kid++) {
             if (kid >= x->n || x->a[kid].up != i) failc("internal error: the parts of a row are not those that it had");
-            x->a[kid].slot = (u64 *)*slot, *slot = x->a[kid].p;
+            x->a[kid].slot = (u64 *)*slot;
         }
     }
+}
+
+u64 parts_back(Parts *x, i64 col, u64 v) { // the parts become what their doubles are, but hold each other
+    i64 top = top_of(x, col);
+    if (top < 0) return v;
     for (i64 i = top; i < x->n; i++) {
         Part *a = &x->a[i];
         if (a->col != col) continue;
+        Kids k = kids_of(a->d, (u64)a->slot);
+        Desc *d;
+        i64 kid = a->kids;
+        for (u64 *slot; (slot = next_kid(&k, &d)); kid++) *slot = x->a[kid].p;
         u64 size = 8 * (u64)a->d->n;
         switch (a->d->kind) {
         case K_LIST: size = sizeof(List); break;

@@ -67,7 +67,7 @@ def nexts (rules : CRules) : St × B → List (CAct × St × B) := fun (s, b) =>
   let ws : List CAct := (List.range s.gave.length).map .die
   let ms : List CAct := (List.range s.segs.length).flatMap fun m => [.kill m, .power m]
   let ks : List CAct := [.seal, .write, .fsyncOk, .fsyncFail, .back, .tick]
-  (cs ++ ws ++ ks ++ ms).filterMap fun a =>
+  ((cs ++ ws ++ ks ++ ms).filter (fair s)).filterMap fun a =>
     match b.take a, step demo rules s a with
     | some b, some s => some (a, s, b)
     | _, _ => none

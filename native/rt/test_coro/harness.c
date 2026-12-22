@@ -2,6 +2,7 @@
 // suspended stacks & held arenas, guard-page stack overflow isolation, SIGTERM cancellation,
 // client disconnect cleanup, and per-connection data_sync response queue hooks (table.h).
 #define _GNU_SOURCE
+#include "password.h"
 #include "rt.h"
 #include "wait.h"
 
@@ -677,6 +678,35 @@ static Answer *route_wait_edges(Req *q) {
     return ok_text(S("edges-ok"));
 }
 
+// Passwords (password.h): the run is left in the middle of a try of the program and begins again; what it finds then was on
+// no stack meanwhile. With an even id the route has an arena.
+typedef struct TryFrame {
+    struct TryFrame *prev;
+    u64 sp;
+    u64 x[12];
+    f64 d[8];
+} TryFrame;
+__attribute__((returns_twice)) Str *rt_try_enter(TryFrame *f);
+void rt_try_leave(TryFrame *f);
+Str *random_token_(i64 n);
+Str *rt_cat(Str *a, Str *b);
+static i64 st_hash_runs;
+
+static Answer *route_hash(Req *q) {
+    i64 id = web_path_int(q, S("id"));
+    st_hash_runs++;
+    TryFrame f;
+    Str *volatile said = 0;
+    if (!rt_try_enter(&f)) {
+        Str *word = rt_cat(rt_sprintf("word-%d-", id), random_token_(20)), *hash = hash_password_(word);
+        said = check_password_(word, hash) ? hash : S("wrong");
+        rt_try_leave(&f);
+    } else {
+        said = S("caught");
+    }
+    return ok_text(rt_sprintf("hash-%d:%s runs=%d", id, said, st_hash_runs));
+}
+
 static void add_route(Routes *rs, const char *m, const char *p, Bind b, i64 flags) {
     RouteDef *d = &rs->r[rs->n++];
     d->method = str_c(m);
@@ -739,6 +769,8 @@ static pid_t start_server_child(int port, bool use_mocks, bool install_guard, in
     add_route(&rs, "GET", "/ev_first_lost", route_ev_first_lost, ROUTE_EVENTS);
     add_route(&rs, "GET", "/ev_sleep_reload", route_ev_sleep_reload, ROUTE_EVENTS);
     add_route(&rs, "GET", "/ev_flood", route_ev_flood, ROUTE_EVENTS);
+    add_route(&rs, "GET", "/hash/{id}", route_hash, 0);
+    add_route(&rs, "GET", "/hash_arena/{id}", route_hash, ROUTE_READS);
     add_route(&rs, "GET", "/trigger_sync_fail", route_trigger_sync_fail, 0);
 
     static Everys es;
@@ -1296,6 +1328,38 @@ static void test_pipeline_and_stream_reload(void) {
     printf("8. pipelined flush + zero-spin poll_w + stream reload (F1/F2/F3 regressions) OK\n");
 }
 
+static void test_hashes(void) {
+    int port = pick_port();
+    pid_t pid = start_server_child(port, false, false, -1);
+    wait_listening(port);
+    enum { N = 12 };
+    int fds[N];
+    char buf[1024], req[128];
+    for (int again = 0; again < 2; again++) { // the second time the service stops while they wait
+        for (int i = 0; i < N; i++) {
+            fds[i] = tcp_connect(port);
+            CHECK(fds[i] >= 0, "connect hash");
+            int n = snprintf(req, sizeof req, "GET /hash%s/%d HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n", i % 2 ? "" : "_arena", i);
+            write_full(fds[i], req, (size_t)n);
+        }
+        for (int c = 0; c < 10; c++) {
+            http_get_close(port, "/gc_churn", buf, sizeof buf);
+            CHECK(strstr(buf, "churned") != NULL, "gc_churn");
+        }
+        close(fds[1]); // the client of a waiting hash goes away
+        if (again) kill(pid, SIGTERM);
+        for (int i = 0; i < N; i++) {
+            if (i == 1) continue;
+            ssize_t got = read_all_timeout(fds[i], buf, sizeof buf, 60000);
+            close(fds[i]);
+            snprintf(req, sizeof req, "hash-%d:pbkdf2-sha256$600000$", i);
+            CHECK(again ? got == 0 || strstr(buf, req) : got > 0 && strstr(buf, "200 OK") && strstr(buf, req), "hash answer");
+        }
+    }
+    stop_and_reap(pid);
+    printf("9. runs that are left for a hash and begin again, with GCs, a client that goes and a stop OK\n");
+}
+
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
     raise_nofile();
@@ -1310,6 +1374,7 @@ int main(void) {
     test_client_disconnect();
     test_data_sync_and_edge_waits();
     test_pipeline_and_stream_reload();
+    test_hashes();
 
     printf("CORO OK\n");
     return 0;

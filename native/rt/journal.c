@@ -109,13 +109,17 @@ i64 sys_rename(const char *from, const char *to) {
     return sys_call(0, 128, (i64)from, (i64)to, 0, 0, 0, 0);
 }
 
-// Makes the file last: 0, or what went wrong. The tests make it fail while the file named by ZEPTO_TEST_FSYNC exists.
+// Makes the file last: 0, or what went wrong. The tests make it fail while the file named by ZEPTO_TEST_FSYNC exists; only
+// once if there is something in it.
 static Str *sync_file(i64 fd, Str *path) {
 #ifdef ZEPTO_RUNTIME_TESTS
     Str *flag = env_(S("ZEPTO_TEST_FSYNC"));
     i64 t = flag ? open_file(flag, 0) : -1;
     if (t >= 0) {
+        u8 c;
+        bool once = sys_read(t, &c, 1) == 1;
         sys_close(t);
+        if (once) sys_unlink(cpath(flag));
         return S("fsync failed (test)");
     }
 #endif
@@ -557,8 +561,8 @@ typedef struct Input {
     i64 left;          // bytes that may still be read
 } Input;
 
-#ifndef CHUNK
-#define CHUNK (1 << 20) // the buffer, except for longer lines; the tests make it small
+#ifndef JOURNAL_CHUNK
+#define JOURNAL_CHUNK (1 << 20) // the buffer, except for longer lines; the tests make it small
 #endif
 
 // How many bytes from here to the end of the line, or of the file. The file is read on from here afterwards.
@@ -600,13 +604,13 @@ static i64 next_line(Input *in, const u8 **line) {
                 return n;
             }
         seen -= in->from;
-        if (in->cap > CHUNK && in->to - in->from < CHUNK) new_buffer(in, CHUNK); // a long line is over
+        if (in->cap > JOURNAL_CHUNK && in->to - in->from < JOURNAL_CHUNK) new_buffer(in, JOURNAL_CHUNK); // a long line is over
         else if (in->from > 0) {
             memmove(in->b, in->b + in->from, in->to - in->from);
             in->to -= in->from, in->from = 0;
         }
         if (in->to == in->cap) {
-            i64 more = in->cap ? to_line_end(in) : CHUNK; // one buffer of the right size: near the limit for memory there is no room for two
+            i64 more = in->cap ? to_line_end(in) : JOURNAL_CHUNK; // one buffer of the right size: near the limit for memory there is no room for two
             if (more <= 0) return more;
             new_buffer(in, in->cap + more);
         }
@@ -651,7 +655,7 @@ static Str *read_lines(Input *in, Str *path, JournalReader f, void *with, i64 *w
         Str text = {n - 1, s};
         if (str_strip(&text)->len > 0) {
             Line l = {0};
-            bool lng = f == load_line && n > CHUNK && no > 1;
+            bool lng = f == load_line && n > JOURNAL_CHUNK && no > 1;
             Str *e = lng ? read_long(s, n - 1, *whole, path, no, with) : read_line(s, n - 1, *whole, where_is(path, no), &l);
             if (e) return rt_sprintf("line %d is damaged: %s", no, e);
             if (l.hdr && no > 1) return rt_sprintf("line %d is damaged: a second header", no);

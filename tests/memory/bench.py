@@ -6,6 +6,9 @@ from the moment at which a request was due). Prints one JSON line per server and
 import argparse, json, os, re, shutil, signal, statistics, subprocess, sys, tempfile, time, urllib.request
 
 def usage(pid):
+    if sys.platform != "darwin":
+        t = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()
+        return int(t[21]) * os.sysconf("SC_PAGE_SIZE") / 1048576, (int(t[11]) + int(t[12])) / os.sysconf("SC_CLK_TCK")
     rss, cpu = subprocess.run(["ps", "-o", "rss=,time=", "-p", str(pid)], capture_output=True, text=True).stdout.split()
     s = 0.0
     for part in cpu.replace("-", ":").split(":"): s = s * 60 + float(part)

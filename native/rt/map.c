@@ -796,7 +796,10 @@ static void reindex(Map *m) {
     i64 size = index_size(m->n);
     if (size > (i64)1 << 31) failc("out of memory");
     if (size && size == m->isize) memset(m->idx, 0, size * 4);
-    else m->idx = size ? rt_alloc(size * 4, ATOMIC) : 0;
+    else {
+        if (m->isize) rt_free(m->idx, m->isize * 4);
+        m->idx = size ? rt_alloc(size * 4, ATOMIC) : 0;
+    }
     m->isize = size;
     fill_index(m);
 }
@@ -807,6 +810,7 @@ static void grow(Map *m) {
     if (m->dead) dead = rt_alloc((cap + 63) / 64 * 8, ATOMIC);
     if (m->n) memcpy(es, m->es, m->n * 8 << m->pair);
     if (m->dead) memcpy(dead, m->dead, (m->n + 63) / 64 * 8);
+    if (m->cap) rt_free(m->es, m->cap * 8 << m->pair);
     m->es = es, m->cap = cap, m->dead = dead;
 }
 

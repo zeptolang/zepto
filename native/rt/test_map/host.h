@@ -114,6 +114,7 @@ void *rt_alloc(u64 size, int kind) {
     else host_scan += size;
     return calloc(1, size ? size : 1);
 }
+void rt_free_block(void *p, u64 size) { (void)size, free(p); }
 void rt_gc(void) {}
 static void host_init(void *top) { (void)top; }
 #else

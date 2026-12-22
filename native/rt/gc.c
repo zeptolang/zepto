@@ -69,6 +69,7 @@ static u32 st_pauses[40 * 8]; // how many collections took so long: 8 steps for 
 static u64 st_longest, st_paused;
 i64 rt_now(void); // wait.c
 static u8 *roots[3][2];
+static i64 last_changes; // rt_free: rt_arena_changes when it found its last arena
 static u8 *quiet[4][2]; // the tables of the collector itself among the roots, sorted: nothing to find there, and 0.3 MB to read
 static u8 *stack_top;
 static RtStack *gc_stacks;
@@ -367,6 +368,59 @@ static __attribute__((noinline)) void *refill(int c, int kind) {
     bump[c][kind].cur = (u64)p + sz;
     bump[c][kind].end = (u64)p + bytes;
     return p;
+}
+
+// rt_free gives a block back at once, without a collection. Only for what nothing else can still use: the buffer of a sort, the data
+// of a list or a map that has just moved to a larger block. size is what rt_alloc was asked for. If p is not the beginning of
+// such a block of the heap (the data can lie behind the header of its list, in the memory of a request, in the row of a
+// table, or pop(0) has moved it on), nothing happens.
+void rt_free_block(void *p, u64 size) {
+    static Arena *last; // where the last one was found; only compared until it is found among the arenas
+    if (rt_in_arena(p)) return;
+    Arena *a = 0;
+    if (last && (u64)p - (u64)last < ARENA_BYTES && last_changes == rt_arena_changes) a = last;
+    else {
+        i64 lo = 0, hi = narenas - 1;
+        while (lo < hi) { // the last arena that starts at or before p
+            i64 mid = (lo + hi + 1) >> 1;
+            if ((u64)arenas[mid] <= (u64)p) lo = mid;
+            else hi = mid - 1;
+        }
+        if (hi < 0 || (u64)p - (u64)arenas[lo] >= arenas[lo]->npages * PAGE) return;
+        a = arenas[lo];
+        if (a->npages != ARENA_PAGES) { // a mapping of its own
+            if ((u64)p != (u64)a + HEAD_PAGES * PAGE || a->lsize[HEAD_PAGES] != size) return;
+            for (narenas--; lo < narenas; lo++) arenas[lo] = arenas[lo + 1];
+            unmap_heap(a);
+            hint = 0;
+            since_gc -= size < since_gc ? size : since_gc;
+            return;
+        }
+        last = a, last_changes = rt_arena_changes;
+    }
+    u64 off = (u64)p - (u64)a, pg = off >> PAGE_SHIFT;
+    off &= PAGE - 1;
+    if (a->state[pg] == P_LARGE) {
+        if (off || a->lsize[pg] != size) return;
+        u64 n = (size + PAGE - 1) >> PAGE_SHIFT;
+        for (u64 q = pg; q < pg + n; q++) {
+            a->dirty[q >> 6] |= 1ull << (q & 63);
+            a->state[q] = P_FREE;
+            a->pinfo[q] = 0;
+        }
+        a->free_pages += (u16)n;
+        if (pg < a->first_free) a->first_free = (u16)pg;
+    } else {
+        if (a->state[pg] != P_SMALL || size > MAX_SMALL || a->cls[pg] != class_of[(size + 15) >> 4]) return;
+        u64 c = a->cls[pg], k = a->atomic[pg], sz = class_size[c];
+        if ((u32)off % (u32)sz) return;
+        u64 *r = p;
+        if (!k) memset(r + 2, 0, sz - 16);
+        r[0] = ~(u64)runs[c][k], r[1] = ~((u64)p + sz);
+        runs[c][k] = r;
+        size = sz;
+    }
+    since_gc -= size < since_gc ? size : since_gc;
 }
 
 // --- memory of a request (web.c) ---

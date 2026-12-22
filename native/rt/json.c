@@ -1175,6 +1175,7 @@ static __attribute__((noinline)) void list_grow_fast(List *l) {
     i64 cap = l->cap < 16 ? 16 : l->cap * 2;
     void *d = rt_alloc((u64)cap * (u64)l->esz, (int)l->kind);
     if (l->len > 0) memcpy(d, l->data, (size_t)l->len * (size_t)l->esz);
+    if (l->cap) rt_free(l->data, (u64)l->cap * (u64)l->esz);
     l->data = d;
     l->cap = cap;
 }
@@ -1862,6 +1863,7 @@ static __attribute__((noinline)) void jbuf_grow(Buf *b, i64 extra) {
     while (cap < need) cap *= 2;
     u8 *q = rt_alloc((u64)cap, ATOMIC);
     if (b->n > 0) memcpy(q, b->p, (size_t)b->n);
+    if (b->cap) rt_free(b->p, (u64)b->cap);
     b->p = q;
     b->cap = cap;
 }

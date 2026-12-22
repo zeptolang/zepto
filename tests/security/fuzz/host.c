@@ -47,6 +47,8 @@ void *rt_alloc(u64 size, int kind) {
     if (host_live > host_peak) host_peak = host_live;
     return p;
 }
+// What the runtime gives back at once must not be read again: other bytes stand there from now on.
+void rt_free_block(void *p, u64 size) { memset(p, 0xdb, size); }
 
 bool rt_in_arena(const void *p) { // slow, but only asked by code that copies out of a request
     for (int a = 0; a < NARENAS; a++)

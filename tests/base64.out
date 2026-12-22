@@ -20,8 +20,8 @@ base64_decode: '9' at position 2 has bits set that belong to no byte
 base64_decode: '9' at position 2 has bits set that belong to no byte
 base64_decode: 'Z' at position 4 stands behind the padding
 base64_decode: 'Z' at position 4 stands behind the padding
-base64_decode: '\n' at position 4 stands behind the padding
-base64_decode: '\n' at position 4 stands behind the padding
+base64_decode: '\n' at position 4 stands behind the padding: take out white space first
+base64_decode: '\n' at position 4 stands behind the padding: take out white space first
 base64_decode: ' ' at position 4 is not Base64: take out white space first
 base64_decode: ' ' at position 4 is not Base64: take out white space first
 base64_decode: the text ends too early, at position 1

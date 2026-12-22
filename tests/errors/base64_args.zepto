@@ -1,0 +1,11 @@
+fn my_base64_line(s: str) -> str {
+    return s
+}
+
+# wrong arguments of base64_encode and base64_decode, and an own name like theirs
+fn main() {
+    print(base64_encode(), base64_encode("x", true, 1), base64_encode("x", urlsafe=true))
+    print(base64_encode(["a", "b"]), base64_encode([1.5]), my_base64_line("x"), my_base64_lin("x"))
+    print(base64_encode([120]), base64_encode("x", 1), base64_encode("x", url="yes"), base64_encode("x", true, url=true))
+    let n: int = base64_decode("eA==")
+}

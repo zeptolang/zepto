@@ -87,21 +87,20 @@ def show(byte):
 
 def decode(t, url):
     """The bytes, or the message as a str: read from left to right, the first place at which t cannot be right any more."""
-    fail = lambda i, what: f"base64_decode: {show(t[i])} at position {i} {what}"
+    fail = lambda i, what: f"base64_decode: {show(t[i])} at position {i} {what}" + (": take out white space first" if t[i] in b" \t\n\v\f\r" else "")
     ours, other = (b"-_", b"+/") if url else (b"+/", b"-_")
     i = 0
     while i < len(t) and t[i] in LETTERS + ours: i += 1
     ends = i                                                     # the padding begins here
-    if i < len(t) and t[i] != ord("="):
-        if t[i] in other: return fail(i, "is not in the alphabet of URLs: leave out url=true" if url else "is not in the standard alphabet: use url=true")
-        return fail(i, "is not Base64" + (": take out white space first" if t[i] in b" \t\n\v\f\r" else ""))
+    if i < len(t) and t[i] in other: return fail(i, "is not in the alphabet of URLs: leave out url=true" if url else "is not in the standard alphabet: use url=true")
+    if i < len(t) and t[i] != ord("="): return fail(i, "is not Base64")
     if i < len(t) and i % 4 < 2: return fail(i, "is misplaced")
-    while i < len(t) and i % 4 and t[i] == ord("="): i += 1
-    if i < len(t): return fail(i, "stands behind the padding")
     if ends % 4 == 1: return f"base64_decode: the text ends too early, at position {ends}"
-    if i % 4 and not (url and i == ends): return f"base64_decode: padding is missing at position {i}" + ("" if url or i > ends else " (only with url=true it may be left out)")
     value = base64.b64decode(t[:ends].translate(bytes.maketrans(b"-_", b"+/")) + b"=" * (-ends % 4), validate=True)
     if encode(value, url).rstrip(b"=") != t[:ends]: return fail(ends - 1, "has bits set that belong to no byte")
+    while i < len(t) and i % 4 and t[i] == ord("="): i += 1
+    if i < len(t): return fail(i, "stands behind the padding")
+    if i % 4 and not (url and i == ends): return f"base64_decode: padding is missing at position {i}" + ("" if url or i > ends else " (only with url=true it may be left out)")
     return value
 
 def damaged(t):

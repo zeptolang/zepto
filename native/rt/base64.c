@@ -54,7 +54,14 @@ Str *base64_encode_(Str *s, i64 url) {
 }
 
 static _Noreturn void bad_at(Str *s, i64 i, const char *what) {
-    failf("base64_decode: %s at position %d %c", quote(str_new(s->p + i, 1)), i, what);
+    u8 c = s->p[i];
+    failf("base64_decode: %s at position %d %c%c", quote(str_new(&c, 1)), i, what, c == ' ' || (c >= '\t' && c <= '\r') ? ": take out white space first" : "");
+}
+
+// Where a text ends or its padding begins at i: the bits of the letter before it that belong to no byte must be 0.
+static void check_bits(Str *s, i64 i, i64 url) {
+    i64 r = i % 4;
+    if (r > 1 && values[url][s->p[i - 1]] & (r == 2 ? 15 : 3)) bad_at(s, i - 1, "has bits set that belong to no byte");
 }
 
 // Fails at the first wrong byte of s; there is one before end.
@@ -64,11 +71,12 @@ static _Noreturn void bad_byte(Str *s, i64 end, i64 url) {
     u8 c = s->p[i];
     if (c == '=') { // padding, with something behind it that is not
         if (i % 4 < 2) bad_at(s, i, "is misplaced");
+        check_bits(s, i, url);
         while (i % 4 != 0 && s->p[i] == '=') i++;
         bad_at(s, i, "stands behind the padding");
     }
     if (values[!url][c] >= 0) bad_at(s, i, url ? "is not in the alphabet of URLs: leave out url=true" : "is not in the standard alphabet: use url=true");
-    bad_at(s, i, c == ' ' || (c >= '\t' && c <= '\r') ? "is not Base64: take out white space first" : "is not Base64");
+    bad_at(s, i, "is not Base64");
 }
 
 Str *base64_decode_(Str *s, i64 url) {
@@ -108,11 +116,11 @@ Str *base64_decode_(Str *s, i64 url) {
     u32 x = 0;
     for (i64 k = 0; k < n; k++) x |= (u32)v[p[k]] << (18 - 6 * k);
     if ((bad | x) >> 24) bad_byte(s, m, url);
+    check_bits(s, m, url);
     if (pad > want) bad_at(s, m + want, want ? "stands behind the padding" : "is misplaced");
     if (r == 1) failf("base64_decode: the text ends too early, at position %d", m);
     if (pad < want && !(url && pad == 0))
         failf("base64_decode: padding is missing at position %d%c", s->len, url || pad ? "" : " (only with url=true it may be left out)");
-    if (x & (r == 2 ? 0xffff : 0xff)) bad_at(s, m - 1, "has bits set that belong to no byte");
     if (r > 1) q[0] = (u8)(x >> 16);
     if (r > 2) q[1] = (u8)(x >> 8);
     return out;

@@ -1,0 +1,38 @@
+base64_args.zepto:7:11: error: `base64_encode` takes 1 to 2 argument(s), not 0
+        print(base64_encode(), base64_encode("x", true, 1), base64_encode("x", urlsafe=true))
+              ^
+base64_args.zepto:7:28: error: `base64_encode` takes 1 to 2 argument(s), not 3
+        print(base64_encode(), base64_encode("x", true, 1), base64_encode("x", urlsafe=true))
+                               ^
+base64_args.zepto:7:76: error: `base64_encode` has no named argument `urlsafe`
+        print(base64_encode(), base64_encode("x", true, 1), base64_encode("x", urlsafe=true))
+                                                                               ^
+    help: it takes: url
+base64_args.zepto:8:25: error: the text should be str, but it is [str]
+        print(base64_encode(["a", "b"]), base64_encode([1.5]), my_base64_line("x"), my_base64_lin("x"))
+                            ^
+    help: `"".join(xs)` makes one str of a list of them
+base64_args.zepto:8:52: error: the text should be str, but it is [float]
+        print(base64_encode(["a", "b"]), base64_encode([1.5]), my_base64_line("x"), my_base64_lin("x"))
+                                                       ^
+base64_args.zepto:8:81: error: there is no function `my_base64_lin`
+        print(base64_encode(["a", "b"]), base64_encode([1.5]), my_base64_line("x"), my_base64_lin("x"))
+                                                                                    ^
+    help: did you mean `my_base64_line`?
+base64_args.zepto:9:25: error: the text should be str, but it is [int]
+        print(base64_encode([120]), base64_encode("x", 1), base64_encode("x", url="yes"), base64_encode("x", true, url=true))
+                            ^
+    help: `bytes(xs)` makes a str of a list of bytes
+base64_args.zepto:9:52: error: `url` should be bool, but it is int
+        print(base64_encode([120]), base64_encode("x", 1), base64_encode("x", url="yes"), base64_encode("x", true, url=true))
+                                                       ^
+base64_args.zepto:9:79: error: `url` should be bool, but it is str
+        print(base64_encode([120]), base64_encode("x", 1), base64_encode("x", url="yes"), base64_encode("x", true, url=true))
+                                                                                  ^
+base64_args.zepto:9:112: error: `url` is given twice
+        print(base64_encode([120]), base64_encode("x", 1), base64_encode("x", url="yes"), base64_encode("x", true, url=true))
+                                                                                                                   ^
+base64_args.zepto:10:18: error: the value should be int, but it is str
+        let n: int = base64_decode("eA==")
+                     ^
+    help: use `int(x)`

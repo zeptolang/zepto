@@ -389,7 +389,7 @@ void rt_arena_end(i64 h) {
 
 // The current request goes on beyond what its arena ever had: the system is asked in steps of 1 MB. An arena frees nothing,
 // so all of it counts as held, garbage too: it may be a quarter of what the request may have, then the heap goes on.
-static __attribute__((noinline)) bool arena_grow(i64 h, u64 used) {
+static bool arena_grow(i64 h, u64 used) {
     if (used > rt_limit_one / 4) rt_limit_look();
     if (used > rt_limit_one / 4) return false;
     u64 top = (used + AR_KEEP - 1) & ~(AR_KEEP - 1);
@@ -399,22 +399,7 @@ static __attribute__((noinline)) bool arena_grow(i64 h, u64 used) {
     return true;
 }
 
-static void *arena_alloc(u64 size) {
-    i64 h = rt_arena_cur;
-    if (h < 0) return 0;
-    size = (size + 15) & ~(u64)15;
-    u64 u = ar_used[h];
-    u64 nu = u + size;
-    if (nu > AR_SIZE || (nu > ar_top[h] && !arena_grow(h, nu))) return 0;
-    ar_used[h] = nu;
-    return ar_base + (u64)h * AR_SIZE + u;
-}
-
-static __attribute__((noinline)) void *alloc_slow(u64 size, int kind) {
-    if (rt_arena_on && size <= AR_MAX_BLOCK) {
-        void *r = arena_alloc(size);
-        if (r) return r;
-    }
+static void *alloc_heap(u64 size, int kind) {
     if (size > MAX_SMALL) return large(size, kind);
     u64 c = class_of[(size + 15) >> 4];
     u64 k = kind != 0;
@@ -434,6 +419,26 @@ static __attribute__((noinline)) void *alloc_slow(u64 size, int kind) {
         return f;
     }
     return refill((int)c, (int)k);
+}
+
+static __attribute__((noinline)) void *arena_more(u64 size, int kind) {
+    i64 h = rt_arena_cur;
+    u64 u = ar_used[h], used = u + ((size + 15) & ~(u64)15);
+    if (used > AR_SIZE || !arena_grow(h, used)) return alloc_heap(size, kind);
+    ar_used[h] = used;
+    return ar_base + (u64)h * AR_SIZE + u;
+}
+
+// Nothing here may be more than a last call: a route that reads comes through here for every block.
+static __attribute__((noinline)) void *alloc_slow(u64 size, int kind) {
+    i64 h = rt_arena_cur;
+    if (rt_arena_on && size <= AR_MAX_BLOCK && h >= 0) {
+        u64 u = ar_used[h], used = u + ((size + 15) & ~(u64)15);
+        if (__builtin_expect(used > ar_top[h], 0)) return arena_more(size, kind);
+        ar_used[h] = used;
+        return ar_base + (u64)h * AR_SIZE + u;
+    }
+    return alloc_heap(size, kind);
 }
 
 void *rt_alloc(u64 size, int kind) {

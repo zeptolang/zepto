@@ -4,10 +4,10 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 
 ## Security
 
-- A login hash holds up all other requests, for about 25 ms on a fast ARM64 processor and for some tenths of a second on an x86-64 processor without SHA instructions, so a flood of logins makes a service slow for everybody.
+- A flood of logins holds up the logins of everybody else, though not other requests: a service checks at most about 40 passwords a second on a fast ARM64 processor, and only a few on an x86-64 processor without SHA instructions. If the machine is busy with other programs too, the other requests wait as well.
 - **Memory has no limit.** Requests that have begun are kept whole until they are complete, without a login: 400 of 1 MB each hold about 500 MB. A number from a request in `"x" * n` can fill the machine. Limit the number of connections in a proxy, and the memory of the service in the system.
-- A part of a path may contain `..%2f`, so `read_file("files/" + name)` with a name from a request reads outside the folder. Allow only the characters that you need.
-- `fetch` with an address from a request reaches whatever the server can reach (see [SPEC-ops.md](SPEC-ops.md)).
+- `read_file("files/" + name)` with a name from a query or a body can read outside the folder: only names that are a part of the path are checked. Allow only the characters that you need.
+- `fetch` with an address from a request reaches whatever the server can reach, unless you write `public=true` (see [SPEC-ops.md](SPEC-ops.md)).
 
 ## Services
 
@@ -29,6 +29,7 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 - Bytes in a stored text that are not UTF-8, which only a damaged disk or another program can write, are noticed neither at the start nor by `zepto repair`. A `tables.jsonl` of 0 bytes is taken as a new one.
 - `zepto repair` does not notice a line that is valid JSON but no row of the table, and offers an empty copy if no line can be read.
 - Copies `tables.jsonl.before-*` are kept forever.
+- If a disk fails, a change that was answered can still be lost, or a refused one come back, when the service is killed between the failed `fsync` and the repair of the file, or when the next start fails to sync too: Linux reports such an error only once.
 - `zepto backup` does not notice a service that runs on `DEST` if its `tables.jsonl` was moved away while it ran.
 - While the file is rewritten to get rid of old lines, requests wait: about 0.35 s for a file of 190 MB.
 

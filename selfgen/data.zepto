@@ -259,8 +259,9 @@ fn expr_data(g: NG, e: Expr, t: Type) -> NVal {
 # list has its room, and its length, from the start (list_for), and every element is only a store. Nobody sees the list
 # before it is full. Over any other source the result is no_reg, and nothing has been written; so too if the value has a
 # `break` or `continue`, which are about the elements of the list, or a `try`, after which the check mode knows nothing.
-#   k counts the elements, room is how many fit now. A list with very many elements gets the rest of its room when it has
-#   come so far (list_more): the memory for all of them is not taken for a loop that fails early.
+#   k counts the elements, room is how many fit now. The first room is 1 MB at most, so that a loop that fails early does not
+#   take the memory for all, and 64 bytes if the value calls something: that may be a recursion, where every level holds
+#   a list that it has only begun. The rest comes when the elements have come so far (list_more).
 fn comp_sized(g: NG, val: Expr, cl: CompClause, et: Type) -> int {
     let src = cl.source
     let fl = g.flags(src)
@@ -269,16 +270,7 @@ fn comp_sized(g: NG, val: Expr, cl: CompClause, et: Type) -> int {
     let numbered = "e" in fl and len(pat.subs) == 2
     let pairs = "i" in fl and len(pat.subs) == 2  # of a map
     if not ranged and not numbered and (pairs or prune(g.vty(src)).k != KList or is_call_of(g, src, "read_lines")) { return no_reg }
-    let plain = true
-    let w = Walk((s: Stmt) => {
-        match s {
-            BreakS(_) | ContinueS(_) | TryS(_, _, _, _) => { plain = false }
-            _ => {}
-        }
-        return plain
-    }, (e: Expr) => plain)
-    w.expr(val)
-    if not plain { return no_reg }
+    if g.c.jumpy_defaults or expr_key(val) in g.c.jumpy { return no_reg }
     let hold = (r: int) => {
         let own = new_reg(g.f, 0)
         g.mov(own, r)
@@ -308,7 +300,9 @@ fn comp_sized(g: NG, val: Expr, cl: CompClause, et: Type) -> int {
         lt = prune(g.vty(src)).elem()
         n = g.list_len(l)
     }
-    let res = g.rt("list_for", list_of(et), [n, g.konst(elem_size(et)), g.konst(kind_of(scalar(et)))])
+    let first = Ins("const", new_reg(g.f, 0), imm=64)
+    g.emit(first)
+    let res = g.rt("list_for", list_of(et), [n, g.konst(elem_size(et)), g.konst(kind_of(scalar(et))), first.dst])
     let room = hold(g.list_len(res))
     let k = hold(g.konst(0))
     let head = g.new_block()
@@ -332,6 +326,7 @@ fn comp_sized(g: NG, val: Expr, cl: CompClause, et: Type) -> int {
         g.assign_pat(pat, elem, true)
     }
     g.elem_store(res, k, g.expr(val), et)
+    if not any([calls(b) for b in g.made[head:]]) { first.imm = 1 << 20 }
     g.jmp(next)
     g.enter(next)
     g.emit(Ins("add", k, k, imm=1))
@@ -359,6 +354,11 @@ fn comp_sized(g: NG, val: Expr, cl: CompClause, et: Type) -> int {
         g.enter(done)
     }
     return res
+}
+
+# calls reports whether the block calls a function, other than one that ends the program or throws.
+fn calls(b: IrBlock) -> bool {
+    return len(b.ins) > 0 and b.ins[-1].op != "dead" and any([i.op in ["call", "callr"] for i in b.ins])
 }
 
 fn comp_level(g: NG, kind: str, key: Expr?, val: Expr, clauses: [CompClause], i: int, res: int) {

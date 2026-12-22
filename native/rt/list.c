@@ -29,17 +29,15 @@ static __attribute__((noinline)) void grow(List *l, i64 need) {
 }
 
 // A comprehension that knows how many elements it makes, n: its list has room for them, and its length, from the start,
-// since nobody sees it before it is full. The first room is small, and more comes when the elements have come so far
-// (list_more): neither a comprehension that fails early nor each level of a deep recursion may hold the memory of all.
-// list_cut: fewer came than expected.
-#define FIRST 256 // bytes; then 4 KB, 64 KB, 1 MB, and twice as much each time
-List *list_for(u64 n, i64 esz, int kind) {
-    u64 most = FIRST / esz;
+// since nobody sees it before it is full. If they need more than `first` bytes, that is its first room, and it is doubled
+// when the elements have come so far, as for append (list_more). list_cut: fewer came than expected.
+List *list_for(u64 n, i64 esz, int kind, u64 first) {
+    u64 most = first / esz;
     return list_new(n < most ? n : most, esz, kind);
 }
 
 void list_more(List *l, u64 n) {
-    u64 old = l->len, len = old * (old * l->esz < 1 << 20 ? 16 : 2);
+    u64 old = l->len, len = old * 2;
     if (len == 0 || len > n) len = n;
     void *d = rt_alloc(len * l->esz, l->kind);
     if (old > 0) {

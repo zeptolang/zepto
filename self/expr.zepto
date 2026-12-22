@@ -663,7 +663,9 @@ fn comp(c: Checker, kind: str, key: Expr?, val: Expr, clauses: [CompClause], wan
         c.key(val.pos(), t)
         res = set_of(t)
     } else {
+        let jumps = c.jumps
         res = list_of(part(val, arg(KList, 0)))
+        if c.jumps > jumps { c.jumpy.add(expr_key(val)) }
     }
     while len(c.scopes) > depth {
         c.pop()

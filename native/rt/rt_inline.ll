@@ -1172,30 +1172,30 @@ declare hidden ptr @list_dir(ptr) nounwind
 ;;@list_extend
 declare hidden void @list_extend(ptr, ptr readonly) nounwind
 ;;@list_for @llvm.umin.i64 @rt_alloc
-define available_externally hidden ptr @list_for(i64 %0, i64 %1, i32 %2) #0 {
-  %4 = sdiv i64 256, %1
-  %5 = call i64 @llvm.umin.i64(i64 %0, i64 %4)
-  %6 = call ptr @rt_alloc(i64 40, i32 0) nobuiltin nomerge nounwind
-  %7 = getelementptr inbounds i8, ptr %6, i64 8
-  store i64 %5, ptr %7, align 8
-  store i64 %5, ptr %6, align 8
-  %8 = getelementptr inbounds i8, ptr %6, i64 24
-  store i64 %1, ptr %8, align 8
-  %9 = sext i32 %2 to i64
-  %10 = getelementptr inbounds i8, ptr %6, i64 32
-  store i64 %9, ptr %10, align 8
-  %11 = icmp sgt i64 %5, 0
-  br i1 %11, label %12, label %16
+define available_externally hidden ptr @list_for(i64 %0, i64 %1, i32 %2, i64 %3) #0 {
+  %5 = udiv i64 %3, %1
+  %6 = call i64 @llvm.umin.i64(i64 %0, i64 %5)
+  %7 = call ptr @rt_alloc(i64 40, i32 0) nobuiltin nomerge nounwind
+  %8 = getelementptr inbounds i8, ptr %7, i64 8
+  store i64 %6, ptr %8, align 8
+  store i64 %6, ptr %7, align 8
+  %9 = getelementptr inbounds i8, ptr %7, i64 24
+  store i64 %1, ptr %9, align 8
+  %10 = sext i32 %2 to i64
+  %11 = getelementptr inbounds i8, ptr %7, i64 32
+  store i64 %10, ptr %11, align 8
+  %12 = icmp sgt i64 %6, 0
+  br i1 %12, label %13, label %17
 
-12:                                               ; preds = %3
-  %13 = mul i64 %5, %1
-  %14 = call ptr @rt_alloc(i64 %13, i32 %2) nobuiltin nomerge nounwind
-  %15 = getelementptr inbounds i8, ptr %6, i64 16
-  store ptr %14, ptr %15, align 8
-  br label %16
+13:                                               ; preds = %4
+  %14 = mul i64 %6, %1
+  %15 = call ptr @rt_alloc(i64 %14, i32 %2) nobuiltin nomerge nounwind
+  %16 = getelementptr inbounds i8, ptr %7, i64 16
+  store ptr %15, ptr %16, align 8
+  br label %17
 
-16:                                               ; preds = %12, %3
-  ret ptr %6
+17:                                               ; preds = %13, %4
+  ret ptr %7
 }
 ;;@list_insert
 declare hidden void @list_insert(ptr, i64, i64) nounwind

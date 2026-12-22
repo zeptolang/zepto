@@ -198,6 +198,9 @@ struct Checker {
     present: {str} = set()  # the globals that count as present in functions, by the id of their Sym
     noned: {str} = set()  # the variables that are given a value that may be none, by the id of their Sym
     reassigned: {str} = set()  # the variables that something is assigned to after their `let`, by the id of their Sym
+    jumps: int = 0  # how many `break`, `continue` and `try` have been checked
+    jumpy: {str} = set()  # the values of list comprehensions that have one in them, by expr_key
+    jumpy_defaults: bool = false  # a default value has one: it is put in where it is needed, so any value may
     early_globals: {str} = set()  # globals that may be used before they have their first value, by the id of their Sym
     value_calls: {str} = set()  # calls of a function value, by expr_key
     best_calls: {str} = set()  # min and max of several values that the checker made a list of (the type was not known yet)
@@ -386,7 +389,7 @@ struct Checker {
         let defaults = (ps: [Param]) => {
             for q in ps {
                 let d = q.def
-                if d != none { self.check_to(d, q.t!, "the default value") }
+                if d != none { self.default_value(d, q.t!) }
             }
         }
         for f in self.prog.fns {
@@ -406,6 +409,12 @@ struct Checker {
                 defaults(m.params)
             }
         }
+    }
+
+    fn default_value(self, d: Expr, t: Type) {
+        let jumps = self.jumps
+        self.check_to(d, t, "the default value")
+        if self.jumps > jumps { self.jumpy_defaults = true }
     }
 
     fn signature(self, f: FnDecl) {
@@ -1064,6 +1073,7 @@ struct Checker {
                 return true
             }
             BreakS(p) => {
+                self.jumps += 1
                 if self.fn_ctx.loops == 0 {
                     self.err(p, "", "`break` and `continue` only work inside a loop")
                     return true
@@ -1072,12 +1082,14 @@ struct Checker {
                 return true
             }
             ContinueS(p) => {
+                self.jumps += 1
                 if self.fn_ctx.loops == 0 {
                     self.err(p, "", "`break` and `continue` only work inside a loop")
                 }
                 return true
             }
             TryS(p, body, name, handler) => {
+                self.jumps += 1
                 let saved = self.non_none
                 let div1 = self.block(body)
                 let after = self.non_none
@@ -1095,7 +1107,7 @@ struct Checker {
                 self.signature(f)
                 for q in f.params {
                     let d = q.def
-                    if d != none { self.check_to(d, q.t!, "the default value") }
+                    if d != none { self.default_value(d, q.t!) }
                 }
                 let sym = self.define(f.name, f.pos, f.t!)
                 sym.decl = f

@@ -1096,8 +1096,8 @@ static u64 maxpow(u64 base, int *k) {
     return p;
 }
 
-// Digits of the magnitude a in base (2..62), with a leading '-' if neg.
-static Str *ntext(const u64 *a, i64 an, i64 base, bool neg) {
+// Digits of the magnitude a in base (2..62), with a leading '-' if neg. In line, so that showBig divides by a constant.
+static inline __attribute__((always_inline)) Str *ntext(const u64 *a, i64 an, i64 base, bool neg) {
     if (base < 2 || base > 62) failc("invalid base");
     an = nlen(a, an);
     u8 *p;

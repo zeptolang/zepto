@@ -607,6 +607,7 @@ tables_empty	void		nounwind
 tables_init	void	ptr	nounwind
 tables_opened	void		nofree norecurse nosync nounwind willreturn memory(write, argmem: none, inaccessiblemem: none)
 tables_reset	void		nounwind
+tables_start	void		nounwind
 tls_wire	void	ptr	nounwind
 today_	ptr		nounwind
 tx_changed	i1		nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)

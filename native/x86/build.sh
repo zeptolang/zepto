@@ -29,7 +29,8 @@ pids=
 for f in *.c; do "$llvm/clang" $CFLAGS -flto -c "$f" -o "$t/${f%.c}.bc" & pids="$pids $!"; done
 for p in $pids; do wait "$p"; done
 "$llvm/llvm-link" -S -o "$t/rt.ll" "$t"/*.bc
-"$llvm/clang" $CFLAGS -Wno-override-module -mllvm -inline-threshold=-10000 -mllvm -hot-cold-split=false -c "$t/rt.ll" -o "$t/rt.o"
+"$llvm/clang" $CFLAGS -Wno-override-module -mllvm -inline-threshold=-10000 -mllvm -hot-cold-split=false \
+    -ffunction-sections -fdata-sections -c "$t/rt.ll" -o "$t/rt.o"
 # A function with a result of 8 bits (bool) sets only al: the names go into the image as ret8$NAME, and the generator
 # extends what such a function returns (selfx86/amd64.zepto). A result of 16 bits would need the same: there is none.
 sed -n 's/^define [^@]* i\([0-9]*\) @\([A-Za-z0-9_.]*\)(.*/\1 \2/p' "$t/rt.ll" | sort -u > "$t/rets"
@@ -37,10 +38,13 @@ if grep -q '^16 ' "$t/rets"; then echo "build.sh: a function returns 16 bits: $(
 [ $arch = amd64 ] || : > "$t/rets"
 sed -n -E 's/^(1|8) (.*)$/--defsym=ret8$\2=1/p' "$t/rets" | sort -u > "$t/ret8"
 "$lld" -pie --no-dynamic-linker -T "$here/image.ld" -z noexecstack -z norelro -z max-page-size=65536 --build-id=none \
-    --hash-style=sysv --no-undefined -e rt_start @"$t/ret8" -o "$t/rt.elf" "$t/rt.o"
+    --hash-style=sysv --no-undefined --no-relax -Map "$t/rt.map" -e rt_start @"$t/ret8" -o "$t/rt.elf" "$t/rt.o"
 bad() { echo "build.sh: $1"; exit 1; }
 [ -z "$("$llvm/llvm-nm" -u "$t/rt.elf")" ] || bad "undefined symbols: $("$llvm/llvm-nm" -u "$t/rt.elf")"
 "$llvm/llvm-readelf" -rW "$t/rt.elf" | grep -q 'R_X86_64\|R_AARCH64' && bad "a relocation"
 "$llvm/llvm-strip" --strip-debug -o "$t/out.elf" "$t/rt.elf"
+# What refers to what, for `zc link --release`, which takes only the functions that a program can reach.
+python3 "$here/../../release/rt_parts.py" "$t/rt.o" "$t/rt.map" "$t/rt.elf" "$t/parts"
+"$llvm/llvm-objcopy" --add-section ".parts=$t/parts" "$t/out.elf"
 cp "$t/out.elf" "$out"
 echo "$(basename "$out"): $(wc -c < "$out" | tr -d ' ') bytes, $("$llvm/llvm-nm" "$out" | grep -c ' [Tt] ') functions, $(wc -l < "$t/ret8" | tr -d ' ') of them give 8 bits"

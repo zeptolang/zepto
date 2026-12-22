@@ -269,4 +269,17 @@ def lengthOf (marked : Bool) (early : Bool) (by_ : Nat) : Fn :=
 #guard !basesOk (lengthOf false false 5)
 #guard (match checkFn (lengthOf true false 0) with | .error m => m == "a header is read through a register that may be null" | .ok _ => false)
 
+/-! ## Writes beside the frame (`framesOk`, a test) -/
+
+/-- Enters a try at word k of a frame of n words, or stores at `imm` bytes behind word k. -/
+def framed (n : Nat) (k imm : Int) (enter : Bool) : Fn :=
+  let i : Ins := { op := "", dst := none, a := none, b := none, c := none, imm := 0, cond := .eq, size := 0, hdr := false, pos := (1, 0), sym := "", t := 0, e := 0, args := [] }
+  let use := if enter then { i with op := "call", dst := some 1, sym := "rt_try_enter", args := [0] } else { i with op := "store", a := some 0, c := some 0, imm, size := 8 }
+  { frameWords := n, before := { blocks := #[#[{ i with op := "frame", dst := some 0, imm := k }, use, { i with op := "ret" }]] } }
+
+#guard framesOk (framed 22 0 0 true) && framesOk (framed 25 3 0 true) && framesOk (framed 4 1 16 false)
+#guard !framesOk (framed 21 0 0 true)
+#guard !framesOk (framed 4 1 24 false)
+#guard !framesOk (framed 4 1 (-16) false)
+
 end Zepto.Cases

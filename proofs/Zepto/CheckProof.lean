@@ -418,6 +418,8 @@ theorem checkFn_sound {f : Fn} (h : checkFn f = .ok ()) : ∃ (S P T : Prog) (en
   split at h
   · simp [throw, throwThe, MonadExceptOf.throw] at h
   split at h
+  · simp [throw, throwThe, MonadExceptOf.throw] at h
+  split at h
   · simp at h
   rename_i hopt
   obtain ⟨S, P, hS, hP, h1⟩ := checkOpt_sound hopt
@@ -442,6 +444,8 @@ theorem checkX86_sound {f : Fn} (h : checkX86 f = .ok ()) : ∃ (S P T : Prog) (
     f.before.prog false [] = .ok S ∧ f.tidy.prog false [] = .ok P ∧ x86Prog f = .ok (T, entry, sites) ∧
     Runs P S T entry (x86Start f) xKept := by
   simp only [checkX86, bind, Except.bind] at h
+  split at h
+  · simp [throw, throwThe, MonadExceptOf.throw] at h
   split at h
   · simp [throw, throwThe, MonadExceptOf.throw] at h
   split at h

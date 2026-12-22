@@ -243,9 +243,26 @@ def basesOk (f : Fn) : Bool := Id.run do
   let known := HashSet.ofList (bases f.before)
   return (bases f.after ++ bases f.tidy).all known.contains
 
+/-- Words of a frame that `rt_try_enter` writes (`TryFrame`, native/rt/core.c). -/
+def tryWords : Nat := 22
+
+/-- **Another test, not a part of the theorem.** In the meaning of this proof the places of registers in the frame are no memory, so no store
+can hit them. On the machine they stand beside the words that `frame` gives the address of: what is written there directly, or by
+`rt_try_enter`, must stay within these words. (What other functions of the runtime do with such an address is not looked at.) -/
+def framesOk (f : Fn) : Bool :=
+  let at_ : HashMap Nat Int := f.before.blocks.foldl (init := {}) fun m b => b.foldl (init := m) fun m i =>
+    match i.op, i.dst with | "frame", some d => m.insert d i.imm | _, _ => m
+  let within (k n : Int) : Bool := 0 ≤ k && k + n ≤ 8 * f.frameWords
+  f.before.blocks.all fun b => b.all fun i =>
+    match i.op, (i.a.bind (at_[·]?)), i.args.map (at_[·]?) with
+    | "load", some k, _ | "store", some k, _ => i.b.isSome || within (8 * k + i.imm) i.size
+    | "call", _, some k :: _ => i.sym != "rt_try_enter" || within (8 * k) (8 * tryWords)
+    | _, _, _ => true
+
 /-- Both steps: `zcheck` says nothing about a function for which this is `ok`. -/
 def checkFn (f : Fn) : Except String Unit := do
   if !basesOk f then throw "a header is read through a register that may be null"
+  if !framesOk f then throw "a write beside the words of the frame"
   checkOpt f
   checkArm f
 

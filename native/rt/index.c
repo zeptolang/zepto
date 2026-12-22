@@ -1,6 +1,8 @@
 // Finding rows (index.h): the trees of trees.c in the memory of the tables, with every node changed in place.
 #include "index.h"
+#include "shared.h"
 #include "store.h"
+#include "view.h"
 
 u64 rt_hash(Desc *d, u64 v);
 
@@ -25,14 +27,27 @@ static void *take(Space *s, u64 size) {
 
 static void drop(Space *s, const void *node) {
     (void)s;
-    store_free((void *)node);
+    if (!is_shared(node)) store_free((void *)node); // a view gives up only what it has made itself
 }
 
-static Space here = {.now = 1}; // (the function pointers are set at the first use: the image has no relocations)
+Space *space_here(void) { // (the function pointers are set at the first use: the image has no relocations)
+    static Space s = {.now = 1};
+    if (!s.take) s.take = take, s.drop = drop, s.ready = ready;
+    return &s;
+}
 
-static Space *space(void) {
-    if (!here.take) here.take = take, here.drop = drop, here.ready = ready;
-    return &here;
+Space *space_view(void) {
+    static Space s = {.since = VIEW, .now = VIEW};
+    if (!s.take) s.take = take, s.drop = drop, s.ready = ready;
+    return &s;
+}
+
+static Space *space(void) { return view_on ? space_view() : space_here(); }
+
+// In a view also a change that only takes away needs nodes. If there are none the view is of no use, until view_reset.
+static bool view_room(void) {
+    if (!view_on || nspare == TREE_NODES || ready(0, TREE_NODES)) return true;
+    return !(view_lame = true);
 }
 
 // --- by id ---
@@ -47,8 +62,12 @@ bool ids_room(Ids *x, i64 id) {
 }
 
 bool ids_place(Ids *x, i64 id) { return byid_place(x, id); }
-void ids_set(Ids *x, i64 id, Row r) { byid_set(space(), x, id, r); }
-void ids_trim(Ids *x, i64 id) { byid_trim(space(), x, id); }
+void ids_set(Ids *x, i64 id, Row r) {
+    if (view_room()) byid_set(space(), x, id, r);
+}
+void ids_trim(Ids *x, i64 id) {
+    if (!view_on) byid_trim(space(), x, id);
+}
 void ids_free(Ids *x) {
     byid_free(space(), x, 0, 0, 0);
     *x = (Ids){0};
@@ -166,11 +185,13 @@ Rows index_rows(Index *x, u64 v) {
     return r.n ? r : none;
 }
 
-bool index_add(Index *x, u64 v, Row r) {
+bool index_add(Index *x, u64 v, Row r) { return index_add_in(space(), x, v, r); }
+
+bool index_add_in(Space *s, Index *x, u64 v, Row r) {
     if (!reflexive(x->d, v)) return true;
-    if (nspare < TREE_NODES && !ready(0, TREE_NODES)) return false;
+    if (!s->ready(s, TREE_NODES)) return false;
     i64 id = (i64)r[0], other;
-    int had = byval_add(space(), &x->ids, hash_of(x->d, v), id, &other);
+    int had = byval_add(s, &x->ids, hash_of(x->d, v), id, &other);
     if (had == ALONE || x->mixed) return true;
     // Another row with this hash, or this row under the value that it had, must have the same value.
     if (!has(x, ids_get(x->rows, had == WAS_THERE ? id : other), v)) x->mixed = true;
@@ -178,11 +199,15 @@ bool index_add(Index *x, u64 v, Row r) {
 }
 
 void index_cut(Index *x, u64 v, Row r) {
+    if (view_room()) index_cut_in(space(), x, v, r);
+}
+
+void index_cut_in(Space *s, Index *x, u64 v, Row r) {
     if (!reflexive(x->d, v)) return;
     u64 h = hash_of(x->d, v);
     // A row that moves from one value to another one with the same hash stands there only once, and stays.
     if (x->mixed && !has(x, r, v) && reflexive(x->d, filed(r, x->col)) && hash_of(x->d, filed(r, x->col)) == h) return;
-    byval_cut(space(), &x->ids, h, (i64)r[0]);
+    byval_cut(s, &x->ids, h, (i64)r[0]);
 }
 
 bool index_single(Index *x) { return byval_single(x->ids); } // surely no value stands in two rows

@@ -173,7 +173,7 @@ static void give_pages(SArena *a, u64 first, u64 n) {
 
 // One arena without a block is kept, so that a table that grows and shrinks does not map and unmap one all the time.
 static void drop_if_empty(SArena *a) {
-    if (a->a.free_pages != ARENA_PAGES - HEAD_PAGES || a == spare) return;
+    if (a->a.free_pages != ARENA_PAGES - HEAD_PAGES || a == spare || a->wlisted) return; // (store_sweep comes by again)
     if (!spare || spare->a.free_pages != ARENA_PAGES - HEAD_PAGES) {
         spare = a;
         return;
@@ -340,6 +340,28 @@ void store_retire(void *p) {
     }
     st_waiting += size;
     rt_gc_owe(size);
+}
+
+void store_keep(void *p) {
+    Place at = place_of(p);
+    SArena *a = at.a;
+    u64 pg = at.pg, n = 1, size, left = 0;
+    if (!(a->waits[pg][at.w] & at.bit)) broken("a block was kept that does not wait");
+    a->waits[pg][at.w] &= ~at.bit;
+    if (a->a.state[pg] == P_LARGE) {
+        size = (a->a.lsize[pg] + PAGE - 1) & ~(PAGE - 1);
+        if (a->a.npages == ARENA_PAGES) n = size >> PAGE_SHIFT;
+    } else size = sizes[a->a.cls[pg]];
+    st_waiting -= size;
+    for (i64 w = 0; w < 16; w++) left |= a->waits[pg][w];
+    if (left) return;
+    for (u64 q = pg; q < pg + n; q++) a->a.pinfo[q] = 0;
+    a->waiting[pg >> 6] &= ~((u64)1 << (pg & 63));
+}
+
+bool store_dying(void *p) {
+    Place at = place_of(p);
+    return at.a->waits[at.pg][at.w] & at.a->a.mark[at.pg][at.w] & at.bit;
 }
 
 bool store_mark(Arena *x, u64 off, u64 **from, u64 **to) {

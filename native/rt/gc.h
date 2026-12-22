@@ -51,5 +51,6 @@ extern i64 rt_arena_changes;    // counts arenas that come and go
 void rt_gc_owe(u64 bytes);      // so much waits for the next collection
 void rt_gc_poll(void);          // a collection if one is due: for code that frees but does not allocate
 extern void (*rt_gc_more)(void); // more roots: calls rt_gc_scan
+extern void (*rt_gc_dead)(void); // in a collection, when everything that is alive has been found: store_dying
 void rt_gc_scan(void *from, void *to);
 #endif

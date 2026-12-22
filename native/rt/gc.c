@@ -726,6 +726,8 @@ static void sweep(void) {
 void (*rt_gc_more)(void);
 void rt_gc_scan(void *from, void *to) { scan(from, to); }
 
+void (*rt_gc_dead)(void); // everything that is alive has been found, and nothing has been freed yet
+
 void rt_gc_owe(u64 bytes) { since_gc += bytes; }
 void rt_gc_poll(void) {
     if (since_gc >= threshold) rt_gc();
@@ -759,6 +761,7 @@ __attribute__((used)) void rt_gc_from(u8 *sp) {
         sys_munmap(stack, stack_cap * sizeof(Item));
         stack = 0, stack_cap = 0;
     }
+    if (rt_gc_dead) rt_gc_dead();
     sweep();
     store_sweep();
     if (live_bytes > st_max_live) st_max_live = live_bytes;

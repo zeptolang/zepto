@@ -1084,7 +1084,7 @@ static void run(void) {
     rt_tx_commit = tx_commit;
     rt_tx_undo = tx_undo;
     rt_tx_changed = tx_changed;
-    rt_data_sync = data_sync;
+    rt_data_sync = tables_sync;
     rt_data_lost = data_lost;
     rt_data_in_doubt = data_in_doubt;
     rt_data_losses = data_losses;

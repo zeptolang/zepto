@@ -45,6 +45,7 @@ void *commit_part(Version *w, i64 i, u64 size); // to be written: a copy of the 
 void *commit_take(u64 size); // a new block, to be written, for a row or a global: the first word has the number of the version, the rest anything; 0: no memory
 bool commit_drop(const void *block, u64 made); // the next version no longer has this block, made in that version. False: no memory;
                                                // who does not look at that learns it from commit_publish
+bool commit_sound(void);                       // whether commit_publish will say true if nothing else is asked for before
 bool commit_publish(Version *w);               // now it counts; w->end and w->time are filled in. False: no memory. From here on the
                                                // version before may be gone, but for those who hold it
 void commit_undo(void);                        // instead of commit_publish: nothing has happened

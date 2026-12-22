@@ -885,6 +885,7 @@ void data_open(Str *dir) {
     journal.size = journal.done_size = size;
     journal.open = true;
     jproc_open(path, journal.fd, size, journal.seq);
+    if (jproc_wanted() && !tables_share(journal.seq)) fail(S("there is not enough memory to share the tables"));
     rt_try_leave(&f);
     rt_arena_on = arena;
 }
@@ -945,6 +946,15 @@ i64 journal_write(JournalLine *l) {
 
 // Makes the tables hold what the file holds.
 static void reload_tables(void) {
+    i64 back = tables_back();
+    if (back < 0) {
+        rt_err_str(rt_sprintf("%s: there is no memory to undo what could not be stored\n", journal.path));
+        sys_exit(1);
+    }
+    if (back) {
+        journal.lines -= journal.lost_to - journal.lost_from;
+        return;
+    }
     TryFrame f;
     Str *e = rt_try_enter(&f);
     if (!e) {
@@ -1043,8 +1053,7 @@ i64 journal_rewrite(Str *path, RanList migrated, void (*keep)(Str *path)) {
     for (i64 i = 0; i < program->ntables; i++) {
         TableDecl *t = program->tables[i];
         buf_c(&o.b, "[["), json_add_str(&o.b, t->name), buf_str(&o.b, rt_sprintf(", %d]]\n", table_last(t)));
-        i64 pos = 0;
-        for (Row r; (r = table_next(t, &pos));) {
+        for (Row r = 0; (r = table_stored(t, r ? (i64)r[0] : 0, !r));) {
             buf_c(&o.b, "[["), json_add_str(&o.b, t->name), buf_c(&o.b, ", ");
             json_add(&o.b, t->row, (u64)r, true);
             buf_c(&o.b, "]]\n");

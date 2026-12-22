@@ -257,6 +257,28 @@ bool store_pack(Desc *d, u64 v, u64 *out) {
     return b != 0;
 }
 
+u64 *store_pack_row(Desc *row, const u64 *r, i64 head, void *(*take_block)(u64 size), i64 shift) {
+    i64 ncols = row->n;
+    image.n = links.n = jobs.n = 0;
+    u64 at = take(8 * (u64)(head + ncols));
+    bool ok = at == 0;
+    if (ok) memset(image.p, 0, 8 * (u64)head), memcpy(image.p + 8 * head, r, 8 * (u64)ncols);
+    for (i64 c = ncols - 1; ok && c >= 0; c--) ok = later(row->args[2 + 2 * c], r[c], 8 * (u64)(head + c));
+    while (ok && jobs.n) {
+        Job j = jobs.p[--jobs.n];
+        ok = put(j.d, j.v, j.at);
+    }
+    u8 *b = ok ? take_block(image.n) : 0;
+    if (b) {
+        u64 first = *(u64 *)b;
+        memcpy(b, image.p, image.n);
+        *(u64 *)b = first; // it belongs to who gave the block
+        for (u64 i = 0; i < links.n; i++) *(u64 *)(b + links.p[i]) += (u64)b + (u64)shift;
+    }
+    shrink((void **)&image.p, &image.cap), shrink((void **)&links.p, &links.cap), shrink((void **)&jobs.p, &jobs.cap);
+    return (u64 *)b;
+}
+
 // --- copies of packed values ---
 // A clone has everything at the same offsets as the block that it was made from, so one walk through the clone serves both:
 // it moves the pointers when the clone is made, and later it compares them with those that the program could change.

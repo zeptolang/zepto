@@ -6,6 +6,7 @@
 #include "journal.h"
 #include "store.h"
 #include "strings.h"
+#include "view.h"
 
 typedef struct TryFrame {
     struct TryFrame *prev;
@@ -267,30 +268,26 @@ u64 value_copy(Desc *root_d, u64 root_v) {
 
 // --- a table ---
 
-// What a column holds: a word; something that cannot change, which the program and the row share; or something that can,
-// of which the program always gets a copy.
-enum { WORD, SHARED, OWN };
-
-typedef struct Table {
-    TableDecl *d;
-    Ids rows;
-    i64 n;
-    i64 last; // the highest id ever used
-    i64 tx_no, tx_last; // the last transaction that has added rows, and `last` before it
-    Index **index; // per column, 0 until it is first searched
-    u8 *how;       // per column
-    bool ruled;    // a column, or a struct in one, has a rule
-    i64 npointers; // columns of any table that refer to this one
-    struct Pointer { struct Table *from; i64 col; bool cascade; } *pointers;
-} Table;
-
 static ProgramDecl *program;
 static Table **all_tables; // keeps Table structs reachable for GC (TableDecl lives in program data, outside roots)
 static bool data_is_open;
 bool tables_migrating; // rules are not checked while migrates run (schema.c)
 bool tables_in_test;
 
-static Row by_id(Table *t, i64 id) { return id > t->last ? 0 : ids_get(&t->rows, id); }
+// With several workers the trees also show rows that lie in the shared memory (view.h): the program gets a row of this worker for
+// such a one, but to look at it that is not needed. There the first of two values that are compared must be the one in the row:
+// looking up in a map writes into it.
+static Row shown(Table *t, i64 id) { return id > t->last ? 0 : ids_get(&t->rows, id); }
+
+static Rec *changes(void);
+
+static Row own(Table *t, Row r) {
+    if (!view_on || !r || !is_shared(r)) return r;
+    if (!(r = view_own(t, r))) no_memory();
+    return r;
+}
+
+static Row by_id(Table *t, i64 id) { return own(t, shown(t, id)); }
 
 static bool same_value(Table *t, const u64 *a, const u64 *b, i64 c) { return rt_eq(field_desc(t->d->row, c), a[c], b[c]); }
 
@@ -352,6 +349,7 @@ static void drop_values(Table *t, const u64 *v, const u64 *a, const u64 *b, int 
 // index_of makes the index of a column when it is first searched; 0 if there is no memory.
 static Index *index_of(Table *t, i64 col) {
     if (t->index[col]) return t->index[col];
+    if (view_on) return t->index[col] = view_index(t, col, changes());
     Index *x = index_new(field_desc(t->d->row, col), col, &t->rows);
     if (!x) return 0;
     ByIdScan all;
@@ -367,7 +365,7 @@ static Index *index_of(Table *t, i64 col) {
 // The rows with a value in a column. False if there is no memory for the index.
 static bool rows_with(Table *t, i64 col, u64 v, Rows *out) {
     if (col == 0) {
-        Row r = by_id(t, (i64)v);
+        Row r = shown(t, (i64)v);
         *out = (Rows){.n = r != 0, .first = r};
         return true;
     }
@@ -432,6 +430,8 @@ static struct {
     i64 nopen, capopen, nloose;
 } tx;
 
+static Rec *changes(void) { return tx.first; }
+
 static Rec *rec_new(Table *t, Row r) {
     u64 n = 8 * (u64)t->d->ncols;
     Rec *k = store_alloc(sizeof(Rec) + 4 * n);
@@ -442,6 +442,11 @@ static Rec *rec_new(Table *t, Row r) {
 }
 
 static void rec_link(Rec *k) { // the row is stored at the end, whatever happens to it from here on
+    if (view_on && !k->added) {
+        if (!REC(k->r)) view_hold(k->t, k->r);
+        ids_set(&k->t->rows, (i64)k->r[0], k->r); // who looks at it sees what the transaction makes of it
+    }
+    k->t->v.touched = true;
     REC(k->r) = k, k->id = (i64)k->r[0], k->filed = k->r;
     if (tx.last) tx.last->next = k;
     else tx.first = k;
@@ -490,6 +495,7 @@ static void table_roots(void) {
 
 static void clear_tx(void) {
     no_changes();
+    if (view_on) view_reset();
     tx.first = tx.last = 0, tx.nloose = 0;
     tx.no++;
 }
@@ -509,7 +515,9 @@ static void tx_keep(void) {
             drop_values(t, own, 0, 0, k->loose ? SHARED_SEEN : SEEN);
             store_retire(r - ROW_HEAD); // a variable may still have it
             ids_trim(&t->rows, k->id);
+            if (view_on) view_forget(t, k->id);
         }
+        if (view_on && !k->deleted) view_loosen(t, r);
         store_free(k);
     }
     clear_tx();
@@ -524,7 +532,8 @@ void tx_undo(void) {
         bool own_was = k->open || k->loose; // r holds what the program has put there
         u64 *own = own_was ? k->was : r;
         if (k->added) { // nobody has seen this id
-            if (!k->deleted) unfile_row(t, r), ids_set(&t->rows, k->id, 0), t->n--;
+            if (view_on) view_forget(t, k->id);
+            else if (!k->deleted) unfile_row(t, r), ids_set(&t->rows, k->id, 0), t->n--;
             t->last = t->tx_last;
             if (k->saved) { // a variable that has the row sees it as it was added
                 drop_values(t, own, k->old, 0, own_was ? SHARED_SEEN : SEEN);
@@ -537,7 +546,8 @@ void tx_undo(void) {
         }
         if (!own_was) memcpy(k->was, r, 8 * t->d->ncols), k->filed = own = k->was;
         memcpy(r, k->old, 8 * t->d->ncols);
-        if (k->deleted) {
+        if (view_on) REC(r) = 0; // view_reset sees to the rest
+        else if (k->deleted) {
             REC(r) = 0;
             ids_set(&t->rows, k->id, r), t->n++; // its place is still there
             for (i64 c = 0; c < t->d->ncols; c++)
@@ -547,6 +557,7 @@ void tx_undo(void) {
             REC(r) = 0;
         }
         drop_values(t, own, r, 0, own_was ? SHARED_SEEN : SEEN);
+        if (view_on) view_loosen(t, r);
     }
     for (Rec *k = tx.first, *next; k; k = next) {
         next = k->next;
@@ -582,12 +593,19 @@ i64 tx_commit(void) {
     }
     JournalLine l = {0};
     for (Rec *k = tx.first; k; k = k->next) journal_row(&l, k->t->d, k->id, k->deleted ? 0 : k->r);
+    Version *w = view_on ? view_commit(tx.first) : 0; // everything that needs memory comes before the line
+    if (view_on && !w) {
+        tx_undo();
+        no_memory();
+    }
     i64 no = journal_write(&l); // fails with a status of its own
     if (no < 0) {
+        if (w) commit_undo();
         tx_undo();
         if (no == -2) failStatus(503, S("the data cannot be stored at the moment"));
         fail(journal_why());
     }
+    if (w) w->end = (u64)no, commit_publish(w);
     tx_keep();
     journal_compact();
     rt_gc_poll();
@@ -614,7 +632,7 @@ static i64 dangling(Table *t, Row r) {
     for (i64 c = 0; c < t->d->ncols; c++) {
         TableDecl *to = t->d->cols[c].ref;
         if (!to || (field_desc(t->d->row, c)->kind == K_OPT && r[c] == 0)) continue;
-        if (!by_id(to->table, referred(t, r, c))) return c;
+        if (!shown(to->table, referred(t, r, c))) return c;
     }
     return -1;
 }
@@ -982,9 +1000,10 @@ Row table_add(TableDecl *d, Row fresh) {
     r[0] = (u64)id;
     Wrong w = check_row(t, r);
     bool place = ids_place(&t->rows, id); // it may be there for rows that this transaction has deleted: tx_undo needs it
-    if (!w.what && !(ids_room(&t->rows, id) && file_row(t, r, r))) w.what = NO_MEMORY;
+    if (!w.what && !(ids_room(&t->rows, id) && (!view_on || view_room_for(t, id)) && file_row(t, r, r))) w.what = NO_MEMORY;
     if (w.what) {
         if (!place) ids_trim(&t->rows, id);
+        if (view_on) view_forget(t, id);
         drop_values(t, r, 0, 0, UNSEEN);
         store_free(r - ROW_HEAD), store_free(k);
         refuse_wrong(t, w);
@@ -994,6 +1013,7 @@ Row table_add(TableDecl *d, Row fresh) {
     if (t->tx_no != tx.no) t->tx_no = tx.no, t->tx_last = t->last;
     ids_set(&t->rows, id, r);
     t->n++, t->last = id;
+    if (view_on) view_remember(t, r);
     return r;
 }
 
@@ -1145,6 +1165,7 @@ static bool doom(Doomed *all, Table *t, Row r) {
     Rec *k = REC(r);
     if (!k) {
         if (!(k = rec_new(t, r))) return false;
+        if (view_on) view_hold(t, r);
         k->fresh = true, REC(r) = k;
     }
     k->doomed = true, k->also = 0;
@@ -1157,7 +1178,10 @@ static bool doom(Doomed *all, Table *t, Row r) {
 static void spare_them(Doomed *all) {
     for (Rec *k = all->first, *next; k; k = next) {
         next = k->also, k->doomed = false;
-        if (k->fresh) REC(k->r) = 0, store_free(k);
+        if (!k->fresh) continue;
+        REC(k->r) = 0;
+        if (view_on) view_loosen(k->t, k->r);
+        store_free(k);
     }
 }
 
@@ -1180,8 +1204,10 @@ void table_delete(TableDecl *d, Row r) {
             if (!(ok = referring(q, k->r, &rows))) break;
             Walk w;
             walk(&w, rows);
-            for (Row o; ok && rows.n && (o = walk_next(&w));)
-                if (!REC(o) || !REC(o)->doomed) ok = doom(&all, q->from, o);
+            for (Row o; ok && rows.n && (o = walk_next(&w));) {
+                if (view_on && is_shared(o) && !(o = view_own(q->from, o))) ok = false; // own() would leave marks behind
+                else if (!REC(o) || !REC(o)->doomed) ok = doom(&all, q->from, o);
+            }
         }
     for (Rec *k = all.first; ok && k && !tables_migrating; k = k->also) // who stays and refers to one that goes
         for (i64 p = 0; ok && p < k->t->npointers; p++) {
@@ -1191,8 +1217,9 @@ void table_delete(TableDecl *d, Row r) {
             if (!(ok = referring(q, k->r, &rows))) break;
             Walk w;
             walk(&w, rows);
-            for (Row o; rows.n && (o = walk_next(&w));) {
-                if (REC(o) && REC(o)->doomed) continue;
+            for (Row o; ok && rows.n && (o = walk_next(&w));) {
+                if (view_on && is_shared(o) && !(o = view_own(q->from, o))) ok = false;
+                if (!ok || (REC(o) && REC(o)->doomed)) continue;
                 TableDecl *to = k->t->d;
                 i64 id = (i64)k->r[0], by = (i64)o[0];
                 spare_them(&all);
@@ -1243,13 +1270,19 @@ static Rows candidates(Table *t, i64 n, const u64 *conds) {
 
 Row table_find(TableDecl *d, i64 n, const u64 *conds) {
     Table *t = ready(d);
-    if (n == 0) return ids_after(&t->rows, 0, true);
+    if (n == 0) return own(t, ids_after(&t->rows, 0, true));
     Rows rows = candidates(t, n, conds);
     Walk w;
     walk(&w, rows);
     for (Row r; rows.n && (r = walk_next(&w));)
-        if (n == 1 || matches(t, r, n, conds)) return r;
+        if (n == 1 || matches(t, r, n, conds)) return own(t, r);
     return 0;
+}
+
+static List *all_own(Table *t, List *l) {
+    Row *r = l->data;
+    for (i64 i = 0; view_on && i < l->len; i++) r[i] = own(t, r[i]);
+    return l;
 }
 
 List *table_all(TableDecl *d, i64 n, const u64 *conds) {
@@ -1259,14 +1292,14 @@ List *table_all(TableDecl *d, i64 n, const u64 *conds) {
     if (n == 1) {
         List *l = list_new(rows.n, 8, SCAN);
         if (rows.n) rows_copy(rows, l->data);
-        return l;
+        return all_own(t, l);
     }
     List *l = list_new(0, 8, SCAN);
     Walk w;
     walk(&w, rows);
     for (Row r; rows.n && (r = walk_next(&w));)
         if (matches(t, r, n, conds)) list_push(l, (u64)r);
-    return l;
+    return all_own(t, l);
 }
 
 i64 table_count(TableDecl *d, i64 n, const u64 *conds) {
@@ -1285,11 +1318,12 @@ List *table_list(TableDecl *d) {
     Table *t = ready(d);
     List *l = list_new(t->n, 8, SCAN);
     byid_all(&t->rows, (const void **)l->data);
-    return l;
+    return all_own(t, l);
 }
 
 Row table_next(TableDecl *d, i64 *pos) { // pos is the last row
-    Row was = (Row)*pos, r = ids_after(&ready(d)->rows, was ? (i64)was[0] : 0, !was);
+    Table *t = ready(d);
+    Row was = (Row)*pos, r = own(t, ids_after(&t->rows, was ? (i64)was[0] : 0, !was));
     *pos = (i64)r;
     return r;
 }
@@ -1299,6 +1333,7 @@ Row table_next(TableDecl *d, i64 *pos) { // pos is the last row
 i64 table_size(TableDecl *d) { return d->table->n; }
 i64 table_last(TableDecl *d) { return d->table->last; }
 Row table_row(TableDecl *d, i64 id) { return by_id(d->table, id); }
+Row table_stored(TableDecl *d, i64 id, bool first) { return ids_after(&d->table->rows, id, first); }
 void tables_opened(void) { data_is_open = true; }
 
 void table_set_last(TableDecl *d, i64 id) {
@@ -1422,6 +1457,29 @@ bool table_broken(TableDecl *d, i64 *id, Str **why, Str **fix) {
         }
     }
     return false;
+}
+
+// --- several workers ---
+
+bool tables_share(i64 stored) {
+    if (!view_open(all_tables, program->ntables, stored)) return false;
+    tables_reset(); // the rows lie in the shared memory now
+    for (i64 i = 0; i < program->ntables; i++) all_tables[i]->v.touched = true;
+    view_on = true;
+    view_reset();
+    return true;
+}
+
+i64 tables_back(void) {
+    if (!view_on) return 0;
+    tx_undo();
+    return view_back() ? 1 : -1;
+}
+
+i64 tables_sync(void) {
+    i64 no = data_sync();
+    if (view_on && no >= 0) view_synced(no);
+    return no;
 }
 
 // --- the start ---

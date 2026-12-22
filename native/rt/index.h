@@ -71,6 +71,29 @@ typedef struct Index {
     bool mixed; // two different values had the same hash
 } Index;
 
+// What a column holds: a word; something that cannot change, which the program and the row share; or something that can,
+// of which the program always gets a copy.
+enum { WORD, SHARED, OWN };
+
+typedef struct Table {
+    TableDecl *d;
+    Ids rows;
+    i64 n;
+    i64 last; // the highest id ever used
+    i64 tx_no, tx_last; // the last transaction that has added rows, and `last` before it
+    Index **index; // per column, 0 until it is first searched
+    u8 *how;       // per column
+    bool ruled;    // a column, or a struct in one, has a rule
+    i64 npointers; // columns of any table that refer to this one
+    struct Pointer { struct Table *from; i64 col; bool cascade; } *pointers;
+    struct { // view.c
+        i64 no;           // its place in a version
+        const void *part; // the table there, as the view began
+        bool touched;     // the view has changed it
+        Ids own;          // the rows of this worker
+    } v;
+} Table;
+
 // The rows with one value, in the order of ids.
 typedef struct Rows {
     i64 n;
@@ -91,6 +114,11 @@ Index *index_new(Desc *d, i64 col, Ids *rows); // or 0
 void index_free(Index *x);
 bool index_add(Index *x, u64 v, Row r); // false, and nothing has changed, if there is no memory
 void index_cut(Index *x, u64 v, Row r); // needs no memory
+bool index_add_in(Space *s, Index *x, u64 v, Row r); // the same for the next version (view.c)
+void index_cut_in(Space *s, Index *x, u64 v, Row r);
+Space *space_here(void); // every node is changed in place
+Space *space_view(void); // only those that were made with it: they have the time VIEW
+#define VIEW ((u64)1 << 63)
 Rows index_rows(Index *x, u64 v);
 bool reflexive(Desc *d, u64 v);         // v == v; what holds a NaN is not
 bool index_single(Index *x);

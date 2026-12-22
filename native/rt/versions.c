@@ -360,6 +360,11 @@ static void settle(void) {
     area->before = v;
 }
 
+bool commit_sound(void) {
+    save();
+    return !failed;
+}
+
 bool commit_publish(Version *w) {
     save();
     if (failed) {

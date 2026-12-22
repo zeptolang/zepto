@@ -192,6 +192,7 @@ i64 data_losses(void); // how often the tables were read back from the disk
 // disk by now. The loop of the server watches data_fd() (-1: there is no such process), calls data_news when it can be read,
 // and asks data_rest before it sleeps: true if lines are on their way, so that the descriptor will wake it. data_settle waits
 // until none is.
+i64 tables_sync(void); // data_sync, and the versions of the tables hear of it
 i64 data_fd(void);
 bool data_rest(void);
 void data_news(void);

@@ -1,0 +1,25 @@
+# For fetch_stored.py: a route that tells another service what it has read.
+table Order { n: int }
+
+route GET "/health" () -> str {
+    return "ok"
+}
+
+route POST "/add" () -> int {
+    Order.add(n=1)
+    return len(Order)
+}
+
+route GET "/tell" (port: int) -> int {
+    let n = len(Order)
+    fetch(f"http://127.0.0.1:{port}/orders/{n}")
+    return n
+}
+
+route GET "/count" () -> int {
+    return len(Order)
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

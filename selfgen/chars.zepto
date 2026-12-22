@@ -5,12 +5,14 @@
 
 # char_vars finds the variables under w_start that hold such a number: every value they get is a character
 # (char_value), at least one of them comes from a text, and no function value uses them. One that is never compared,
-# converted or appended, only a key or an argument, stays a text: as a number it would become one at every use.
+# converted or appended, only a key or an argument, stays a text: as a number it would become one at every use. One that is
+# not used at all is a number, too: that needs no text.
 fn char_vars(g: NG, w_start: fn(Walk)) -> {str} {
     let declared: {str} = set()
     let bad: {str} = set()
     let from_text: {str} = set()
     let copies: [(str, str)] = []  # to, from
+    let used: {str} = set()
     let asked: {str} = set()
     let ask = (x: Expr) => {
         let s = g_sym(g, x)
@@ -85,6 +87,10 @@ fn char_vars(g: NG, w_start: fn(Walk)) -> {str} {
                 if name in char_calls { ask(x) }
             }
             Match(_, x, _) => ask(x)
+            Ident(_, _) => {
+                let s = g_sym(g, e)
+                if s != none { used.add(s!.id) }
+            }
             _ => {}
         }
         return true
@@ -106,7 +112,7 @@ fn char_vars(g: NG, w_start: fn(Walk)) -> {str} {
         out = reached
         if len(out) == n { break }
     }
-    let need = {id for id in asked if id in out}
+    let need = {id for id in out if id in asked or id not in used}
     let k = -1
     while k < len(need) {
         k = len(need)

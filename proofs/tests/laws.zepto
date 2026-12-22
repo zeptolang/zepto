@@ -85,6 +85,27 @@ fn headers(n: int) -> int {
     return t + len(a)
 }
 
+fn add(a: float, b: float) -> float { return a + b }
+
+fn show(x: float) -> str {  # everything that a program can find out about a float
+    let d: {float: int} = {}
+    let t: {(float, int): int} = {}
+    for i in range(3) {
+        d[x] = d.get(x, 0) + i
+        t[(x, 1)] = t.get((x, 1), 0) + i
+    }
+    return f"{x} {x:.2f} {x == x} {x < 0.0} {abs(x)} {[x]} {x in d} {d} {t} {min(x, 1.0)} {max(1.0, x)} {sorted([x, 1.0, -1.0])}"
+}
+
+fn nans() {  # no program sees the bits of a NaN: which of two a sum takes may differ (fadd_comm, fmul_comm)
+    let n = add(1e308 * 10.0, -1e308 * 10.0)
+    let m = -n
+    print(show(n))
+    for x in [m, add(n, m), add(m, n), n * m, m * n] {
+        if show(x) != show(n) { fail(f"a NaN can be told from another: {show(x)}") }
+    }
+}
+
 fn main() {
     let ks = [(i * 7919) % 101 - 50 for i in range(2000)]
     let m = count_int(ks)
@@ -100,4 +121,6 @@ fn main() {
     let t: {str: [int]} = {}
     print(texts(t, 200), len(t))
     print(headers(50), headers(3))
+    nans()
+    print("the laws hold")
 }

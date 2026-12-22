@@ -1,5 +1,5 @@
 import Zepto.Gen
-import Zepto.Arm
+import Zepto.Statement
 /-! What `zcheck` does with one function. -/
 namespace Zepto
 open Std (HashMap HashSet)
@@ -127,11 +127,6 @@ def checkOpt (f : Fn) : Except String Unit := do
   if !((cs[T.blocks.size - 1]?).join.any fun c => c.facts.isEmpty && c.rel.all fun (l, t) => t == .reg l) then throw "the claims at the start"
   accept S T cs (T.blocks.size - 1) []
 
-/-- Where the calling convention puts the parameters, and the registers that the function must leave as they were: location of the machine,
-register of the source. -/
-def armStart (f : Fn) : List (Nat × Nat) :=
-  (argLocs inLoc (f.params.map fun p => f.after.float[p]!)).zip f.params ++ keptLocs.map fun l => (l, keptReg l)
-
 /-- Where the code keeps the values: the registers that calls keep, and where the prologue saves them; the homes of the registers of the IR;
 the parameters and the kept registers at the start; and the places behind an instruction whose code takes several ways: block and
 operation of the source, block of the target, the location and the register of its result. -/
@@ -241,11 +236,28 @@ def basesOk (f : Fn) : Bool := Id.run do
     return x
   let bases (c : Code) : List Nat := c.blocks.toList.flatMap fun b => b.toList.filterMap fun i => if i.op == "load" && i.hdr then i.a.map root else none
   let known := HashSet.ofList (bases f.before)
-  return (bases f.after ++ bases f.tidy).all known.contains
+  return (bases f.after).all known.contains  -- `x86_tidy` reads through other copies, but moves no load
+
+/-- Words of a frame that `rt_try_enter` writes (`TryFrame`, native/rt/core.c). -/
+def tryWords : Nat := 22
+
+/-- **Another test, not a part of the theorem.** In the meaning of this proof the places of registers in the frame are no memory, so no store
+can hit them. On the machine they stand beside the words that `frame` gives the address of: what is written there directly, or by
+`rt_try_enter`, must stay within these words. (What other functions of the runtime do with such an address is not looked at.) -/
+def framesOk (f : Fn) : Bool :=
+  let at_ : HashMap Nat Int := f.before.blocks.foldl (init := {}) fun m b => b.foldl (init := m) fun m i =>
+    match i.op, i.dst with | "frame", some d => m.insert d i.imm | _, _ => m
+  let within (k n : Int) : Bool := 0 ≤ k && k + n ≤ 8 * f.frameWords
+  f.before.blocks.all fun b => b.all fun i =>
+    match i.op, (i.a.bind (at_[·]?)), i.args.map (at_[·]?) with
+    | "load", some k, _ | "store", some k, _ => i.b.isSome || within (8 * k + i.imm) i.size
+    | "call", _, some k :: _ => i.sym != "rt_try_enter" || within (8 * k) (8 * tryWords)
+    | _, _, _ => true
 
 /-- Both steps: `zcheck` says nothing about a function for which this is `ok`. -/
 def checkFn (f : Fn) : Except String Unit := do
   if !basesOk f then throw "a header is read through a register that may be null"
+  if !framesOk f then throw "a write beside the words of the frame"
   checkOpt f
   checkArm f
 

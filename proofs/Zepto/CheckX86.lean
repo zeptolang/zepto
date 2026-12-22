@@ -1,5 +1,5 @@
 import Zepto.Check
-import Zepto.X86
+import Zepto.Statement
 /-! What `zcheck` does with a function for x86-64: after `optimize` come `x86_tidy` and `x86_lower` (IR to IR), then the bytes. -/
 namespace Zepto
 open Std (HashMap HashSet)
@@ -30,11 +30,6 @@ def checkTidy (f : Fn) : Except String Unit := do
   let cs ← tidyCuts f S T
   if !((cs[T.blocks.size - 1]?).join.any fun c => c.facts.isEmpty && c.rel.all fun (l, t) => t == .reg l) then throw "the claims at the start"
   accept S T cs (T.blocks.size - 1) []
-
-/-- Where the calling convention puts the parameters, and the registers that the function must leave as they were: location of the machine,
-register of the source. -/
-def x86Start (f : Fn) : List (Nat × Nat) :=
-  (xArgLocs inLoc (f.params.map fun p => f.tidy.float[p]!)).zip f.params ++ xKept.map fun l => (l, keptReg l)
 
 /-- Where the ways of the code of one instruction meet again: the place behind it in the source, the block, where its result is. -/
 def x86Inner (f : Fn) (S T : Prog) : List ((Nat × Nat) × Nat × Nat × Nat) := Id.run do
@@ -78,6 +73,7 @@ def checkCode (f : Fn) : Except String Unit := do
 /-- All steps for x86-64. -/
 def checkX86 (f : Fn) : Except String Unit := do
   if !basesOk f then throw "a header is read through a register that may be null"
+  if !framesOk f then throw "a write beside the words of the frame"
   checkOpt f
   checkTidy f
   checkCode f

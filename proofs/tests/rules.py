@@ -91,6 +91,9 @@ RULES = [
     (C, "headers: read through registers of the source", "return (bases f.after ++ bases f.tidy).all known.contains", "return true"),
     (C, "headers: a marked copy is no copy", 'if i.op == "mov" && !i.hdr && d ≠ a', 'if i.op == "mov" && d ≠ a'),
     (C, "headers: asked by zcheck", 'if !basesOk f then throw "a header is read through a register that may be null"\n', "\n"),
+    (C, "frame: a try has room", 'i.sym != "rt_try_enter" || within', 'true || within'),
+    (C, "frame: a store stays inside", "i.b.isSome || within", "true || within"),
+    (C, "frame: from the beginning", "0 ≤ k && k + n", "k + n"),
     (C, "readings: kept registers are not written", "&& p.ops.all (fun o => o.dst?.all fun d => !kept.contains d) &&\n", "&&\n"),
 ]
 # Without these two the theorem would still be true (the registers of the source can be given the values that the claims compute), but

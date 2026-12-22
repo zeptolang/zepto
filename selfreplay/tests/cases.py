@@ -313,7 +313,8 @@ def two():  # the logs of two processes that take turns: those of one follow eac
 def live():  # the tools beside a service that records on: they see a beginning of the run, and nothing is missing in it
     s = Service("live", 'table N { v: str }\nroute POST "/n" (req: Request) -> int { return N.add(v=req.body[:20]).id }\n' + MAIN, mb=4); end = False
     def load():
-        while not end: s.ask("POST", "/n", os.urandom(20000).hex().encode())
+        c = http.client.HTTPConnection("127.0.0.1", s.port, timeout=30)  # one connection: a new one for each request takes all free ports
+        while not end: c.request("POST", "/n", os.urandom(20000).hex()); c.getresponse().read()
     with s:
         ts = [threading.Thread(target=load) for _ in range(2)]; [t.start() for t in ts]
         try:

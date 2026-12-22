@@ -352,9 +352,11 @@ static void drop_values(Table *t, const u64 *v, const u64 *a, const u64 *b, int 
 // index_of makes the index of a column when it is first searched; 0 if there is no memory.
 static Index *index_of(Table *t, i64 col) {
     if (t->index[col]) return t->index[col];
-    Index *x = index_new(field_desc(t->d->row, col), col);
+    Index *x = index_new(field_desc(t->d->row, col), col, &t->rows);
     if (!x) return 0;
-    for (Row r = 0; (r = ids_after(&t->rows, r ? (i64)r[0] : 0, !r));)
+    ByIdScan all;
+    byid_scan(&all, &t->rows, INT64_MIN);
+    for (Row r; (r = (Row)byid_next(&all));)
         if (!index_add(x, filed(r, col), r)) {
             index_free(x);
             return 0;
@@ -366,7 +368,7 @@ static Index *index_of(Table *t, i64 col) {
 static bool rows_with(Table *t, i64 col, u64 v, Rows *out) {
     if (col == 0) {
         Row r = by_id(t, (i64)v);
-        *out = (Rows){r != 0, (u64)r};
+        *out = (Rows){.n = r != 0, .first = r};
         return true;
     }
     Index *x = index_of(t, col);
@@ -898,19 +900,21 @@ static Wrong conflict(Table *t, Row r) {
     for (i64 c = 0; c < t->d->ncols; c++) {
         if (!(t->d->cols[c].flags & COL_UNIQUE)) continue;
         if (!rows_with(t, c, r[c], &rows)) return (Wrong){.what = NO_MEMORY};
-        Walk w = {rows, 0, 0};
+        Walk w;
+        walk(&w, rows);
         for (Row o; rows.n && (o = walk_next(&w));)
             if (o != r) return (Wrong){.what = TAKEN, .col = c};
     }
     const i64 *set = t->d->sets;
     for (i64 k = 0; k < t->d->nsets; k++, set += 1 + set[0]) {
-        Rows few = {0, 0}; // the shortest list of rows that have one of the values
+        Rows few = {0}; // the shortest list of rows that have one of the values
         for (i64 i = 1; i <= set[0]; i++) {
             if (!rows_with(t, set[i], r[set[i]], &rows)) return (Wrong){.what = NO_MEMORY};
             if (i == 1 || rows.n < few.n) few = rows;
             if (rows.n == 0) break;
         }
-        Walk w = {few, 0, 0};
+        Walk w;
+        walk(&w, few);
         for (Row o; few.n && (o = walk_next(&w));) {
             bool same = o != r;
             for (i64 j = 1; j <= set[0] && same; j++) same = same_value(t, o, r, set[j]);
@@ -1174,7 +1178,8 @@ void table_delete(TableDecl *d, Row r) {
             Rows rows;
             if (!q->cascade) continue;
             if (!(ok = referring(q, k->r, &rows))) break;
-            Walk w = {rows, 0, 0};
+            Walk w;
+            walk(&w, rows);
             for (Row o; ok && rows.n && (o = walk_next(&w));)
                 if (!REC(o) || !REC(o)->doomed) ok = doom(&all, q->from, o);
         }
@@ -1184,7 +1189,8 @@ void table_delete(TableDecl *d, Row r) {
             Rows rows;
             if (q->cascade) continue;
             if (!(ok = referring(q, k->r, &rows))) break;
-            Walk w = {rows, 0, 0};
+            Walk w;
+            walk(&w, rows);
             for (Row o; rows.n && (o = walk_next(&w));) {
                 if (REC(o) && REC(o)->doomed) continue;
                 TableDecl *to = k->t->d;
@@ -1226,7 +1232,7 @@ static bool matches(Table *t, Row r, i64 n, const u64 *conds) {
 
 // The shortest list of rows that meet one of the conditions; n > 0.
 static Rows candidates(Table *t, i64 n, const u64 *conds) {
-    Rows best = {0, 0}, rows;
+    Rows best = {0}, rows;
     for (i64 i = 0; i < n; i++) {
         if (!rows_with(t, (i64)conds[2 * i], conds[2 * i + 1], &rows)) no_memory();
         if (i == 0 || rows.n < best.n) best = rows;
@@ -1239,7 +1245,8 @@ Row table_find(TableDecl *d, i64 n, const u64 *conds) {
     Table *t = ready(d);
     if (n == 0) return ids_after(&t->rows, 0, true);
     Rows rows = candidates(t, n, conds);
-    Walk w = {rows, 0, 0};
+    Walk w;
+    walk(&w, rows);
     for (Row r; rows.n && (r = walk_next(&w));)
         if (n == 1 || matches(t, r, n, conds)) return r;
     return 0;
@@ -1255,7 +1262,8 @@ List *table_all(TableDecl *d, i64 n, const u64 *conds) {
         return l;
     }
     List *l = list_new(0, 8, SCAN);
-    Walk w = {rows, 0, 0};
+    Walk w;
+    walk(&w, rows);
     for (Row r; rows.n && (r = walk_next(&w));)
         if (matches(t, r, n, conds)) list_push(l, (u64)r);
     return l;
@@ -1267,7 +1275,8 @@ i64 table_count(TableDecl *d, i64 n, const u64 *conds) {
     Rows rows = candidates(t, n, conds);
     if (n == 1) return rows.n;
     i64 c = 0;
-    Walk w = {rows, 0, 0};
+    Walk w;
+    walk(&w, rows);
     for (Row r; rows.n && (r = walk_next(&w));) c += matches(t, r, n, conds);
     return c;
 }
@@ -1275,8 +1284,7 @@ i64 table_count(TableDecl *d, i64 n, const u64 *conds) {
 List *table_list(TableDecl *d) {
     Table *t = ready(d);
     List *l = list_new(t->n, 8, SCAN);
-    Row r = 0;
-    for (i64 i = 0; i < t->n; i++) ((u64 *)l->data)[i] = (u64)(r = ids_after(&t->rows, r ? (i64)r[0] : 0, !r));
+    byid_all(&t->rows, (const void **)l->data);
     return l;
 }
 
@@ -1361,11 +1369,12 @@ i64 table_collisions(TableDecl *d, Clash *out) {
         if (!(d->cols[c].flags & COL_UNIQUE)) continue;
         Index *x = index_of(t, c);
         if (!x) no_memory();
-        if (x->n == t->n) continue; // as many values as rows
+        if (index_single(x)) continue;
         Row r = 0;
         while (n < MAX_CLASHES && (r = ids_after(&t->rows, r ? (i64)r[0] : 0, !r))) {
             Rows rows = index_rows(x, r[c]);
-            Walk w = {rows, 0, 0};
+            Walk w;
+            walk(&w, rows);
             Row first = rows.n ? walk_next(&w) : r;
             if (first == r) continue;
             Buf v = {0};

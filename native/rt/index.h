@@ -6,6 +6,7 @@
 #include "desc.h"
 #include "rt.h"
 #include "table.h"
+#include "trees.h"
 
 // What the transaction that goes on knows about a row it has touched (table.c). A row has one word in front of its
 // columns: this, or 0.
@@ -48,17 +49,8 @@ u64 value_copy(Desc *d, u64 v);
 static inline u64 filed(Row r, i64 col) { return REC(r) ? REC(r)->filed[col] : r[col]; }
 
 // --- by id ---
-// A tree of three levels: ranges of 32,768 ids, sorted; in each a list of 512 leaves; in each leaf the rows of 64 ids.
 
-typedef struct Span {
-    i64 at; // the ids at * 32768 ...
-    Row **leaves;
-} Span;
-
-typedef struct Ids {
-    Span *spans;
-    i64 n, cap;
-} Ids;
+typedef ById Ids;
 
 Row ids_get(Ids *x, i64 id);          // or 0
 bool ids_room(Ids *x, i64 id);        // so that ids_set needs no memory; false if there is none
@@ -70,43 +62,48 @@ void ids_free(Ids *x);
 
 // --- by value ---
 
-typedef struct Slot {
-    u64 h;
-    u64 rows; // see Rows; 0: empty
-} Slot;
-
-typedef struct Seg { // the values whose hashes end with the same bits
-    u32 n, size, bits, pad;
-    Slot s[];
-} Seg;
-
-typedef struct Index { // extendible hashing: a segment that is full is split in two
+typedef struct Index {
     Desc *d;
     i64 col;
-    i64 bits; // dir has 2^bits entries
-    Seg **dir;
-    i64 n; // values
+    Ids *rows; // of the table
+    ByVal ids;
+    bool mixed; // two different values had the same hash
 } Index;
 
 // The rows with one value, in the order of ids.
 typedef struct Rows {
     i64 n;
-    u64 ref; // a row; or, with a tag in the lowest bits, a Few or a Many of index.c
+    Row first;
+    Index *x;
+    const void *list; // 0: there is only the first
+    u64 v;
 } Rows;
 
 typedef struct Walk {
     Rows rows;
-    i64 part, at;
+    u32 at, n;
+    ListScan c;
+    const void *next[LIST_RUN];
 } Walk;
 
-Index *index_new(Desc *d, i64 col); // or 0
+Index *index_new(Desc *d, i64 col, Ids *rows); // or 0
 void index_free(Index *x);
 bool index_add(Index *x, u64 v, Row r); // false, and nothing has changed, if there is no memory
 void index_cut(Index *x, u64 v, Row r); // needs no memory
 Rows index_rows(Index *x, u64 v);
 bool reflexive(Desc *d, u64 v);         // v == v; what holds a NaN is not
+bool index_single(Index *x);
 u64 hash_of(Desc *d, u64 v);
 
-Row walk_next(Walk *w); // from {rows, 0, 0}; or 0
+void walk(Walk *w, Rows rows); // nobody may change the table while it goes on
+bool walk_more(Walk *w);
+bool walk_has(Walk *w, Row r);
+static inline Row walk_next(Walk *w) { // or 0
+    while (w->at < w->n || walk_more(w)) {
+        Row r = (Row)w->next[w->at++];
+        if (!w->rows.list || !w->rows.x->mixed || walk_has(w, r)) return r;
+    }
+    return 0;
+}
 void rows_copy(Rows rows, u64 *out);
 #endif

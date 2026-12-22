@@ -259,8 +259,8 @@ def both (a b : Ends) : Ends := match a, b with
   | .error m, _ => .error m
   | _, .error m => .error m
 
-/-- One step of the target, which can read what it needs. `go` goes on from there. -/
-def walkOne (w : Pair) (go : Sym → Src → List Op → Exit → Ends) (y : Sym) (c : Src) : List Op → Exit → Ends
+/-- One step of the target, which can read what it needs. `go` goes on from there. (Inlined, `walk` is a loop.) -/
+@[inline] def walkOne (w : Pair) (go : Sym → Src → List Op → Exit → Ends) (y : Sym) (c : Src) : List Op → Exit → Ends
   | .set d e :: r, tx => go { y with t := match y.ofT e with | some v => y.t.insert d v | none => y.t.erase d } c r tx
   | .any d :: r, tx => go { y with t := y.t.erase d } c r tx
   | op :: r, tx => match tGuard y op with

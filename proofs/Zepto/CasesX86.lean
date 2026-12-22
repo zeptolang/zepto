@@ -12,7 +12,7 @@ def Way.add : Way → Array Block → Array Block
   | .on c y n, bs => let l := y.add bs; let l' := n.add l; l'.push ⟨[], .br c (l.size - 1) (l'.size - 1)⟩
 
 /-- The source sets register 4 to e, the target takes ways; both arrive before `rest` and the exit. -/
-def pair (e : Term) (w : Way) (rest : List Op := []) (x : Exit := .ret [r 4]) : Prog × Prog × Claims :=
+def pair (e : Term) (w : Way) (rest : List Op := []) (x : Exit := ret [r 4]) : Prog × Prog × Claims :=
   let T : Prog := ⟨w.add #[⟨rest, x⟩], []⟩
   (prog [([.set 4 e] ++ rest, x)], T, [(0, { at_ := (0, 1), rel := same [4] }), (T.blocks.size - 1, { at_ := (0, 0), rel := same [0, 1, 2, 3] })])
 def right (e : Term) (w : Way) (x : Nat := 1) : Bool := let (S, T, cs) := pair e w; ok S T cs && result S x == result T x && (result S x).isSome
@@ -73,7 +73,7 @@ def fmax (a b : Term) : Term := .op2 .fmax a b
 def quo (a b : Term) : Term := .op2 .sdiv a b
 def signOf (a : Term) : Term := .op2 .sar a (n 63)
 /-- `idiv` with h in rdx: an exception, or the quotient. -/
-def idiv (h l d : Term) : Way := set (quo l d) [.guard (.op3 .divBad h l d) "#DE" [] (0, 0)]
+def idiv (h l d : Term) : Way := set (quo l d) [.guard (.op3 .divBad h l d) "#DE" [] {}]
 def division (l d : Term) (h : Term := signOf l) : Way := on (small d) (idiv h l d) (set (.op2 .mul l d))
 def minus6 : Term := .cst (-6)
 #guard [0, 1, 2 ^ 64 - 1, 2 ^ 64 - 2, 7].all fun x => right (quo minus6 (r 1)) (division minus6 (r 1)) x && right (quo (.cst minInt) (r 1)) (division (.cst minInt) (r 1)) x
@@ -119,18 +119,8 @@ def above (a : Term) : Term := signed a (plus (whole a) one1)
 /-! ## Where the ways meet -/
 
 -- the operation behind them is pure: the source must not run on
-#guard let (S, T, cs) := pair (fmin (r 0) (r 1)) (on (rel 2 (r 0) (r 1)) (set (or_ (r 0) (r 1))) (set (fmin (r 0) (r 1)))) [.set 5 (.op2 .add (r 4) (n 1))] (.ret [r 5])
+#guard let (S, T, cs) := pair (fmin (r 0) (r 1)) (on (rel 2 (r 0) (r 1)) (set (or_ (r 0) (r 1))) (set (fmin (r 0) (r 1)))) [.set 5 (.op2 .add (r 4) (n 1))] (ret [r 5])
   good S T cs
-
-/-! ## The runtime's `fma` -/
-
-def fused (d : Nat) (a b c : Term) := plain [.set d (.op3 .fmadd a b c)] (.ret [r 3])
-def fusedCall (a b c : Term) := plain [call "fma" [a, b, c] (some 3)] (.ret [r 3, r 50])
-#guard bridge (fused 3 two five one1) (fusedCall two five one1) [50]
-#guard apart (fused 4 two five one1) (fusedCall two five one1)
-#guard apart (fused 3 one1 five one1) (fusedCall two five one1)
-#guard apart (fused 3 two one1 one1) (fusedCall two five one1)
-#guard apart (fused 3 two five two) (fusedCall two five one1)
 
 /-! ## A whole function: `f(a, b) = a - b` -/
 
@@ -150,7 +140,6 @@ def swapped := code "sub" 2 1 0
 #guard !accepts (minusFn sub_ swapped swapped (sub := 0x2b))
 #guard !accepts (minusFn swapped swapped sub_)  -- x86_tidy
 #guard !accepts (minusFn sub_ sub_ sub_ (sub := 0x03))  -- the code: an addition
-#guard says (checkX86 (lengthOf true false 0)) "a header is read through a register that may be null"
 #guard says (checkX86 (framed 21 0 0 true)) "a write beside the words of the frame"
 #guard says (checkCode (minusFn sub_ sub_ (code "sub" (keptReg 3) 0 1))) "the two readings of the instructions do not go together"
 

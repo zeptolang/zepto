@@ -82,6 +82,19 @@ theorem safe_ne {r : Outcome Mem} {v : W} {w : Mem} (h : safe r = .thrown v w) :
     · rename_i hv; injection h with h _; rw [← h]; exact hv
   · rename_i hr; exact absurd h (hr v w)
 
+/-- The value as f makes it. -/
+def taken (f : W → W) : Outcome Mem → Outcome Mem
+  | .ret v w => .ret (f v) w
+  | r => r
+
+theorem taken_dropped (f : W → W) (r : Outcome Mem) : (taken f r).dropped = r.dropped := by cases r <;> rfl
+
+theorem taken_ne {f : W → W} {r : Outcome Mem} {v : W} {w : Mem} (h : taken f (safe r) = .thrown v w) : v ≠ 0 := by
+  cases hr : safe r with
+  | ret a b => rw [hr] at h; cases h
+  | stop a => rw [hr] at h; cases h
+  | thrown a b => rw [hr] at h; cases h; exact safe_ne hr
+
 /-- What a function that does not return may do. -/
 def ended : Outcome Mem → Outcome Mem
   | .ret _ w => .stop w
@@ -99,8 +112,9 @@ theorem ended_ne {r : Outcome Mem} {v : W} {w : Mem} (h : ended r = .thrown v w)
   | stop _ => cases h
   | thrown a b => exact safe_ne (r := .thrown a b) h
 
-/-- `find`: where the value of a key is, 0 if it is not there. `call`: the functions besides those of the maps. -/
-def Env.machine (sym : String → W) (find : W → W → W) (call : Mem → Option String → List W → Site → Outcome Mem) : Env where
+/-- `find`: where the value of a key is, 0 if it is not there. `call`: the functions besides those of the maps; what they leave in the register
+for floats is `float` of their value. -/
+def Env.machine (sym : String → W) (find : W → W → W) (call : Mem → Option String → List W → Site → Outcome Mem) (float : W → W := id) : Env where
   World := Mem
   symAddr := sym
   pageAddr s o := (sym s + BitVec.ofInt 64 o) &&& ~~~0xFFF
@@ -109,7 +123,7 @@ def Env.machine (sym : String → W) (find : W → W → W) (call : Mem → Opti
   store := Mem.store
   canRead w k a := a != 0 && match k with | .bytes _ => true | .header => w.heads.contains (UInt64.ofBitVec a)
   canWrite _ _ a := a != 0
-  call w f args pos := let pos := { pos with dst := none }; match f, args with
+  call w f args pos' := let pos := { pos' with dst := none }; match f, args with
     | some "map_find", [m, k] => .ret (find m k) w
     | some "map_getOr", [m, k, d] => .ret (if find m k = 0 then d else w.load 8 (find m k)) w
     | some "map_at", [m, k] => if find m k = 0 then ended (call w f args pos) else .ret (w.load 8 (find m k)) w
@@ -117,7 +131,7 @@ def Env.machine (sym : String → W) (find : W → W → W) (call : Mem → Opti
     | some "fma", [a, b, c] => .ret (fma a b c) w
     | some "overflow", _ => ended (call w f args pos)
     | some "badIndex", _ => ended (call w f args pos)
-    | _, _ => safe (call w f args pos)
+    | _, _ => taken (if pos'.dst = some true then float else id) (safe (call w f args pos))
   junk n _ l := BitVec.ofNat 64 (0x1234567800000000 + 0x10000000 * n + l)  -- nobody may look at it
   -- the other operations are defined by these: `Env.e1`, `Env.e2`, `Env.e3`
   f1 o a := match o with | .fsqrt => bitsOf (fl a).sqrt | .itof => bitsOf (Int64.ofBitVec a).toFloat | .cvtt => cvtt a | _ => 0
@@ -138,7 +152,7 @@ def Env.machine (sym : String → W) (find : W → W → W) (call : Mem → Opti
   read_store := by intros; rfl
   find_slot := by intro w m k h; exact ⟨by simpa using h, by simpa using h⟩
   find_call := by intros; rfl
-  call_drop := by intros; rfl
+  call_drop := by intros; dsimp only; split <;> first | rfl | simp only [taken_dropped]
   noret_call := by
     intro s w args pos h
     simp only [noret, Bool.or_eq_true, beq_iff_eq] at h
@@ -157,7 +171,7 @@ def Env.machine (sym : String → W) (find : W → W → W) (call : Mem → Opti
     · cases h
     · exact ended_ne h
     · exact ended_ne h
-    · exact safe_ne h
+    · exact taken_ne h
   getOr_hit := by intro w m k d pos h; simp only [ite_eq_right h]
   getOr_miss := by intro w m k d pos h; simp [h]
   at_miss := by intro w m k pos h; simp only [h, ite_true]; exact ended_returns _

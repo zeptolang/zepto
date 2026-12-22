@@ -41,6 +41,7 @@ extern bool rt_arena_on;
 #define SECOND ((i64)1000000000)
 
 i64 (*rt_fetch_changed)(void);
+bool (*rt_fetch_stored)(void);
 
 static const Desc str_desc = {K_STR, 0};
 static void *new_headers(void) { return map_new((Desc *)&str_desc, SCAN, SCAN); }
@@ -1524,7 +1525,6 @@ static void connect_to(Http *h, Str *url, Str *name, i64 port, f64 timeout) {
 }
 
 Response *fetch_now(Str *url, Str *method, Str *body, void *headers, f64 timeout) {
-    i64 until = rt_now() + (i64)((timeout < 1e6 ? timeout : 1e6) * 1e9);
     Str *shown = safe_url(url);
     Address *a = address_parse(url);
     if (!a || (!is(a->scheme, "http") && !is(a->scheme, "https"))) failf("fetch %s: the address must start with http:// or https://", shown);
@@ -1557,6 +1557,8 @@ Response *fetch_now(Str *url, Str *method, Str *body, void *headers, f64 timeout
     bool repeatable = is(method, "GET") || is(method, "HEAD") || is(method, "OPTIONS") || is(method, "TRACE");
     bool last = is(method, "CONNECT") || has_token(get(m, "Connection"), "close"), expects = has_token(get(m, "Expect"), "100-continue");
     Str *key = rt_sprintf("%s://%s:%d", a->scheme, a->name, port);
+    if (rt_fetch_stored && !rt_fetch_stored()) fetch_fail(shown, timeout, NET_STOP, 0);
+    i64 until = rt_now() + (i64)((timeout < 1e6 ? timeout : 1e6) * 1e9);
     for (bool again = false;; again = true) {
         Http *h = rt_alloc(sizeof(Http), SCAN);
         Response *res = 0;

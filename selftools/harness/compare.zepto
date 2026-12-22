@@ -50,7 +50,7 @@ fn zx_restarts(z: Zx) {
     let gets: [int] = []
     for i, r in enumerate(z.m.routes) {
         # numbers since the start begin again with it
-        if zx_any_name(r.path, ["metrics", "uptime"]) { continue }
+        if any([p in ["metrics", "uptime"] for p in r.path.split("/")]) { continue }
         if r.method == "GET" and not r.events and not r.fetches and len(r.adds) + len(r.changes) + len(r.deletes) == 0 {
             gets.append(i)
             entries.extend(z.good[i])
@@ -105,12 +105,27 @@ fn zx_restarts(z: Zx) {
     if login != none {
         zx_find(z, ZxFind(1, "restart", "login lost", "a login does not outlive a restart of the program", login.more + [how], login.steps, "", again))
     }
+    for i in list(lost.keys()) {
+        if zx_since_start(z, zx_last(lost[i].steps)) { lost.remove(i) }
+    }
     if len(lost) == 0 { return }
     let best = sorted(list(lost.values()), key=l => (len(l.steps), l.route))[0]
     let others = [i for i in sorted(list(lost.keys())) if i != best.route]
     let more = best.more + ["what a variable outside tables holds is gone after a restart"]
     if len(others) > 0 { more.append(f"also: {zx_names(z, others)}") }
     zx_find(z, ZxFind(0, "restart", "restart", f"{zx_name(z.m.routes[best.route])} answers something else after a restart of the program", more + [how], best.steps, "", again))
+}
+
+# zx_since_start: the answer is another one after a restart although nobody has sent anything before, as the time of
+# the start. So it is nothing that a request has left there.
+fn zx_since_start(z: Zx, st: ZxStep) -> bool {
+    if not zx_replay(z, []) { return false }
+    let a = zx_twice(z, st)
+    z.clock += 60
+    let b = zx_twice(z, st)
+    zx_restart(z)
+    let c = zx_twice(z, st)
+    return a != none and b != none and c != none and a.body == b.body and b.body != c.body
 }
 
 # --- lists ---

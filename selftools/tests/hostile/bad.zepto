@@ -137,7 +137,8 @@ test "a shift ends" {
 }
 
 test "no two hashes of a password are equal" {
-    assert hash_password("secret") != hash_password("secret")
+    let seen = [hash_password("secret") for _ in range(4)]
+    assert len(set(seen)) == 4
 }
 
 test "waits for the clock" {

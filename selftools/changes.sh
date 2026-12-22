@@ -9,7 +9,8 @@ json=
 [ "$1" != --json ] || { json=--json; shift; }
 here=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 zc=${ZEPTO_ZC:-$here/build/zc}
-: "${ZEPTO_RT:=$here/native/rt/rt_arm64.elf}"
+case $(uname -m) in x86_64 | amd64) cpu=amd64 ;; *) cpu=arm64 ;; esac
+: "${ZEPTO_RT:=$here/native/rt/rt_$cpu.elf}"
 export ZEPTO_RT
 case $#$1$2 in 2-* | [!2]*) echo 'usage: zepto diff [--json] OLD NEW' >&2; exit 2 ;; esac
 umask 077

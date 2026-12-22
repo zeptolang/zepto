@@ -112,13 +112,25 @@ i64 sys_rename(const char *from, const char *to) {
     return rec_io(sys_call(0, 128, (i64)from, (i64)to, 0, 0, 0, 0));
 }
 
+#ifdef ZEPTO_RUNTIME_TESTS
+// A switch of the tests. A recording does not know of it, only of what it did.
+static Str *test_switch(Str *name) {
+    i64 run = rec_run;
+    rec_run = 0;
+    Str *v = rec_on == REC_PLAY ? 0 : env_(name);
+    rec_run = run;
+    return v;
+}
+#endif
+
 // Makes the file last: 0, or what went wrong. The tests make it fail while the file named by ZEPTO_TEST_FSYNC exists.
 static Str *sync_file(i64 fd, Str *path) {
 #ifdef ZEPTO_RUNTIME_TESTS
-    Str *flag = env_(S("ZEPTO_TEST_FSYNC"));
-    i64 t = flag ? open_file(flag, 0) : -1;
+    Str *flag = test_switch(S("ZEPTO_TEST_FSYNC"));
+    i64 t = flag && cpath(flag) ? sys_open(cpath(flag), 0, 0) : -1;
     if (t >= 0) {
         sys_close(t);
+        rec_io(-5); // EIO
         return S("fsync failed (test)");
     }
 #endif
@@ -128,7 +140,7 @@ static Str *sync_file(i64 fd, Str *path) {
 
 void journal_kill(const char *point) {
 #ifdef ZEPTO_RUNTIME_TESTS
-    Str *at = env_(S("ZEPTO_TEST_KILL"));
+    Str *at = test_switch(S("ZEPTO_TEST_KILL"));
     if (at && strEq(at, str_c(point)))
         for (;;) sys_call(129, 37, sys_call(172, 20, 0, 0, 0, 0, 0, 0), 9, 1, 0, 0, 0); // kill(getpid(), SIGKILL)
 #endif

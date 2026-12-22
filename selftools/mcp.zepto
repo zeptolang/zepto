@@ -392,8 +392,8 @@ fn mcp_arguments(call: McpCall, t: McpTool, m: {str: Json}) -> str {
                     wrong = true
                 }
             }
+            JList(xs) if type != "array" => { wrong = true }
             JList(xs) => {
-                if type != "array" { wrong = true }
                 if len(xs) > mcp_most_args {
                     return f"`{k}` may have {mcp_most_args} elements; send long input by `stdin`"
                 }
@@ -436,7 +436,7 @@ fn mcp_files(at: str, path: str) {
         exit(1)
     }
     if seen[0] >= 5000 {
-        eprint("it holds more than 5,000 files and folders, and the compiler reads no further: name a smaller folder")
+        eprint("it holds 5,000 files and folders or more, and the compiler reads no further: name a smaller folder")
         exit(1)
     }
     for n in names {

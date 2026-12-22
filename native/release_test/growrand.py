@@ -22,7 +22,7 @@ fn hash_of(x: str) -> str {
 }
 '''
 class Gen:
-    def __init__(self, r): self.r = r; self.deep = 0
+    def __init__(self, r): self.r = r; self.deep = self.loops = 0
     def var(self): return '@' + self.r.choice(self.vars)
     def lit(self): return '"' + ''.join(self.r.choice(['a', 'b', ' ', '0', 'xyz', 'é', '日', '😀', ';']) for _ in range(self.r.choice([0, 1, 1, 1, 2, 3, 6, 9]))) + '"'
     def part(self):
@@ -51,7 +51,9 @@ class Gen:
         if d < 5 and k < 0.92:
             a = self.block(d + 1, 3); return tuple(f'{p}try {{\n{a[i]}{p}}} catch e {{ {v} = {y} }}\n' for i, y in ((0, f'{v} + e'), (1, f'cat({v}, e)')))
         if d < 4 and k < 0.97:
-            self.deep += 1; j = f'j{self.deep}'; a = self.block(d + 1, 3); h = r.choice([f'for {j} in range(n % {r.randint(2, 9)}) {{', f'for {j} in w.split("b") {{'])
+            # a loop in a loop takes a short text: a sum of sums over all pieces of a long one copies gigabytes in the second function
+            self.deep += 1; self.loops += 1; j = f'j{self.deep}'; a = self.block(d + 1, 3); self.loops -= 1
+            h = r.choice([f'for {j} in range(n % {r.randint(2, 9)}) {{', f'for {j} in {"w[:9]" if self.loops else "w"}.split("b") {{'])
             return tuple(f'{p}{h}\n{a[i]}{p}}}\n' for i in (0, 1))
         return (f'{p}if n % 11 == {r.randint(0, 10)} {{ {r.choice(["break", "continue"])} }}\n',) * 2
     def block(self, d, n):

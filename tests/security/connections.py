@@ -411,6 +411,50 @@ def soft_limit_of_files(s):
     return None, None if bad == 0 else "some clients got no answer"
 
 
+def whole(k, seconds=2):
+    """what comes until the service closes"""
+    k.settimeout(seconds)
+    out = b""
+    try:
+        while b := k.recv(65536):
+            out += b
+    except OSError:
+        pass
+    return out
+
+
+def crowd(s, unfinished):
+    """Sixty clients stop in the middle of a large request; the service has 64 MB, so 8 for all of these together."""
+    ks = [connect(s) for _ in range(60)]
+    s.parallel([lambda k=k: push(k, unfinished, 5) for k in ks])
+    said = s.parallel([lambda k=k: whole(k) for k in ks])
+    small, large = request("POST", "/raw", (), b"x" * 10000), request("POST", "/raw", (), b"x" * 900000)
+    wrong = []
+    kept = said.count(b"")
+    if not 4 <= kept <= 16 or any(a[9:12] != b"503" or not a.endswith(b'{"error": "too many large requests at the moment"}') for a in said if a):
+        wrong.append(f"{kept} are kept; answers: {set(a[-60:] for a in said)}")
+    if (a := ask(s.port, small, 10)[1])[-5:] != b"10000":
+        wrong.append(f"a small request: {a[-200:]}")
+    for k in ks:
+        k.close()
+    time.sleep(0.3)
+    if (a := ask(s.port, large, 10)[1])[-6:] != b"900000":
+        wrong.append(f"a large request afterwards: {a[-200:]}")
+    return None, "; ".join(wrong)
+
+
+def many_unfinished_bodies(s):
+    return crowd(s, HEAD + b"Content-Length: 900000\r\n\r\n" + b"x" * 700000)
+
+
+def many_unfinished_chunks(s):
+    return crowd(s, CHUNKED + b"4000\r\n%s\r\n" % (b"x" * 0x4000) * 45)
+
+
+def many_unfinished_heads(s):
+    return crowd(s, HEAD + b"".join(b"A%d: %s\r\n" % (i, b"x" * 7000) for i in range(100)))
+
+
 def slow_download(s):
     """a client that needs 150 s for one answer gets all of it, and an answer to its next request, sent after the first
     answer or 50 s before its end. (0.2.6 cuts an answer after 60 s.)"""
@@ -451,7 +495,7 @@ CASES = [tiny_after_long_line, tiny_chunked_after_long_head, one_byte_chunks, ch
          pipelined_without_reading, unread_after_write, unread_after_fetch, request_behind_big_answer, half_closed_unread,
          bytes_after_the_last_request, body_behind_unread_answer, request_behind_long_body, half_closed_pipeline,
          long_body_while_fetch_waits, gone_before_accept, long_body_ends_early,
-         next_body_behind_held_answer, body_behind_events,
+         next_body_behind_held_answer, body_behind_events, many_unfinished_bodies, many_unfinished_chunks, many_unfinished_heads,
          more_than_files, soft_limit_of_files]
 
 
@@ -467,7 +511,7 @@ def main():
     for case in CASES + [slow_download] * ("slow" in opts):
         if opts.get("only") and case.__name__ not in opts["only"].split(","):
             continue
-        limits = {more_than_files: "ulimit -n 64; ", soft_limit_of_files: "ulimit -S -n 64; "}.get(case, "")
+        limits = {more_than_files: "ulimit -n 64; ", soft_limit_of_files: "ulimit -S -n 64; "}.get(case, "export ZEPTO_MEMORY=64M; " * case.__name__.startswith("many_unfinished"))
         s = guard(Server(["sh", "-c", limits + 'exec "$0" "$@"', binary]).start())
         try:
             peak, stop = [0], threading.Event()

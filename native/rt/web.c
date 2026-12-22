@@ -5,6 +5,7 @@
 // the route sorted, then Date, Content-Length or chunks of 2,048 bytes, Connection.
 #include "desc.h"
 #include "fetch.h"
+#include "limit.h"
 #include "password.h"
 #include "rt.h"
 #include "strings.h"
@@ -812,6 +813,7 @@ typedef struct Conn {
     Coro *active; // active/suspended route coroutine for this connection, or 0
     RespQ *qhead, *qtail; // per-connection FIFO response queue for data_sync
     i64 queued; // bytes in it
+    i64 kept;   // what it adds to unfinished
 } Conn;
 
 typedef struct WaitSlot {
@@ -963,6 +965,8 @@ static void poll_conn(Conn *c, bool read, bool write, bool add) {
     }
 }
 
+static void count_in(Conn *c);
+
 static void conn_close_ptr(Conn *c) {
     if (!c || c->closed) return;
     c->closed = true;
@@ -977,7 +981,8 @@ static void conn_close_ptr(Conn *c) {
         sclose(c->fd);
         c->fd = -1;
     }
-    c->in = (Buf){0}, c->at = 0;
+    c->in = (Buf){0}, c->at = 0, c->body = 0;
+    count_in(c);
     c->out = (Buf){0}, c->sent = 0;
     i64 i = c->idx;
     if (i >= 0 && i < nconns && conns[i] == c) {
@@ -1829,6 +1834,26 @@ typedef struct Body {
     bool done, err;
 } Body;
 
+// What the clients have sent of requests that have not come whole is kept in memory, and nobody has to log in for that. All
+// of it together may take an eighth of the memory of the program (limit.h): whoever wants to add to more than that gets
+// a 503. Requests that need up to 16 KB are not counted and always come through, and one request of the size that the
+// program allows is always possible.
+enum { SMALL_REQUEST = 16 << 10 };
+static i64 unfinished;
+
+static void count_in(Conn *c) {
+    i64 n = c->in.cap + (c->body ? c->body->b.cap : 0);
+    if (n <= SMALL_REQUEST) n = 0;
+    unfinished += n - c->kept, c->kept = n;
+}
+
+static bool crowded(void) {
+    i64 one = 2 * (max_body + MAX_HEADER); // twice, because a buffer that grows doubles
+    if (unfinished <= one || unfinished <= (i64)(rt_limit / 8)) return false;
+    rt_limit_look();
+    return unfinished > (i64)(rt_limit / 8);
+}
+
 // The end of the trailer that begins at p: 0 if more has to come, -1 if it is none. As in net/http it ends with
 // CR LF CR LF within 4,096 bytes.
 static i64 trailer(const u8 *p, i64 n) {
@@ -2204,6 +2229,18 @@ static void respond_flags(Conn *c, bool head, bool http10, bool keep10, Answer *
     out_add(c, all);
     rt_arena_on = was;
     if (close || (!head && has_cl && body_ok && cl_val != written)) c->closing = true;
+}
+
+static void too_many(Conn *c) { // more than all unfinished requests together may take
+    c->in = (Buf){0}, c->at = 0, c->body = 0, c->body_need = 0;
+    c->reading = c->body_wait = c->isch_wait = false;
+    Answer *a = json_error(503, S("too many large requests at the moment"));
+    if (c->qhead) {
+        queue_answer(c, a, 0, -1, false, false, false, true, true, false);
+    } else {
+        c->waitclose = true;
+        respond_flags(c, false, false, false, a, true);
+    }
 }
 
 // Entry point for every route and every-block coroutine on its own stack.
@@ -3027,6 +3064,7 @@ static void work(Conn *c) {
     else
         while (!full(c) && !c->closed && !c->closing && !c->stop_read && !c->drain && !c->active && serve_one(c)) {}
     if (c->closed) return;
+    count_in(c);
     if (c->at > 0 && (c->at == c->in.n || c->at > (1 << 16))) { // compact or drop what was used
         i64 rest = c->in.n - c->at;
         if (c->in.cap <= (256 << 10)) {
@@ -3041,6 +3079,7 @@ static void work(Conn *c) {
             if (rest) buf_add(&nb, c->in.p + c->at, rest);
             c->in = nb, c->at = 0;
         }
+        count_in(c);
     }
     // net/http: ReadHeaderTimeout 10 s and ReadTimeout 1 min from the start of a request (the first one
     // at the accept, later ones when 4 bytes of them have come), IdleTimeout 2 min in between
@@ -3129,6 +3168,12 @@ static void on_read(Conn *c) {
         if (c->closed || c->active) return;
         if ((c->closing || c->stop_read) && !c->drain) {
             if (c->poll_w) poll_conn(c, false, true, false); // what still comes would wake the loop until the client reads
+            break;
+        }
+        count_in(c);
+        if (c->kept && c->reading && !c->drain && crowded()) {
+            too_many(c);
+            work(c);
             break;
         }
         i64 want;

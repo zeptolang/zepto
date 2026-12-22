@@ -17,7 +17,7 @@
     X(103, 38, setitimer) X(113, 228, clock_gettime) X(129, 62, kill) X(132, 131, sigaltstack) X(134, 13, rt_sigaction) X(135, 14, rt_sigprocmask) \
     X(139, 15, rt_sigreturn) X(167, 157, prctl) X(172, 39, getpid) X(174, 102, getuid) X(198, 41, socket) X(199, 53, socketpair) X(200, 49, bind) X(201, 50, listen) \
     X(203, 42, connect) X(204, 51, getsockname) X(205, 52, getpeername) X(206, 44, sendto) X(207, 45, recvfrom) X(208, 54, setsockopt) \
-    X(209, 55, getsockopt) X(210, 48, shutdown) X(215, 11, munmap) X(220, 56, clone) X(221, 59, execve) X(222, 9, mmap) X(226, 10, mprotect) X(233, 28, madvise) \
+    X(209, 55, getsockopt) X(210, 48, shutdown) X(215, 11, munmap) X(216, 25, mremap) X(220, 56, clone) X(221, 59, execve) X(222, 9, mmap) X(226, 10, mprotect) X(233, 28, madvise) \
     X(242, 288, accept4) X(260, 61, wait4) X(261, 302, prlimit64) X(276, 316, renameat2) X(278, 318, getrandom)
 
 static inline __attribute__((always_inline)) i64 sys_x86_number(i64 arm64) {

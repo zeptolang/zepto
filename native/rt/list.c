@@ -24,6 +24,7 @@ static __attribute__((noinline)) void grow(List *l, i64 need) {
     if (cap < need) cap = need;
     void *d = rt_alloc(cap * l->esz, l->kind);
     if (l->len > 0) memcpy(d, l->data, l->len * l->esz);
+    if (l->cap) rt_free(l->data, l->cap * l->esz);
     l->data = d, l->cap = cap;
 }
 
@@ -364,7 +365,8 @@ static void sort_int_list(i64 *a, i64 n, i64 rev) {
         return;
     }
     if (n < 256 || n > 0x7fffffff) {
-        i64 *tmp = rt_alloc((u64)n * 8, ATOMIC);
+        SCRATCH(room, (u64)n * 8);
+        i64 *tmp = room.p;
         memcpy(tmp, a, (size_t)n * 8);
         msort_i64(a, tmp, n, rev);
         return;
@@ -374,7 +376,8 @@ static void sort_int_list(i64 *a, i64 n, i64 rev) {
     for (u64 r = range; r; r >>= 8) npass++;
     u32 cnt[8][256];
     memset(cnt, 0, (size_t)npass * 256 * sizeof(u32));
-    u64 *cur = rt_alloc((u64)n * 16, ATOMIC);
+    SCRATCH(room, (u64)n * 16);
+    u64 *cur = room.p;
     u64 *alt = cur + n;
     if (!rev) {
         for (i64 i = 0; i < n; i++) {
@@ -490,7 +493,8 @@ void sortList(List *l, Desc *d, i64 rev) {
             msort_f64(a, a, n, rev);
             return;
         }
-        u64 *tmp = rt_alloc((u64)n * 8, ATOMIC);
+        SCRATCH(room, (u64)n * 8);
+        u64 *tmp = room.p;
         memcpy(tmp, a, (size_t)n * 8);
         msort_f64(a, tmp, n, rev);
         return;
@@ -504,7 +508,8 @@ void sortList(List *l, Desc *d, i64 rev) {
         sortByKeys(l, l, d, rev); // these have sorts of their own there; the elements are their keys
         return;
     }
-    u64 *tmp = rt_alloc((u64)n * 8, ATOMIC);
+    SCRATCH(room, (u64)n * 8);
+    u64 *tmp = room.p;
     memcpy(tmp, a, (size_t)n * 8);
     msort_gen_u64(a, tmp, n, d, rev);
     __asm__ volatile("" :: "r"(l));

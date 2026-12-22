@@ -496,6 +496,31 @@ static void big(i64 n) {
     CHECK(f[1] <= 64 && f[2] <= 128 && f[5] <= 256);
 }
 
+#ifdef PLAIN_ALLOC
+// No memory for the entries or for the index: the error can be caught, and the map is as it was. A copy has room for as many
+// entries as it holds, so that afterwards its index grows at other times than its entries.
+static void no_room(void) {
+    what = "no room";
+    i64 failed = 0;
+    for (i64 from = 0; from < 100; from++) {
+        Map *m = map_new(&D_int, ATOMIC, ATOMIC);
+        for (i64 i = 0; i < from; i++) map_set(m, (u64)i * 7, (u64)i);
+        if (from) m = map_copy(m);
+        for (i64 n = from; n < 500; n++)
+            for (u64 most = 0;; most = most ? most * 2 : 64) {
+                host_most = most;
+                bool no = TRY(map_set(m, (u64)n * 7, (u64)n));
+                host_most = ~0ull;
+                CHECK(map_len(m) == n + !no);
+                if (!no) break;
+                failed++;
+                for (i64 i = 0; i < n + 2; i++) CHECK(map_getOr(m, (u64)i * 7, 9999) == (i < n ? (u64)i : 9999));
+            }
+    }
+    CHECK(failed > 1000);
+}
+#endif
+
 static void corners(void) {
     what = "corners";
     Map *m = map_new(&D_float, ATOMIC, ATOMIC);
@@ -702,6 +727,7 @@ int main(int argc, char **argv) {
 #ifdef PLAIN_ALLOC
     kinds();
     if (!weak) big(20000);
+    no_room();
 #else
     if (!weak) big(1000000);
 #endif

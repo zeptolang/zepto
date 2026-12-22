@@ -26,7 +26,7 @@ typedef struct Arena {
     // Packed page descriptor for O(1) mark dispatch:
     //   0: P_FREE / P_HEAD, 1: P_CONT, 2: P_LARGE(SCAN), 3: P_LARGE(ATOMIC),
     //   8..27: P_SMALL power-of-2 size (sh = info >> 1 in 4..13, atomic = info & 1),
-    //   32..41: P_SMALL non-power-of-2 size (idx = (info - 32) >> 1 in 0..4, atomic = info & 1),
+    //   32..67: P_SMALL non-power-of-2 size (idx = (info - 32) >> 1 in 0..17, atomic = info & 1),
     //   P_WAITS: a page of store.c in which blocks wait until nothing points to them. (Its other pages have 0: the
     //   collector does not look at rows that are in a table.)
     __attribute__((aligned(128))) u8 pinfo[ARENA_PAGES];
@@ -38,7 +38,7 @@ typedef struct Arena {
     __attribute__((aligned(128))) u64 mark[ARENA_PAGES][16];
 } Arena;
 
-#define P_WAITS 64
+#define P_WAITS 254
 
 // store.c for the collector.
 extern Arena *store_arenas[MAX_ARENAS]; // sorted by address

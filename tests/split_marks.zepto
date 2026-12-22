@@ -1,0 +1,34 @@
+# The texts of a split lie many to a block of memory, and the collector marks a block once for all that point into it. None may be missed.
+fn make(seed: int) -> str {
+    let parts: [str] = []
+    for r in range(300) {
+        for i in range(340) { parts.append(str(100 + (i + r + seed) % 900)) }
+        for i in range(300) { parts.append(f"a-longer-word-{(i * 7 + r + seed) % 1000000:012d}") }
+    }
+    return " ".join(parts)
+}
+
+fn check(words: [str], seed: int) -> int {
+    let bad = 0
+    let at = 0
+    for r in range(300) {
+        for i in range(340) {
+            if words[at] != str(100 + (i + r + seed) % 900) { bad += 1 }
+            at += 1
+        }
+        for i in range(300) {
+            if words[at] != f"a-longer-word-{(i * 7 + r + seed) % 1000000:012d}" { bad += 1 }
+            at += 1
+        }
+    }
+    return bad
+}
+
+fn main() {
+    let words = make(1).split(" ")
+    print(len(words))
+    for round in range(4) {
+        let other = make(round + 2).split(" ")
+        print(round, check(words, 1), check(other, round + 2))
+    }
+}

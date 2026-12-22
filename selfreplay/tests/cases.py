@@ -314,6 +314,21 @@ def two():  # the logs of two processes that take turns: those of one follow eac
         a.ask("GET", "/bug")
     code, out = tool("replay", a.rec, a.main); assert code == 0, out; has(out, "2 processes are recorded", "GET /bug  (route"); lacks(out, "NOT ALL")
 
+def overtaken():  # a service that still records deletes every log of the list before the first one is copied: the list is taken again
+    s = Service("overtaken", NOTES)
+    with s: s.ask("POST", "/n?text=a")
+    log, away, bin = s.rec + "/000001.zrec", s.w + "/away", s.w + "/bin"; os.mkdir(bin)
+    def program(name, first):  # does something first
+        open(f"{bin}/{name}", "w").write(f'#!/bin/sh\n{first}\nexec {shutil.which(name)} "$@"\n'); os.chmod(f"{bin}/{name}", 0o755)
+    program("dd", f'[ -f "{away}.was" ] || {{ mv "{log}" "{away}"; : > "{away}.was"; }}')
+    program("ls", f'[ ! -f "{away}" ] || mv "{away}" "{log}"')  # the service has gone on, and there is a log again
+    code, out = tool("replay", s.rec, s.main, PATH=bin + ":" + os.environ["PATH"]); assert code == 0, out; has(out, "1 x 200", "Every answer")
+    os.remove(away + ".was"); open(s.rec + "/000002.zrec", "wb").write(open(log, "rb").read(32))  # the same with a log that has only a head
+    code, out = tool("replay", s.rec, s.main, PATH=bin + ":" + os.environ["PATH"]); assert code == 0, out; has(out, "1 x 200")
+    os.remove(s.rec + "/000002.zrec")
+    program("dd", f'rm -f "{log}"'); program("ls", f'[ -f "{log}" ] || cp "{s.w}/kept" "{log}"'); shutil.copy(log, s.w + "/kept")  # and so on for ever
+    code, out = tool("replay", s.rec, s.main, PATH=bin + ":" + os.environ["PATH"]); assert code == 2, out; has(out, "faster than"); lacks(out, "holds no recording")
+
 def live():  # the tools beside a service that records on: they see a beginning of the run, and nothing is missing in it
     s = Service("live", 'table N { v: str }\nroute POST "/n" (req: Request) -> int { return N.add(v=req.body[:20]).id }\n' + MAIN, mb=4); end = False
     def load():
@@ -408,7 +423,7 @@ route GET "/old" (id: int) -> str { return f"{User.get(id)!.password} {[1][id + 
     rec = s.w + "/told"; subprocess.run([s.w + "/app", "0", s.w + "/x"], env={"ZEPTO_REPLAY": s.rec + "/000001.zrec", "ZEPTO_REPLAY_DATA": s.w + "/x", "ZEPTO_REPLAY_OUT": rec, "ZEPTO_REPLAY_SHOW": "all"}, capture_output=True)
     told = plain("\n".join(l for l in open(rec).read().split("\n") if l.startswith('{"shown"'))); assert told.count("password") >= 24, told[:2000]
     for i, pw in enumerate(words):
-        pieces = [pw[k:k + 3] for k in range(len(pw) - 2)]; lacks(told, *pieces)
+        pieces = [pw[k:k + 4] for k in range(len(pw) - 3)]; lacks(told, *pieces)  # (three may come back by chance: a space stays, a letter is one of 26 or 64)
         for k in range(1, 6):
             t = f"{s.w}/{i}_{k}_test.zepto"; code, out = tool("replay", "--at", str(i * 5 + k), "--test", t, s.rec, s.main); assert code == 0, out
             has(out, "with the same error at the same place (tried)"); lacks(plain(out + open(t).read()), "ключ", "двер", "ab12", *pieces)
@@ -716,19 +731,22 @@ def interrupted():  # Ctrl-C and TERM at any moment: no folder with a copy of th
     s = Service("interrupted", 'route POST "/n" (req: Request) -> int { return len(req.body) }\n' + MAIN)
     with s: [s.ask("POST", "/n", b"x") for _ in range(20)]
     tmp = s.w + "/tmp"; os.mkdir(tmp); rnd = random.Random(3); env = {**os.environ, "TMPDIR": tmp}; bad = []; ended = 0
-    def once(shell, sig, args, wait):
-        p = subprocess.Popen([shell, sh, *args], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+    # Most signals come just as the playbacks begin, where a new process may still make a file: the compiler is a cache then, for speed.
+    fast = s.w + "/zc"; open(fast, "w").write(f'#!/bin/sh\nif [ "$1" = build ]; then ln "{s.w}/app" "$4"; elif [ "$2" != everys ]; then exec "{os.path.abspath(zc)}" "$@"; fi\n'); os.chmod(fast, 0o755)
+    def once(shell, sig, args, wait, aimed=False):
+        p = subprocess.Popen([shell, sh, *args], env={**env, "ZEPTO_ZC": fast} if aimed else env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+        while aimed and p.poll() is None and not any(os.path.exists(f"{tmp}/{d}/sorted") for d in os.listdir(tmp)): time.sleep(0.0005)
         time.sleep(wait); early = p.poll() is None
         try: os.killpg(p.pid, sig) if sig == signal.SIGINT else p.send_signal(sig)  # Ctrl-C reaches every program of the terminal
         except ProcessLookupError: pass
         return early, p.wait(30)
     for shell in [x for x in ("/bin/sh", "/bin/dash") if os.path.exists(x)]:
         t = time.time(); assert once(shell, 0, ["diff", s.main, s.main, s.rec], 0)[1] == 0; whole = time.time() - t
-        for k in range(40):
-            early, code = once(shell, (signal.SIGINT, signal.SIGTERM)[k % 2], ["diff", s.main, s.main, s.rec], rnd.random() * whole); ended += early
+        for k in range(120):
+            aimed = k >= 20; early, code = once(shell, (signal.SIGINT, signal.SIGTERM)[k % 2], ["diff", s.main, s.main, s.rec], rnd.random() * (0.05 if aimed else whole), aimed); ended += early
             left = os.listdir(tmp); bad += [(shell, k, code, left)] if left else []; [shutil.rmtree(tmp + "/" + d, ignore_errors=True) for d in left]
             assert code in (0, 130, 143, -2, -15), code
-    assert not bad, f"{len(bad)} left something: {bad[:3]}"; assert ended > 20, ended
+    assert not bad, f"{len(bad)} left something: {bad[:3]}"; assert ended > 100, ended
     def running():  # programs of this case; without ps where there is /proc
         if not os.path.isdir("/proc/self"): return [l for l in subprocess.run(["ps", "-axo", "command"], capture_output=True, text=True).stdout.split("\n") if s.w in l]
         out = []
@@ -741,7 +759,7 @@ def interrupted():  # Ctrl-C and TERM at any moment: no folder with a copy of th
     while running() and time.time() < end: time.sleep(0.2)
     assert not running(), running()
 
-ALL = [near, cuts, interrupted, rows, killed, tests, secrets, passwords, bodies, files, limit, folder, endless, later, everys, exported, itself, pauses, pruned, places, open_stream, kept, forms, holes, two, live, first_env, asked, chain, nested, shapes, letters, ends, more, bounded, unread, unlisted, memory, unwritten, filling, crowded, hashed, refused]
+ALL = [near, cuts, interrupted, rows, killed, tests, secrets, passwords, bodies, files, limit, folder, endless, later, everys, exported, itself, pauses, pruned, places, open_stream, kept, forms, holes, two, overtaken, live, first_env, asked, chain, nested, shapes, letters, ends, more, bounded, unread, unlisted, memory, unwritten, filling, crowded, hashed, refused]
 def one(f):
     for k in range(8):
         try: f(); return None

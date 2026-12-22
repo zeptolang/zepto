@@ -203,7 +203,8 @@ def tools():
 def trouble():
     """Findings of the second acceptance: a missing program refuses instead of letting everything through, and so on."""
     top = os.path.realpath(tempfile.mkdtemp(prefix="few ")); names = "sh dirname readlink mktemp xargs wc dd cat rm mkdir date sleep ps env".split()
-    for c in names: os.symlink(shutil.which(c, path="/bin:/usr/bin"), top + "/" + c)
+    for c in names:
+        if shutil.which(c, path="/bin:/usr/bin"): os.symlink(shutil.which(c, path="/bin:/usr/bin"), top + "/" + c)  # `ps` is only needed on the Mac
     for gone in ["", "xargs"]:  # without readlink the server does not start
         s = Server(env={"PATH": top})
         os.makedirs(s.top + "/outside"); open(s.top + "/outside/secret.zepto", "w").write("fn SECRET() {}\n"); s.write("p/main.zepto", "fn main() {}\n"); s.write("q/main.zepto", "fn main() {}\n"); os.symlink(s.top + "/outside/secret.zepto", s.dir + "/p/x.zepto")

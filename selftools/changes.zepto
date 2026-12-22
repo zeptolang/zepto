@@ -1505,6 +1505,7 @@ struct ChWalk {
                 self.sets(t, n.name, v, p)
                 parts[self.renamed.get(t + "." + n.name) ?? n.name] = v
             }
+            self.taken(t, name, parts, p)
             self.touch(t, "add", p)
             return ChVal("new " + t, "the new " + name, row=t, parts=parts)
         }
@@ -1529,6 +1530,32 @@ struct ChWalk {
             n.show = f"{name}.count(...)"
             return n
         }
+        return self.row_with(t, name, conds, p)
+    }
+
+    # taken: a new row whose values stand in another one, against a rule `unique` of the table, is refused with 409.
+    fn taken(self, t: str, name: str, parts: {str: ChVal}, p: Pos) {
+        for s in ch_tables(self.c) {
+            if s.name != name { continue }
+            for cols in [[f.name] for f in s.fields if f.unique] + [[x.0 for x in u.cols] for u in s.uniques] {
+                let own = sorted([self.renamed.get(t + "." + c) ?? c for c in cols])
+                if self.ended or not all([c in parts for c in own]) or any(["random_token(" in parts[c].s for c in own]) {
+                    continue
+                }
+                let there = ch_and(ch_not(self.row_with(t, name, [(c, parts[c]) for c in own], p).gone), ch_all([ch_not(parts[c].gone) for c in own]))
+                if there == ch_no or there == ch_yes { continue }
+                let before = self.pc.copy()
+                self.pc.append(there)
+                self.deny(409, f"unique({", ".join(cols)})", p)
+                self.ended = false
+                self.pc = before
+                self.pc.append(ch_not(there))
+            }
+        }
+    }
+
+    # row_with is the row in which these columns have these values, if there is one.
+    fn row_with(self, t: str, name: str, conds: [(str, ChVal)], p: Pos) -> ChVal {
         # Which row it is, is told by the conditions that do not depend on who asks; the others are conditions on it.
         let plain = [x for x in conds if not ch_who(x.1 .s)]
         let keys = [x for x in plain if not ch_constant(x.1 .s)]

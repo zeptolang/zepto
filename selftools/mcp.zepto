@@ -30,7 +30,7 @@ let mcp_tools = [
     McpTool("spec", "The Zepto language sheet (9,000 tokens). With `path`: what that service offers its callers.", ["path string"], true),
     McpTool("context", "A large program in at most `budget` tokens (default 4000): tables, routes, types, signatures, then bodies. `focus` puts a route (\"GET /x\"), function, type or table first, with its callers.", ["path string", "budget integer", "focus string"], true),
     McpTool("explore", "Send a service generated requests and report crashes, 500s and broken rules, each with a test that shows it.", ["path string", "requests integer"], true),
-    McpTool("diff", "What a change means: stored data that would be lost, wider rights, what breaks clients. `old`: a copy of the program from before the change.", ["old string", "path string"], true)
+    McpTool("diff", "What a change means: stored data that would be lost, wider rights, what breaks clients. `old`: a copy of the program from before the change; inside `path` its name must begin with `_`.", ["old string", "path string"], true)
 ]
 
 # McpState is what is kept between the pieces of the input.
@@ -348,8 +348,12 @@ fn mcp_arguments(call: McpCall, t: McpTool, m: {str: Json}) -> str {
         let n, type = x.split(" ")
         types[n] = type
     }
-    for k, v in m.items() {
+    for k, v0 in m.items() {
         let type = types.get(k)
+        let v = match v0 {
+            JFloat(f) if type == "integer" and -1e9 < f < 1e9 and float(int(f)) == f => JInt(int(f))  # 4000.0 is whole
+            _ => v0
+        }
         if type == none {
             return f"`{t.name}` has no argument `{cut_text(k, 60)}`; it takes {", ".join(types.keys())}"
         }
@@ -424,10 +428,15 @@ fn mcp_arguments(call: McpCall, t: McpTool, m: {str: Json}) -> str {
 fn mcp_files(at: str, path: str) {
     let dir = if is_dir(path) { path } else { path[:path.rfind("/")] }
     let names: [str] = []
+    let seen = [0]
     try {
-        zepto_files(dir + "/", "", names, [0])
+        zepto_files(dir + "/", "", names, seen)
     } catch e {
         eprint(e)
+        exit(1)
+    }
+    if seen[0] >= 5000 {
+        eprint("it holds more than 5,000 files and folders, and the compiler reads no further: name a smaller folder")
         exit(1)
     }
     for n in names {
@@ -630,7 +639,13 @@ fn mcp_end(at: str, status: int, why: str) {
     }
     let head = f"exit {status}"
     if why == "time" {
+        let limit = if call.tool == "diff" {
+            "stopped after 60 s, the limit for a comparison"
+        } else {
+            ""
+        }
         head = f"stopped after {call.timeout} s, the limit (`timeout` sets it); output that the program had not written yet is lost"
+        if limit != "" { head = limit }
         if call.tool == "run" and call.service {
             head = f"stopped after {call.timeout} s: a service runs until it is stopped; try its routes with `test`"
         }

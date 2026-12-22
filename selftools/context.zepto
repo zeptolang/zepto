@@ -742,6 +742,12 @@ fn context_command(a: [str]) -> int {
         return 2
     }
     let files, dir = load_files(path)
+    let seen = [0]
+    if dir { zepto_files(go_clean(path) + "/", "", [], seen) }
+    if seen[0] >= 5000 {
+        eprint(f"zepto context: {path} holds more than 5,000 files and folders, and the compiler reads no further: name a smaller folder")
+        return 1
+    }
     let c, d = check_sources(files, dir, (name: str) => "")
     if c == none {
         eprint(d.render(files), end="")

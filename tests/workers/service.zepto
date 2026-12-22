@@ -5,6 +5,12 @@ table Item {
     text: str = ""
 }
 
+// values of any size
+table Pile {
+    name: str unique
+    nums: [int] = []
+}
+
 struct NewItem {
     key: str
     text: str = ""
@@ -34,6 +40,28 @@ route POST "/bump/{id}" (id: int) -> int {
 
 route POST "/big" (key: str, size: int) -> int {
     return Item.add(key=key, text="x" * size).id
+}
+
+route POST "/piles" (name: str, n: int) -> int {
+    return Pile.add(name=name, nums=[i for i in range(n)]).id
+}
+
+route GET "/piles" () -> [[int]] {
+    return [[len(p.nums), if len(p.nums) > 0 { p.nums[0] } else { -1 }, sum(p.nums)] for p in Pile]
+}
+
+route POST "/piles/{id}" (id: int, how: str) -> int {
+    let p = Pile.get(id)
+    if p == none { fail(404, "no such pile") }
+    match how {
+        "add" => p.nums[0] += 1
+        "none" => p.nums = []
+        "more" => p.nums.append(1)
+        "undo" => { p.nums[0] += 1; p.nums.append(2); fail(418, "undone") }
+        "gone" => p.delete()
+        _ => fail(400, "how?")
+    }
+    return id
 }
 
 // tells another service what it has read

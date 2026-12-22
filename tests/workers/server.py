@@ -146,6 +146,21 @@ def once(exe, test, w):
     check("the journal process has ended" not in s.said() and len(children(s.p.pid)) == (1 if w else 0), f"{w}: the journal process is still there", s.said())
     s.kill(); s = Server(test, d, w); check(s.items().keys() == have, f"{w}: the same after a restart", s.items(), have); s.stop()
 
+def piles(exe, test, w):
+    """Values of all sizes, up to those that have a piece of memory of their own, are read, changed, undone and deleted."""
+    d = folder("piles"); s = Server(exe, d, w); want = {}
+    def look(what): a = s.ask("GET", "/piles"); check(a[0] == 200 and json.loads(a[1]) == [[len(v), v[0] if v else -1, sum(v)] for v in want.values()], f"{w}: {what}", a, s.said())
+    for n in (3, 5000, 100000, 700000):
+        i = int(s.ask("POST", f"/piles?name=p{n}&n={n}")[1]); want[i] = list(range(n)); look(f"{n} numbers")
+        for how in ("add", "more", "undo", "add", "add", "none", "gone") if n % 200000 else ("add", "undo", "more"):
+            a = s.ask("POST", f"/piles/{i}?how={how}"); check(a[0] == (418 if how == "undo" else 200), f"{w}: {how}, {n} numbers", a, s.said())
+            if how == "add": want[i][0] += 1
+            if how == "more": want[i].append(1)
+            if how == "none": want[i] = []
+            if how == "gone": del want[i]
+            look(f"after {how}, {n} numbers")
+    s.kill(); s = Server(exe, d, w); look("after a restart"); s.stop()
+
 def journal_killed(exe, test, w):
     if not w: return
     total = 0
@@ -291,7 +306,7 @@ try:
     cpu = "arm64" if platform.machine() in ("arm64", "aarch64") else "amd64"; exes = []
     for rt, name in ((RT, "service"), (RT_TEST, "service-test")):
         exes.append(f"{BOX}/{name}"); subprocess.run([ZC, "build", HERE + "/service.zepto", "-o", exes[-1], "--target", f"{'linux' if LINUX else 'darwin'}/{cpu}", "--rt", rt, "--tls", os.path.dirname(RT) + "/tls_arm64.elf"], check=True)
-    for f in (order, failing, once, twice, big_lines, bell, gone, full, closed, mixed, rewritten, stopped, journal_killed, server_killed):
+    for f in (order, failing, once, twice, big_lines, piles, bell, gone, full, closed, mixed, rewritten, stopped, journal_killed, server_killed):
         if ONLY and f.__name__ != ONLY: continue
         for w in (1, 0):
             t = time.time(); n = len(bad)

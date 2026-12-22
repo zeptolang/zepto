@@ -91,6 +91,11 @@ static SArena *map_arena(u64 npages) {
 }
 
 static void unmap_arena(SArena *a) {
+    if (a->wlisted) { // what waited there was kept (store_keep), and then freed
+        SArena **p = &with_waiting;
+        while (*p != a) p = &(*p)->wnext;
+        *p = a->wnext;
+    }
     i64 lo = 0, hi = store_narenas;
     while (lo < hi) {
         i64 m = lo + (hi - lo) / 2;
@@ -173,7 +178,7 @@ static void give_pages(SArena *a, u64 first, u64 n) {
 
 // One arena without a block is kept, so that a table that grows and shrinks does not map and unmap one all the time.
 static void drop_if_empty(SArena *a) {
-    if (a->a.free_pages != ARENA_PAGES - HEAD_PAGES || a == spare || a->wlisted) return; // (store_sweep comes by again)
+    if (a->a.free_pages != ARENA_PAGES - HEAD_PAGES || a == spare) return;
     if (!spare || spare->a.free_pages != ARENA_PAGES - HEAD_PAGES) {
         spare = a;
         return;

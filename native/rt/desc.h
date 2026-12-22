@@ -54,4 +54,9 @@ static inline u64 float_bits(f64 f) {
     __builtin_memcpy(&w, &f, 8);
     return w;
 }
+// float_order gives the bits of a float as an int that keeps the order: NaN is below everything, -0.0 is 0.0.
+static inline i64 float_order(u64 w) {
+    if (w << 1 > (u64)0x7ff << 53) return INT64_MIN;
+    return w >> 63 ? -(i64)(w << 1 >> 1) : (i64)w;
+}
 #endif

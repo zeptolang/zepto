@@ -353,19 +353,19 @@ void *copyWords(void *p, i64 bytes, i64 kind) {
 // All specialized paths are 100% stable: equal keys preserve original order.
 void sortList(List *l, Desc *d, i64 rev);
 
-// texts_shared: how many bytes do all these texts begin with? They are column col of the keys at the places a[i].at, or
-// without a at i; col is -1 if the keys are the texts.
-typedef struct ColKey { u64 k, next, at; } ColKey; // for sort_by_cols; at: the place of the element in the list
+// texts_shared: how many bytes do all these texts begin with? They are column col of the keys at the places in a, or
+// without a at i; col is -1 if the keys are the texts. The first `from` bytes are known to be the same.
+typedef struct ColKey { u64 low, k; } ColKey; // for sort_by_cols; the lower half of low is the place of the element in the list
 
-static i64 texts_shared(const u64 *keys, const ColKey *a, i64 n, i64 col) {
-#define KEY_TEXT(i) ((const Str *)(col < 0 ? keys[a ? a[i].at : (u64)(i)] : ((const u64 *)keys[a ? a[i].at : (u64)(i)])[col]))
+static i64 texts_shared(const u64 *keys, const ColKey *a, i64 n, i64 col, i64 from) {
+#define KEY_TEXT(i) ((const Str *)(col < 0 ? keys[i] : ((const u64 *)keys[a ? (u32)a[i].low : (u64)(i)])[col]))
     const Str *f = KEY_TEXT(0);
     i64 k = f->len;
     for (i64 i = 1; i < n && k > 0; i++) {
         const Str *s = KEY_TEXT(i);
         if (s == f) continue;
         if (s->len < k) k = s->len;
-        i64 j = 0;
+        i64 j = from;
         while (j + 8 <= k && memcmp(s->p + j, f->p + j, 8) == 0) j += 8;
         while (j < k && s->p[j] == f->p[j]) j++;
         k = j;
@@ -468,23 +468,23 @@ static void sort_by_int(List *l, List *keys, i64 rev) {
     i64 n = l->len;
     const i64 *kd = (const i64 *)keys->data;
     i64 mn = kd[0], mx = kd[0];
-    bool ok = true;
+    i64 down = 0;
     if (!rev) {
         for (i64 i = 1; i < n; i++) {
             i64 v = kd[i];
-            if (v < kd[i - 1]) ok = false;
+            down += v < kd[i - 1];
             if (v < mn) mn = v;
             if (v > mx) mx = v;
         }
     } else {
         for (i64 i = 1; i < n; i++) {
             i64 v = kd[i];
-            if (v > kd[i - 1]) ok = false;
+            down += v > kd[i - 1];
             if (v < mn) mn = v;
             if (v > mx) mx = v;
         }
     }
-    if (ok || mn == mx) return;
+    if (down == 0) return;
     u64 range = (u64)mx - (u64)mn;
 
     if (n <= 64) {
@@ -518,7 +518,7 @@ static void sort_by_int(List *l, List *keys, i64 rev) {
     KV64 *buf = room.p;
     KV64 *cur = buf, *alt = buf + n;
 
-    if (n < 256 || n > 0x7fffffff) {
+    if (n < 256 || n > 0x7fffffff || (range >> 24 && down < n / 64 + 8)) { // nearly sorted: most halves need no merge
         if (l->esz == 8) {
             u64 *ld = (u64 *)l->data;
             for (i64 i = 0; i < n; i++) cur[i].k = rev ? (u64)mx - (u64)kd[i] : (u64)kd[i] - (u64)mn, cur[i].v = ld[i];
@@ -591,250 +591,6 @@ static void sort_by_int(List *l, List *keys, i64 rev) {
     }
 }
 
-// --- keys of int, bool, float and str, alone or in a tuple ---
-//
-// A key is read as a row of numbers that keep its order: an int gives one (with its sign turned), a float one (its bits),
-// a text one for every 7 bytes, with how many bytes were left there in its last byte (8 for 8 or more, so the next number
-// belongs to the same text; fewer: to the next column). Every element carries the next two numbers of its key. The elements
-// are sorted by these, and groups that are still equal go on with the two after them. For reverse=true the numbers are
-// turned around. Every step is stable, so equal keys keep their order.
-
-typedef struct Cols {
-    const u64 *keys;
-    Desc *const *cols;
-    i64 n;    // columns
-    bool one; // the key is no tuple
-    u64 turn; // all ones for reverse=true
-    i64 begin[8]; // of the first columns: how many bytes all texts of the column share
-} Cols;
-
-static inline u64 col_text(const Str *s, i64 from) {
-    i64 left = s->len - from;
-    const u8 *p = s->p + from;
-    if (left >= 8) {
-        u64 w;
-        memcpy(&w, p, 8);
-        return (__builtin_bswap64(w) & ~(u64)255) | 8;
-    }
-    u64 w = 0;
-    if (left >= 4) {
-        u32 a, b;
-        memcpy(&a, p, 4), memcpy(&b, p + left - 4, 4);
-        w = (u64)__builtin_bswap32(a) << 32 | (u64)__builtin_bswap32(b) << (8 * (8 - left));
-    } else if (left > 0) {
-        w = (u64)p[0] << 56 | (u64)p[left >> 1] << (56 - 8 * (left >> 1)) | (u64)p[left - 1] << (56 - 8 * (left - 1));
-    }
-    return w | (u64)left;
-}
-
-static inline u64 col_float(u64 b) { // as cmp_float: NaN is below everything, -0.0 is 0.0
-    if (bits_float(b) != bits_float(b)) return 0;
-    if (b << 1 == 0) b = 0;
-    return b >> 63 ? ~b : b | (u64)1 << 63;
-}
-
-static bool cols_fit(const Desc *d) {
-    if (d->kind != K_TUPLE) return d->kind == K_FLOAT || d->kind == K_STR;
-    for (i64 i = 0; i < d->n; i++) {
-        i64 k = d->args[i]->kind;
-        if (k != K_INT && k != K_BOOL && k != K_FLOAT && k != K_STR) return false;
-    }
-    return true;
-}
-
-typedef struct ColPos { i64 col, from; } ColPos; // where in the key a number is read
-static inline u64 col_word(const Cols *c, u64 at, i64 col) { return c->one ? c->keys[at] : ((const u64 *)c->keys[at])[col]; }
-
-static inline u64 col_number(const Cols *c, u64 at, ColPos p) {
-    if (p.col >= c->n) return 0;
-    u64 w = col_word(c, at, p.col);
-    i64 kind = c->cols[p.col]->kind;
-    return kind == K_STR ? col_text((const Str *)w, p.from) : kind == K_FLOAT ? col_float(w) : w ^ (u64)1 << 63;
-}
-
-static inline ColPos col_after(const Cols *c, ColPos p, u64 k) { // k: the number there, not turned
-    if (p.col < c->n && c->cols[p.col]->kind == K_STR && (k & 255) == 8) return (ColPos){p.col, p.from + 7};
-    return (ColPos){p.col + 1, p.col + 1 < 8 ? c->begin[p.col + 1] : 0};
-}
-
-static inline bool col_less(const ColKey *a, const ColKey *b) {
-    return ((unsigned __int128)a->k << 64 | a->next) < ((unsigned __int128)b->k << 64 | b->next);
-}
-
-static void cols_insert(ColKey *a, i64 n) {
-    for (i64 i = 1; i < n; i++) {
-        ColKey x = a[i];
-        i64 j = i;
-        for (; j > 0 && col_less(&x, &a[j - 1]); j--) a[j] = a[j - 1];
-        a[j] = x;
-    }
-}
-
-static void cols_merge(ColKey *dst, ColKey *src, i64 n) { // the same elements stand in both
-    if (n <= 16) {
-        cols_insert(dst, n);
-        return;
-    }
-    i64 m = n >> 1;
-    cols_merge(src, dst, m);
-    cols_merge(src + m, dst + m, n - m);
-    i64 i = 0, j = m, k = 0;
-    while (i < m && j < n) {
-        bool r = col_less(&src[j], &src[i]);
-        dst[k++] = src[r ? j : i];
-        j += r, i += !r;
-    }
-    if (i < m) memcpy(dst + k, src + i, (u64)(m - i) * sizeof(ColKey));
-    else memcpy(dst + k, src + j, (u64)(n - j) * sizeof(ColKey));
-}
-
-// ColSpan says how the numbers of a group differ: base is subtracted first, bytes are those that differ then.
-typedef struct ColSpan { u64 base, bytes; int n; } ColSpan;
-
-static ColSpan col_span(u64 low, u64 high, u64 diff) {
-    ColSpan r = {0, 0, 0}, s = {low, 0, 0};
-    for (int i = 0; i < 64; i += 8) {
-        if (diff >> i & 255) r.bytes |= (u64)1 << i, r.n++;
-        if ((high - low) >> i) s.bytes |= (u64)1 << i, s.n++;
-    }
-    return s.n < r.n ? s : r; // -2, -1, 0 and 1 differ in every byte, but not when -2 is subtracted
-}
-
-static ColKey *cols_radix(ColKey *from, ColKey *to, i64 n, ColSpan d, int word) { // the last byte first
-    u32 count[8][256];
-    int at[8], m = 0;
-    for (int s = 0; s < 64; s += 8)
-        if (d.bytes >> s & 1) memset(count[m], 0, sizeof count[m]), at[m++] = s;
-#define NUMBER(e) (((const u64 *)&(e))[word] - d.base)
-    for (i64 i = 0; i < n; i++) {
-        u64 x = NUMBER(from[i]);
-        for (int p = 0; p < m; p++) count[p][x >> at[p] & 255]++;
-    }
-    for (int p = 0; p < m; p++) {
-        u32 *c = count[p], sum = 0;
-        for (int b = 0; b < 256; b++) {
-            u32 x = c[b];
-            c[b] = sum, sum += x;
-        }
-        for (i64 i = 0; i < n; i++) to[c[NUMBER(from[i]) >> at[p] & 255]++] = from[i];
-        ColKey *x = from;
-        from = to, to = x;
-    }
-#undef NUMBER
-    return from;
-}
-
-// cols_order sorts a[0..n) by its two numbers.
-static void cols_order(ColKey *a, ColKey *room, i64 n) {
-    if (n <= 24) {
-        cols_insert(a, n);
-        return;
-    }
-    u64 k0 = a[0].k, n0 = a[0].next, kd = 0, nd = 0, kl = k0, kh = k0, nl = n0, nh = n0;
-    bool sorted = true;
-    for (i64 i = 1; i < n; i++) {
-        u64 k = a[i].k, next = a[i].next;
-        kd |= k ^ k0, nd |= next ^ n0;
-        kl = k < kl ? k : kl, kh = k > kh ? k : kh, nl = next < nl ? next : nl, nh = next > nh ? next : nh;
-        sorted &= !col_less(&a[i], &a[i - 1]);
-    }
-    if (sorted) return;
-    ColSpan first = col_span(kl, kh, kd), second = col_span(nl, nh, nd);
-    if (n < 12 * (first.n ? first.n : second.n)) {
-        memcpy(room, a, (u64)n * sizeof(ColKey));
-        cols_merge(a, room, n);
-        return;
-    }
-    bool both = first.n == 0 || first.n + second.n <= 5;
-    ColKey *r = both ? cols_radix(a, room, n, second, 1) : a;
-    r = cols_radix(r, r == a ? room : a, n, first, 0);
-    if (r != a) memcpy(a, r, (u64)n * sizeof(ColKey));
-    if (both || second.n == 0) return;
-    for (i64 lo = 0, hi; lo < n; lo = hi) {
-        for (hi = lo + 1; hi < n && a[hi].k == a[lo].k;) hi++;
-        if (hi - lo > 1) cols_order(a + lo, room, hi - lo);
-    }
-}
-
-static void cols_numbers(const Cols *c, ColKey *a, i64 n, ColPos p) {
-    u64 turn = c->turn;
-#define NUMBERS(field, column, value) \
-    for (i64 i = 0; i < n; i++) { \
-        u64 w = col_word(c, a[i].at, column); \
-        a[i].field = (value) ^ turn; \
-    }
-    i64 kind = c->cols[p.col]->kind;
-    if (kind == K_STR) {
-        for (i64 i = 0; i < n; i++) {
-            u64 k = col_text((const Str *)col_word(c, a[i].at, p.col), p.from);
-            a[i].k = k ^ turn, a[i].next = col_number(c, a[i].at, col_after(c, p, k)) ^ turn;
-        }
-        return;
-    }
-    if (kind == K_FLOAT) NUMBERS(k, p.col, col_float(w))
-    else NUMBERS(k, p.col, w ^ (u64)1 << 63)
-    if (p.col + 1 == c->n) {
-        for (i64 i = 0; i < n; i++) a[i].next = 0;
-        return;
-    }
-    kind = c->cols[p.col + 1]->kind;
-    i64 from = p.col + 1 < 8 ? c->begin[p.col + 1] : 0;
-    if (kind == K_STR) NUMBERS(next, p.col + 1, col_text((const Str *)w, from))
-    else if (kind == K_FLOAT) NUMBERS(next, p.col + 1, col_float(w))
-    else NUMBERS(next, p.col + 1, w ^ (u64)1 << 63)
-#undef NUMBERS
-}
-
-// The keys of a[0..n) are equal before p. Of the groups that are still equal afterwards the largest is done in this call,
-// so the calls are nested at most log2(n) deep.
-static void cols_sort(const Cols *c, ColKey *a, ColKey *room, i64 n, ColPos p) {
-    while (n > 1 && p.col < c->n) {
-        cols_numbers(c, a, n, p);
-        cols_order(a, room, n);
-        i64 big = 0, most = 1;
-        ColPos then = p;
-        for (i64 lo = 0, hi; lo < n; lo = hi) {
-            for (hi = lo + 1; hi < n && a[hi].k == a[lo].k && a[hi].next == a[lo].next;) hi++;
-            if (hi - lo < 2) continue;
-            ColPos q = col_after(c, p, a[lo].k ^ c->turn);
-            q = col_after(c, q, a[lo].next ^ c->turn);
-            if (q.col >= c->n) continue;
-            if (q.from >= 14 && hi - lo > 2) q.from = texts_shared(c->keys, a + lo, hi - lo, c->one ? -1 : q.col);
-            if (hi - lo > most) {
-                if (most > 1) cols_sort(c, a + big, room, most, then);
-                big = lo, most = hi - lo, then = q;
-            } else {
-                cols_sort(c, a + lo, room, hi - lo, q);
-            }
-        }
-        a += big, n = most, p = then;
-    }
-}
-
-static void sort_by_cols(List *l, List *keys, Desc *kd, i64 rev) {
-    i64 n = l->len;
-    bool one = kd->kind != K_TUPLE;
-    Cols c = {(const u64 *)keys->data, one ? &kd : kd->args, one ? 1 : kd->n, one, rev ? ~(u64)0 : 0, {0}};
-    ColKey few[128];
-    Scratch mem __attribute__((cleanup(scratch_end))) = {0, 0};
-    ColKey *a = few;
-    if (n > 64) mem.size = (u64)n * 2 * sizeof(ColKey), a = mem.p = rt_alloc(mem.size, ATOMIC);
-    ColKey *room = a + n;
-    for (i64 i = 0; i < n; i++) a[i].at = (u64)i;
-    for (i64 i = 0; i < c.n && i < 8; i++)
-        if (c.cols[i]->kind == K_STR) c.begin[i] = texts_shared(c.keys, 0, n, one ? -1 : i);
-    cols_sort(&c, a, room, n, (ColPos){0, c.begin[0]});
-    if (l->esz == 8) {
-        u64 *d = (u64 *)l->data, *old = (u64 *)room;
-        memcpy(old, d, (u64)n * 8);
-        for (i64 i = 0; i < n; i++) d[i] = old[a[i].at];
-    } else {
-        u8 *d = (u8 *)l->data, *old = (u8 *)room;
-        memcpy(old, d, (u64)n);
-        for (i64 i = 0; i < n; i++) d[i] = old[a[i].at];
-    }
-}
-
 // --- K_STR sortByKeys ---
 
 static inline u32 short_len(const Str *s) { // of what is behind the shared bytes; 9 for more than 8
@@ -900,7 +656,7 @@ static void permute_list_strkey(List *l, const StrKey *ord, void *scratch) {
 static void sort_by_str(List *l, List *keys, i64 rev) {
     i64 n = l->len;
     Str *const *kd = (Str *const *)keys->data;
-    sort_skip = texts_shared((const u64 *)kd, 0, n, -1);
+    sort_skip = texts_shared((const u64 *)kd, 0, n, -1, 0);
     if (n <= 64) {
         StrKey a[64];
         u64 sv[64];
@@ -1149,7 +905,7 @@ static void permute_list_intstr(List *l, const IntStrKey *ord, void *scratch) {
 static void sort_by_intstr(List *l, List *keys, i64 rev) {
     i64 n = l->len;
     const u64 *kd = (const u64 *)keys->data;
-    sort_skip = texts_shared(kd, 0, n, 1);
+    sort_skip = texts_shared(kd, 0, n, 1, 0);
     if (n <= 48) {
         IntStrKey a[48];
         u64 sv[48];
@@ -1322,11 +1078,248 @@ static void msort_gen(KV64 *dst, KV64 *src, i64 n, Desc *kd, i64 rev) {
     else if (j < n) memcpy(dst + k, src + j, (size_t)(n - j) * sizeof(KV64));
 }
 
+// --- tuples of int, bool, float and str ---
+//
+// Such a key is read as a row of numbers that keep its order: an int gives one (with its sign turned), a float one, a text
+// one for every 7 bytes, with how many bytes were left there in its last byte (8 for 8 or more, so the next number belongs to
+// the same text; fewer: to the next column). Every element carries the next number of its key, the 32 upper bits of the one
+// after it, and its place, which decides between equal ones: so every step is stable. The elements are sorted by these, and
+// groups that are still equal go on behind them. For reverse=true the numbers are turned around.
+// A group that is not told apart after a few rounds is left to msort_gen.
+
+typedef struct Cols {
+    const u64 *keys;
+    Desc *kd;
+    u64 turn;     // all ones for reverse=true
+    i64 begin[8]; // of the first columns: how many bytes all texts of the column share
+} Cols;
+
+typedef struct ColPos { i64 col, from; } ColPos; // where in the key a number is read
+
+static inline u64 col_text(const Str *s, i64 from) {
+    i64 left = s->len - from;
+    const u8 *p = s->p + from;
+    if (left >= 8) {
+        u64 w;
+        memcpy(&w, p, 8);
+        return (__builtin_bswap64(w) & ~(u64)255) | 8;
+    }
+    u64 w = 0;
+    if (left >= 4) {
+        u32 a, b;
+        memcpy(&a, p, 4), memcpy(&b, p + left - 4, 4);
+        w = (u64)__builtin_bswap32(a) << 32 | (u64)__builtin_bswap32(b) << (8 * (8 - left));
+    } else if (left > 0) {
+        w = (u64)p[0] << 56 | (u64)p[left >> 1] << (56 - 8 * (left >> 1)) | (u64)p[left - 1] << (56 - 8 * (left - 1));
+    }
+    return w | (u64)left;
+}
+
+static inline u64 col_number(const Cols *c, u64 at, ColPos p) {
+    if (p.col >= c->kd->n) return 0;
+    u64 w = ((const u64 *)c->keys[at])[p.col];
+    i64 kind = c->kd->args[p.col]->kind;
+    return kind == K_STR ? col_text((const Str *)w, p.from) : (u64)(kind == K_FLOAT ? float_order(w) : (i64)w) ^ (u64)1 << 63;
+}
+
+static inline ColPos col_after(const Cols *c, ColPos p, u64 k) { // k: the number there, not turned
+    if (p.col < c->kd->n && c->kd->args[p.col]->kind == K_STR && (k & 255) == 8) return (ColPos){p.col, p.from + 7};
+    return (ColPos){p.col + 1, p.col + 1 < 8 ? c->begin[p.col + 1] : 0};
+}
+
+static inline bool col_less(const ColKey *a, const ColKey *b) {
+    return ((unsigned __int128)a->k << 64 | a->low) < ((unsigned __int128)b->k << 64 | b->low);
+}
+
+static void cols_merge(ColKey *dst, ColKey *src, i64 n) { // the same elements stand in both
+    if (n <= 16) {
+        for (i64 i = 1; i < n; i++) {
+            ColKey x = dst[i];
+            i64 j = i;
+            for (; j > 0 && col_less(&x, &dst[j - 1]); j--) dst[j] = dst[j - 1];
+            dst[j] = x;
+        }
+        return;
+    }
+    i64 m = n >> 1;
+    cols_merge(src, dst, m);
+    cols_merge(src + m, dst + m, n - m);
+    if (!col_less(&src[m], &src[m - 1])) {
+        memcpy(dst, src, (u64)n * sizeof(ColKey));
+        return;
+    }
+    i64 i = 0, j = m, k = 0;
+    while (i < m && j < n) {
+        bool r = col_less(&src[j], &src[i]);
+        dst[k++] = src[r ? j : i];
+        j += r, i += !r;
+    }
+    if (i < m) memcpy(dst + k, src + i, (u64)(m - i) * sizeof(ColKey));
+    else memcpy(dst + k, src + j, (u64)(n - j) * sizeof(ColKey));
+}
+
+// ColSpan says how the numbers of a group differ: base is subtracted first, bytes are those that differ then.
+typedef struct ColSpan { u64 base, bytes; int n; } ColSpan;
+
+static ColSpan col_span(u64 low, u64 high, u64 diff) {
+    ColSpan r = {0, 0, 0}, s = {low, 0, 0};
+    for (int i = 0; i < 64; i += 8) {
+        if (diff >> i & 255) r.bytes |= (u64)1 << i, r.n++;
+        if ((high - low) >> i) s.bytes |= (u64)1 << i, s.n++;
+    }
+    return s.n < r.n ? s : r; // -2, -1, 0 and 1 differ in every byte, but not when -2 is subtracted
+}
+
+static ColKey *cols_radix(ColKey *from, ColKey *to, i64 n, ColSpan d, bool upper) { // the last byte first
+    u32 count[8][256];
+    int at[8], m = 0;
+    for (int s = 0; s < 64; s += 8)
+        if (d.bytes >> s & 1) memset(count[m], 0, sizeof count[m]), at[m++] = s;
+#define NUMBER(e) ((upper ? (e).k : (e).low >> 32) - d.base)
+    for (i64 i = 0; i < n; i++) {
+        u64 x = NUMBER(from[i]);
+        for (int p = 0; p < m; p++) count[p][x >> at[p] & 255]++;
+    }
+    for (int p = 0; p < m; p++) {
+        u32 *c = count[p], sum = 0;
+        for (int b = 0; b < 256; b++) {
+            u32 x = c[b];
+            c[b] = sum, sum += x;
+        }
+        for (i64 i = 0; i < n; i++) to[c[NUMBER(from[i]) >> at[p] & 255]++] = from[i];
+        ColKey *x = from;
+        from = to, to = x;
+    }
+#undef NUMBER
+    return from;
+}
+
+// cols_order sorts a[0..n).
+static void cols_order(ColKey *a, ColKey *room, i64 n) {
+    if (n < 64) {
+        if (n > 16) memcpy(room, a, (u64)n * sizeof(ColKey));
+        cols_merge(a, room, n);
+        return;
+    }
+    u64 k0 = a[0].k, n0 = a[0].low >> 32, kd = 0, nd = 0, kl = k0, kh = k0, nl = n0, nh = n0;
+    i64 down = 0;
+    for (i64 i = 1; i < n; i++) {
+        u64 k = a[i].k, next = a[i].low >> 32;
+        kd |= k ^ k0, nd |= next ^ n0;
+        kl = k < kl ? k : kl, kh = k > kh ? k : kh, nl = next < nl ? next : nl, nh = next > nh ? next : nh;
+        down += col_less(&a[i], &a[i - 1]);
+    }
+    if (down == 0) return;
+    ColSpan first = col_span(kl, kh, kd), second = col_span(nl, nh, nd);
+    bool both = first.n == 0 || first.n + second.n <= 5;
+    if (n < 24 * (first.n ? first.n : second.n) || down < (both ? n / 64 + 8 : n / 16)) {
+        memcpy(room, a, (u64)n * sizeof(ColKey));
+        cols_merge(a, room, n);
+        return;
+    }
+    ColKey *r = both ? cols_radix(a, room, n, second, false) : a;
+    r = cols_radix(r, r == a ? room : a, n, first, true);
+    if (r != a) memcpy(a, r, (u64)n * sizeof(ColKey));
+    if (both || second.n == 0) return;
+    for (i64 lo = 0, hi; lo < n; lo = hi) {
+        for (hi = lo + 1; hi < n && a[hi].k == a[lo].k;) hi++;
+        if (hi - lo > 1) cols_order(a + lo, room, hi - lo);
+    }
+}
+
+// cols_sort sorts a[0..n), whose keys are equal before p.
+static void cols_sort(const Cols *c, ColKey *a, ColKey *room, i64 n, ColPos p, i64 rounds) {
+    if (rounds == 0 || n <= 4) {
+        KV64 *kv = (KV64 *)a, *tmp = (KV64 *)room;
+        for (i64 i = 0; i < n; i++) {
+            u64 at = (u32)a[i].low;
+            kv[i] = tmp[i] = (KV64){c->keys[at], at};
+        }
+        msort_gen(kv, tmp, n, c->kd, c->turn != 0);
+        for (i64 i = 0; i < n; i++) a[i] = (ColKey){kv[i].v, 0};
+        return;
+    }
+    u64 *next = (u64 *)room, low = ~(u64)0, high = 0;
+    for (i64 i = 0; i < n; i++) {
+        u64 at = (u32)a[i].low, k = col_number(c, at, p), x = col_number(c, at, col_after(c, p, k));
+        a[i].k = k ^ c->turn, next[i] = x;
+        low = x < low ? x : low, high = x > high ? x : high;
+    }
+    int shift = (high - low) >> 32 ? 32 - __builtin_clzll(high - low) : 0;
+    for (i64 i = 0; i < n; i++) a[i].low = (u64)(u32)((next[i] - low) >> shift ^ c->turn) << 32 | (u32)a[i].low;
+    cols_order(a, room, n);
+    for (i64 lo = 0, hi; lo < n; lo = hi) {
+        for (hi = lo + 1; hi < n && a[hi].k == a[lo].k && a[hi].low >> 32 == a[lo].low >> 32;) hi++;
+        if (hi - lo < 2) continue;
+        ColPos q = col_after(c, p, a[lo].k ^ c->turn);
+        if (shift == 0) q = col_after(c, q, (u64)(u32)(a[lo].low >> 32 ^ c->turn) + low); // else it goes on with the whole of that number
+        if (q.col >= c->kd->n) continue;
+        i64 left = rounds - 1;
+        if (q.from >= 14 && hi - lo > 4) {
+            i64 from = q.from;
+            q.from = texts_shared(c->keys, a + lo, hi - lo, q.col, from);
+            if (q.col == p.col && q.from < from + 8 && hi - lo > n / 4) left = 0; // so it would go on for every few bytes
+        }
+        cols_sort(c, a + lo, room, hi - lo, q, left);
+    }
+}
+
+typedef struct Int2Key { u64 b, a, v; } Int2Key;
+
+static void sort_few_int2(List *l, const u64 *keys, i64 rev) { // short lists of two ints
+    i64 n = l->len;
+    Int2Key a[48];
+    u64 turn = rev ? ~((u64)1 << 63) : (u64)1 << 63;
+    for (i64 i = 0; i < n; i++) {
+        const u64 *t = (const u64 *)keys[i];
+        Int2Key x = {t[1] ^ turn, t[0] ^ turn, list_get(l, i)};
+        i64 j = i;
+        for (; j > 0 && ((unsigned __int128)x.a << 64 | x.b) < ((unsigned __int128)a[j - 1].a << 64 | a[j - 1].b); j--) a[j] = a[j - 1];
+        a[j] = x;
+    }
+    for (i64 i = 0; i < n; i++) list_set(l, i, a[i].v);
+}
+
+// sort_by_cols sorts l by such keys, or returns false: the keys are others, or the list is short.
+bool sort_by_cols(List *l, List *keys, Desc *kd, i64 rev) {
+    i64 n = l->len;
+    if (kd->kind != K_TUPLE || n <= 16 || n > 0x7fffffff) return false;
+    for (i64 i = 0; i < kd->n; i++) {
+        i64 k = kd->args[i]->kind;
+        if (k != K_INT && k != K_BOOL && k != K_FLOAT && k != K_STR) return false;
+    }
+    Cols c = {(const u64 *)keys->data, kd, rev ? ~(u64)0 : 0, {0}};
+    i64 up = 1;
+    while (up < n && !lt_gen(c.keys[up], c.keys[up - 1], kd, rev)) up++;
+    if (up == n) return true;
+    ColKey few[128];
+    Scratch mem __attribute__((cleanup(scratch_end))) = {0, 0};
+    ColKey *a = few;
+    if (n > 64) mem.size = (u64)n * 2 * sizeof(ColKey), a = mem.p = rt_alloc(mem.size, ATOMIC);
+    ColKey *room = a + n;
+    for (i64 i = 0; i < n; i++) a[i].low = (u64)i;
+    for (i64 i = 0; i < kd->n && i < 8; i++)
+        if (kd->args[i]->kind == K_STR) c.begin[i] = texts_shared(c.keys, 0, n, i, 0);
+    cols_sort(&c, a, room, n, (ColPos){0, c.begin[0]}, kd->n + 3);
+    if (l->esz == 8) {
+        u64 *d = (u64 *)l->data, *old = (u64 *)room;
+        memcpy(old, d, (u64)n * 8);
+        for (i64 i = 0; i < n; i++) d[i] = old[(u32)a[i].low];
+    } else {
+        u8 *d = (u8 *)l->data, *old = (u8 *)room;
+        memcpy(old, d, (u64)n);
+        for (i64 i = 0; i < n; i++) d[i] = old[(u32)a[i].low];
+    }
+    return true;
+}
+
 void sortByKeys(List *l, List *keys, Desc *kd, i64 rev) {
     i64 n = l->len;
     if (n != keys->len) failc("the list was changed while the keys to sort it were calculated");
     if (n < 2) return;
-    if (kd->kind == K_INT) {
+    if (kd->kind == K_INT || kd->kind == K_FLOAT) {
+        u64 *k = (u64 *)keys->data; // never the list itself: sortList has its own way for these
+        for (i64 i = 0; kd->kind == K_FLOAT && i < n; i++) k[i] = (u64)float_order(k[i]);
         sort_by_int(l, keys, rev);
     } else if (kd->kind == K_STR && n <= 0x7fffffff) {
         sort_by_str(l, keys, rev);
@@ -1334,8 +1327,10 @@ void sortByKeys(List *l, List *keys, Desc *kd, i64 rev) {
         sort_by_bool(l, keys, rev);
     } else if (kd->kind == K_TUPLE && kd->n == 2 && kd->args[0]->kind == K_INT && kd->args[1]->kind == K_STR && n <= 0x7fffffff) {
         sort_by_intstr(l, keys, rev); // a little faster than sort_by_cols: a count and a name are the most frequent key
-    } else if (cols_fit(kd) && n > 8 && n <= 0x7fffffff) {
-        sort_by_cols(l, keys, kd, rev);
+    } else if (kd->kind == K_TUPLE && kd->n == 2 && kd->args[0]->kind == K_INT && kd->args[1]->kind == K_INT && n <= 48) {
+        sort_few_int2(l, (const u64 *)keys->data, rev);
+    } else if (sort_by_cols(l, keys, kd, rev)) {
+        // done
     } else if (n <= 64) {
         KV64 a[64];
         for (i64 i = 0; i < n; i++) a[i].k = list_get(keys, i), a[i].v = list_get(l, i);

@@ -316,6 +316,12 @@ static inline i64 cmp_f64(f64 a, f64 b) { // NaN < everything, NaN == NaN, -0.0 
     return a != a ? (b != b ? 0 : -1) : 1;
 }
 
+static inline bool less_f64(f64 a, f64 b) { return a < b || (a != a && b == b); }
+
+static inline bool lt_f64(u64 a, u64 b, i64 rev) {
+    return rev ? less_f64(bits_float(b), bits_float(a)) : less_f64(bits_float(a), bits_float(b));
+}
+
 static inline bool lt_gen_u64(u64 a, u64 b, Desc *d, i64 rev) {
     return (rev ? rt_cmp(d, b, a) : rt_cmp(d, a, b)) < 0;
 }
@@ -366,43 +372,44 @@ static void msort_i64(i64 *dst, i64 *src, i64 n, i64 rev) {
     else if (j < n) memcpy(dst + k, src + j, (size_t)(n - j) * 8);
 }
 
-static void sort_int_list(i64 *a, i64 n, i64 rev) {
+// room: null, or INT_ROOM(n) bytes; it is taken only if the list is not sorted yet.
+#define INT_ROOM(n) ((n) <= 24 ? 0 : (u64)(n) * ((n) < 256 || (n) > 0x7fffffff ? 8 : 16))
+static void sort_int_list(i64 *a, i64 n, i64 rev, void *room) {
     i64 mn = a[0], mx = a[0];
-    bool ok = true;
+    i64 down = 0;
     if (!rev) {
         for (i64 i = 1; i < n; i++) {
             i64 v = a[i];
-            if (v < a[i - 1]) ok = false;
+            down += v < a[i - 1];
             if (v < mn) mn = v;
             if (v > mx) mx = v;
         }
     } else {
         for (i64 i = 1; i < n; i++) {
             i64 v = a[i];
-            if (v > a[i - 1]) ok = false;
+            down += v > a[i - 1];
             if (v < mn) mn = v;
             if (v > mx) mx = v;
         }
     }
-    if (ok || mn == mx) return;
+    if (down == 0) return;
     if (n <= 24) {
         msort_i64(a, a, n, rev);
         return;
     }
-    if (n < 256 || n > 0x7fffffff) {
-        SCRATCH(room, (u64)n * 8);
-        i64 *tmp = room.p;
-        memcpy(tmp, a, (size_t)n * 8);
-        msort_i64(a, tmp, n, rev);
+    Scratch own __attribute__((cleanup(scratch_end))) = {0, 0};
+    if (!room) own.size = INT_ROOM(n), room = own.p = rt_alloc(own.size, ATOMIC);
+    u64 range = (u64)mx - (u64)mn;
+    if (n < 256 || n > 0x7fffffff || (range >> 24 && down < n / 64 + 8)) { // nearly sorted: most halves need no merge
+        memcpy(room, a, (size_t)n * 8);
+        msort_i64(a, room, n, rev);
         return;
     }
-    u64 range = (u64)mx - (u64)mn;
     int npass = 0;
     for (u64 r = range; r; r >>= 8) npass++;
     u32 cnt[8][256];
     memset(cnt, 0, (size_t)npass * 256 * sizeof(u32));
-    SCRATCH(room, (u64)n * 16);
-    u64 *cur = room.p;
+    u64 *cur = room;
     u64 *alt = cur + n;
     if (!rev) {
         for (i64 i = 0; i < n; i++) {
@@ -439,6 +446,55 @@ static void sort_int_list(i64 *a, i64 n, i64 rev) {
     } else {
         for (i64 i = 0; i < n; i++) a[i] = (i64)((u64)mx - cur[i]);
     }
+}
+
+static void msort_f64(u64 *dst, u64 *src, i64 n, i64 rev) {
+    if (n <= 24) {
+        if (dst != src) memcpy(dst, src, (size_t)n * 8);
+        for (i64 i = 1; i < n; i++) {
+            u64 x = dst[i];
+            i64 j = i;
+            for (; j > 0 && lt_f64(x, dst[j - 1], rev); j--) dst[j] = dst[j - 1];
+            dst[j] = x;
+        }
+        return;
+    }
+    i64 m = n >> 1;
+    msort_f64(src, dst, m, rev);
+    msort_f64(src + m, dst + m, n - m, rev);
+    if (!lt_f64(src[m], src[m - 1], rev)) {
+        memcpy(dst, src, (size_t)n * 8);
+        return;
+    }
+    i64 i = 0, j = m, k = 0;
+    while (i < m && j < n) {
+        if (lt_f64(src[j], src[i], rev)) dst[k++] = src[j++];
+        else dst[k++] = src[i++];
+    }
+    if (i < m) memcpy(dst + k, src + i, (size_t)(m - i) * 8);
+    else if (j < n) memcpy(dst + k, src + j, (size_t)(n - j) * 8);
+}
+
+// Floats are sorted as ints that keep their order. Every NaN and -0.0 has one such int, so with one of them the bits of the
+// elements would be lost: then they are sorted as they are. All memory is taken before the first element is changed.
+static void sort_float_list(u64 *a, i64 n, i64 rev) {
+    if (n <= 24) {
+        msort_f64(a, a, n, rev);
+        return;
+    }
+    bool odd = false, sorted = true;
+    for (i64 i = 0; i < n; i++) odd |= a[i] == (u64)1 << 63 || a[i] << 1 > (u64)0x7ff << 53;
+    for (i64 i = 1; i < n && sorted; i++) sorted = !lt_f64(a[i], a[i - 1], rev);
+    if (sorted) return;
+    SCRATCH(room, INT_ROOM(n));
+    if (odd) {
+        memcpy(room.p, a, (size_t)n * 8);
+        msort_f64(a, room.p, n, rev);
+        return;
+    }
+    for (i64 i = 0; i < n; i++) a[i] = (u64)float_order(a[i]);
+    sort_int_list((i64 *)a, n, rev, room.p);
+    for (i64 i = 0; i < n; i++) a[i] = (i64)a[i] < 0 ? (u64)1 << 63 | -a[i] : a[i];
 }
 
 static void msort_gen_u64(u64 *dst, u64 *src, i64 n, Desc *d, i64 rev) {
@@ -486,15 +542,19 @@ void sortList(List *l, Desc *d, i64 rev) {
         return;
     }
     if (d->kind == K_INT) {
-        sort_int_list((i64 *)l->data, n, rev);
+        sort_int_list((i64 *)l->data, n, rev, 0);
         return;
     }
     u64 *a = (u64 *)l->data;
+    if (d->kind == K_FLOAT) {
+        sort_float_list(a, n, rev);
+        return;
+    }
     if (n <= 24) {
         msort_gen_u64(a, a, n, d, rev);
         return;
     }
-    if (d->kind == K_STR || d->kind == K_FLOAT || d->kind == K_TUPLE) {
+    if (d->kind == K_STR || d->kind == K_TUPLE) {
         sortByKeys(l, l, d, rev); // the elements are their own keys
         return;
     }

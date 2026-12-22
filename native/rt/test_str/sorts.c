@@ -95,20 +95,34 @@ static u64 one(i64 kind, u64 i, Str *same, i64 pre, int alpha, i64 tail) {
     return i;
 }
 
+static void endings(u64 *k, i64 n) { // the texts of a column become ends of one text of a's: every two of them are the same for long
+    i64 col = now->kind == K_TUPLE ? (i64)rnd((u64)now->n) : 0, period = 1 + (i64)rnd(3);
+    if ((now->kind == K_TUPLE ? now->args[col]->kind : now->kind) != K_STR) return;
+    for (i64 i = 0; i < n; i++) {
+        i64 len = (i64)rnd((u64)n + 1);
+        u8 *p = rt_alloc((u64)len, 1);
+        for (i64 q = 0; q < len; q++) p[q] = (u8)('a' + (len - q) % period);
+        Str *s = rt_alloc(sizeof(Str), 0);
+        s->len = len, s->p = p;
+        if (now->kind == K_TUPLE) ((u64 *)k[i])[col] = (u64)s;
+        else k[i] = (u64)s;
+    }
+}
+
 int main(int argc, char **argv) {
     i64 lists = argc > 1 ? atoll(argv[1]) : 4000, bad = 0, items = 0;
     rs = (argc > 2 ? strtoull(argv[2], 0, 10) : 1) * 2654435761u + 1;
     static Desc ti = {.kind = K_INT}, ts = {.kind = K_STR}, tf = {.kind = K_FLOAT}, tb = {.kind = K_BOOL};
     static Desc tis = {.kind = K_TUPLE, .n = 2, .args = {&ti, &ts}}, tii = {.kind = K_TUPLE, .n = 2, .args = {&ti, &ti}};
     Desc *kinds[] = {&ti, &ts, &tf, &tb}, *any = calloc(1, sizeof(Desc) + 10 * sizeof(Desc *));
-    Desc *ds[] = {&ts, &tis, &tii, &tf, any, any, any};
+    Desc *ds[] = {&ts, &tis, &tii, &tf, any, any, any, &ti};
     for (i64 r = 0; r < lists; r++) {
         static const i64 sizes[] = {0, 1, 2, 3, 24, 25, 48, 49, 64, 65, 200, 255, 256, 511, 512, 900, 3000};
         static const i64 pres[] = {0, 0, 1, 7, 8, 9, 40}, tails[] = {1, 7, 8, 9, 20};
         static const int alphas[] = {1, 2, 26, 256};
         i64 n = sizes[rnd(r % 20 ? 14 : 17)], pre = pres[rnd(7)], tail = tails[rnd(5)];
         int alpha = alphas[rnd(4)], rev = (int)rnd(2);
-        int mode = (int)rnd(7);
+        int mode = (int)rnd(8), shape = (int)rnd(6); // shape 0: sorted, 1: nearly, 2: backwards, 3: long texts that begin alike (endings)
         now = ds[mode];
         any->kind = K_TUPLE, any->n = 1 + (i64)rnd(rnd(8) ? 4 : 10);
         for (i64 i = 0; i < any->n; i++) any->args[i] = kinds[rnd(4)];
@@ -126,8 +140,14 @@ int main(int argc, char **argv) {
                 for (i64 q = 0; q < now->n; q++) p[q] = ONE(now->args[q]);
                 k[i] = (u64)p;
             }
-            v[i] = (u64)i, mk[i] = k[i], mv[i] = v[i], ((u64 *)own->data)[i] = k[i];
         }
+        if (shape == 3 && n <= 900) endings(k, n);
+        if (shape < 3) {
+            model(k, v, t, t + n, n, rev);
+            for (i64 i = 0; shape == 2 && i < n / 2; i++) { u64 x = k[i]; k[i] = k[n - 1 - i], k[n - 1 - i] = x; }
+            for (i64 q = n ? 1 + (i64)rnd((u64)n / 30 + 1) : 0; shape == 1 && q > 0; q--) { i64 a = (i64)rnd((u64)n), b = (i64)rnd((u64)n); u64 x = k[a]; k[a] = k[b], k[b] = x; }
+        }
+        for (i64 i = 0; i < n; i++) v[i] = (u64)i, mk[i] = k[i], mv[i] = v[i], ((u64 *)own->data)[i] = k[i];
         model(mk, mv, t, t + n, n, rev);
         sortByKeys(vals, keys, now, rev);
         for (i64 i = 0; i < n; i++)

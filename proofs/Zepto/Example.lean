@@ -80,7 +80,7 @@ def readsX86 (f : Fn) : Bool := (x86Prog f).toBool
 /-- What the check of the stack leads to is not the call, but a word that stops. -/
 def lost (f : Fn) : Fn := { f with rels := f.rels.filter (·.sym != "rt_stack_overflow") }
 #guard !readsArm (put (lost arm) 91 [0xD4200020])
-#guard !readsX86 (put (lost x86) 270 [0x0f, 0x0b, 0x48, 0x89, 0xc0])
+#guard !readsX86 (put (lost x86) 270 [0x0f, 0x0b, 0x48, 0x8b, 0xc0])
 -- an overflow that leads to the message about the stack: words that can be read, and code that is wrong
 #guard readsArm (put arm 29 [0x540007C1]) && !(checkFn (put arm 29 [0x540007C1])).toBool
 #guard readsX86 (put x86 75 [270 - 79]) && !(checkX86 (put x86 75 [270 - 79])).toBool
@@ -95,8 +95,12 @@ def address (at_ : Nat) (sym := "f_tell") : Rel := { arm.rels[3]! with at_, sym 
 #guard readsArm (withRels arm id) && !readsArm (withRels arm (· ++ [address 102])) && !readsX86 (withRels x86 (· ++ [address 321]))
 #guard !readsArm (withRels arm (address 0 :: ·)) && !readsX86 (withRels x86 (address 0 :: ·))
 #guard !readsArm (withRels arm fun l => l.map fun r => if r.at_ = 49 then { r with kind := 1 } else r)
-#guard !readsArm (withRels arm fun l => l.map fun r => if r.at_ = 49 then { r with sym := frameSym } else r)
-#guard !readsX86 (withRels x86 fun l => l.map fun r => if r.at_ = 146 then { r with sym := frameSym } else r)
+#guard !readsArm (withRels arm (· ++ [arm.rels.back!])) && !readsX86 (withRels x86 (· ++ [x86.rels.back!]))
+/-- `work` with the address of a symbol in the first register. -/
+def addrArm (sym : String) : Fn :=
+  withRels (put arm 62 [0x90000000, 0x91000000]) fun l => l.take 5 ++ [{ address 62 sym with kind := 1 }, { address 63 sym with kind := 2 }] ++ l.drop 5
+def addrX86 (sym : String) : Fn := withRels (put x86 105 [0x48, 0x8d, 0x3d, 0, 0, 0, 0]) (· ++ [{ address 108 sym with kind := 4 }])
+#guard readsArm (addrArm "d.0") && !readsArm (addrArm frameSym) && readsX86 (addrX86 "d.0") && !readsX86 (addrX86 frameSym)
 -- the table of lines: the runtime searches it by halves
 #guard !readsArm { arm with lines := arm.lines.reverse } && !readsX86 { x86 with lines := x86.lines.reverse }
 -- a load by the stack pointer and an index; what the system may have put into x18
@@ -123,6 +127,9 @@ def unchecked : Fn := { arm with
 def jumps (t : Nat) : Except String Prog := { arm.before with blocks := arm.before.blocks.modify 0 fun b => b.modify (b.size - 1) ({ · with t }) }.prog true []
 #guard (jumps 1).toBool && !(jumps 8).toBool && !(jumps nowhere).toBool
 #guard !(({} : Code).prog true []).toBool
+-- a value that is known to be a list from here on: only in the reading with marks
+def known (marks : Bool) : Except String (List Op) := { arm.before.blocks[0]![0]! with op := "mov", dst := some 1, a := some 0, hdr := true }.ops marks fun _ => false
+#guard (known true).toOption == some [.set 1 (.op1 .known (.reg 0))] && (known false).toOption == some [.set 1 (.reg 0)]
 /-- An instruction that takes the address of a symbol. -/
 def named (sym : String) : Ins := { arm.before.blocks[0]![0]! with op := "addr", dst := some 0, sym }
 #guard ((named "d.0").ops true fun _ => false).toBool && !((named frameSym).ops true fun _ => false).toBool

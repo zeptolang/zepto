@@ -488,6 +488,16 @@ def table(part=0, parts=1, target='darwin/arm64'):
         fn('i' + c, 'i', memory); to = fns[-1].name
         def through(g, to=to): p, x = g.reg('i'), g.reg('i'); g.ins('addr', p, sym=to); g.ins('callr', x, p, args=[0, 1]); g.ins('ret', a=x)
         fn('i' + c, 'i', through); fns[-1].needs = fns[-2]
+    def bases(g):  # addresses in all registers that calls keep, with no, a short and a long displacement
+        g.words = 48; h, x, z = g.reg('i'), g.reg('i'), g.reg('i'); ps = [g.reg('i') for _ in range(10)]
+        g.ins('mov', h, 0); g.ins('and', z, 0, imm=0)
+        for k, p in enumerate(ps): g.ins('frame', x, imm=k); g.ins('add', p, x, z)
+        g.ins('call', x, sym=fns[0].name, args=[0, 0])
+        for off in (0, 8, 128, 296):
+            for k, p in enumerate(ps): g.ins('mul', h, h, imm=31); g.ins('add', h, h, imm=k); g.ins('store', a=p, imm=off, c=h, size=8)
+            for p in ps: g.ins('load', x, p, imm=off, size=8); g.ins('xor', h, h, x)
+        g.ins('ret', a=h)
+    fn('i', 'i', bases); fns[-1].needs = fns[0]
     def wide(g):  # more arguments on the stack than a short displacement reaches
         h = g.reg('i'); g.ins('const', h, imm=1)
         for v in g.params: g.ins('mul', h, h, imm=31); g.ins('add', h, h, v)

@@ -1,8 +1,8 @@
 """How many mistakes planted into the generator for x86-64 does the checker find?
 
-usage: planted_x86.py [--zc build/zc] [--ref self-x86] [--jobs 2] [--random 300] [--only NAME] [PATH...]
+usage: planted_x86.py [--zc build/zc] [--jobs 2] [--random 300] [--only NAME] [PATH...]
 
-Each mistake below goes into a copy of the compiler of the branch --ref; `irdump` is built from the copy and runs over the IR of the
+Each mistake below goes into a copy of the compiler of this checkout; `irdump` is built from the copy and runs over the IR of the
 programs (PATH as for check.py; default: tests examples), `zcheck` looks at the result. It is found if a function is not accepted, or if
 the compiler itself stops. The modules of irgen.py come first, then the programs. ZCHECK: another checker. Needs build/rt_amd64.elf
 (proofs/dump/build-x86.sh). Exit status 1 if one is not found or does not fit the code."""
@@ -70,7 +70,7 @@ MISTAKES = [
 
 
 def main():
-    a, opt, paths = sys.argv[1:], {"zc": "build/zc", "ref": "self-x86", "jobs": "2", "random": "300", "only": ""}, []
+    a, opt, paths = sys.argv[1:], {"zc": "build/zc", "jobs": "2", "random": "300", "only": ""}, []
     while a:
         x = a.pop(0)
         if x.startswith("--") and x[2:] in opt and a: opt[x[2:]] = a.pop(0)
@@ -81,8 +81,7 @@ def main():
     clean = os.path.join(tmp, "clean")
     for d in ("selfnative", "selfx86"):
         os.makedirs(os.path.join(clean, d))
-        for f in subprocess.check_output(["git", "ls-tree", "--name-only", opt["ref"], d + "/"], cwd=root, text=True).split():
-            if f.endswith(".zepto"): open(os.path.join(clean, f), "wb").write(subprocess.check_output(["git", "show", f"{opt['ref']}:{f}"], cwd=root))
+        for f in glob.glob(os.path.join(root, d, "*.zepto")): shutil.copy(f, os.path.join(clean, d))
 
     # the IR of the programs: the front end is not touched
     ir = os.path.join(tmp, "ir")

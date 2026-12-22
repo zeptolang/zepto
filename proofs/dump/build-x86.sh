@@ -1,19 +1,14 @@
 #!/bin/sh
-# Builds build/irdump-x86 from the sources of the compiler with the generator for x86-64 (selfnative/ and selfx86/ of the branch
-# REF, or of the folder SRC) and dump/main.zepto, dump/x86.zepto. It also takes the runtime for x86-64 from there: build/rt_amd64.elf.
-#   ZC=build/zc proofs/dump/build-x86.sh            REF=self-x86   SRC=DIR   OUT=FILE
+# Builds build/irdump-x86 from the compiler's own sources (selfnative/ and selfx86/, or those of the folder SRC) and dump/main.zepto,
+# dump/x86.zepto. The runtime for x86-64 goes to build/rt_amd64.elf: it says which functions leave their result in al only.
+#   ZC=build/zc proofs/dump/build-x86.sh            SRC=DIR   OUT=FILE
 cd "$(dirname "$0")/../.." || exit 2
-zc=${ZC:-build/zc}; ref=${REF:-self-x86}; out=${OUT:-build/irdump-x86}
+zc=${ZC:-build/zc}; src=${SRC:-.}; out=${OUT:-build/irdump-x86}
 dir=$out-src
 if [ -d "$dir" ]; then rm -r -- "${dir:?}"; fi
 mkdir -p "$dir/selfnative" "$dir/selfx86"
-if [ -n "$SRC" ]; then
-    cp "$SRC"/selfnative/*.zepto "$dir/selfnative/" && cp "$SRC"/selfx86/*.zepto "$dir/selfx86/" || exit 1
-    if [ -f "$SRC/native/rt/rt_amd64.elf" ]; then cp "$SRC/native/rt/rt_amd64.elf" build/rt_amd64.elf || exit 1; fi
-else
-    for f in $(git ls-tree --name-only "$ref" selfnative/ selfx86/ | grep '\.zepto$'); do git show "$ref:$f" > "$dir/$f" || exit 1; done
-    git show "$ref:native/rt/rt_amd64.elf" > build/rt_amd64.elf || exit 1
-fi
+cp "$src"/selfnative/*.zepto "$dir/selfnative/" && cp "$src"/selfx86/*.zepto "$dir/selfx86/" || exit 1
+if [ -f "$src/native/rt/rt_amd64.elf" ]; then cp "$src/native/rt/rt_amd64.elf" build/rt_amd64.elf || exit 1; fi
 # The two lines that are added: where the code of each instruction begins, and what compile_x86 worked with.
 add() {  # add LINE FILE NEW: NEW goes before LINE, which is there once
     [ "$(grep -cFx "$1" "$2")" = 1 ] || { echo "build-x86.sh: not once in $2: $1" >&2; exit 1; }

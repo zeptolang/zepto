@@ -284,7 +284,7 @@ def x86Prog (f : Fn) : Except String (Prog × Nat × List (Nat × Nat)) := do
   let mut rel : HashMap Nat Rel := {}
   for r in f.rels do rel := rel.insert r.at_ r
   let posAt ← linesOf f
-  if !increasing (f.rels.toList.map (·.at_)) || f.rels.any (·.sym == frameSym) then throw "the addresses are not in order"
+  if f.rels.any (·.sym == frameSym) then throw "the frame has no name"
   let cls := f.tidy.isFloat
   let calls := f.tidy.blocks.map fun b => sigsOf cls (xArgLocs slotLoc) b.toList
   let out := stackWords (calls.toList.flatMap (·.map (·.args)))

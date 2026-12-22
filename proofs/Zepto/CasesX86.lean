@@ -141,6 +141,7 @@ def swapped := code "sub" 2 1 0
 #guard !accepts (minusFn swapped swapped sub_)  -- x86_tidy
 #guard !accepts (minusFn sub_ sub_ sub_ (sub := 0x03))  -- the code: an addition
 #guard says (checkX86 (framed 21 0 0 true)) "a write beside the words of the frame"
+#guard says (checkX86 (cast 0 1)) "a value where the collector does not look"
 #guard says (checkCode (minusFn sub_ sub_ (code "sub" (keptReg 3) 0 1))) "the two readings of the instructions do not go together"
 
 end Zepto.Cases

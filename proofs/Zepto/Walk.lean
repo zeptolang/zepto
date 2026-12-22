@@ -286,7 +286,7 @@ def both (a b : Ends) : Ends := match a, b with
       let split (_ : Unit) := both (go { y with facts := (u, b) :: y.facts } c [] (.jmp t)) (go { y with facts := (u, !b) :: y.facts } c [] (.jmp f))
       if y.knows u b then go y c [] (.jmp t)
       else if y.knows u (!b) then go y c [] (.jmp f)
-      else if c.moved && w.stay (c.i, c.p) then split ()
+      else if w.stay (c.i, c.p) then split ()
       else match alone w y c with
       | some (y', c') => go y' c' [] (.br e t f)
       | none => match c.ops, c.x with

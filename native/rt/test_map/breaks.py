@@ -74,6 +74,8 @@ BREAKS = [  # what is wrong then, the text, its replacement, and perhaps another
     ('a loop goes over removed entries', 'if (UNLIKELY(m->dead)) return map_next_live(m, i);', ''),
     ('keys() has removed entries', 'if (m->dead) EACH(m, i) *to++ = e[i << pair];', 'if (false) ;'),
     ('bool keys list has 8-byte elements', 'if (m->kd->kind == K_BOOL) {', 'if (false) {'),
+    ('a key stays in the frame of the caller', 'if (m->how == STR) k = (u64)text_own((Str *)k);', ''),
+    ('only a long key is copied out of the frame', 'if (m->how == STR) k =', 'if (m->how == STR && m->isize) k ='),
     ('clear leaves the index', 'm->count = m->n = m->cap = m->isize = 0, m->tags = 0;', 'm->count = m->n = m->cap = 0;'),
     ('clear leaves the tags', 'm->count = m->n = m->cap = m->isize = 0, m->tags = 0;', 'm->count = m->n = m->cap = m->isize = 0;'),
     ('a map without values', '        m->pair = 1;\n', ''),

@@ -1,8 +1,9 @@
 """As meaning.py, for x86-64: is the meaning that X86.lean gives to the instructions that of a processor?
 
-usage: meaning_x86.py --home DIR [--irdump build/irdump-x86] [--rt build/rt_amd64.elf] [--on darwin,linux] [--jobs 2] [--modules 20] [--seed 1] [--keep DIR]
+usage: meaning_x86.py [--home .] [--zc HOME/build/zc] [--irdump build/irdump-x86] [--rt build/rt_amd64.elf] [--on darwin,linux]
+                      [--jobs 2] [--modules 20] [--seed 1] [--keep DIR]
 
-DIR: a checkout with the generator for x86-64, its compiler in build/zc or build/final/zc and the runtime native/rt/rt_amd64.elf.
+HOME: a checkout with the generator for x86-64 and the runtime native/rt/rt_amd64.elf; zc: a compiler built from it.
 Each module of irgen.py is linked for x86-64 and run, on a Mac by Rosetta (darwin) and in the Linux container (linux, ../bin/dx), whose
 emulator is another one. `zmean` runs it twice more in Lean: the IR before `optimize`, and the bytes of the machine code. All must print the same
 numbers, and the bytes that irdump wrote down must stand in the executables. Then: every form of an instruction that the decoder accepts
@@ -34,13 +35,12 @@ def bytes_missing(dump, exe):
 
 
 def main():
-    a, opt = sys.argv[1:], {"home": "", "irdump": "build/irdump-x86", "rt": "build/rt_amd64.elf", "on": "darwin,linux", "jobs": "2", "modules": "20", "seed": "1", "keep": ""}
+    a, opt = sys.argv[1:], {"home": root, "zc": "", "irdump": "build/irdump-x86", "rt": "build/rt_amd64.elf", "on": "darwin,linux", "jobs": "2", "modules": "20", "seed": "1", "keep": ""}
     while a:
         x = a.pop(0)
         if x.startswith("--") and x[2:] in opt and a: opt[x[2:]] = a.pop(0)
         else: sys.exit(__doc__)
-    if not opt["home"]: sys.exit(__doc__)
-    zc = next((p for p in (os.path.abspath(os.path.join(opt["home"], d)) for d in ("build/final/zc", "build/zc")) if os.path.exists(p)), "zc")
+    zc = os.path.abspath(opt["zc"] or os.path.join(opt["home"], "build", "zc"))
     irdump, rt, systems = os.path.abspath(opt["irdump"]), os.path.abspath(opt["rt"]), opt["on"].split(",")
     tmp = os.path.abspath(opt["keep"] or tempfile.mkdtemp(prefix="meaning-", dir=os.path.join(root, "build")))  # where the container sees it
     os.makedirs(tmp, exist_ok=True)

@@ -23,9 +23,10 @@ which a generator chooses another instruction. If the compiler changes and somet
 | `theorems` | the proofs hold, and rest on nothing else |
 | `programs`, `numbers`, `programs86`, `numbers86` | `zcheck` accepts what this compiler makes (proven for exactly these functions) |
 | `meaning` | the meaning that Lean gives to IR and ARM64 code is that of the processor: 154,000 results, every pattern that the decoder knows |
+| `meaning86` | the same for x86-64, by Rosetta: every form of an instruction that the decoder accepts (by hand also in the Linux container) |
 | `laws` | what is assumed about the runtime (below) |
-| by hand: `tests/rules.py` | every rule of the checker is needed: without it a wrong pair in `Zepto/Cases.lean` is accepted |
-| by hand: `tests/planted.py` | mistakes planted in the compiler (`tests/planted/`) are found |
+| by hand: `tests/rules.py` | every rule of the checker is needed: without it a wrong pair in `Zepto/Cases.lean` or `CasesX86.lean` is accepted |
+| by hand: `tests/planted.py`, `tests/planted_x86.py` | mistakes planted in the compiler (`tests/planted/`) and in the generator for x86-64 are found |
 
 **Assumed** (`COVERAGE.md` has each with its place in our code and the test that fails when it no longer holds): the laws of `Env` in
 `Zepto/Term.lean` (only a call changes the length or data pointer of a list; `map_find`, `map_getOr`, `map_at`, `map_set` mean the same slot;

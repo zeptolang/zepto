@@ -1206,7 +1206,8 @@ static Answer *attempt(Coro *co, Route *r, Req *q) {
 }
 
 // A slice of the hash that has waited longest. Between two slices the loop serves everybody else; when that takes long, the
-// slice is a quarter of it, so that logins come to their end on a busy service too.
+// slice is a quarter of it, so that logins come to their end on a busy service too. More than 30 ms it never is: where a round
+// of the loop takes longer than 120 ms, logins get less than a fifth.
 static void hash_slice(void) {
     if (!hash_first) return;
     i64 now = rt_now(), slice = (now - hashed_at) / 4;

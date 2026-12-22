@@ -79,7 +79,7 @@ def input(s):
     t.join(12)
     if not out or not out[0].endswith(b"once"):
         bad.append(f"a pipe: {out}")
-        s.proc.kill()  # it stands in the second reading
+        os.killpg(s.proc.pid, signal.SIGKILL)  # it stands in the second reading
     os.unlink(s.dir + ".pipe")
     if bad:
         return bad
@@ -132,9 +132,9 @@ def busy(s):
         logins.append(timed(s, "/login", {"name": "a", "password": "x"}))
     stop.append(1)
     [t.join() for t in ts]
-    one, took = statistics.median(rounds), statistics.median(logins)
+    one, took, most = statistics.median(rounds), statistics.median(logins), statistics.median(rounds) * 4 + hash_ms(s, min) / 1000 * 8
     print(f"     a login takes {took * 1000:.0f} ms, the others {one * 1000:.0f} ms; load {os.getloadavg()[0]:.0f}")
-    bad = [f"a login takes {took / one:.1f} rounds"] if took > 8 * one else []
+    bad = [f"a login takes {took / one:.1f} rounds, more than {most / one:.1f}"] if took > most else []
     waits, one = [], hash_ms(s, min)
     for _ in range(15):  # and one login on a service that has nothing else to do holds nobody up
         time.sleep(0.15)
@@ -238,7 +238,8 @@ def flood(s):
     print(f"     a hash takes {one:.0f} ms; other requests: p50 {took[250]:.1f} ms, p99 {took[495]:.1f} ms, longest {took[-1]:.1f} ms; "
           f"without logins: {calm[250]:.1f}, {calm[495]:.1f}, {calm[-1]:.1f} ms; load {os.getloadavg()[0]:.0f}")
     most = float(OPTS.get("p99", 5 * one))  # one after the other each would wait for 20 hashes
-    return [f"p99 is {took[495]:.1f} ms, more than {most:.0f}"] if took[495] > most else []
+    bad = [f"p99 is {took[495]:.1f} ms, more than {most:.0f}"] if took[495] > most else []
+    return bad + [f"p50 is {took[250]:.1f} ms: slices of 1 ms were promised"] * (took[250] > 10)
 
 
 def crowd(s):

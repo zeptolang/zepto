@@ -1,38 +1,23 @@
-"""The differential test of web services: a service is built through Go and natively, both run on
-ports of their own, the same requests go to both, and the answers must be the same byte for byte
-(the Date header aside). After SIGTERM their stdout, stderr and exit status must be the same too.
-In the dev container from the working copy:
+"""The differential test of web services: a service is built by the compiler under test and by the frozen
+reference (reference.py), both run on ports of their own, the same requests go to both, and the answers
+must be the same byte for byte (the Date header aside). After SIGTERM their stdout, stderr and exit
+status must be the same too. In the dev container or on a Mac, from the working copy:
 
-    python3 tests/native/webdiff.py ZEPTO SERVICE.zepto... [--random N] [--seed S] [--ref ZEPTO2]
+    ZEPTO_REF=path/to/zepto-026 python3 tests/native/webdiff.py ZEPTO SERVICE.zepto... [--random N] [--seed S]
 
-The reference is build/zepto-next if it exists (tests/native/ref.sh), else ZEPTO. A service takes
-its port and its data folder as args()[0] and args()[1]. The requests: protocol cases written by
+A service takes its port and its data folder as args()[0] and args()[1]; one that names them itself, such as
+self/tests/_cases/html-*.zepto (--random 300 is enough for these), is changed so. The requests: protocol cases written by
 hand (keep-alive, pipelining, HEAD, chunked bodies, Expect, limits, malformed requests), then N
 random requests (default 50,000) made from the routes of the service, a part of them broken
 (truncated, wrong Content-Length, huge lines, binary garbage, sent byte by byte, cut off), then
 1,000 connections at once. Every request is sent, the writing side closed, and the answer read up
 to the end. The last line is WEBDIFF OK or WEBDIFF FAILED."""
-import concurrent.futures, errno, os, shlex, random, resource, re, shutil, signal, socket, subprocess, sys, tempfile, threading, time
+import concurrent.futures, errno, os, random, resource, re, shutil, signal, socket, subprocess, sys, threading, time
+import reference
 
-def build_both(zepto, ref, svc, t):
-    """The service natively (t/nat) and through Go (t/ref). On a Mac both compilers are Linux executables
-    of the dev container: they build for darwin/arm64 there (as macos_diff.py does) and the services run here."""
-    if sys.platform != "darwin":
-        build([zepto, "build", "--native", svc], t + "/nat")
-        build([ref, "build", svc], t + "/ref")
-        return
-    d = os.path.dirname(os.path.abspath(__file__))  # $ZEPTO_DX, else the nearest bin/dx above, as in macos_diff.py
-    while not os.path.isfile(d + "/bin/dx") and d != "/": d = os.path.dirname(d)
-    dx = os.environ.get("ZEPTO_DX") or d + "/bin/dx"
-    shutil.copy(svc, t + "/svc.zepto")
-    cmd = ("cd %s && ZEPTO_TARGET=darwin/arm64 %s build --native svc.zepto -o nat && GOOS=darwin GOARCH=arm64 %s build svc.zepto -o ref"
-           % (shlex.quote(t), shlex.quote(zepto), shlex.quote(ref)))
-    p = subprocess.run([dx, "sh", "-c", cmd], capture_output=True, text=True)
-    if p.returncode != 0: sys.exit("WEBDIFF FAILED: %s\n%s%s" % (cmd, p.stdout, p.stderr))
-
-def build(cmd, out):
-    p = subprocess.run(cmd + ["-o", out], capture_output=True, text=True)
-    if p.returncode != 0: sys.exit("WEBDIFF FAILED: %s\n%s%s" % (" ".join(cmd), p.stdout, p.stderr))
+def build_both(zepto, svc, t):
+    """The service built by the compiler under test (t/nat) and by the reference (t/ref)."""
+    return reference.both(zepto, svc, t + "/nat", t + "/ref", may_refuse=True)
 
 def connect(port, timeout):
     """A connection to the server; when the ports of this side are used up (macOS keeps closed ones for
@@ -77,35 +62,40 @@ class Server:
         self.out.seek(0), self.err.seek(0)
         return self.out.read(), self.err.read(), self.p.returncode
 
+RESET = b"(reset)"
+
 def exchange(port, parts, slow=0.0, cut=False):
-    """Sends the parts (bytes), closes the writing side and reads the answer to the end."""
+    """Sends the parts (bytes), closes the writing side and reads the answer to the end. RESET stands behind what came before a reset."""
     s = connect(port, 15)
+    out = end = b""
     try:
-        for part in parts:
-            if slow:
-                for i in range(len(part)):
-                    s.sendall(part[i:i + 1])
-                    time.sleep(slow)
-            else:
-                s.sendall(part)
-        if cut:
-            s.close()
-            time.sleep(0.2)  # the server runs the route after the client has gone: before the next request
-            return b"(cut)"
-        s.shutdown(socket.SHUT_WR)
-        out = b""
-        while True:
-            b = s.recv(1 << 16)
-            if not b: break
-            out += b
-        return out
+        try:
+            for part in parts:
+                if slow:
+                    for i in range(len(part)):
+                        s.sendall(part[i:i + 1])
+                        time.sleep(slow)
+                else:
+                    s.sendall(part)
+            if cut:
+                s.close()
+                time.sleep(0.2)  # the server runs the route after the client has gone: before the next request
+                return b"(cut)"
+            s.shutdown(socket.SHUT_WR)
+        except (ConnectionResetError, BrokenPipeError):
+            end = RESET  # what the server has sent before is still there to be read
+        except OSError as e:  # shutdown of a connection that was reset meanwhile
+            if e.errno != errno.ENOTCONN: raise
+            end = RESET
+        while b := s.recv(1 << 16): out += b
+        return out + end
     except (ConnectionResetError, BrokenPipeError):
-        return b"(reset)"
-    except OSError as e:  # shutdown of a connection that was reset meanwhile
-        if e.errno != errno.ENOTCONN: raise
-        return b"(reset)"
+        return out + RESET
     except socket.timeout:
         return b"(timeout)"
+    except OSError as e:
+        if e.errno != errno.ENOTCONN: raise
+        return out + RESET
     finally:
         s.close()
 
@@ -340,30 +330,31 @@ def main():
     a = sys.argv[1:]
     if not a: sys.exit(__doc__)
     zepto = os.path.abspath(a[0])
-    n, seed, ref, services = 50000, 1, None, []
+    n, seed, services = 50000, 1, []
     global ONLY
     i = 1
     while i < len(a):
         if a[i] == "--random": n = int(a[i + 1]); i += 2
         elif a[i] == "--seed": seed = int(a[i + 1]); i += 2
-        elif a[i] == "--ref": ref = os.path.abspath(a[i + 1]); i += 2
         elif a[i] == "--only": ONLY = int(a[i + 1]); i += 2  # one case, sent 5 times, the whole request and answers shown
         else: services.append(a[i]); i += 1
-    if not ref:
-        ref = os.path.join(os.path.dirname(zepto), "zepto-next")
-        if not os.path.exists(ref): ref = zepto
     bad = 0
     for svc in services:
-        t = tempfile.mkdtemp(dir=os.path.dirname(zepto))
+        t = reference.temp()
         try:
-            bad += one(zepto, ref, svc, t, n, seed)
+            bad += one(zepto, svc, t, n, seed)
         finally:
             shutil.rmtree(t, ignore_errors=True)
     print("WEBDIFF OK" if bad == 0 else "WEBDIFF FAILED")
     sys.exit(1 if bad else 0)
 
-def one(zepto, ref, svc, t, n, seed):
-    build_both(zepto, ref, svc, t)
+def one(zepto, svc, t, n, seed):
+    text = open(svc, "rb").read(); new = reference.service(text)
+    if new != text:
+        svc = os.path.join(t, os.path.basename(svc)); open(svc, "wb").write(new)
+    if not build_both(zepto, svc, t):
+        print("%s: refused by both with the same text" % svc)
+        return 0
     r = random.Random(seed)
     routes = routes_of(open(svc).read())
     cases = [(c, 0.0, False) for c in HAND]
@@ -373,7 +364,7 @@ def one(zepto, ref, svc, t, n, seed):
         if k < 0.15: raw = broken(r, raw)
         cases.append(([raw], 0.001 if r.random() < 0.0005 else 0.0, r.random() < 0.003))
     servers = [Server(t + "/ref", t + "/rw"), Server(t + "/nat", t + "/nw")]
-    diffs, shown = 0, 0
+    diffs, shown, resets = 0, 0, 0
     if ONLY is not None:
         parts, slow, cut = cases[ONLY]
         print("request %d: %r ... %r (%d bytes), slow %s, cut %s" % (ONLY, b"".join(parts)[:300], b"".join(parts)[-300:], len(b"".join(parts)), slow, cut))
@@ -395,6 +386,13 @@ def one(zepto, ref, svc, t, n, seed):
                 for s in servers:
                     s.p.kill()
                 return diffs + 1
+            # 0.2.6 resets a connection that it closes while bytes of the client are unread, native does not: the answers must be the
+            # same. If the reset has taken a part of the answer from the client, both are asked again until it is whole.
+            for again in range(20):
+                if got[0] == got[1] or not got[0].endswith(RESET) or got[1].endswith(RESET): break
+                resets += again == 0
+                if got[0] == got[1] + RESET and got[1]: got[0] = got[1]
+                else: got = [norm(exchange(s.port, parts, slow, cut)) for s in servers]
             if got[0] != got[1]:
                 diffs += 1
                 if shown < 8:
@@ -455,7 +453,7 @@ def one(zepto, ref, svc, t, n, seed):
     global HCOUNT
     extra = ", %d random values for pages" % HCOUNT if HCOUNT else ""
     HCOUNT = 0
-    print("%s: %d requests (%d random, seed %d%s) and 1,000 connections at once: %d differ" % (svc, len(cases), n, seed, extra, diffs))
+    print("%s: %d requests (%d random, seed %d%s) and 1,000 connections at once: %d differ%s" % (svc, len(cases), n, seed, extra, diffs, ", %d with a reset by 0.2.6" % resets if resets else ""))
     return diffs
 
 if __name__ == "__main__": main()

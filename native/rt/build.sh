@@ -1,11 +1,12 @@
 #!/bin/sh
-# Builds the runtime blob native/rt/rt_arm64.elf from the C files next to it. The blob is committed,
-# so building the compiler needs no C compiler; run this only after changing the runtime:
-#   bin/dx sh native/rt/build.sh        (GCC 14 and binutils for aarch64, as in the dev container)
-# HOOKS=FILE makes another one instead, for tests: it obeys ZEPTO_TEST_FSYNC and ZEPTO_TEST_KILL (journal.c).
+# Builds a runtime for tests from the C files next to it, where there is GCC and no LLVM, as in the dev container (GCC 14
+# and binutils for aarch64). The committed images are of LLVM: after a change of the runtime run release/rt_image.sh.
+#   HOOKS=FILE bin/dx sh native/rt/build.sh    it obeys ZEPTO_TEST_FSYNC and ZEPTO_TEST_KILL (journal.c)
+# Without HOOKS it writes rt_arm64.elf beside itself, for a copy of the folder (tests/test_runtime.sh).
 # The blob is one position-independent image with no relocations and no libc. The compiler copies it
 # into every program and calls its functions by the addresses in its symbol table.
 set -e
+export LC_ALL=C # the order of `*` is in the blob
 out=rt_arm64.elf hooks=
 [ -z "$HOOKS" ] || { out=$(realpath -m "$HOOKS") hooks=-DZEPTO_RUNTIME_TESTS; mkdir -p "$(dirname "$out")"; }
 cd "$(dirname "$0")"

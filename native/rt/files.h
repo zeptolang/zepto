@@ -15,6 +15,7 @@ Str *rt_errno_text(i64 e);
 const char *cpath(Str *p); // with a NUL at the end, or 0 if the path holds a NUL
 i64 sys_open(const char *p, i64 flags, i64 mode);
 void sys_close(i64 fd);
+Str *rt_read_to_end(i64 fd, i64 first, i64 *e);
 i64 sys_unlink(const char *p);
 i64 sys_rmdir(const char *p);
 void make_dirs(Str *path, i64 mode); // os.MkdirAll; fails with "path: text"

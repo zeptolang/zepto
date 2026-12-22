@@ -1,0 +1,11 @@
+--- a/selfnative/opt.zepto
++++ b/selfnative/opt.zepto
+@@ -185,7 +185,7 @@
+     let konst: {int: int} = {}
+     for b in f.blocks {
+         for ins in b.ins {
+-            if ins.op == "mov" and not ins.hdr and defs[ins.dst] == 1 and defs[ins.a] == 1 and ins.dst != ins.a and f.cls[ins.dst] == f.cls[ins.a] {
++            if ins.op == "mov" and not ins.hdr and defs[ins.dst] == 1 and (defs[ins.a] == 1 or ins.a in f.params) and ins.dst != ins.a and f.cls[ins.dst] == f.cls[ins.a] {
+                 repl[ins.dst] = ins.a
+             } elif ins.op == "const" and defs[ins.dst] == 1 {
+                 konst[ins.dst] = ins.imm

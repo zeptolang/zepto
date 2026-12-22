@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One large table under a mixed load (service/main.zepto, gosvc/main.go): start-up, memory, pauses, throughput, latency.
+"""One large table under a mixed load (service/main.zepto): start-up, memory, pauses, throughput, latency.
   bench.py LOAD ROWS NAME=BINARY=DATAFILE... [--rate R] [--seconds S] [--rounds N] [--dir D] [--mix M] [--port P]
 The servers take turns in every round. Closed loop first (throughput), then an open loop at R requests a second (latency
 from the moment at which a request was due). Prints one JSON line per server and round, then the medians."""
@@ -24,7 +24,7 @@ def one(a, name, binary, data):
     folder = tempfile.mkdtemp(dir=a.dir)
     p = None
     try:
-        to = os.path.join(folder, "items.jsonl" if "go" in name else "tables.jsonl")
+        to = os.path.join(folder, "tables.jsonl")
         if data != "-": subprocess.run(["cp", *(["-c"] if sys.platform == "darwin" else []), data, to], check=True)
         t = time.time()
         p = subprocess.Popen([binary, str(a.port), folder], stderr=subprocess.PIPE, env={**os.environ, "ZEPTO_GC_STATS": "1"})

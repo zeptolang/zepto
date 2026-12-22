@@ -20,6 +20,7 @@
 // before, and not all that wait. Where nothing can be reserved the server writes the line itself, and only fsync is left to
 // the process: `direct` says how far. Before it writes one, the process must be done with all lines in the ring.
 #include "jproc.h"
+#include "record.h"
 #include "files.h"
 #include "strings.h"
 #include "wait.h"
@@ -184,6 +185,7 @@ static void no_file_limit(void) { // the server has asked already, and says whic
 Str *env_(Str *name);
 
 bool jproc_wanted(void) {
+    if (rec_on) return false; // a recording holds what one process has asked the system for
     Str *v = env_(S("ZEPTO_WORKERS"));
     if (!v || v->len > 4) return false;
     i64 n = 0;

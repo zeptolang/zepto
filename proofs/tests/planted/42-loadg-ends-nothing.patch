@@ -1,0 +1,11 @@
+--- a/selfnative/opt.zepto
++++ b/selfnative/opt.zepto
+@@ -67,7 +67,7 @@
+             }
+             continue
+         }
+-        if ins.dst != -1 { kill(ins.dst) }
++        if ins.dst != -1 and ins.op != "loadg" { kill(ins.dst) }
+     }
+ }
+ 

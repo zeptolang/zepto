@@ -1,0 +1,11 @@
+--- a/selfnative/regalloc.zepto
++++ b/selfnative/regalloc.zepto
+@@ -237,7 +237,7 @@
+         live_out.append([0] * words)
+     }
+     let changed = true
+-    while changed {
++    for round in range(2) {  # backwards: the second round brings what the loops need
+         changed = false
+         for bi in range(nb - 1, -1, -1) {
+             let b = f.blocks[bi]

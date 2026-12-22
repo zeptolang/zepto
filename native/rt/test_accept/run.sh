@@ -1,7 +1,7 @@
 #!/bin/sh
 # The acceptance of table.c, journal.c and schema.c, apart from the tests of their authors (test_table).
 #   run.sh mac OUT                 sanitizers on a simulated system: the model, crashes at every call, failing memory, regressions
-#   run.sh linux ZEPTO OUT         in the container: the real runtime beside the Go build (zepto 0.2.4 or later)
+#   run.sh linux ZEPTO OUT         in the container: the real runtime beside the last one in Go (ZEPTO is Zepto 0.2.6)
 here=$(cd "$(dirname "$0")" && pwd)
 case $1 in
 mac)

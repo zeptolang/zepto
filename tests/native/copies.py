@@ -2,7 +2,7 @@
 """A `str` method that changes something makes its route one that changes something, also when an f-string, `print`, `str(...)`
 or an html string calls it; and `row.by.get(k, [])` and `row.by.setdefault(k, [])` give copies. Both were wrong in 0.2.6 (the
 second also in its Go build), so the answers are written down here.
-    python3 tests/native/copies.py ZEPTO        (`ZEPTO build --native FILE -o OUT`)       the last line is COPIES OK or COPIES FAILED"""
+    python3 tests/native/copies.py ZEPTO              the last line is COPIES OK or COPIES FAILED"""
 import http.client, os, shutil, socket, subprocess, sys, tempfile, time
 here = os.path.dirname(os.path.abspath(__file__)); tmp = tempfile.mkdtemp(); bad = 0
 x, y = "!" + "x" * 20, "!" + "y" * 20
@@ -29,7 +29,7 @@ def service(steps):
             except (OSError, http.client.HTTPException) as e: bad += 1; print(f"{step}: {e!r}, the service ended with {p.poll()}"); return
             if want is not None and got != want: bad += 1; print(f"{step}:\n  got  {got[:400]}\n  want {want[:400]}")
     finally: p.terminate(); p.wait()
-b = subprocess.run([os.path.abspath(sys.argv[1]), "build", "--native", here + "/web/copies.zepto", "-o", tmp + "/svc"], capture_output=True, text=True)
+b = subprocess.run([os.path.abspath(sys.argv[1]), "build", here + "/web/copies.zepto", "-o", tmp + "/svc"], capture_output=True, text=True)
 if b.returncode: bad = 1; print(b.stdout + b.stderr)
 else: service(STEPS); service([("GET /show", ROW)])  # and what the data file holds
 shutil.rmtree(tmp); print("COPIES", "FAILED" if bad else "OK"); sys.exit(bad > 0)

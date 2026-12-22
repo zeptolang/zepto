@@ -23,7 +23,6 @@ void write_file(void *path, void *text);
 
 // what the runtime has asked of core.c since sim.c was written
 bool rt_in_route, rt_in_test;
-_Noreturn void overflow(void) { failc("integer overflow"); }
 
 static char *counters, *shared; // libFuzzer's counters of this process, and of the last child
 static unsigned long ncounters;

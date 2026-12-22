@@ -1,6 +1,6 @@
 # The back half of the native compiler, written in Zepto: from the text of the intermediate
-# representation to the executable file, byte for byte as native.Build in Go writes it.
-#   zepto build --native --emit-ir prog.ir PATH        the text of the module (native/irtext.go)
+# representation to the executable file, byte for byte as native.Build in Go wrote it.
+#   zc emit-ir PATH -o prog.ir                         the text of the module (selfgen/text.zepto)
 #   selfnative prog.ir native/rt/rt_arm64.elf OUT [--tls TLS.elf]
 # Steps: read_ir (ir.zepto), optimize (opt.zepto), allocate (regalloc.zepto), compile_arm64
 # (arm64.zepto, encode.zepto), link and build_elf (link.zepto), build_macho with its signature (macho.zepto).
@@ -20,10 +20,10 @@ fn load_tls_for(m: Module, rt_path: str, tls_path: str) -> TlsImage? {
     if p == "" { p = env("ZEPTO_TLS") ?? "" }
     if p == "" { p = default_tls_path(rt_path, m.target.split("/")[-1]) }
     if not file_exists(p) { fail(f"native: TLS blob not found: {p}") }
-    return load_tls(read_file(p).bytes())
+    return load_tls(read_file(p))
 }
 
-fn build(m: Module, rt: RtImage, tls: TlsImage? = none) -> [int] {
+fn build(m: Module, rt: RtImage, tls: TlsImage? = none) -> str {
     if m.target != "linux/arm64" and m.target != "darwin/arm64" { fail(f"native: target {m.target} is not supported yet") }
     check_images(m, rt, tls, 183)
     let darwin = m.target == "darwin/arm64"
@@ -56,10 +56,10 @@ fn main() {
     }
     try {
         let m = read_ir(read_file(pos[0]))
-        let rt = load_rt(read_file(pos[1]).bytes())
+        let rt = load_rt(read_file(pos[1]))
         let tls = load_tls_for(m, pos[1], tls_path)
         let out = build(m, rt, tls)
-        write_file(pos[2], bytes(out))
+        write_file(pos[2], out)
         make_executable(pos[2])
     } catch e {
         eprint(e)

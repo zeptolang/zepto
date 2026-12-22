@@ -226,18 +226,19 @@ def build(zepto, program="service.zepto"):
     return out
 
 
-def dial(port, timeout, k=None):
-    """A connection to the service. A busy Mac may have no free port for the client's side: that says nothing about the service."""
+def dial(port, timeout, make=socket.socket):
+    """A connection to the service. A busy Mac may have no free port for the client's side, and it resets the 129th connection that
+    waits to be accepted, after 5 ms already: that says nothing about the service."""
     until = time.time() + 40
     while True:
-        k = k or socket.socket()
+        k = make()
         k.settimeout(timeout)
         try:
             k.connect(("127.0.0.1", port))
             return k
         except OSError as e:
-            if e.errno != errno.EADDRNOTAVAIL or time.time() > until:
-                k.close()
+            k.close()
+            if e.errno not in (errno.EADDRNOTAVAIL, errno.ECONNRESET) or time.time() > until:
                 raise
             time.sleep(0.1)
 

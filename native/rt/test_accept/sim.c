@@ -104,6 +104,18 @@ void *rt_alloc(u64 size, int kind) {
     }
     return p;
 }
+// Gone at once, so that the sanitizer sees who still reads it. What is no block of rt_alloc stays, as in gc.c: the data of a map
+// or a list in a row lies in the block of the row.
+int __sanitizer_get_ownership(const volatile void *p);
+void rt_free_block(void *p, u64 size) {
+    (void)size;
+#if __has_feature(address_sanitizer)
+    if (!__sanitizer_get_ownership(p)) return;
+    for (i64 i = nrequest; i-- > 0;)
+        if (request[i] == p) { request[i] = 0; break; }
+    free(p);
+#endif
+}
 
 // The memory of the tables (store.h). What is freed is gone at once, and what is retired is gone when the request is over, as
 // if a collection ran there and found no pointer to it.
@@ -133,6 +145,22 @@ void store_retire(void *p) {
     if (nwaiting == capwaiting) capwaiting = capwaiting ? capwaiting * 2 : 1024, waiting = realloc(waiting, capwaiting * sizeof *waiting);
     waiting[nwaiting++] = b;
 }
+
+// The limit for memory: here every allocation can be made to fail, and so can the question whether a row may grow.
+u64 rt_limit = (u64)1 << 60, rt_limit_grow = 0, rt_held = 1;
+bool rt_room_to_grow(void) {
+    void *p = store_alloc(8);
+    if (p) store_free(p);
+    return p != 0;
+}
+u64 store_held(void) { return 0; }
+Str *rt_size_text(u64 bytes) { return rt_sprintf("%d bytes", (i64)bytes); }
+Str *rt_limit_text(void) { return S("none"); }
+bool rt_limit_look(void) { return false; }
+bool rt_limit_is_off(void) { return true; }
+bool rt_is_no_memory(Str *msg) { return str_startswith(msg, S("out of memory")); }
+bool rt_reserve(bool on) { return on; }
+_Noreturn void rt_no_memory(void) { failc("out of memory"); }
 
 // table.c is compiled with this in the place of store_same: whenever it says that nothing has changed, all is compared.
 bool store_same(Desc *d, u64 v, u64 clone);
@@ -282,7 +310,11 @@ i64 sim_call(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f_) {
         break;
     }
     case 57: fds[a].open = false, r = 0; break;
-    case 62: fds[a].pos = b, r = b; break;
+    case 62: { // lseek: from the start, from where it is, from the end
+        i64 k = fds[a].file, from = c == 1 ? fds[a].pos : c == 2 && k >= 0 ? D->f[k].len : 0;
+        r = fds[a].pos = from + b;
+        break;
+    }
     case 63: {
         File *f = &D->f[fds[a].file];
         i64 k = f->len - fds[a].pos;

@@ -1,4 +1,5 @@
 import Model
+import Reclaim
 import Std.Data.TreeMap
 /-!
 # A trace of the real store, step by step in the model
@@ -101,7 +102,7 @@ def prog : Prog Route D (Nat × UInt64) Out where
     if s.failed then ⟨none, (mix s.acc 666, true), none⟩
     else ⟨if s.changed then some s.d else none, (s.acc, false), if (r.secs.getD l.1 (0, [])).1 = 0 then none else some (l.1 + 1, s.acc)⟩
 
-/-- What the prototype does (wt/mc-proto); a failed fsync ends it, so `lossKept` and `cutSynced` do not matter. -/
+/-- What the prototype does (branch `mc-proto`); a failed fsync ends it, so `lossKept` and `cutSynced` do not matter. -/
 def today : Rules := { clockCapped := false, effectWaits := false, cutSynced := false, openSyncs := false, lossKept := false }
 
 /-- The model beside the trace. The C code counts changes from the last start: `base` changes were there then, and `seq0` is the
@@ -117,8 +118,12 @@ structure Counts where
   changes : Nat := 0
   reruns : Nat := 0
   crashes : Nat := 0
-  /-- reruns that the model does not have: a route on a snapshot begins a change of which nothing comes -/
+  /-- of these, thrown away without a result (`Act.again`): it began a change of which nothing came -/
   extra : Nat := 0
+  /-- known: `fetch` tells what is not on the disk yet, and does not wait as `send` does (one rule in the model, `effectWaits`) -/
+  fetched : Nat := 0
+  /-- known: a later section that looks at no table takes no lock, so its answer does not wait, though the route has seen more -/
+  unlocked : Nat := 0
   /-- how many changes a reader was behind when it ended -/
   behind : Nat := 0
   rows : Nat := 0
@@ -151,7 +156,7 @@ def event (m : Sim) (c : Counts) (line : String) : Except String (Sim × Counts)
   let (m, c) ← match what, ns with
     | "route", _ :: ws => do
       let x ← conn m
-      let m := { m with s := m.s.setConn i { x with todo := [route (ws.filter fun _ => true)] } }
+      let m := { m with s := m.s.setConn i { x with todo := [route ws] } }
       pure ({ m with s := ← need (step prog today m.s (.start i)) "the model cannot start a request here" }, c)
     | "snap", [_, k] => do
       let m ← act (.snap i)
@@ -161,26 +166,33 @@ def event (m : Sim) (c : Counts) (line : String) : Except String (Sim × Counts)
       pure (m, c)
     | "lock", _ => pure (← act (.lock i), c)
     | "end", [_, e, w, out, failed, last] => do
-      let snapped ← match (← conn m).phase with | .snap _ _ _ k _ => pure (some k) | .locked .. => pure none | _ => throw "it does not run"
-      let m' ← act (.run i)
-      let some q := (← conn m').queue.getLast? | throw "it starts again in the model"
-      if (← conn m').req != (← conn m).req || m'.s.order.length = m.s.order.length then throw "it starts again in the model, and is over in the code"
-      want "what it has read" q.out (out.toUInt64, failed = 1)
-      want "the number that its answer waits for" (if snapped.isSome || e = 1 then 0 else m.seq0 + q.k - m.base) w
-      want "the number of changes" m'.s.last (m.base + last)
-      let g := (m'.s.segs[m'.s.last]?).map (·.d.1.rows.size)
-      pure (m', { c with sections := c.sections + 1, changes := c.changes + (m'.s.last - m.s.last), rows := max c.rows (g.getD 0)
-                         behind := max c.behind (m.s.last - snapped.getD m.s.last) })
-    | "again", _ => do
       let x ← conn m
-      let .snap r l _ k _ := x.phase | throw "it does not run on a snapshot"
-      let m' ← act (.run i)
+      -- known (`Counts.unlocked`): a later section that looks at nothing takes no lock, whoever has it; in the model it takes it
+      let bare := x.phase matches .ready _ _ (_ + 1) _ _
+      let s ← if bare then need (step prog today { m.s with lock := none } (.lock i)) "it cannot go on" else pure m.s
+      let snapped ← match (← conn { m with s }).phase with
+        | .snap _ _ _ k _ => pure (some k) | .locked .. => pure none | _ => throw "it does not run"
+      let s ← need (step prog today s (.run i)) "the model cannot do this (end)"
+      let x ← need (s.conn? i) "no such connection"
+      let some q := x.queue.getLast? | throw "it starts again in the model, and is over in the code"
+      if s.order.length = m.s.order.length then throw "it starts again in the model, and is over in the code"
+      want "what it has read" q.out (out.toUInt64, failed = 1)
+      want "the number that its answer waits for" (if snapped.isSome || bare || e = 1 then 0 else m.seq0 + q.k - m.base) w
+      want "the number of changes" s.last (m.base + last)
+      let s := if bare then { s.setConn i { x with queue := x.queue.dropLast ++ [{ q with free := true }] } with lock := m.s.lock } else s
+      let early := if snapped.isNone && q.k > m.s.dur then 1 else 0
+      pure ({ m with s }, { c with
+        sections := c.sections + 1, changes := c.changes + (s.last - m.s.last), behind := max c.behind (s.last - snapped.getD s.last)
+        rows := max c.rows ((s.segs[s.last]?).elim 0 (·.d.1.rows.size))
+        fetched := c.fetched + (if e = 1 then early else 0), unlocked := c.unlocked + (if bare && e != 1 then early else 0) })
+    | "again", _ => do
+      let .snap r l _ k _ := (← conn m).phase | throw "it does not run on a snapshot"
       let c := { c with reruns := c.reruns + 1 }
-      if let .ready _ _ _ true _ := (← conn m').phase then if (← conn m').queue.length = x.queue.length then return (m', c)
-      -- the model has no step for this: it only looks at what comes of a route
+      let m' ← act (.run i)
+      if (← conn m').phase matches .ready _ _ _ true _ then if m'.s.order.length = m.s.order.length then return (m', c)
       let g ← need m.s.segs[k]? "no such tables"
       if !(r.run l g.d m.s.now).tried then throw "it starts again in the code, without a reason"
-      pure ({ m with s := m.s.setConn i { x with phase := .ready r (prog.start r) 0 true none } }, { c with extra := c.extra + 1 })
+      pure (← act (.again i), { c with extra := c.extra + 1 })
     | "leave", _ => do
       let m' ← act (.leave i)
       if m'.s.refused.length != m.s.refused.length then throw "the answer leaves, and the model says 500"
@@ -212,5 +224,50 @@ def event (m : Sim) (c : Counts) (line : String) : Except String (Sim × Counts)
     want "the snapshot for readers" m.s.cur (m.base + nat cur)
     want "what counts as stored" m.s.dur (m.base + nat dur)
   return (m, c)
+
+/-! ## The reader of `mc_begin`
+
+For the lines `p ...` (sched.c, `stale`) the model is `Reclaim.Proto`, in which the blocks of old snapshots are used again. -/
+
+structure Begin where
+  s : Reclaim.Proto := ⟨0, 1 :: List.replicate 99 0, 2, none, none, none, false⟩
+  /-- where each block of the model lies in the shared memory; 0: it was not used yet -/
+  places : List Nat := List.replicate 100 0
+  /-- the epoch of every snapshot that was shown, and its number in the model -/
+  numbers : List (Nat × Nat) := []
+  /-- the number of the snapshot that the reader has taken, when the second look was content -/
+  took : Nat := 0
+
+/-- The block of the reader is free, or holds a later snapshot (`Reclaim.broken` sees only the first). -/
+def Begin.lost (b : Begin) : Bool := b.took != 0 && b.s.addr.any fun i => b.s.mem.getD i 0 != b.took
+
+/-- Two blocks change their names, so that the free block that the model takes next is the one that the code has taken. -/
+def Begin.swap (b : Begin) (i j : Nat) : Begin :=
+  let f k := if k = i then j else if k = j then i else k
+  let flip (l : List Nat) := l.mapIdx fun k _ => l.getD (f k) 0
+  { b with places := flip b.places, s := { b.s with cur := f b.s.cur, mem := flip b.s.mem, addr := b.s.addr.map f } }
+
+/-- `twice`: the store is repaired. -/
+def Begin.event (twice : Bool) (b : Begin) (line : String) : Except String Begin := do
+  let act (b : Begin) (a : Reclaim.PAct) : Except String Begin :=
+    return { b with s := ← need (Reclaim.pstep twice b.s a) s!"mc_begin: the model cannot do this ({line})" }
+  let place (a : Nat) := need (b.places.findIdx? (· == a)) "mc_begin: no snapshot lies there"
+  match (line.splitOn " ").drop 1 with
+  | ["publish", a, e] =>
+    if b.numbers.isEmpty then return { b with places := b.places.set 0 (nat a), numbers := [(nat e, 1)] }
+    let i ← match b.places.findIdx? (· == nat a) with | some i => pure i | none => place 0
+    let j ← need (b.s.mem.findIdx? (· == 0)) "mc_begin: no free block in the model"
+    let b ← act (b.swap i j) .publish
+    return { b with places := b.places.set j (nat a), numbers := (nat e, b.s.next - 1) :: b.numbers }
+  | ["free", a] => act b (.free (← place (nat a)))
+  | ["load", a] => want "mc_begin: the block of the newest snapshot" (b.places.getD b.s.cur 0) (nat a); act b .load
+  | ["number"] => act b .number
+  | ["announce", v] => -- 0 in the model: what it has read is no epoch, the block was free or held something else
+    want "mc_begin: the announced number" (b.s.number.getD 0) ((b.numbers.lookup (nat v)).getD 0); act b .announce
+  | ["check", ok] =>
+    let b ← act b .check
+    want "mc_begin: the second look is content" b.s.reads (ok == "1")
+    return { b with took := if b.s.reads then b.s.mem.getD b.s.cur 0 else 0 }
+  | _ => throw s!"the store: {line}"
 
 end Cores.Replay

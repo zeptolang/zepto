@@ -20,7 +20,7 @@ if 'hints' in sys.argv[3:]:
     progs += [('all', build('all', ZEPTO_LL_HINTS=','.join(HINTS), **lto))]
 else:
     subprocess.run(['clang', '-O2', '-w', '-o', work + '/hand', root + '/tests/perf/p.c'], check=True)
-    ll = build('ll', LTO='0'); progs = [('own', ll + '.native'), ('C', build('c', VIA='c', LTO='0')), ('LLVM', ll), ('LLVM+LTO', build('lto', LTO='1')), ('hand C', work + '/hand')][:4 if more else 5]
+    ll = build('ll', LTO='0'); progs = [('own', ll + '.native'), ('LLVM', ll), ('LLVM+LTO', build('lto', LTO='1')), ('hand C', work + '/hand')][:3 if more else 4]
 def cpu(cmd):  # seconds, output, billions of instructions and of cycles: these two suffer less from the load of the machine
     a = resource.getrusage(resource.RUSAGE_CHILDREN); r = subprocess.run(['/usr/bin/time', '-l'] + cmd, capture_output=True, text=True); b = resource.getrusage(resource.RUSAGE_CHILDREN)
     n = lambda what: int(re.search(r'(\d+)\s+' + what, r.stderr).group(1)) / 1e9

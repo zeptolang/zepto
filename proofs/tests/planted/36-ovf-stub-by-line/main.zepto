@@ -1,0 +1,3 @@
+fn big_one() -> int { return 9223372036854775807 }
+let first = big_one() - len(args()) - 1
+fn main() { print(first, second) }

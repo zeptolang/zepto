@@ -1,6 +1,6 @@
 #!/bin/bash
 # Tests the SHA-256 instructions of x86-64 in native/rt/password.c, on the Mac through Rosetta:
-#   native/x86/sha.sh [CASES]                 ends with SHA OK.  CASES: more cases of native/rt/test_password/gen.go
+#   native/x86/sha.sh [CASES]                 ends with SHA OK.  CASES: a file with more cases, such as native/rt/test_password/cases.gz unpacked
 # Rosetta has no such instructions and says so: what a program does there on its own is the plain code. So the
 # instructions run twice with help: as C functions in their place (many rounds), and as the real machine code, each one
 # carried out by a handler of SIGILL (few rounds); see sha_emu.h. On a processor that has them they run as they are.

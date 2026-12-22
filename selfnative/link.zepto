@@ -4,39 +4,41 @@
 # TlsImage is the TLS blob for fetch (native/tls/build.sh): an image of the same shape, with
 # relocations of its own that the runtime applies at the first https request (rt/tls.c).
 struct TlsImage {
-    text: [int]  # the read-only part
-    data: [int]  # the writable part in the file
+    text: str  # the bytes of the read-only part
+    data: str  # the writable part in the file
     data_at: int  # the address of data, with text at 0
     mem_end: int  # the end of data with its zero bytes
     machine: int = 183  # e_machine of the ELF file: 183 is ARM64, 62 x86-64
 }
 
 # load_tls reads the ELF file of the TLS blob, as loadTLS in native/link.go.
-fn load_tls(img: [int]) -> TlsImage {
+fn load_tls(file: str) -> TlsImage {
+    let img = file[:64].bytes()
     if len(img) < 64 or img[0] != 0x7f or bytes(img[1:4]) != "ELF" or img[4] != 2 or img[5] != 1 {
         fail("native: the TLS blob is not a 64-bit ELF file")
     }
-    let t = TlsImage([], [], 0, 0, get_le(img, 18, 2))
+    let t = TlsImage("", "", 0, 0, get_le(img, 18, 2))
     let phoff = get_le(img, 32, 8)
     let phentsize = get_le(img, 54, 2)
     let phnum = get_le(img, 56, 2)
-    if phoff < 0 or phentsize < 56 or phnum <= 0 or phoff + phnum * phentsize > len(img) {
+    if phoff < 0 or phentsize < 56 or phnum <= 0 or phoff + phnum * phentsize > len(file) {
         fail("native: invalid TLS blob program headers")
     }
+    img = file[phoff:phoff + phnum * phentsize].bytes()
     let has_text = false
     let has_data = false
     for k in range(phnum) {
-        let p = phoff + k * phentsize
+        let p = k * phentsize
         if get_le(img, p, 4) != 1 { continue }  # PT_LOAD
         let flags = get_le(img, p + 4, 4)
         let off = get_le(img, p + 8, 8)
         let vaddr = get_le(img, p + 16, 8)
         let filesz = get_le(img, p + 32, 8)
         let memsz = get_le(img, p + 40, 8)
-        if off < 0 or filesz < 0 or memsz < filesz or off + filesz > len(img) {
+        if off < 0 or filesz < 0 or memsz < filesz or off + filesz > len(file) {
             fail("native: truncated TLS blob")
         }
-        let b = img[off:off + filesz]
+        let b = file[off:off + filesz]
         if flags & 2 != 0 {  # PF_W
             t.data = b
             t.data_at = vaddr
@@ -54,7 +56,7 @@ fn load_tls(img: [int]) -> TlsImage {
 # RtImage is the runtime, compiled from native/rt/*.c: one position-independent image without
 # relocations, copied into every program; its symbol table gives the addresses to call.
 struct RtImage {
-    file: [int]  # the bytes of the loadable part
+    file: str  # the bytes of the loadable part
     syms: {str: int}
     data: int  # the writable part: [data, data_end), also the end of the image in memory
     data_end: int
@@ -81,12 +83,14 @@ fn c_name(b: [int], at: int) -> str {
     return bytes(b[at:e])
 }
 
-# load_rt reads the ELF file of the runtime, as Go's debug/elf reads it in native/link.go.
-fn load_rt(img: [int]) -> RtImage {
+# load_rt reads the ELF file of the runtime, as Go's debug/elf reads it in native/link.go. The file is most of a
+# program and stays the text it is; only its tables become lists.
+fn load_rt(file: str) -> RtImage {
+    let img = file[:64].bytes()
     if len(img) < 64 or img[0] != 0x7f or bytes(img[1:4]) != "ELF" or img[4] != 2 {
         fail("native: the runtime is not a 64-bit ELF file")
     }
-    let r = RtImage([], {}, 0, 0, 0, 0, 0, get_le(img, 18, 2))
+    let r = RtImage("", {}, 0, 0, 0, 0, 0, get_le(img, 18, 2))
     let phoff = get_le(img, 32, 8)
     let shoff = get_le(img, 40, 8)
     let phentsize = get_le(img, 54, 2)
@@ -94,15 +98,20 @@ fn load_rt(img: [int]) -> RtImage {
     let shentsize = get_le(img, 58, 2)
     let shnum = get_le(img, 60, 2)
     let shstrndx = get_le(img, 62, 2)
+    let table = (at: int, size: int) => {
+        if at < 0 or size < 0 or at + size > len(file) { fail("native: the file of the runtime ends too early") }
+        return file[at:at + size].bytes()
+    }
     let end = 0
+    let ph = table(phoff, phnum * phentsize)
     for k in range(phnum) {
-        let p = phoff + k * phentsize
-        if get_le(img, p, 4) != 1 { continue }  # PT_LOAD
-        let flags = get_le(img, p + 4, 4)
-        let off = get_le(img, p + 8, 8)
-        let vaddr = get_le(img, p + 16, 8)
-        let filesz = get_le(img, p + 32, 8)
-        let memsz = get_le(img, p + 40, 8)
+        let p = k * phentsize
+        if get_le(ph, p, 4) != 1 { continue }  # PT_LOAD
+        let flags = get_le(ph, p + 4, 4)
+        let off = get_le(ph, p + 8, 8)
+        let vaddr = get_le(ph, p + 16, 8)
+        let filesz = get_le(ph, p + 32, 8)
+        let memsz = get_le(ph, p + 40, 8)
         if off + filesz > end { end = off + filesz }
         if flags & 2 != 0 {  # PF_W
             r.data = vaddr
@@ -112,27 +121,26 @@ fn load_rt(img: [int]) -> RtImage {
             r.text_end = off + filesz
         }
     }
-    r.file = img[:end]
-    let names = shoff + shstrndx * shentsize
-    let str_at = get_le(img, names + 24, 8)
+    r.file = file[:end]
+    let sh = table(shoff, shnum * shentsize)
+    let section = (k: int) => table(get_le(sh, k * shentsize + 24, 8), get_le(sh, k * shentsize + 32, 8))
+    let names = section(shstrndx)
     let symtab = -1
     let text_found = false
     for k in range(shnum) {
-        let s = shoff + k * shentsize
-        if not text_found and c_name(img, str_at + get_le(img, s, 4)) == ".text" {
-            r.text_start = get_le(img, s + 24, 8)
+        let s = k * shentsize
+        if not text_found and c_name(names, get_le(sh, s, 4)) == ".text" {
+            r.text_start = get_le(sh, s + 24, 8)
             text_found = true
         }
-        if symtab < 0 and get_le(img, s + 4, 4) == 2 { symtab = s }  # SHT_SYMTAB
+        if symtab < 0 and get_le(sh, s + 4, 4) == 2 { symtab = k }  # SHT_SYMTAB
     }
     if symtab < 0 { fail("native: the runtime has no symbol table") }
-    let strs = get_le(img, shoff + get_le(img, symtab + 40, 4) * shentsize + 24, 8)
-    let at = get_le(img, symtab + 24, 8)
-    let n = get_le(img, symtab + 32, 8) // 24
-    for k in range(1, n) {  # the first symbol is the empty one
-        let e = at + k * 24
-        let name = c_name(img, strs + get_le(img, e, 4))
-        if get_le(img, e + 6, 2) != 0 and name != "" { r.syms[name] = get_le(img, e + 8, 8) }
+    let strs = section(get_le(sh, symtab * shentsize + 40, 4))
+    let syms = section(symtab)
+    for e in range(24, len(syms) - 23, 24) {  # the first symbol is the empty one
+        let name = c_name(strs, get_le(syms, e, 4))
+        if get_le(syms, e + 6, 2) != 0 and name != "" { r.syms[name] = get_le(syms, e + 8, 8) }
     }
     return r
 }
@@ -253,6 +261,16 @@ struct MemLayout {
     tls: int = 0  # offset 0 of the TLS blob
 }
 
+# More kinds of places in code, which clang writes (selfll/object.zepto): loads and stores of other sizes, and for x86-64
+# an address of 32 bits, from the start of memory or from the place itself (the addend counts from the 4 bytes there).
+let REL_LO12_1 = 4
+let REL_LO12_2 = 5
+let REL_LO12_4 = 6
+let REL_LO12_16 = 7
+let REL_X86_ABS = 8
+let REL_X86_PC = 9
+let rel_scale = {REL_LO12S: 8, REL_LO12_1: 1, REL_LO12_2: 2, REL_LO12_4: 4, REL_LO12_16: 16}
+
 # link fills in the calls and addresses of the code, and returns the data with its absolute addresses
 # for the program loaded at l.
 fn link(p: MachProgram, rt: RtImage, l: MemLayout) -> [int] {
@@ -275,7 +293,12 @@ fn link(p: MachProgram, rt: RtImage, l: MemLayout) -> [int] {
             let target = resolve(r.sym) + r.add
             let at = pl.at + r.at
             let pc = l.text + at * p.unit
-            if p.unit == 1 {
+            if r.kind == REL_X86_ABS {
+                if target < 0 or target >= 1 << 31 { fail("native: an address does not fit into 32 bits") }
+                put_le(text, at, target, 4)
+            } elif r.kind == REL_X86_PC {
+                put_le(text, at, target - pc, 4)
+            } elif p.unit == 1 {
                 put_le(text, at, target - (pc + 4), 4)  # REL_PC32 of selfx86/amd64.zepto
             } elif r.kind == REL_CALL {
                 let d = (target - pc) >> 2
@@ -289,8 +312,9 @@ fn link(p: MachProgram, rt: RtImage, l: MemLayout) -> [int] {
             } elif r.kind == REL_LO12 {
                 text[at] = text[at] | ((target & 0xfff) << 10)
             } else {
-                if target % 8 != 0 { fail("native: misaligned global") }
-                text[at] = text[at] | (((target & 0xfff) // 8) << 10)
+                let size = rel_scale[r.kind]
+                if target % size != 0 { fail("native: misaligned global") }
+                text[at] = text[at] | (((target & 0xfff) // size) << 10)
             }
         }
     }
@@ -303,9 +327,45 @@ fn link(p: MachProgram, rt: RtImage, l: MemLayout) -> [int] {
 
 let page_size = 0x10000  # the largest page size of ARM64 systems
 
+# FileText puts a file together from pieces: most of it is the runtime, a text that is only passed on.
+struct FileText {
+    parts: [str] = []
+    n: int = 0
+
+    fn add(self, s: str) {
+        self.parts.append(s)
+        self.n += len(s)
+    }
+
+    # zeros fills the file up to the offset at.
+    fn zeros(self, at: int) {
+        if at < self.n { fail("native: two parts of the file overlap") }
+        if at > self.n { self.add(bytes([0] * (at - self.n))) }
+    }
+
+    fn text(self) -> str {
+        return "".join(self.parts)
+    }
+}
+
+# code_text is the machine code as bytes.
+fn code_text(p: MachProgram) -> str {
+    if p.unit == 1 { return bytes(p.text) }
+    let b = [0] * (4 * len(p.text))
+    let at = 0
+    for w in p.text {
+        b[at] = w & 255
+        b[at + 1] = (w >> 8) & 255
+        b[at + 2] = (w >> 16) & 255
+        b[at + 3] = (w >> 24) & 255
+        at += 4
+    }
+    return bytes(b)
+}
+
 # build_elf writes the executable for Linux: the runtime image at the start of the file (its unused
 # ELF header becomes ours), then code, then data, at a fixed address.
-fn build_elf(p: MachProgram, rt: RtImage, tls_img: TlsImage? = none) -> [int] {
+fn build_elf(p: MachProgram, rt: RtImage, tls_img: TlsImage? = none) -> str {
     let base = 0x400000
     let text_off = align_up(len(rt.file), 16)
     let text_addr = align_up(base + rt.data_end, page_size) + text_off % page_size
@@ -325,18 +385,6 @@ fn build_elf(p: MachProgram, rt: RtImage, tls_img: TlsImage? = none) -> [int] {
         tls_addr = align_up(bss_end, page_size) + tls_off % page_size
     }
     let data = link(p, rt, MemLayout(base, text_addr, data_addr, bss_addr, bss_end, tls_addr))
-    let out = [0] * data_off
-    copy_into(out, 0, rt.file, 0, len(rt.file))
-    for i, w in enumerate(p.text) {
-        put_le(out, text_off + i * p.unit, w, p.unit)
-    }
-    out.extend(data)
-    if tls != none {
-        let t = tls!
-        out.extend([0] * (tls_off - len(out)))
-        out.extend(t.text)
-        out.extend(t.data)
-    }
     # The ELF header and five to seven program headers must fit before the code of the runtime.
     let hs = [
         [1, 5, 0, base, base, rt.text_end, rt.text_end, page_size],
@@ -374,9 +422,19 @@ fn build_elf(p: MachProgram, rt: RtImage, tls_img: TlsImage? = none) -> [int] {
             put_le(head, at + 8 + 8 * j, h[2 + j], 8)
         }
     }
-    for i in range(0x400) {
-        out[i] = 0
+    let out = FileText()
+    out.add(bytes(head))
+    out.zeros(0x400)
+    out.add(rt.file[0x400:])
+    out.zeros(text_off)
+    out.add(code_text(p))
+    out.zeros(data_off)
+    out.add(bytes(data))
+    if tls != none {
+        let t = tls!
+        out.zeros(tls_off)
+        out.add(t.text)
+        out.add(t.data)
     }
-    copy_into(out, 0, head, 0, len(head))
-    return out
+    return out.text()
 }

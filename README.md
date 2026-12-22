@@ -68,9 +68,9 @@ zepto run examples/polls 8000 data
 
 The last line starts a web service on port 8000 that keeps its tables in the folder `data`.
 
-Nothing else has to be installed, except for `zepto build --release`: on a Mac clang 17 or newer (`xcode-select --install`), on Linux clang and lld 18 or newer (`apt install clang lld`). Tested with clang 18 (Ubuntu 24.04) to 22. The files for x86-64 were tested on an emulated processor only.
+Nothing else has to be installed, except for `zepto build --release`: on a Mac clang 17 or newer (`xcode-select --install`), on Linux clang 18 or newer (`apt install clang`). Tested with clang 18 (Ubuntu 24.04) to 22. On x86-64 the tests of the language and of services pass on a real processor; the long tests ran on an emulated one only.
 
-The compiler takes about 20 ms for `examples/shop.zepto` on an Apple processor, the whole command `zepto build` less than 0.2 seconds, and with `--release` 1 to 5 seconds. The first build with `--release` takes some seconds more, because it compiles the runtime once and keeps it in `~/.cache/zepto`. There is no Zepto for Intel Macs or Windows.
+The compiler takes about 20 ms for `examples/shop.zepto` on an Apple processor, the whole command `zepto build` less than 0.1 seconds, and with `--release` 0.1 to 0.3 seconds. There is no Zepto for Intel Macs or Windows.
 
 | command | |
 |---|---|
@@ -92,6 +92,8 @@ These look for mistakes, or tell a model what it has to know:
 | `zepto test --hostile PATH` | run the tests again with a restart before every request, every request twice, other servers that are down or answer nonsense, at other dates |
 | `zepto spec PATH` | what a service offers: routes, input, answers, tables, who may do what; without `PATH` the language, [SPEC.md](SPEC.md) |
 | `zepto context PATH` | the program in few tokens (`--budget N`), the most important parts first |
+| `zepto replay RECORDING PATH` | play back what a service recorded (started with `ZEPTO_RECORD=FOLDER`), show the request that failed and the rows it read; `--test FILE` writes a test that fails in the same way |
+| `zepto diff OLD NEW RECORDING` | run two versions on the recorded requests and list the answers and rows that differ |
 | `zepto mcp FOLDER` | `check`, `test`, `run`, `fmt`, `spec`, `context` and `explore` as tools for an agent (Model Context Protocol, on stdin and stdout). They take only paths in `FOLDER`; a program that they run may do all that you may |
 
 They do not replace a review. Of 30 mistakes that somebody else had planted in 15 real programs `explore` found 12: most crashes, some missing rights and checks, and hardly ever a wrong calculation, because the program does not contradict itself there.
@@ -158,13 +160,14 @@ Best of seven runs, seconds, the same algorithms in three languages (Go 1.27, GC
 | `selfnative/`, `selfx86/` | from there to a program for ARM64 and for x86-64, with its own linker |
 | `selfll/` | from there to LLVM, for `--release` |
 | `selftools/` | `explore`, `test --hostile`, `spec`, `context`, `mcp` |
+| `selfreplay/` | `replay`, `diff`; the runtime's part is `native/rt/record.c` |
 | `native/rt/` | the runtime, C without a libc: memory, text, tables, HTTP; `native/tls/`: https for `fetch`, rustls |
 | `release/` | the command `zepto`, and how a release is made |
 | [SPEC-ops.md](SPEC-ops.md), [SPEC-python.md](SPEC-python.md) | running a service; known differences from Python |
 
-The files `*.go` and the folder `runtime/` are the first version of the compiler, which was written in Go. Nothing uses it any more, and it will be removed.
+Zepto was first written in Go. That source is in the history of this repository, last in version 0.2.7; comments that name files such as `runtime/web.go` mean it, and so do the headers of the tables `native/rt/unitab.h`, `unicase.h` and `errno.h`, which programs of that time made. Some tests compare with it: they take the last compiler of that kind, 0.2.6, from the variable `ZEPTO_REF`, and are not part of `tests/run.sh`.
 
-The compiler is built by an earlier Zepto. `release/bootstrap.sh` downloads the published one that `release/SEED` names, checks its SHA-256 sum, and builds this source with it, then with the result, until two in a row are the same bytes. It needs Python 3 and patch:
+The compiler is built by an earlier Zepto. `release/bootstrap.sh` downloads the published one that `release/SEED` names, checks its SHA-256 sum, and builds this source with it, then with the result, until two in a row are the same bytes. It needs Python 3, curl and patch:
 
 ```
 release/bootstrap.sh
@@ -173,7 +176,7 @@ tests/run.sh build/zepto/bin/zepto
 
 The second line runs the tests, with Python 3.12, and says which it leaves out: those that make the disk fail need Linux, on ARM64 with GCC, on x86-64 with clang, lld and llvm.
 
-Four files in `native/rt/` are compiled ones, and the bootstrap takes them as they are: `rt_arm64.elf` and `rt_amd64.elf`, which `native/rt/build.sh` and `native/x86/build.sh` make again from the C beside them (with GCC 14.2 and LLVM 22.1.8 the same bytes), and `tls_arm64.elf` and `tls_amd64.elf`, which `native/tls/build.sh` makes with Rust.
+Five files in `native/rt/` are compiled ones, and the bootstrap takes them as they are: `rt_arm64.elf`, `rt_amd64.elf` and `rt_inline.ll`, which `release/rt_image.sh` makes again from the C beside them (with LLVM 22.1.8 the same bytes; `--check` compares), and `tls_arm64.elf` and `tls_amd64.elf`, which `native/tls/build.sh` makes with Rust.
 
 ## Name
 

@@ -1,4 +1,4 @@
-# What the checker writes into the tree for a code generator (self typed, zepto emit --typed).
+# What the checker writes into the tree for a code generator (self typed).
 enum Shape { Circle(r: float), Rect(w: float, h: float), Empty }
 
 struct Box {

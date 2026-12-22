@@ -1175,6 +1175,7 @@ static __attribute__((noinline)) void list_grow_fast(List *l) {
     i64 cap = l->cap < 16 ? 16 : l->cap * 2;
     void *d = rt_alloc((u64)cap * (u64)l->esz, (int)l->kind);
     if (l->len > 0) memcpy(d, l->data, (size_t)l->len * (size_t)l->esz);
+    if (l->cap) rt_free(l->data, (u64)l->cap * (u64)l->esz);
     l->data = d;
     l->cap = cap;
 }
@@ -1819,7 +1820,7 @@ _Noreturn void json_broken(JNode *n, Str *m) { broken(n, m); }
 u64 json_conv(JNode *n, Desc *d) { return conv(n, d); }
 
 // parse_json(text) as the type d describes: the value as a word.
-u64 json_parse(Str *text, Desc *d) {
+static LONG_JOB u64 json_parse_job(Str *text, Desc *d) {
     FastParser fp;
     fp.p = text->p;
     fp.end = text->p + text->len;
@@ -1845,6 +1846,11 @@ u64 json_parse(Str *text, Desc *d) {
     return conv(n, d);
 }
 
+u64 json_parse(Str *text, Desc *d) {
+    rt_long_job(text->len);
+    return json_parse_job(text, d);
+}
+
 // --- writing ---
 
 typedef struct {
@@ -1862,6 +1868,7 @@ static __attribute__((noinline)) void jbuf_grow(Buf *b, i64 extra) {
     while (cap < need) cap *= 2;
     u8 *q = rt_alloc((u64)cap, ATOMIC);
     if (b->n > 0) memcpy(q, b->p, (size_t)b->n);
+    if (b->cap) rt_free(b->p, (u64)b->cap);
     b->p = q;
     b->cap = cap;
 }
@@ -2599,7 +2606,7 @@ static i64 min_elem_bytes(Desc *d) {
 }
 
 // to_json(v, indent) for a value of the type d describes.
-Str *json_write(Desc *d, u64 v, i64 indent) {
+static LONG_JOB Str *json_write_job(Desc *d, u64 v, i64 indent) {
     Buf b = {0};
     if (d->kind == K_LIST) {
         List *l = (List *)v;
@@ -2622,12 +2629,44 @@ Str *json_write(Desc *d, u64 v, i64 indent) {
     return buf_done(&w.b);
 }
 
+Str *json_write(Desc *d, u64 v, i64 indent) {
+    rt_long_job(d->kind == K_LIST ? ((List *)v)->len * 16 : 0);
+    return json_write_job(d, v, indent);
+}
+
 // --- for the data file (json.h) ---
 
 u8 json_peek(Parser *p) { return peek(p); }
 void json_space(Parser *p) { space(p); }
 _Noreturn void json_fail(Parser *p, const char *what) { pfail(p, what, 0); }
 JNode *json_value(Parser *p, Str *at) { return pvalue(p, 0, at); }
+
+bool json_row(Parser *p, Desc *row, u64 *v, bool *has) {
+    FastParser fp;
+    fp.p = p->s + p->i, fp.end = p->s + p->n;
+    fp.depth = 0, fp.defs = fp.defs_inline, fp.ndefs = 0, fp.capdefs = 8;
+    memset(has, 0, (u64)row->n);
+    fp_space(&fp);
+    if (fp.p >= fp.end || *fp.p != '{') return false;
+    fp.p++;
+    for (u8 sep = ','; sep != '}'; sep = *fp.p++) {
+        const u8 *k;
+        i64 len, c = 0;
+        fp_space(&fp);
+        if (sep != ',' || !fp_key(&fp, &k, &len)) return false;
+        for (Str *name; c < row->n; c++)
+            if ((name = (Str *)row->args[1 + 2 * c])->len == len && bytes_eq(k, name->p, len)) break;
+        fp_space(&fp);
+        if (fp.p >= fp.end || *fp.p++ != ':') return false;
+        if (c == row->n ? !fp_skip(&fp) : has[c] || !fp_parse_into(&fp, row->args[2 + 2 * c], &v[c])) return false;
+        if (c < row->n) has[c] = true;
+        fp_space(&fp);
+        if (fp.p >= fp.end) return false;
+    }
+    for (i64 i = 0; i < fp.ndefs; i++) *fp.defs[i].slot = value_copy(fp.defs[i].d, fp.defs[i].fn());
+    p->i = fp.p - p->s;
+    return true;
+}
 
 i64 json_int(JNode *n) {
     static const Desc d = {K_INT, 0};

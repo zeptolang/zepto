@@ -1,0 +1,11 @@
+--- a/selfnative/opt.zepto
++++ b/selfnative/opt.zepto
+@@ -91,7 +91,7 @@
+         if head == 0 { continue }
+         let pre = f.blocks[head - 1]
+         let n = len(pre.ins)
+-        if n == 0 or pre.ins[n - 1].op != "jmp" or pre.ins[n - 1].t != head { continue }
++        if n == 0 or (pre.ins[n - 1].op != "jmp" and pre.ins[n - 1].op != "br") { continue }
+         let ok = true
+         let assigned: {int} = set()
+         for j, b in enumerate(f.blocks) {

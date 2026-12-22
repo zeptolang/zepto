@@ -1,0 +1,10 @@
+# the old value of a parameter that is changed once
+fn grow(a: int) -> int {
+    let old = a
+    a = a * 2
+    return old * 1000 + a
+}
+
+fn main() {
+    print(grow(7))
+}

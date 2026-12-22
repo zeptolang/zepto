@@ -1,7 +1,7 @@
 #!/bin/sh
-# journal.c against the Go build: the same operations on a compiled service and on harness_journal.c must give the same
+# journal.c against the last compiler written in Go: the same operations on a compiled service and on harness_journal.c must give the same
 # answers and the same tables.jsonl, also after restarts, kills, failed writes and fsyncs, and on damaged files.
-#   run_journal.sh path/to/zepto [seeds=4] [lines=400] [damaged=150]        KEEP=dir: where the programs are built
+#   run_journal.sh path/to/zepto-026 [seeds=4] [lines=400] [damaged=150]        KEEP=dir: where the programs are built
 zepto=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 [ $# -gt 0 ] && shift
 cd "$(dirname "$0")" || exit 1

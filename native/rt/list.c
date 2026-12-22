@@ -24,10 +24,12 @@ static __attribute__((noinline)) void grow(List *l, i64 need) {
     if (cap < need) cap = need;
     void *d = rt_alloc(cap * l->esz, l->kind);
     if (l->len > 0) memcpy(d, l->data, l->len * l->esz);
+    if (l->cap) rt_free(l->data, l->cap * l->esz);
     l->data = d, l->cap = cap;
 }
 
-static __attribute__((noinline)) void list_push_grow(List *l, u64 w) {
+// not static: list_push is inlined into programs too (release/rt_inline.sh)
+__attribute__((noinline)) void list_push_grow(List *l, u64 w) {
     grow(l, l->len + 1);
     i64 len = l->len++;
     if (l->esz == 8) ((u64 *)l->data)[len] = w;
@@ -40,7 +42,7 @@ __attribute__((always_inline))
 #endif
 void list_push(List *l, u64 w) {
     i64 len = l->len;
-    if (__builtin_expect(len == l->cap, 0)) {
+    if (__builtin_expect(len == LONE(l->cap), 0)) {
         list_push_grow(l, w);
         return;
     }
@@ -206,13 +208,14 @@ u64 rangeCount(i64 lo, i64 hi, i64 step) {
 
 List *listSlice(List *l, i64 a, i64 ka, i64 b, i64 kb, i64 step) {
     i64 lo, hi;
-    rt_bounds(l->len, a, ka, b, kb, step, &lo, &hi);
     if (step == 1) {
+        lo = bound1(l->len, a, ka, 0), hi = bound1(l->len, b, kb, l->len);
         if (hi <= lo) return list_new(0, l->esz, l->kind);
         List *r = list_new(hi - lo, l->esz, l->kind);
         memcpy(r->data, (u8 *)l->data + lo * l->esz, (hi - lo) * l->esz);
         return r;
     }
+    rt_bounds(l->len, a, ka, b, kb, step, &lo, &hi);
     u64 n = rangeCount(lo, hi, step);
     List *r = list_new((i64)n, l->esz, l->kind);
     if (l->esz == 8) {
@@ -285,9 +288,11 @@ static inline i64 cmp_f64(f64 a, f64 b) { // NaN < everything, NaN == NaN, -0.0 
     return a != a ? (b != b ? 0 : -1) : 1;
 }
 
+// cmp_f64(a, b) < 0 without making the -1, 0 or 1 first, which LLVM does not see through
+static inline bool less_f64(f64 a, f64 b) { return a < b || (a != a && b == b); }
+
 static inline bool lt_f64(u64 a, u64 b, i64 rev) {
-    i64 c = cmp_f64(bits_float(a), bits_float(b));
-    return rev ? c > 0 : c < 0;
+    return rev ? less_f64(bits_float(b), bits_float(a)) : less_f64(bits_float(a), bits_float(b));
 }
 
 static inline bool lt_gen_u64(u64 a, u64 b, Desc *d, i64 rev) {
@@ -364,7 +369,8 @@ static void sort_int_list(i64 *a, i64 n, i64 rev) {
         return;
     }
     if (n < 256 || n > 0x7fffffff) {
-        i64 *tmp = rt_alloc((u64)n * 8, ATOMIC);
+        SCRATCH(room, (u64)n * 8);
+        i64 *tmp = room.p;
         memcpy(tmp, a, (size_t)n * 8);
         msort_i64(a, tmp, n, rev);
         return;
@@ -374,7 +380,8 @@ static void sort_int_list(i64 *a, i64 n, i64 rev) {
     for (u64 r = range; r; r >>= 8) npass++;
     u32 cnt[8][256];
     memset(cnt, 0, (size_t)npass * 256 * sizeof(u32));
-    u64 *cur = rt_alloc((u64)n * 16, ATOMIC);
+    SCRATCH(room, (u64)n * 16);
+    u64 *cur = room.p;
     u64 *alt = cur + n;
     if (!rev) {
         for (i64 i = 0; i < n; i++) {
@@ -460,8 +467,12 @@ static void msort_gen_u64(u64 *dst, u64 *src, i64 n, Desc *d, i64 rev) {
     }
     i64 i = 0, j = m, k = 0;
     while (i < m && j < n) {
-        if (lt_gen_u64(src[j], src[i], d, rev)) dst[k++] = src[j++];
-        else dst[k++] = src[i++];
+        if (lt_gen_u64(src[j], src[i], d, rev)) {
+            __asm__ volatile(""); // a jump, not a select: behind it the next two are loaded and compared before this answer is certain
+            dst[k++] = src[j++];
+        } else {
+            dst[k++] = src[i++];
+        }
     }
     if (i < m) memcpy(dst + k, src + i, (size_t)(m - i) * 8);
     else if (j < n) memcpy(dst + k, src + j, (size_t)(n - j) * 8);
@@ -490,7 +501,8 @@ void sortList(List *l, Desc *d, i64 rev) {
             msort_f64(a, a, n, rev);
             return;
         }
-        u64 *tmp = rt_alloc((u64)n * 8, ATOMIC);
+        SCRATCH(room, (u64)n * 8);
+        u64 *tmp = room.p;
         memcpy(tmp, a, (size_t)n * 8);
         msort_f64(a, tmp, n, rev);
         return;
@@ -504,7 +516,8 @@ void sortList(List *l, Desc *d, i64 rev) {
         sortByKeys(l, l, d, rev); // these have sorts of their own there; the elements are their keys
         return;
     }
-    u64 *tmp = rt_alloc((u64)n * 8, ATOMIC);
+    SCRATCH(room, (u64)n * 8);
+    u64 *tmp = room.p;
     memcpy(tmp, a, (size_t)n * 8);
     msort_gen_u64(a, tmp, n, d, rev);
     __asm__ volatile("" :: "r"(l));
@@ -780,7 +793,7 @@ static __attribute__((noinline)) void heappush_grow(List *h, u64 x, Desc *d) {
 
 void heappush(List *h, u64 x, Desc *d) {
     i64 i = h->len;
-    if (__builtin_expect(i == h->cap, 0)) {
+    if (__builtin_expect(i == LONE(h->cap), 0)) {
         heappush_grow(h, x, d);
         return;
     }

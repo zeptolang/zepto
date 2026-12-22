@@ -3,7 +3,7 @@
 | what | how | says |
 |---|---|---|
 | `costs.py` | `python3 tests/security/costs.py zepto` | one request, or one answer to `fetch`, of about 1 to 10 MB that is built to make the runtime repeat work must be answered within a second |
-| `connections.py` | `python3 tests/security/connections.py zepto` | 23 cases: one client with tiny packets, endless chunk extensions or trailers, thousands of header lines, requests whose answers it never reads or reads slowly, more connections than files: little time, little memory, others are served (0.2.6 passes all but `slow_download`: it cuts an answer after 60 s; most cases wait for `web.c`; `--slow` adds that one, 150 s) |
+| `connections.py` | `python3 tests/security/connections.py zepto` | 26 cases: one client with tiny packets, endless chunk extensions or trailers, thousands of header lines, requests whose answers it never reads or reads slowly, more connections than files, sixty large requests that stop in the middle (503): little time, little memory, others are served (0.2.6 passes all but `slow_download`: it cuts an answer after 60 s; most cases wait for `web.c`; `--slow` adds that one, 150 s) |
 | `limits.py` | `python3 tests/security/limits.py zepto` | endless recursion, values nested a million deep and sizes that no machine has end the request with a 500, not the service |
 | `rules.py` | `python3 tests/security/rules.py zepto` | values in requests that a service refuses by itself: path parameters that lead out of a folder, `big` numbers of more than 10,000 digits, and addresses that `fetch` does not ask (`native/rt/test_fetch/public_test.py` has the list) |
 | `passwords.py` | `python3 tests/security/passwords.py zepto` | a route that hashes a password runs beside others and yet as if it ran alone: what it did before the hash happens once, answers are those of one request after the other, a flood of logins does not slow down the rest, too many get 503, the stop is in time, and an unknown user costs the same time |
@@ -19,6 +19,8 @@ in memory). They need the LLVM of Homebrew on a Mac.
 - `fetch`: answers of a server, whole and in pieces, gzip, addresses. `dns`: answers of a name server.
 - `data`: a damaged data file, on the simulated disk of `native/rt/test_accept`; a child for each input, so it is slow.
 - `text`: links, escaping, CSV, dates, numbers, urls, string functions.
+- `base64`: both directions, the vector loops beside the plain ones, and what the decoder takes and refuses beside a slow decoder; it has no
+  corpus: `mkdir -p build/corpus/base64 && build/fuzz/fuzz_base64 -max_total_time=60 build/corpus/base64`.
 
 `fuzz/corpus.tar.xz` holds the inputs that the runs so far found interesting, reduced to those that together reach the same
 code. After a change of the runtime this takes a minute:

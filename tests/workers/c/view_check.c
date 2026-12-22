@@ -4,6 +4,7 @@ i64 strEq(Str *a, Str *b);
 void rt_gc(void);
 #include "files.h"
 #include "sys.h"
+extern bool rt_in_route; // off while something is checked here: the frame of the route is gone by then, and gc.c wants none of it to allocate
 static u64 seen_blocks, seen_waiting;
 static void count_block(void *arg, const void *p, u64 size) { (void)arg, (void)p, (void)size, seen_blocks++; }
 static void count_waiting(void *arg, const void *p, bool later) { (void)arg, (void)p, (void)later, seen_waiting++; }
@@ -39,12 +40,15 @@ static i64 *hurt_at;
 void hurt_from_here(void) { // after the first transaction: not while the data is read
     if (hurt_at && hurt_at[2]) spare_away();
     if (can_hurt) return;
+    bool in_route = rt_in_route;
+    rt_in_route = false;
     Str *path = env_(S("HURT_AT"));
     if (path) {
         i64 fd = sys_open(cpath(path), 2, 0);
         hurt_at = (i64 *)(rt_os ? sys_darwin(197, 0, 24, 3, 1, fd, 0) : sys_linux(222, 0, 24, 3, 1, fd, 0));
         if (fd < 0 || (i64)hurt_at < 0) view_wrong("no file HURT_AT", 0, fd);
     }
+    rt_in_route = in_route;
     can_hurt = true;
 }
 
@@ -57,8 +61,10 @@ bool hurt(void) {
         return hurt_at[1] && hurt_at[1]--;
     }
     if (!one_in) {
-        can_hurt = false;
+        bool in_route = rt_in_route;
+        can_hurt = rt_in_route = false;
         Str *v = env_(S("HURT"));
+        rt_in_route = in_route;
         one_in = v && strToInt(v) > 0 ? (u64)strToInt(v) : ~(u64)0;
         can_hurt = true;
     }
@@ -70,8 +76,13 @@ bool hurt(void) {
 
 static void view_check(void) {
     static u64 turn;
+    bool in_route = rt_in_route;
+    rt_in_route = false;
     if (!turn) keep_check();
-    if (!view_on || ++turn % VIEW_CHECK) return;
+    if (!view_on || ++turn % VIEW_CHECK) {
+        rt_in_route = in_route;
+        return;
+    }
     u64 mine = 0;
     for (i64 i = 0; i < ntables; i++) {
         Table *t = tables[i];
@@ -119,4 +130,5 @@ static void view_check(void) {
     if (shared_check(count_block, 0)) view_wrong(shared_check(count_block, 0), 0, 0);
     versions_blocks(count_waiting, 0);
     if (seen_blocks != seen_waiting + mine) view_wrong("blocks of the shared memory belong to nobody, or are gone", 0, (i64)(seen_blocks - seen_waiting - mine));
+    rt_in_route = in_route;
 }

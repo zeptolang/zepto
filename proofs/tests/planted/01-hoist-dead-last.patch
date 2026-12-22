@@ -1,0 +1,11 @@
+--- a/selfnative/opt.zepto
++++ b/selfnative/opt.zepto
+@@ -108,7 +108,7 @@
+             }
+             for i in range(len(b.ins)) {
+                 let ins = b.ins[i]
+-                if is_call(ins.op) and (i + 1 >= len(b.ins) or b.ins[i + 1].op != "dead") {
++                if is_call(ins.op) and b.ins[-1].op != "dead" {
+                     ok = false  # a call that returns may change any list
+                 }
+                 if ins.dst != -1 { assigned.add(ins.dst) }

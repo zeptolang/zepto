@@ -1,0 +1,11 @@
+--- a/selfnative/encode.zepto
++++ b/selfnative/encode.zepto
+@@ -170,7 +170,7 @@
+ }
+ 
+ fn x_asr_imm(rd: int, rn: int, s: int) -> int {
+-    return 0x93400000 | (s << 16) | (63 << 10) | (rn << 5) | rd
++    return 0x93400000 | ((s & 31) << 16) | (63 << 10) | (rn << 5) | rd
+ }
+ 
+ fn x_fcmp(rn: int, rm: int) -> int {

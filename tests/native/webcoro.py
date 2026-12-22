@@ -1,14 +1,14 @@
-"""End-to-end differential tests vs Go 0.2.5 for `-> Events`, `send()`, `sleep()`,
+"""End-to-end differential tests against the frozen reference (reference.py) for `-> Events`, `send()`, `sleep()`,
 concurrent non-blocking coroutines, client disconnect, SIGTERM mid-stream, and `every`.
 
 Usage (Linux container or macOS host):
-    python3 tests/native/webcoro.py build/zepto
+    ZEPTO_REF=path/to/zepto-026 python3 tests/native/webcoro.py path/to/zepto
 
 Ends with WEBCORO OK or WEBCORO FAILED."""
-import concurrent.futures, os, re, shutil, signal, socket, subprocess, sys, tempfile, threading, time
+import concurrent.futures, os, re, shutil, signal, socket, subprocess, sys, threading, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import webdiff
+import reference, webdiff
 
 
 def norm(b):
@@ -96,10 +96,10 @@ def recv_until(s, needle, timeout=5.0):
     return buf
 
 
-def test_events(zepto, ref, svc, t):
+def test_events(zepto, svc, t):
     bad = 0
     os.makedirs(t, exist_ok=True)
-    webdiff.build_both(zepto, ref, svc, t)
+    webdiff.build_both(zepto, svc, t)
     srvs = [LiveServer(t + "/ref", t + "/rw", ["live"]), LiveServer(t + "/nat", t + "/nw", ["live"])]
     try:
         cases = [
@@ -249,10 +249,10 @@ def test_events(zepto, ref, svc, t):
     return bad
 
 
-def test_every(zepto, ref, svc, t):
+def test_every(zepto, svc, t):
     bad = 0
     os.makedirs(t, exist_ok=True)
-    webdiff.build_both(zepto, ref, svc, t)
+    webdiff.build_both(zepto, svc, t)
 
     # 1) Invalid period 0.0 and -1.0 must fail startup with identical stderr & exit code 1!
     for pval in ["0.0", "-1.0"]:
@@ -319,15 +319,12 @@ def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
     zepto = os.path.abspath(sys.argv[1])
-    ref = os.path.join(os.path.dirname(zepto), "zepto-next")
-    if not os.path.exists(ref):
-        ref = zepto
     here = os.path.dirname(os.path.abspath(__file__))
-    t = tempfile.mkdtemp(dir=os.path.dirname(zepto))
+    t = reference.temp()
     bad = 0
     try:
-        bad += test_events(zepto, ref, os.path.join(here, "web", "events.zepto"), os.path.join(t, "ev"))
-        bad += test_every(zepto, ref, os.path.join(here, "web", "every.zepto"), os.path.join(t, "ey"))
+        bad += test_events(zepto, os.path.join(here, "web", "events.zepto"), os.path.join(t, "ev"))
+        bad += test_every(zepto, os.path.join(here, "web", "every.zepto"), os.path.join(t, "ey"))
     finally:
         shutil.rmtree(t, ignore_errors=True)
     print("WEBCORO OK" if bad == 0 else "WEBCORO FAILED")

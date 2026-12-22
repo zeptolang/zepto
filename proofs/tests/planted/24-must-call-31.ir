@@ -1,0 +1,65 @@
+zepto-ir 1
+target darwin/arm64
+main f_main
+init init_globals
+bss 0
+opt 1
+file must-call-31.zepto
+data 64
+x 010000000000000000000000000000002000000000000000010000000000000000000000000000000a0000000000000000000000000000000000000000000000
+sym d.0 0
+sym d.1 24
+sym d.2 48
+sym d.4 56
+sym everys 56
+sym routes 48
+rel 8 d.0 16
+rel 32 d.1 16
+func init_globals
+regs -
+params
+frame 0
+noregs 0
+where initGlobals
+block 0
+ret -1 -1 -1 -1 0 eq 0 0 0 0 - -1 -1
+end
+func f_probe
+regs iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii
+params 0 1
+frame 22
+noregs 1
+where probe
+block 0
+frame 3 -1 -1 -1 0 eq 0 0 1 0 - -1 -1
+jmp -1 -1 -1 -1 0 eq 0 0 1 0 - 3 -1
+block 1
+call 2 -1 -1 -1 0 eq 0 0 1 0 rt_try_enter -1 -1 3
+br -1 2 -1 -1 0 ne 0 0 1 0 - 2 4
+block 2
+ret -1 31 -1 -1 0 eq 0 0 1 0 - -1 -1
+block 3
+mulv 31 0 0 -1 0 eq 0 0 1 0 - -1 -1
+jmp -1 -1 -1 -1 0 eq 0 0 1 0 - 1 -1
+block 4
+addv 4 0 1 -1 0 eq 0 0 1 0 - -1 -1
+frame 5 -1 -1 -1 0 eq 0 0 1 0 - -1 -1
+call -1 -1 -1 -1 0 eq 0 0 1 0 rt_try_leave -1 -1 5
+ret -1 4 -1 -1 0 eq 0 0 1 0 - -1 -1
+end
+func f_main
+regs iiiii
+params
+frame 0
+noregs 0
+where main
+block 0
+const 0 -1 -1 -1 3 eq 0 0 2 0 - -1 -1
+const 1 -1 -1 -1 9223372036854775807 eq 0 0 2 0 - -1 -1
+call 2 -1 -1 -1 0 eq 0 0 2 0 f_probe -1 -1 0 1
+addr 3 -1 -1 -1 0 eq 0 0 2 0 d.0 -1 -1
+addr 4 -1 -1 -1 0 eq 0 0 2 0 d.1 -1 -1
+call -1 -1 -1 -1 0 eq 0 0 2 0 rt_out_int -1 -1 2
+call -1 -1 -1 -1 0 eq 0 0 2 0 rt_out_str -1 -1 4
+ret -1 -1 -1 -1 0 eq 0 0 2 0 - -1 -1
+end

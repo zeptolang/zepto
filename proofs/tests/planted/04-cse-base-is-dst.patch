@@ -1,0 +1,11 @@
+--- a/selfnative/opt.zepto
++++ b/selfnative/opt.zepto
+@@ -50,7 +50,7 @@
+                 alias[dst] = canon(prev)
+             } else {
+                 kill(dst)
+-                if k.0 != dst { avail[k] = dst }
++                avail[k] = dst
+             }
+             continue
+         } elif ins.op == "mov" {

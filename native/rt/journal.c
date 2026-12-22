@@ -4,7 +4,10 @@
 // With ZEPTO_WORKERS a second process appends and syncs (jproc.c); `given` is the last line that it got.
 #include "journal.h"
 #include "files.h"
+#include "gc.h"
 #include "jproc.h"
+#include "limit.h"
+#include "record.h"
 #include "strings.h"
 
 struct TryFrame;
@@ -62,6 +65,10 @@ bool journal_open(void) { return journal.open; }
 i64 journal_last(void) { return journal.seq; }
 i64 journal_skip(void) { return ++journal.seq; }
 Str *journal_why(void) { return journal.why; }
+void journal_peek(Str **path, i64 *size, i64 **lines) {
+    journal.lines -= journal.tried, journal.tried = 0; // a recording that begins here knows one number: from here on both count alike
+    *path = journal.open ? journal.path : 0, *size = journal.size, *lines = &journal.lines;
+}
 
 // --- system calls; the texts are those of Go's *PathError: "write d/tables.jsonl: no space left on device" ---
 
@@ -73,19 +80,18 @@ static Str *path_error(const char *op, Str *path, i64 e) {
 
 i64 open_file(Str *path, i64 flags) {
     const char *p = cpath(path);
-    return p ? sys_open(p, flags, 0600) : -E_INVAL;
+    return p ? rec_io(sys_open(p, flags, 0600)) : -E_INVAL;
 }
 
 static i64 sys_truncate(i64 fd, i64 size) { // and goes to the end
     i64 r;
     do r = sys_call(46, 201, fd, size, 0, 0, 0, 0);
     while (r == -E_INTR);
-    if (r < 0) return r;
-    r = sys_call(62, 199, fd, size, 0, 0, 0, 0);
-    return r < 0 ? r : 0;
+    if (r >= 0) r = sys_call(62, 199, fd, size, 0, 0, 0, 0);
+    return rec_io(r < 0 ? r : 0);
 }
 
-i64 write_fully(i64 fd, const u8 *p, i64 n) {
+static i64 write_whole(i64 fd, const u8 *p, i64 n) {
     while (n > 0) {
         i64 w = sys_write(fd, p, n < MAX_RW ? n : MAX_RW);
         if (w == -E_INTR) continue;
@@ -96,9 +102,12 @@ i64 write_fully(i64 fd, const u8 *p, i64 n) {
     return 0;
 }
 
+i64 write_fully(i64 fd, const u8 *p, i64 n) { return rec_io(write_whole(fd, p, n)); }
+
 // As Go's File.Sync: on macOS fsync does not reach the disk, F_FULLFSYNC does; not every file system there knows it.
 i64 sys_fsync(i64 fd) {
     i64 r;
+    if (rec_on == REC_PLAY) return rec_io(0); // a recording that is played back need not last
     do {
         if (rt_os == 0) r = sys_call(82, 0, fd, 0, 0, 0, 0, 0);
         else {
@@ -106,12 +115,12 @@ i64 sys_fsync(i64 fd) {
             if (r == -E_NOTSUP_DARWIN) r = sys_call(0, 95, fd, 0, 0, 0, 0, 0);
         }
     } while (r == -E_INTR);
-    return r < 0 ? r : 0;
+    return rec_io(r < 0 ? r : 0);
 }
 
 i64 sys_rename(const char *from, const char *to) {
-    if (rt_os == 0) return sys_call(38, 0, -100, (i64)from, -100, (i64)to, 0, 0);
-    return sys_call(0, 128, (i64)from, (i64)to, 0, 0, 0, 0);
+    if (rt_os == 0) return rec_io(sys_call(38, 0, -100, (i64)from, -100, (i64)to, 0, 0));
+    return rec_io(sys_call(0, 128, (i64)from, (i64)to, 0, 0, 0, 0));
 }
 
 static void sleep_ms(i64 ms) {
@@ -131,25 +140,26 @@ enum { E_TEST = -2000 };
 
 i64 journal_sync_fd(i64 fd) {
 #ifdef ZEPTO_RUNTIME_TESTS
-    i64 now_ms_(void), write_fully(i64 fd, const u8 *p, i64 n);
+    i64 now_ms_(void);
     i64 at = sys_call(62, 199, fd, 0, 1, 0, 0, 0), done[2] = {0, sys_call(62, 199, fd, 0, 2, 0, 0, 0)}; // lseek
     sys_call(62, 199, fd, at, 0, 0, 0, 0);
-    Str *ms = env_(S("ZEPTO_TEST_SYNC_MS"));
+    Str *ms = test_switch(S("ZEPTO_TEST_SYNC_MS"));
     if (ms) sleep_ms(strToInt(ms));
-    Str *flag = env_(S("ZEPTO_TEST_FSYNC"));
-    i64 t = flag ? open_file(flag, 0) : -1;
+    Str *flag = test_switch(S("ZEPTO_TEST_FSYNC"));
+    i64 t = flag && cpath(flag) ? sys_open(cpath(flag), 0, 0) : -1;
     if (t >= 0) {
         u8 c;
         bool once = sys_read(t, &c, 1) == 1;
         sys_close(t);
         if (once) sys_unlink(cpath(flag));
+        rec_io(-5); // EIO
         return E_TEST;
     }
-    Str *log = env_(S("ZEPTO_TEST_SYNC_LOG"));
+    Str *log = test_switch(S("ZEPTO_TEST_SYNC_LOG"));
     i64 r = log ? sys_fsync(fd) : 0;
-    if (log && r == 0 && (t = open_file(log, oflags(L_WRONLY | L_CREAT | L_APPEND, D_WRONLY | D_CREAT | D_APPEND))) >= 0) {
+    if (log && r == 0 && (t = sys_open(cpath(log), oflags(L_WRONLY | L_CREAT | L_APPEND, D_WRONLY | D_CREAT | D_APPEND), 0600)) >= 0) {
         done[0] = now_ms_();
-        write_fully(t, (u8 *)done, 16), sys_close(t);
+        write_whole(t, (u8 *)done, 16), sys_close(t);
     }
     if (log) return r;
 #endif
@@ -165,7 +175,7 @@ static Str *sync_file(i64 fd, Str *path) {
 
 void journal_kill(const char *point) {
 #ifdef ZEPTO_RUNTIME_TESTS
-    Str *at = env_(S("ZEPTO_TEST_KILL"));
+    Str *at = test_switch(S("ZEPTO_TEST_KILL"));
     if (at && strEq(at, str_c(point)))
         for (;;) sys_call(129, 37, sys_call(172, 20, 0, 0, 0, 0, 0, 0), 9, 1, 0, 0, 0); // kill(getpid(), SIGKILL)
 #endif
@@ -503,6 +513,7 @@ static void header_schema(JNode *h, StoredSchema *s) {
 static Str *read_header(JNode *h, StoredSchema *s) { // 0 or what is wrong
     TryFrame f;
     Str *e = rt_try_enter(&f);
+    if (e && rt_is_no_memory(e)) fail(e);
     if (e) return rt_sprintf("line 1 is damaged: %s", e);
     header_schema(h, s);
     rt_try_leave(&f);
@@ -512,6 +523,7 @@ static Str *read_header(JNode *h, StoredSchema *s) { // 0 or what is wrong
 static Str *header_line(RanList migrated) {
     u8 r[8];
     random_bytes(r, 8);
+    if (rec_on) rec_bytes(r, 8);
     Buf b = {0};
     buf_c(&b, "[\"zepto-data\", 2, {\"file\": \"");
     for (i64 i = 0; i < 16; i++) buf_add(&b, (const u8 *)"0123456789abcdef" + (r[i / 2] >> (i % 2 ? 0 : 4) & 15), 1);
@@ -530,7 +542,21 @@ typedef struct Line { // what one line holds
     JNode *hdr;
     JournalRec *recs;
     i64 n, cap;
+    // For a long line that is read twice, see read_long; recs stays empty:
+    bool check; // it is only read
+    void *with; // or every row goes to its table as soon as it is read
+    i64 no;
 } Line;
+
+static i64 read_so_far; // bytes of the file
+
+static TableDecl *table_named(Str *name) {
+    for (i64 i = 0; i < program->ntables; i++)
+        if (strEq(program->tables[i]->name, name)) return program->tables[i];
+    return 0;
+}
+
+static void load_rec(void *with, i64 line, JournalRec *r);
 
 static void parse_line(Parser *p, i64 off, Str *where, Line *l) {
     if (json_peek(p) != '[') json_fail(p, "expected `[`");
@@ -551,15 +577,22 @@ static void parse_line(Parser *p, i64 off, Str *where, Line *l) {
             p->i++;
             json_space(p);
             i64 start = p->i;
-            JNode *v = json_value(p, where), *id = v->kind == '{' ? json_field(v, S("id")) : 0;
-            JournalRec r = {name->text, 0, 0, off + start, p->i - start};
-            if (v->kind == 'i') r.id = json_int(v);
-            else if (v->kind == '{' && id && id->kind == 'i') r.id = json_int(id), r.row = v;
-            else json_fail(p, "expected a row with an id, or an id");
+            if (l->with) read_so_far = off + start;
+            TableDecl *t = l->with || l->check ? table_named(name->text) : 0;
+            if (!t || !table_read(t, p, l->with != 0)) {
+                JNode *v = json_value(p, where), *id = v->kind == '{' ? json_field(v, S("id")) : 0;
+                JournalRec r = {name->text, 0, 0, off + start, p->i - start};
+                if (v->kind == 'i') r.id = json_int(v);
+                else if (v->kind == '{' && id && id->kind == 'i') r.id = json_int(id), r.row = v;
+                else json_fail(p, "expected a row with an id, or an id");
+                if (l->with) load_rec(l->with, l->no, &r);
+                else if (!l->check) {
+                    l->recs = grown(l->recs, l->n, &l->cap, sizeof(JournalRec));
+                    l->recs[l->n++] = r;
+                }
+            }
             if (json_peek(p) != ']') json_fail(p, "expected `]`");
             p->i++;
-            l->recs = grown(l->recs, l->n, &l->cap, sizeof(JournalRec));
-            l->recs[l->n++] = r;
             u8 c = json_peek(p);
             if (c != ',' && c != ']') json_fail(p, "expected `,` or `]`");
             p->i++;
@@ -575,6 +608,7 @@ static Str *read_line(const u8 *s, i64 n, i64 off, Str *where, Line *l) {
     TryFrame f;
     Parser p = {s, n, 0, 0};
     Str *e = rt_try_enter(&f);
+    if (e && rt_is_no_memory(e)) fail(e); // nothing is wrong with the line
     if (e) return str_replace_(str_removeprefix(e, S("JSON: line 1, ")), S("the text ends"), S("the line ends"), 1);
     parse_line(&p, off, where, l);
     rt_try_leave(&f);
@@ -589,6 +623,39 @@ typedef struct Input {
     i64 left;          // bytes that may still be read
 } Input;
 
+#ifndef JOURNAL_CHUNK
+#define JOURNAL_CHUNK (1 << 20) // the buffer, except for longer lines; the tests make it small
+#endif
+#define LONG_LINE (JOURNAL_CHUNK < 4096 ? JOURNAL_CHUNK : 4096)
+
+// How many bytes from here to the end of the line, or of the file. The file is read on from here afterwards.
+static i64 to_line_end(Input *in) {
+    static u8 b[1 << 16];
+    i64 at = sys_call(62, 199, in->fd, 0, 1, 0, 0, 0), n = 0, r = 0; // lseek, SEEK_CUR
+    if (at < 0) return at;
+    while (n < in->left) {
+        do r = sys_read(in->fd, b, in->left - n < (i64)sizeof b ? in->left - n : (i64)sizeof b);
+        while (r == -E_INTR);
+        if (r <= 0) break;
+        i64 i = 0;
+        while (i < r && b[i] != '\n') i++;
+        if (i < r) {
+            n += i + 1;
+            break;
+        }
+        n += r;
+    }
+    if (r >= 0) r = sys_call(62, 199, in->fd, at, 0, 0, 0, 0);
+    return r < 0 ? r : n;
+}
+
+static void new_buffer(Input *in, i64 cap) {
+    u8 *b = rt_alloc(cap, ATOMIC);
+    if (in->to > in->from) memcpy(b, in->b + in->from, in->to - in->from);
+    in->to -= in->from, in->from = 0;
+    in->b = b, in->cap = cap;
+}
+
 // The next line with its line end: its length, 0 if there is no complete line any more, or a negative errno.
 static i64 next_line(Input *in, const u8 **line) {
     for (i64 seen = in->from;;) {
@@ -599,15 +666,16 @@ static i64 next_line(Input *in, const u8 **line) {
                 in->from = seen + 1;
                 return n;
             }
-        if (in->from > 0) {
+        seen -= in->from;
+        if (in->cap > JOURNAL_CHUNK && in->to - in->from < JOURNAL_CHUNK) new_buffer(in, JOURNAL_CHUNK); // a long line is over
+        else if (in->from > 0) {
             memmove(in->b, in->b + in->from, in->to - in->from);
-            seen -= in->from, in->to -= in->from, in->from = 0;
+            in->to -= in->from, in->from = 0;
         }
         if (in->to == in->cap) {
-            i64 cap = in->cap ? in->cap * 2 : 1 << 20;
-            u8 *b = rt_alloc(cap, ATOMIC);
-            if (in->to) memcpy(b, in->b, in->to);
-            in->b = b, in->cap = cap;
+            i64 more = in->cap ? to_line_end(in) : JOURNAL_CHUNK; // one buffer of the right size: near the limit for memory there is no room for two
+            if (more <= 0) return more;
+            new_buffer(in, in->cap + more);
         }
         i64 room = in->cap - in->to, r;
         if (room > in->left) room = in->left;
@@ -622,6 +690,21 @@ static i64 next_line(Input *in, const u8 **line) {
 
 static Str *where_is(Str *path, i64 line) { return rt_sprintf("%s line %d ", path, line); }
 
+static void load_line(void *with, i64 line, JournalRec *recs, i64 n);
+
+// A line with a large row or many, for the tables: a tree of it would take many times the memory of its rows, and a service
+// that is near its limit would not start again. So it is read once to see that it is whole, and then row by row.
+static Str *read_long(const u8 *s, i64 n, i64 off, Str *path, i64 no, void *with) {
+    Line l = {.check = true};
+    Str *e = read_line(s, n, off, where_is(path, no), &l);
+    if (e || l.hdr) return e ? e : S("a second header");
+    load_line(with, no, 0, 0); // it counts
+    Parser p = {s, n, 0, 0};
+    l = (Line){.with = with, .no = no};
+    parse_line(&p, off, where_is(path, no), &l);
+    return 0;
+}
+
 static Str *read_lines(Input *in, Str *path, JournalReader f, void *with, i64 *whole) {
     *whole = 0;
     for (i64 no = 1;; no++) {
@@ -632,12 +715,14 @@ static Str *read_lines(Input *in, Str *path, JournalReader f, void *with, i64 *w
         Str text = {n - 1, s};
         if (str_strip(&text)->len > 0) {
             Line l = {0};
-            Str *e = read_line(s, n - 1, *whole, where_is(path, no), &l);
+            bool lng = f == load_line && n > LONG_LINE && no > 1;
+            Str *e = lng ? read_long(s, n - 1, *whole, path, no, with) : read_line(s, n - 1, *whole, where_is(path, no), &l);
             if (e) return rt_sprintf("line %d is damaged: %s", no, e);
             if (l.hdr && no > 1) return rt_sprintf("line %d is damaged: a second header", no);
-            if (!l.hdr) f(with, no, l.recs, l.n);
+            if (!l.hdr && !lng) f(with, no, l.recs, l.n);
         }
         *whole += n;
+        read_so_far = *whole;
     }
 }
 
@@ -679,8 +764,30 @@ _Noreturn void journal_refuse_damaged(Str *path, Str *dir, Str *why) {
                               path, why, dir));
 }
 
+// There is no memory for the rest of the file.
+static _Noreturn void refuse_large(void) {
+    rt_fail_hook = 0;
+    rt_reserve(true); // for the text
+    i64 fd = open_file(journal.path, oflags(L_CLOEXEC, D_CLOEXEC)), size = fd < 0 ? 0 : sys_call(62, 199, fd, 0, 2, 0, 0, 0);
+    i64 part = size > read_so_far ? read_so_far * 100 / size : 100;
+    u64 enough = rt_limit / 2 * 3; // in any case more than now
+    Str *so_far = rt_sprintf("The file has %s, and nearly nothing of it could be read", rt_size_text((u64)(size > 0 ? size : 0)));
+    if (part >= 2) { // before that it would be a guess
+        u64 need = (u64)((f64)store_held() * (f64)size / (f64)(read_so_far + 1));
+        if (enough < need / 2 * 3) enough = need / 2 * 3; // with room for requests
+        so_far = part == 100 ? rt_sprintf("The tables hold %s", rt_size_text(store_held()))
+                             : rt_sprintf("The first %d%% of the file fill %s in the tables, so all of it may need about %s", part, rt_size_text(store_held()), rt_size_text(need));
+    } else if (size > 0 && enough < (u64)size * 3) enough = (u64)size * 3; // one long line, and what is read of it
+    Str *advice = S("    The system has no more memory to give.\n");
+    if (!rt_limit_is_off())
+        advice = rt_sprintf("    Give it more, for example ZEPTO_MEMORY=%dM if the machine or the container has that much.\n", (i64)((enough + (1 << 26) - 1) >> 26 << 6));
+    journal_refuse(rt_sprintf("%s: the data needs more memory than the program may use, %s.\n    %s.\n%s",
+                              journal.path, rt_limit_text(), so_far, advice));
+}
+
 // A failure on the way out of data_open: a row that is not what its table holds is a reason to refuse.
 static void refuse_row(Str *msg) {
+    if (rt_is_no_memory(msg)) refuse_large();
     if (!str_startswith(msg, S("JSON: "))) return;
     Str *path = journal.path;
     journal_refuse(rt_sprintf("%s: %s\n    the line can be read, but not as a row of its table: correct it or remove it by hand.\n", path,
@@ -744,27 +851,24 @@ static void lock_folder(Str *dir, Str *path) {
     }
 } // fd stays open
 
-static TableDecl *table_named(Str *name) {
-    for (i64 i = 0; i < program->ntables; i++)
-        if (strEq(program->tables[i]->name, name)) return program->tables[i];
-    return 0;
-}
-
 typedef struct Loading {
     i64 lines;
     bool lenient; // rows of tables that are not there are left out
 } Loading;
 
+static void load_rec(void *with, i64 line, JournalRec *r) {
+    Loading *l = with;
+    TableDecl *t = table_named(r->table);
+    if (t && r->row) table_load(t, r->row);
+    else if (t) table_drop(t, r->id);
+    else if (!l->lenient)
+        failf("JSON: %s line %d is damaged: the header does not name the table `%s`", journal.path, line, r->table);
+}
+
 static void load_line(void *with, i64 line, JournalRec *recs, i64 n) {
     Loading *l = with;
     l->lines++;
-    for (i64 i = 0; i < n; i++) {
-        TableDecl *t = table_named(recs[i].table);
-        if (t && recs[i].row) table_load(t, recs[i].row);
-        else if (t) table_drop(t, recs[i].id);
-        else if (!l->lenient)
-            failf("JSON: %s line %d is damaged: the header does not name the table `%s`", journal.path, line, recs[i].table);
-    }
+    for (i64 i = 0; i < n; i++) load_rec(with, line, &recs[i]);
 }
 
 typedef struct Check {
@@ -798,7 +902,7 @@ static i64 rows_in_tables(void) {
     return n;
 }
 
-static bool mostly_history(void) { return journal.lines - journal.tried > 2 * rows_in_tables() + 1000; }
+static bool mostly_history(void) { return !rec_no_compact && journal.lines - journal.tried > 2 * rows_in_tables() + 1000; }
 
 // Reads the file into the tables. Returns the length of what counts.
 static i64 open_journal(Str *dir, Str *path) {
@@ -885,6 +989,11 @@ void data_open(Str *dir) {
     rt_fail_hook = refuse_row, rt_fail_hook_frame = &f;
     i64 size = open_journal(dir, path);
     rt_fail_hook = 0, rt_fail_hook_frame = 0;
+    if (store_held() > rt_limit / 16 * 11) rt_limit_look();
+    if (store_held() > rt_limit) refuse_large(); // no request would find any memory
+    if (store_held() > rt_limit / 16 * 11) // of the 14 that they may have
+        rt_err_str(rt_sprintf("%s: the tables hold %s now and may hold %s: %c can be added. The limit is %s.\n", path, rt_size_text(store_held()),
+                              rt_size_text(rt_limit_grow), store_held() > rt_limit_grow ? "nothing" : "soon nothing", rt_limit_text()));
     journal.fd = open_file(path, oflags(L_CREAT | L_RDWR | L_CLOEXEC, D_CREAT | D_RDWR | D_CLOEXEC));
     i64 r = journal.fd < 0 ? journal.fd : sys_truncate(journal.fd, size); // a half-written last line never happened
     if (r < 0) {
@@ -923,7 +1032,7 @@ void journal_row(JournalLine *l, TableDecl *t, i64 id, Row r) {
 // Brings the file back to a length, so that no half-written line stays: the next one would be glued to it.
 static bool cut_file(i64 size) {
 #ifdef ZEPTO_RUNTIME_TESTS
-    if (env_(S("ZEPTO_TEST_CUT"))) return !(journal.broken = true);
+    if (test_switch(S("ZEPTO_TEST_CUT"))) return rec_io(-5), !(journal.broken = true);
 #endif
     if (sys_truncate(journal.fd, size) == 0) return true;
     journal.broken = true;
@@ -943,6 +1052,7 @@ i64 journal_write(JournalLine *l) {
     // An fsync that fails here is not reported again to data_sync, so none is tried while lines of others wait for theirs.
     if (journal.broken && (journal.done != journal.seq || !repair())) return -2;
     buf_c(&l->b, "]\n");
+    if (rec_run) rec_wrote(l->b.p, l->b.n);
     i64 r = jproc_put(l->b.p, l->b.n);
     if (r == E_LOST) return -2;
     if (r == E_GONE) {
@@ -961,7 +1071,30 @@ i64 journal_write(JournalLine *l) {
     }
     journal.size += l->b.n;
     journal.lines++, journal.seq++;
+    if (rec_run) rec_stored(l->b.p, l->b.n);
     return journal.seq;
+}
+
+// record.c, a recording is played back: a line that a run stored which the recording does not hold. 0, or what is wrong.
+Str *journal_take(const u8 *line, i64 n) {
+    bool arena = rt_arena_on;
+    rt_arena_on = false;
+    TryFrame f;
+    Line l = {0};
+    Str *e = read_line(line, n - 1, 0, S("the recording "), &l);
+    if (!e) e = rt_try_enter(&f);
+    if (!e) {
+        Loading to = {0, true};
+        load_line(&to, 0, l.recs, l.n);
+        i64 r = write_whole(journal.fd, line, n);
+        if (r < 0) fail(path_error("write", journal.path, r));
+        journal.size += n;
+        journal.lines++, journal.seq++;
+        journal_compact();
+        rt_try_leave(&f);
+    }
+    rt_arena_on = arena;
+    return e;
 }
 
 // Makes the tables hold what the file holds.
@@ -1105,6 +1238,10 @@ i64 journal_rewrite(Str *path, RanList migrated, void (*keep)(Str *path)) {
 // The new file holds every change, also those that no fsync covers yet, and it is on the disk before it takes the place.
 void journal_compact(void) {
     if (!journal.open || !mostly_history()) return;
+    if (rec_on && rec_compact()) { // it is recorded that there was no room
+        journal.tried = journal.lines;
+        return;
+    }
     jproc_settle();
     bool arena = rt_arena_on;
     rt_arena_on = false;
@@ -1115,10 +1252,12 @@ void journal_compact(void) {
         remove_quietly(strCat(journal.path, S(".new")));
         journal.tried = journal.lines;
         rt_arena_on = arena;
+        if (rec_on) rec_compacted(e);
         return;
     }
     i64 n = journal_rewrite(journal.path, journal.migrated, 0);
     rt_try_leave(&f);
+    if (rec_on) rec_compacted(0);
     i64 fd = open_file(journal.path, oflags(L_RDWR | L_CLOEXEC, D_RDWR | D_CLOEXEC)), r = fd;
     if (fd >= 0) r = sys_truncate(fd, n);
     if (r < 0) { // everything that was promised is in the new file

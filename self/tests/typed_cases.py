@@ -1,8 +1,8 @@
-"""Writes the matrices of self/tests/_cases/typed-m-*.zepto, for the stage `typed` of diff.sh: every operator
+"""Writes the matrices of self/tests/_cases/typed-m-*.zepto, which tests/native/diff.sh builds and runs: every operator
 with every pair of operand types, every form of the built-in functions and methods, and the conversions of a
-value where it is passed, returned, assigned and put into a list, a map, a struct or a tuple. What the Go
-compiler refuses is left out (it asks `ZEPTO check --json` until nothing is refused), so each file is a
-program without errors, compared node by node. Each matrix comes three times: with local variables,
+value where it is passed, returned, assigned and put into a list, a map, a struct or a tuple. What the
+checker refuses is left out (it asks `ZEPTO check --json` until nothing is refused), so each file is a
+program without errors. Each matrix comes three times: with local variables,
 with parameters and with globals as operands, so that every fact is in at least three files.
     usage: typed_cases.py ZEPTO OUT_DIR"""
 import json, os, subprocess, sys, tempfile

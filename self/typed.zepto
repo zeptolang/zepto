@@ -1,5 +1,5 @@
-# What the checker found, one line per node: the same text as `zepto emit --typed` (see dump.go of the
-# compiler), so that the two checkers can be compared on everything a code generator reads: the types,
+# What the checker found, one line per node: the same text as `emit --typed` of the compiler in Go (its
+# dump.go), so that the two checkers could be compared on everything a code generator reads: the types,
 # what each name means, the conversions, the forms of calls, the arguments in the order of the
 # parameters, what is known not to be none, and the order of the global variables.
 
@@ -382,7 +382,7 @@ struct Typer {
         }
     }
 
-    # operands lists what a call evaluates, in order, as `zepto emit --typed` writes it (dump.go, argv): for a
+    # operands lists what a call evaluates, in order, as dump.go wrote it (argv): for a
     # function or method of the program, a struct, a variant or a table the arguments in the order of the
     # parameters with the defaults used, the receiver first; for a built-in the operands of the code it
     # becomes, with the values the checker of Go adds itself ("text", numbers, true, false, {}, [A;B], (A**B)).
@@ -447,6 +447,7 @@ struct Typer {
                 }
                 if name == "send" { return [a[0], given(n("event"), quote(""))] }
                 if name == "random_token" { return [if len(a) > 0 { a[0] } else { given(n("length"), "32") }] }
+                if name == "base64_encode" or name == "base64_decode" { return [a[0], if len(a) > 1 { a[1] } else { given(n("url"), "false") }] }
                 if name == "len" { return a[:1] }
                 if name == "enumerate" { return [a[0], if len(a) > 1 { a[1] } else { given(n("start"), "0") }] }
                 if name == "sorted" {

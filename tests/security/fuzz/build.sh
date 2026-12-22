@@ -9,7 +9,7 @@ rt=$(cd "$rt" && pwd) || exit 2
 out=$1
 [ -n "$out" ] || { echo "usage: build.sh OUT [NAME...]"; exit 2; }
 shift
-[ $# = 0 ] && set -- web form json fetch dns text data
+[ $# = 0 ] && set -- web form json fetch dns text base64 data
 CC=${CC:-/opt/homebrew/opt/llvm@22/bin/clang}
 sdk=$(xcrun --show-sdk-path)
 rm -rf "$out/src" && mkdir -p "$out/src" && out=$(cd "$out" && pwd) || exit 1
@@ -19,7 +19,12 @@ cd "$out/src" || exit 1
 sed -i '' 's/^static DescCache \*copy_cache;/DescCache *copy_cache;/; s/^static i64 ncopy_cache, capcopy_cache;/i64 ncopy_cache, capcopy_cache;/' table.c
 # the limit of answers that a client leaves unread, small enough for the inputs of a fuzzer to reach it
 sed -i '' 's/OUT_MAX = 1 << 20 /OUT_MAX = 2000 /' web.c
-flags="-isysroot $sdk -std=gnu11 -g -O1 -DZEPTO_RT_VISIBLE -D_FORTIFY_SOURCE=0 -fno-omit-frame-pointer -fno-math-errno -ffp-contract=off -Wno-everything -Werror=implicit-function-declaration
+# CROWD=1: 1,500 bytes of room for unfinished requests instead of an eighth of the memory, and small is up to 64
+if [ -n "$CROWD" ]; then
+    sed -i '' 's/SMALL_REQUEST = 16 << 10,/SMALL_REQUEST = 64,/; s/i64 all = eighth(),/i64 all = 1500,/; s/if (max_body > all \/ 4)/if (0)/' web.c
+    [ "$(grep -c 'SMALL_REQUEST = 64,\|i64 all = 1500,\|if (0)' web.c)" = 3 ] || { echo "CROWD: web.c has changed"; exit 1; }
+fi
+flags="-isysroot $sdk -std=gnu11 -g -O1 -DZEPTO_RT_VISIBLE -D_FORTIFY_SOURCE=0 -fno-omit-frame-pointer -fno-math-errno -ffp-contract=off ${CROWD:+-DCROWD} -Wno-everything -Werror=implicit-function-declaration
     -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-sanitize=nonnull-attribute,pointer-overflow"
 if [ -n "$OLD" ]; then
     for f in form json; do
@@ -48,7 +53,8 @@ for name in "$@"; do
 static inline i64 sys_darwin_pair(i64 n, i64 a, i64 b, i64 c, i64 *second) { (void)n, (void)a, (void)b, (void)c, (void)second; __builtin_trap(); }
 #endif
 END
-        (cd disk && for f in table journal json desc map list strings str float big files misc form schema schema_types math fmt acc; do
+        [ ! -f "$rt/test_replay/off.h" ] || sed 's|"../record.h"|"record.h"|' "$rt/test_replay/off.h" > disk/off.c # nothing is recorded here
+        (cd disk && for f in $(ls off.c 2> /dev/null | sed 's/\.c//') table pack parts index journal json desc map list strings str float big files misc form schema schema_types math fmt acc; do
             $CC $flags -fsanitize=fuzzer-no-link -c $f.c -o $f.o || exit 1
         done && $CC $flags -fsanitize=fuzzer fuzz_data.c *.o -Wl,-stack_size,0x10000000 -o "$out/fuzz_data") || exit 1
         continue

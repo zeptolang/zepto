@@ -70,7 +70,8 @@ Str *str_c(const char *c) {
 }
 
 // Two texts of the same length, more than one byte.
-static __attribute__((noinline)) i64 eq_same_len(Str *a, Str *b, i64 n) {
+// not static: strEq is inlined into programs too (release/rt_inline.sh)
+__attribute__((noinline)) i64 eq_same_len(Str *a, Str *b, i64 n) {
     const u8 *p = a->p, *q = b->p;
     if (p == q) return 1;
     if (n >= 8) {

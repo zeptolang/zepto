@@ -18,6 +18,7 @@ typedef struct Arena {
     u64 npages;
     struct Arena *prev; // previous arena in the order of addresses during mark phase
     u64 dirty[ARENA_PAGES / 64]; // pages freed by sweep that must be zeroed before reuse
+    u64 given[ARENA_PAGES / 64]; // free pages whose memory went back to the system
     u16 free_pages;
     u16 first_free;
     u8 used;
@@ -25,7 +26,7 @@ typedef struct Arena {
     // Packed page descriptor for O(1) mark dispatch:
     //   0: P_FREE / P_HEAD, 1: P_CONT, 2: P_LARGE(SCAN), 3: P_LARGE(ATOMIC),
     //   8..27: P_SMALL power-of-2 size (sh = info >> 1 in 4..13, atomic = info & 1),
-    //   32..41: P_SMALL non-power-of-2 size (idx = (info - 32) >> 1 in 0..4, atomic = info & 1),
+    //   32..67: P_SMALL non-power-of-2 size (idx = (info - 32) >> 1 in 0..17, atomic = info & 1),
     //   P_WAITS: a page of store.c in which blocks wait until nothing points to them. (Its other pages have 0: the
     //   collector does not look at rows that are in a table.)
     __attribute__((aligned(128))) u8 pinfo[ARENA_PAGES];
@@ -37,14 +38,19 @@ typedef struct Arena {
     __attribute__((aligned(128))) u64 mark[ARENA_PAGES][16];
 } Arena;
 
-#define P_WAITS 64
+#define P_WAITS 254
 
 // store.c for the collector.
 extern Arena *store_arenas[MAX_ARENAS]; // sorted by address
 extern i64 store_narenas;
 bool store_mark(Arena *a, u64 off, u64 **from, u64 **to); // a word points there: true if a block that waits is seen for the first time
+void store_release(void);                                 // gives the memory of all free pages back to the system
 void store_sweep(void);                                   // after marking: frees the blocks that wait and were not seen
 void store_stats(void);
+u64 store_held(void); // what the tables have from the system
+u64 store_holes(void); // so much of it is in no block
+extern u64 store_took; // all that they ever took from the system
+void rt_gc_try(void);  // near the limit: a collection, unless the last ones took too long
 
 // gc.c for store.c and table.c.
 extern i64 rt_arena_changes;    // counts arenas that come and go

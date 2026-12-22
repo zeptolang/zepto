@@ -1,0 +1,38 @@
+#!/bin/sh
+# build.sh OUT                        drive-today and drive-fixed: the runtime of RT (this worktree) on a simulated disk; only drive-fixed if its
+#                                     journal.c has the content of journal-fix.patch already
+# build.sh OUT NAME BASE OLD=>NEW     drive-NAME: journal.c of BASE (today, fixed) with NEW in the place of OLD (~ is a line end)
+# On a Mac with clang, on Linux with gcc; both with the sanitizers for addresses and undefined behaviour.
+here=$(cd "$(dirname "$0")" && pwd)
+rt=$(cd "${RT:-$here/../../../native/rt}" && pwd) || exit 2
+mkdir -p "$1/src" && out=$(cd "$1" && pwd) && cd "$out" || exit 2
+cc="${CC:-cc} -std=gnu11 -g -O1 -w -DZEPTO_RT_VISIBLE -fno-omit-frame-pointer -fno-math-errno -ffp-contract=off"
+cc="$cc -fsanitize=address,undefined -fno-sanitize-recover=undefined"
+rest="table json desc map list strings str float big files misc form schema schema_types math fmt host"
+[ ! -f "$rt/pack.c" ] || { rest="$rest pack index"; cc="$cc -DSTORE"; } # the tables have a store of their own
+[ ! -f "$rt/parts.c" ] || rest="$rest parts" # and what a method puts into its own row is a copy
+[ ! -f "$rt/test_replay/off.h" ] || rest="$rest off" # nothing is recorded here
+drive() { $cc -I"$1" -Isrc -c src/drive.c -o "$1/drive.o" && $cc -o "drive-$1" "$1/drive.o" $(for f in $rest; do echo "src/$f.o"; done); }
+if [ $# = 1 ]; then
+    cp "$rt"/*.c "$rt"/*.h src/ && cp "$here"/*.c "$here"/sys.h src/ && mkdir -p today fixed || exit 1
+    [ ! -f "$rt/test_replay/off.h" ] || sed 's|"../record.h"|"record.h"|' "$rt/test_replay/off.h" > src/off.c
+    # the limit of mostly_history is asked for, so that a run can decide when the file is written anew; and that goes in pieces of 200 bytes, not 1 MB
+    sed 's/ + 1000; }/ + tie_limit(); }/; s/^static bool mostly_history/i64 tie_limit(void);\n&/; s/o\.b\.n >= 1 << 20/o.b.n >= 200/' src/journal.c >today/journal.c &&
+        rm src/journal.c
+    [ "$(grep -c -e 'tie_limit(); }' -e 'o\.b\.n >= 200' today/journal.c)" = 2 ] || { echo "the two limits were not found in journal.c"; exit 1; }
+    cp today/journal.c fixed/journal.c && both=today
+    if grep -q '^static bool repair' fixed/journal.c; then both=; rm -f drive-today; else patch -s fixed/journal.c "$here/journal-fix.patch" || exit 1; fi
+    if [ -f src/pack.c ]; then
+        more=', copy_cache = 0, ncopy_cache = capcopy_cache = 0, rule_cache = 0, nrule_cache = caprule_cache = 0, all_tables = 0'
+        echo 'void pack_new_process(void) { memset(&links, 0, sizeof links), memset(&image, 0, sizeof image), memset(&jobs, 0, sizeof jobs); }' >>src/pack.c
+    fi
+    echo "void tx_new_process(void) { memset(&tx, 0, sizeof tx), data_is_open = false$more; }" >>src/table.c
+    for f in $rest; do echo "src/$f"; done | xargs -P 2 -I F $cc -c F.c -o F.o && { [ -z "$both" ] || drive today; } && drive fixed
+else
+    mkdir -p "$2" && python3 - "$3/journal.c" "$2/journal.c" "$4" <<'PY' && drive "$2"
+import sys
+s = open(sys.argv[1]).read(); a, b = sys.argv[3].replace("~", "\n").split("=>")
+if s.count(a) != 1: sys.exit(f"found {s.count(a)} times: {a}")
+open(sys.argv[2], "w").write(s.replace(a, b))
+PY
+fi

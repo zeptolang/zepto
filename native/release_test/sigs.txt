@@ -2,12 +2,15 @@ __bzero	void	ptr,i64	nofree norecurse nosync nounwind memory(argmem: write)
 add_days_	ptr	ptr,i64	nounwind
 address	ptr	i64,ptr	nounwind
 allOf	i64	ptr	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
+alloc_slow	ptr	i64,i32	nounwind
 anyOf	i64	ptr	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 append_file	void	ptr,ptr	nounwind
 args_	ptr		nounwind
 assertFail	void	ptr,ptr,i64,ptr,ptr,i64	noreturn nounwind
 at_index	ptr	i64,ptr	nounwind
 badIndex	void	i64,i64	noreturn nounwind
+base64_decode_	ptr	ptr,i64	nounwind
+base64_encode_	ptr	ptr,i64	nounwind
 best	i64	ptr,i64,ptr	nounwind
 bestByKeys	i64	ptr,i64,ptr	nounwind
 bestOr	i64	ptr,i64,ptr,i64	nounwind
@@ -73,6 +76,8 @@ env_add	void	ptr,ptr,ptr	nounwind
 env_def	ptr	ptr,ptr	nounwind
 eqMap	i64	ptr,ptr,ptr	nounwind
 eqSet	i64	ptr,ptr	nounwind
+eq_same_len	i64	ptr,ptr,i64	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
+eq_text	i64	ptr,ptr,i64	nofree norecurse nosync nounwind memory(argmem: read)
 escapeHTML	ptr	ptr	nounwind
 exit_	void	i64	noreturn nounwind
 fail	void	ptr	noreturn nounwind
@@ -81,6 +86,7 @@ failc	void	ptr	noreturn nounwind
 fake_fetch_	void	ptr,ptr,i64,ptr,ptr	nounwind
 fdiv	double	double,double	nounwind
 fetch_	ptr	ptr,ptr,ptr,ptr,double,i64	nounwind
+fetch_now	ptr	ptr,ptr,ptr,ptr,double,i1	nounwind
 ffloorDiv	double	double,double	nounwind
 file_exists	i64	ptr	nounwind
 floatToBig	ptr	double	nounwind
@@ -139,10 +145,12 @@ journal_init	void	ptr	nofree norecurse nosync nounwind willreturn memory(write, 
 journal_kill	void	ptr	nofree norecurse nosync nounwind willreturn memory(none)
 journal_last	i64		nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)
 journal_open	i1		nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)
+journal_peek	void	ptr,ptr,ptr	nofree norecurse nosync nounwind willreturn memory(read, argmem: write, inaccessiblemem: none)
 journal_read	ptr	ptr,i64,ptr,ptr,ptr	nounwind
 journal_refuse	void	ptr	noreturn nounwind
 journal_refuse_damaged	void	ptr,ptr,ptr	noreturn nounwind
 journal_row	void	ptr,ptr,i64,ptr	nounwind
+journal_take	ptr	ptr,i64	nounwind
 journal_warn_edited	void	ptr	nounwind
 journal_why	ptr		nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)
 journal_write	i64	ptr	nounwind
@@ -159,6 +167,7 @@ json_object	ptr	ptr	nounwind
 json_parse	i64	ptr,ptr	nounwind
 json_peek	i8	ptr	nounwind
 json_request	ptr	ptr,i1,ptr,ptr	nounwind
+json_row	i1	ptr,ptr,ptr,ptr	nounwind
 json_space	void	ptr	nofree norecurse nosync nounwind memory(read, argmem: readwrite, inaccessiblemem: none)
 json_str	ptr	ptr	nounwind
 json_value	ptr	ptr,ptr	nounwind
@@ -182,10 +191,12 @@ list_pop	i64	ptr	nounwind
 list_popAt	i64	ptr,i64	nounwind
 list_popFront	i64	ptr	nounwind
 list_push	void	ptr,i64	nounwind
+list_push_grow	void	ptr,i64	nounwind
 list_reverse	void	ptr	nofree norecurse nosync nounwind memory(readwrite, inaccessiblemem: none)
 make_dir	void	ptr	nounwind
 make_dirs	void	ptr,i64	nounwind
 make_executable	void	ptr	nounwind
+make_seed	void		nounwind
 mapItems	ptr	ptr	nounwind
 map_at	i64	ptr,i64	nounwind
 map_clear	void	ptr	nofree norecurse nosync nounwind willreturn memory(argmem: write)
@@ -247,6 +258,7 @@ net_show	ptr	ptr,i64	nounwind
 net_socket	i64	i64,i1	nounwind
 net_wait	i64	ptr,i64,i64	nounwind
 net_would_block	i1	i64	nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)
+next_run	ptr	i64,i64	nounwind
 now_	i64		nounwind
 now_ms_	i64		nounwind
 oct	ptr	i64	nounwind
@@ -262,12 +274,21 @@ parts_keep	ptr	ptr	nofree norecurse nosync nounwind willreturn memory(argmem: re
 parts_of	ptr	ptr,i64,ptr	nounwind
 parts_roots	void	ptr	nounwind
 parts_share	ptr	ptr,ptr	nounwind
+play_again	i1		nounwind
+play_differs	void	i64,ptr	noreturn nounwind
+play_next	void	ptr	nounwind
+play_ready	i1	i64	nofree norecurse nosync nounwind willreturn memory(read, inaccessiblemem: none)
+play_req_info	void	i64,ptr,ptr,ptr	nounwind
+play_step	i64	ptr	nounwind
+play_unbegun	ptr	i64	nounwind
+play_unsynced	i1	i64,i1	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 pw_again	void	ptr	nofree norecurse nosync nounwind willreturn memory(argmem: write)
 pw_begin_check	ptr	ptr,ptr	nounwind
 pw_begin_hash	ptr	ptr	nounwind
 pw_check	i64	ptr	nofree norecurse nosync nounwind willreturn memory(argmem: read)
 pw_finish	void	ptr	nounwind
-pw_hash	ptr	ptr	nounwind
+pw_hash	ptr	ptr,ptr	nounwind
+pw_hash_room	ptr		nounwind
 pw_keep_token	void	ptr	nounwind
 pw_step	i64	ptr,i64	nofree norecurse nosync nounwind memory(readwrite, inaccessiblemem: none)
 pw_token	ptr	i64	nofree norecurse nosync nounwind willreturn memory(readwrite, inaccessiblemem: none)
@@ -283,6 +304,59 @@ read_file	ptr	ptr	nounwind
 read_line_	ptr		nounwind
 read_lines_	ptr		nounwind
 read_type	ptr	ptr	nounwind
+rec_again	void		nounwind
+rec_answer	void	i64,i64,ptr	nounwind
+rec_answering	void	i64	nofree norecurse nosync nounwind memory(readwrite, argmem: read, inaccessiblemem: none)
+rec_args	ptr		nounwind
+rec_bytes	void	ptr,i64	nounwind
+rec_compact	i1		nofree norecurse nosync nounwind memory(readwrite, inaccessiblemem: none)
+rec_compacted	void	ptr	nounwind
+rec_date	void	ptr	nofree norecurse nosync nounwind willreturn memory(readwrite, inaccessiblemem: none)
+rec_done	void	i64,ptr,i1	nounwind
+rec_enter	void	i64	nofree norecurse nosync nounwind willreturn memory(readwrite, argmem: read, inaccessiblemem: none)
+rec_env	i1	ptr,ptr	nounwind
+rec_env_put	void	ptr,ptr	nounwind
+rec_every	i64	i64	nounwind
+rec_failed	void	ptr	nounwind
+rec_fault	i1	i64	nounwind
+rec_fetch	ptr	ptr,ptr,ptr,ptr,double,i1	nounwind
+rec_file	i1	i32,ptr,ptr,ptr	nounwind
+rec_file_put	void	i32,ptr,i64,ptr,i64	nounwind
+rec_finish	void		nounwind
+rec_hash	i64	ptr,i64	nofree norecurse nosync nounwind memory(argmem: read)
+rec_io	i64	i64	nounwind
+rec_known	ptr	i32	nounwind
+rec_leave	void		nofree norecurse nosync nounwind willreturn memory(readwrite, argmem: none, inaccessiblemem: none)
+rec_left	void	i1	nounwind
+rec_loop	void		nounwind
+rec_loop_end	void		nounwind
+rec_memory	ptr	ptr,ptr	nounwind
+rec_opened	void		nounwind
+rec_path_fail	void	ptr,i64	noreturn nounwind
+rec_req	i64	i64,ptr,i64,ptr,i64,i64	nounwind
+rec_room	void		nounwind
+rec_salt	void	ptr	nounwind
+rec_sent	void	ptr	nounwind
+rec_serve	ptr	ptr	nounwind
+rec_sha	ptr	ptr,ptr	nounwind
+rec_start	void		nounwind
+rec_step	void	i64	nounwind
+rec_stop	void		nounwind
+rec_stored	void	ptr,i64	nounwind
+rec_sync	void	i1	nounwind
+rec_table_all	ptr	ptr,i64,ptr	nounwind
+rec_table_count	i64	ptr,i64,ptr	nounwind
+rec_table_find	ptr	ptr,i64,ptr	nounwind
+rec_table_get	ptr	ptr,i64	nounwind
+rec_table_list	ptr	ptr	nounwind
+rec_table_next	ptr	ptr,ptr	nounwind
+rec_text	void	i32,ptr	nounwind
+rec_time	void	ptr,ptr	nounwind
+rec_token	ptr	i64	nounwind
+rec_turn	void	i1	nounwind
+rec_unbegun	void	i64,ptr	nounwind
+rec_wrote	void	ptr,i64	nounwind
+refill	ptr	i32,i32	nounwind
 reflexive	i1	ptr,i64	nounwind
 remove_file	void	ptr	nounwind
 reversed	ptr	ptr	nounwind
@@ -299,11 +373,13 @@ rt_alloc	ptr	i64,i32	nounwind
 rt_arena_begin	i64		nounwind
 rt_arena_end	void	i64	nounwind
 rt_assert_fail	void	ptr,ptr,i64,ptr,ptr,i64	noreturn nounwind
+rt_bad_bound	void	i64	noreturn nounwind
 rt_bad_index	void	ptr,i64	noreturn nounwind
 rt_bounds	void	i64,i64,i64,i64,i64,i64,ptr,ptr	nounwind
 rt_box	ptr	i64	nounwind
 rt_cat	ptr	ptr,ptr	nounwind
 rt_cat_forget	void	ptr,ptr	nofree norecurse nosync nounwind willreturn memory(readwrite, argmem: none, inaccessiblemem: none)
+rt_cat_swap	void	ptr	nofree norecurse nosync nounwind willreturn memory(readwrite, inaccessiblemem: none)
 rt_catch_alrm	void		nounwind
 rt_catch_overflow	void		nounwind
 rt_cmp	i64	ptr,i64,i64	nounwind
@@ -312,8 +388,9 @@ rt_eq	i64	ptr,i64,i64	nounwind
 rt_err_str	void	ptr	nounwind
 rt_errno_text	ptr	i64	nounwind
 rt_fetch_test	void		nofree norecurse nosync nounwind willreturn memory(write, argmem: none, inaccessiblemem: none)
+rt_free_block	void	ptr,i64	nounwind
 rt_gc_from	void	ptr	nounwind
-rt_gc_init	void	ptr,ptr,ptr,ptr,ptr	nofree norecurse nosync nounwind memory(write, argmem: none, inaccessiblemem: none)
+rt_gc_init	void	ptr,ptr,ptr,ptr,ptr	nounwind
 rt_gc_owe	void	i64	nofree norecurse nosync nounwind willreturn memory(readwrite, argmem: none, inaccessiblemem: none)
 rt_gc_poll	void		nounwind
 rt_gc_scan	void	ptr,ptr	nounwind
@@ -321,13 +398,21 @@ rt_gc_set_stack	void	ptr	nofree norecurse nosync nounwind willreturn memory(writ
 rt_gc_stack_add	void	ptr	nofree norecurse nosync nounwind willreturn memory(readwrite, argmem: write, inaccessiblemem: none)
 rt_gc_stack_del	void	ptr	nofree norecurse nosync nounwind willreturn memory(readwrite, inaccessiblemem: none)
 rt_gc_stats	void		nounwind
+rt_gc_try	void		nounwind
 rt_globals_zero	void		nofree norecurse nosync nounwind memory(readwrite, argmem: write, inaccessiblemem: none)
 rt_go_quote	ptr	ptr	nounwind
 rt_hash	i64	ptr,i64	nounwind
 rt_http_date	ptr		nounwind
 rt_in_arena	i1	ptr	nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)
+rt_is_no_memory	i1	ptr	nounwind
 rt_is_time	i64	ptr,i64	nofree norecurse nosync nounwind willreturn memory(read, argmem: readwrite, inaccessiblemem: none)
+rt_limit_init	void		nounwind
+rt_limit_is_off	i1		nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)
+rt_limit_look	i1		nounwind
+rt_limit_text	ptr		nounwind
+rt_made	i64		nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)
 rt_mark	void		nofree norecurse nosync nounwind willreturn memory(write, argmem: none, inaccessiblemem: none)
+rt_no_memory	void		noreturn nounwind
 rt_none	void		noreturn nounwind
 rt_none_check	i64	i64	nounwind
 rt_now	i64		nounwind
@@ -338,12 +423,17 @@ rt_out_int	void	i64	nounwind
 rt_out_str	void	ptr	nounwind
 rt_pad	ptr	ptr,ptr,i64,i64	nounwind
 rt_parse_float	i64	ptr,i64,ptr	nofree norecurse nosync nounwind memory(argmem: readwrite)
+rt_read_to_end	ptr	i64,i64,ptr	nounwind
 rt_regex	i64	ptr,ptr	nounwind
+rt_reserve	i1	i1	nofree norecurse nosync nounwind willreturn memory(readwrite, argmem: none, inaccessiblemem: none)
+rt_room	i1	i64	nounwind
+rt_room_to_grow	i1		nounwind
 rt_run_tests	void	ptr	noreturn nounwind
 rt_runecount	i64	ptr	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 rt_show	ptr	ptr,i64	nounwind
 rt_show_map	void	ptr,ptr,i64,ptr	nounwind
 rt_show_optstr	ptr	ptr	nounwind
+rt_size_text	ptr	i64	nounwind
 rt_stack_overflow	void		noreturn nounwind
 rt_start	void	i64,ptr,ptr,ptr	noreturn nounwind
 rt_str_init_empty	ptr		cold nofree norecurse nosync nounwind memory(write, inaccessiblemem: none)
@@ -387,6 +477,8 @@ showBool	ptr	i64	nofree norecurse nosync nounwind willreturn memory(readwrite, a
 showFloat	ptr	double	nounwind
 showInt	ptr	i64	nounwind
 sleep_	void	double	nounwind
+slice_cut	ptr	ptr,i64,i64	nounwind
+slice_step	ptr	ptr,i64,i64,i64,i64,i64	nounwind
 sortByKeys	void	ptr,ptr,ptr,i64	nounwind
 sortList	void	ptr,ptr,i64	nounwind
 sorted	ptr	ptr,ptr,i64	nounwind
@@ -407,8 +499,11 @@ store_alloc	ptr	i64	nounwind
 store_block	ptr	ptr,i64	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 store_clone	i1	ptr,i64,ptr	nounwind
 store_free	void	ptr	nounwind
+store_held	i64		nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)
+store_holes	i64		nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)
 store_mark	i1	ptr,i64,ptr,ptr	nofree norecurse nosync nounwind willreturn memory(read, argmem: readwrite, inaccessiblemem: none)
 store_pack	i1	ptr,i64,ptr	nounwind
+store_release	void		nounwind
 store_retire	void	ptr	nounwind
 store_room	i64	ptr	nounwind
 store_same	i1	ptr,i64,i64	nounwind
@@ -503,10 +598,12 @@ table_last	i64	ptr	nofree norecurse nosync nounwind willreturn memory(read, inac
 table_list	ptr	ptr	nounwind
 table_load	void	ptr,ptr	nounwind
 table_next	ptr	ptr,ptr	nounwind
+table_read	i1	ptr,ptr,i1	nounwind
 table_row	ptr	ptr,i64	nounwind
 table_set_last	void	ptr,i64	nofree norecurse nosync nounwind willreturn memory(readwrite, inaccessiblemem: none)
 table_size	i64	ptr	nofree norecurse nosync nounwind willreturn memory(read, inaccessiblemem: none)
 tables_changing	i64		nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)
+tables_empty	void		nounwind
 tables_init	void	ptr	nounwind
 tables_opened	void		nofree norecurse nosync nounwind willreturn memory(write, argmem: none, inaccessiblemem: none)
 tables_reset	void		nounwind

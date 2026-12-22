@@ -97,7 +97,7 @@ tested() { "$zepto" test "$@" > "$tmp/got" 2>&1; echo "exit $?" >> "$tmp/got"; }
 tested testing/shop; same testing/shop.out
 # only --release needs clang
 for a in darwin/arm64 linux/arm64 linux/amd64; do
-    ZEPTO_CLANG=none ZEPTO_LLD=none "$zepto" build --target $a files/web -o "$tmp/none" > "$tmp/got" 2>&1 || { echo "FAIL a build for $a without clang"; cat "$tmp/got"; bad=1; }
+    ZEPTO_CLANG=none "$zepto" build --target $a files/web -o "$tmp/none" > "$tmp/got" 2>&1 || { echo "FAIL a build for $a without clang"; cat "$tmp/got"; bad=1; }
 done
 ZEPTO_CLANG=none "$zepto" build --release example.zepto -o "$tmp/none" > "$tmp/got" 2>&1; [ $? = 2 ] && grep -q "^zepto: .--release. compiles with clang" "$tmp/got" || { echo "FAIL --release without clang"; cat "$tmp/got"; bad=1; }
 tested testing/shop "every test"; same testing/shop.some.out
@@ -107,9 +107,16 @@ for t in alias text page same fetch forms answers params rules refs events own m
 "$zepto" test ../examples/polls > "$tmp/got" 2>&1 || { echo "FAIL the tests of examples/polls"; cat "$tmp/got"; bad=1; }
 # the same through LLVM: the module is written everywhere, and compiled where clang is
 lib=$(python3 -c 'import os, sys; print(os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1]))))' "$zepto")/lib/zepto # it may be a link
-if command -v clang > /dev/null && { [ "$(uname -s)" = Darwin ] || command -v ld.lld > /dev/null; }; then
+if command -v clang > /dev/null; then
     sh "$lib/llvm.sh" test testing/shop "$tmp/shoptest" "$(cat "$lib/TARGET")" > "$tmp/got" 2>&1 && "$tmp/shoptest" > "$tmp/got" 2>&1
     echo "exit $?" >> "$tmp/got"; same testing/shop.out
+    # errors that inlined functions of the runtime find name the same places
+    places=../native/release_test/places
+    "$zepto" build $places.zepto -o "$tmp/places" && "$zepto" build --release $places.zepto -o "$tmp/places-release" || bad=1
+    for i in $places-*.in; do
+        "$tmp/places" < "$i" > "$tmp/want" 2>&1; "$tmp/places-release" < "$i" > "$tmp/got" 2>&1
+        cmp -s "$tmp/want" "$tmp/got" || { echo "FAIL --release: the error of $i"; diff "$tmp/want" "$tmp/got"; bad=1; }
+    done
 else
     "$lib/zc" test --release testing/shop -o "$tmp/shop.ll" --rt "$lib/rt_arm64.elf" --tls "$lib/tls_arm64.elf" && grep -q "^define" "$tmp/shop.ll" ||
         { echo "FAIL zc test --release"; bad=1; }
@@ -125,9 +132,10 @@ python3 diff_python.py --expected > "$tmp/want"
 "$zepto" run "$tmp/diff.zepto" > "$tmp/got" 2>&1
 cmp -s "$tmp/got" "$tmp/want" || { echo "FAIL diff_python"; diff "$tmp/got" "$tmp/want" | head -10; bad=1; }
 try 5 python3 test_bytes.py "$zepto"
+try 12 python3 test_base64.py "$zepto"
 try 20 python3 lost.py "$zepto"
 for seed in 1 2; do try 20 python3 top_sort.py "$zepto" $seed; done
-mark "comparison with Python, lost changes, sorting"
+mark "comparison with Python, Base64, lost changes, sorting"
 
 fi
 if part fuzz; then
@@ -171,6 +179,8 @@ try 20 python3 web/test_reload.py "$zepto"
 try 20 python3 web/test_doubt.py "$zepto"
 try 20 python3 web/test_hooks.py "$zepto"
 try 20 python3 web/test_own_data.py "$zepto"
+"$zepto" build memory/serves -o "$tmp/serves" || bad=1
+try 20 python3 memory/serves.py "$tmp/serves"
 mark "a disk that fails, the switches of the tests, own data"
 
 fi

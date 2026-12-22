@@ -17,6 +17,8 @@ void *rt_alloc(u64 size, int kind) {
     if (nbl == cbl) bl = realloc(bl, (size_t)(cbl = cbl * 2 + 64) * sizeof(void *));
     return bl[nbl++] = calloc(1, size ? size : 1);
 }
+// What the runtime gives back at once must not be read again: other bytes stand there from now on.
+void rt_free_block(void *p, u64 size) { memset(p, 0xdb, size); }
 #define TEXT_(x) #x
 #define TEXT(x) TEXT_(x)
 #define DIE(name) void die_##name(void) __asm__(TEXT(__USER_LABEL_PREFIX__) #name); void die_##name(void) { fprintf(stderr, #name " called\n"); abort(); }
@@ -91,7 +93,10 @@ int main(int argc, char **argv) {
             v[i] = (u64)i, mk[i] = k[i], mv[i] = v[i];
         }
         model(mk, mv, t, t + n, n, rev);
+        List of = *keys; // the sort takes the list of the keys with it
+        of.data = rt_alloc((u64)n * 8, 0), memcpy(of.data, keys->data, (size_t)n * 8);
         sortByKeys(vals, keys, ds[mode], rev);
+        *keys = of;
         for (i64 i = 0; i < n; i++)
             if (((u64 *)vals->data)[i] != mv[i]) { printf("sortByKeys: list %lld, n %lld, mode %d, rev %d, place %lld\n", (long long)r, (long long)n, mode, rev, (long long)i); bad++; break; }
         sortList(keys, ds[mode], rev); // stable too: the same pointers in the same order

@@ -1,5 +1,5 @@
 # Which declaration each name stands for, closures and what they capture, functions as values, and what
-# built-in calls evaluate with the values the checker adds (self typed, zepto emit --typed).
+# built-in calls evaluate with the values the checker adds (self typed).
 enum Op { Neg(x: int), Pos(x: int) }
 
 struct Counter {

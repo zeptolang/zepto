@@ -1,0 +1,217 @@
+structure Journal.Fixes : Type
+number of parameters: 0
+fields:
+  Journal.Fixes.openSyncs : Bool
+  Journal.Fixes.cutSyncs : Bool
+  Journal.Fixes.dirSyncs : Bool
+  Journal.Fixes.fetchWaits : Bool
+constructor:
+  Journal.Fixes.mk (openSyncs cutSyncs dirSyncs fetchWaits : Bool) : Fixes
+def Journal.fixed : Fixes :=
+{ openSyncs := true, cutSyncs := true, dirSyncs := true, fetchWaits := true }
+inductive Journal.Act : Type → Type
+number of parameters: 1
+constructors:
+Journal.Act.commit : {T : Type} → T → List Res → Act T
+Journal.Act.compact : {T : Type} → List Res → Act T
+Journal.Act.sync : {T : Type} → List Res → Act T
+Journal.Act.read : {T : Type} → Act T
+Journal.Act.fetch : {T : Type} → Act T
+Journal.Act.kill : {T : Type} → Act T
+Journal.Act.power : {T : Type} → List Fate → Nat → Act T
+Journal.Act.start : {T : Type} → List Res → Act T
+Journal.Act.startNew : {T : Type} → List Res → Act T
+def Journal.step : {T : Type} → [DecidableEq T] → Fixes → S T → Act T → Option (S T) :=
+fun {T} [DecidableEq T] fx s x =>
+  match x with
+  | Act.commit t rs => do
+    let h ← s.mem
+    if t ∈ s.used then none
+      else
+        have s :=
+          { j := s.j, disk := s.disk, mem := s.mem, waiting := s.waiting, told := s.told, refused := s.refused,
+            doubt := s.doubt, used := t :: s.used, was := (h ++ [t]) :: s.was };
+        match (journalWrite fx s.j t).run s.disk rs with
+        | (d, none) => some (s.over d)
+        | (d, some (j, no)) =>
+          if no < 0 then
+            some
+              { j := j, disk := d, mem := s.mem, waiting := s.waiting ++ [{ no := j.seq, seen := h, own := none }],
+                  told := s.told, refused := t :: s.refused, doubt := s.doubt, used := s.used, was := s.was }.settle
+          else
+            some
+              { j := j, disk := d, mem := some (h ++ [t]),
+                  waiting := s.waiting ++ [{ no := no.toNat, seen := h ++ [t], own := some t }], told := s.told,
+                  refused := s.refused, doubt := s.doubt, used := s.used, was := s.was }.settle
+  | Act.compact rs => do
+    let h ← s.mem
+    if s.j.broken = true then none
+      else
+        match (compact fx s.j h).run s.disk rs with
+        | (d, some (some j)) =>
+          some
+            { j := j, disk := d, mem := s.mem, waiting := s.waiting, told := s.told, refused := s.refused,
+              doubt := s.doubt, used := s.used, was := s.was }
+        | (d, snd) => some (s.over d)
+  | Act.sync rs => do
+    let h ← s.mem
+    match (dataSync fx s.j).run s.disk rs with
+      | (d, none) => some (s.over d)
+      | (d, some (j, no)) =>
+        if no < 0 then
+          have lost := fun w => decide (j.lostFrom < w.no ∧ w.no ≤ j.lostTo);
+          some
+            { j := j, disk := d,
+                mem := Option.map (fun x => d.main.start ++ x) (Journal.read (List.take j.size d.main.cells)),
+                waiting := [], told := s.told ++ List.map (fun x => x.seen) (List.filter (fun x => !lost x) s.waiting),
+                refused :=
+                  if fx.cutSyncs = true then s.refused
+                  else List.filterMap (fun x => x.own) (List.filter lost s.waiting) ++ s.refused,
+                doubt :=
+                  if fx.cutSyncs = true then List.filterMap (fun x => x.own) (List.filter lost s.waiting) ++ s.doubt
+                  else [],
+                used := s.used, was := s.was }.settle
+        else
+          some
+            { j := j, disk := d, mem := some h, waiting := [], told := s.told ++ List.map (fun x => x.seen) s.waiting,
+              refused := s.refused, doubt := s.doubt, used := s.used, was := s.was }
+  | Act.read => do
+    let h ← s.mem
+    some
+        { j := s.j, disk := s.disk, mem := s.mem, waiting := s.waiting ++ [{ no := s.j.seq, seen := h, own := none }],
+          told := s.told, refused := s.refused, doubt := s.doubt, used := s.used, was := s.was }
+  | Act.fetch => do
+    let h ← s.mem
+    if (fx.fetchWaits && s.j.done != s.j.seq) = true then none
+      else
+        some
+          { j := s.j, disk := s.disk, mem := s.mem, waiting := s.waiting, told := s.told ++ [h], refused := s.refused,
+            doubt := s.doubt, used := s.used, was := s.was }
+  | Act.kill => do
+    let _ ← s.mem
+    some (s.over s.disk)
+  | Act.power fates name => do
+    let f ← (s.disk.main :: s.disk.old)[name]?
+    some (s.over { main := f.afterPower fates, new := none, old := [] })
+  | Act.start rs =>
+    if s.mem.isSome = true then none
+    else do
+      let l ← Journal.read s.disk.main.cells
+      match
+          (dataOpen fx l.length).run
+            (have __src := s.disk;
+            { main := __src.main, new := none, old := __src.old })
+            rs with
+        | (d, some (some j)) =>
+          some
+            { j := j, disk := d, mem := some (d.main.start ++ l), waiting := s.waiting, told := s.told,
+              refused := s.refused, doubt := s.doubt, used := s.used, was := s.was }
+        | (d, snd) =>
+          some
+            { j := s.j, disk := d, mem := s.mem, waiting := s.waiting, told := s.told, refused := s.refused,
+              doubt := s.doubt, used := s.used, was := s.was }
+  | Act.startNew rs =>
+    if s.mem.isSome = true then none
+    else do
+      let l ← Journal.read s.disk.main.cells
+      match
+          (dataOpenNew fx (s.disk.main.start ++ l)).run
+            (have __src := s.disk;
+            { main := __src.main, new := none, old := __src.old })
+            rs with
+        | (d, some (some j)) =>
+          some
+            { j := j, disk := d, mem := some (s.disk.main.start ++ l), waiting := s.waiting, told := s.told,
+              refused := s.refused, doubt := s.doubt, used := s.used, was := s.was }
+        | (d, snd) =>
+          some
+            { j := s.j, disk := d, mem := s.mem, waiting := s.waiting, told := s.told, refused := s.refused,
+              doubt := s.doubt, used := s.used, was := s.was }
+def Journal.Repaired : {T : Type} → [DecidableEq T] → Fixes → S T → Act T → Prop :=
+fun {T} [DecidableEq T] fx s a => ∀ (s' : S T), step fx s a = some s' → s'.mem = none → s'.disk.main.lies = false
+def Journal.FrontToBack : {T : Type} → Act T → Prop :=
+fun {T} a => ∀ (fs : List Fate) (o : Nat), a = Act.power fs o → inOrder fs = true
+inductive Journal.Reach : {T : Type} → [DecidableEq T] → Fixes → (S T → Act T → Prop) → S T → Prop
+number of parameters: 4
+constructors:
+Journal.Reach.init : ∀ {T : Type} [inst : DecidableEq T] {fx : Fixes} {ok : S T → Act T → Prop}, Reach fx ok init
+Journal.Reach.step : ∀ {T : Type} [inst : DecidableEq T] {fx : Fixes} {ok : S T → Act T → Prop} {s s' : S T}
+  (a : Act T), Reach fx ok s → ok s a → step fx s a = some s' → Reach fx ok s'
+@[reducible] def Journal.Run : {T : Type} → [DecidableEq T] → S T → Prop :=
+fun {T} [DecidableEq T] => Reach fixed (Repaired fixed)
+@[reducible] def Journal.RunInOrder : {T : Type} → [DecidableEq T] → S T → Prop :=
+fun {T} [DecidableEq T] => Reach fixed fun s a => Repaired fixed s a ∧ FrontToBack a
+def Journal.Lost : Fixes → Prop :=
+fun fx => ∃ s m, Reach fx (fun x x_1 => True) s ∧ s.mem = some m ∧ ∃ t, t ∈ s.told ∧ ¬t <+: m
+def Journal.Back : Fixes → Prop :=
+fun fx => ∃ s m, Reach fx (fun x x_1 => True) s ∧ s.mem = some m ∧ ∃ t, t ∈ s.refused ∧ t ∈ m
+Journal.told_stays {T : Type} [DecidableEq T] {s : S T} (h : Run s) {m : List T} (hm : s.mem = some m) (t : List T) :
+  t ∈ s.told → t <+: m
+Journal.refused_stays {T : Type} [DecidableEq T] {s : S T} (h : Run s) {m : List T} (hm : s.mem = some m) :
+  (∀ (t : T), t ∈ s.refused → ¬t ∈ m) ∧ (s.j.broken = false → s.doubt = [])
+Journal.was_there {T : Type} [DecidableEq T] {s : S T} (h : Run s) {m : List T} (hm : s.mem = some m) :
+  ∃ h, h ∈ s.was ∧ m <+: h
+Journal.starts_again {T : Type} [DecidableEq T] {s : S T} (h : RunInOrder s) (hm : s.mem = none) :
+  ∃ l,
+    Journal.read s.disk.main.cells = some l ∧
+      (∀ (t : List T), t ∈ s.told → t <+: s.disk.main.start ++ l) ∧
+        (∃ s', step fixed s (Act.start [Res.ok, Res.ok, Res.ok]) = some s' ∧ s'.mem = some (s.disk.main.start ++ l)) ∧
+          ∃ s',
+            step fixed s (Act.startNew [Res.ok, Res.ok, Res.ok, Res.ok, Res.ok, Res.ok, Res.ok, Res.ok]) = some s' ∧
+              s'.mem = some (s.disk.main.start ++ l)
+Journal.after_loss {T : Type} [DecidableEq T] {s s' : S T} {b : Bool} {rs : List Res} (h : Run s) {m : List T}
+  (hm : s.mem = some m) (hd : s.j.done ≠ s.j.seq) (hs : step fixed s (Act.sync (Res.no b :: rs)) = some s')
+  (ha : s'.mem ≠ none) :
+  ∃ m',
+    s'.mem = some m' ∧
+      m' <+: m ∧
+        (∀ (t : List T), t ∈ s.told → t <+: m') ∧
+          s'.waiting = [] ∧
+            s'.told = s.told ++ List.map (fun x => x.seen) (List.filter (fun w => w.seen.isPrefixOf m') s.waiting) ∧
+              ∀ (w : Wait T),
+                w ∈ s.waiting → ¬w.seen <+: m' → ∀ (t : T), w.own = some t → ¬t ∈ m' ∧ (t ∈ s'.refused ∨ t ∈ s'.doubt)
+Journal.takes_again {T : Type} [DecidableEq T] {s : S T} {m : List T} (hm : s.mem = some m) {t : T} (ht : ¬t ∈ s.used) :
+  ∃ s₁ s₂ s₃,
+    step fixed s (Act.sync [Res.ok]) = some s₁ ∧
+      s₁.mem = some m ∧
+        step fixed s₁ (Act.commit t [Res.ok, Res.ok, Res.ok]) = some s₂ ∧
+          s₂.mem = some (m ++ [t]) ∧
+            step fixed s₂ (Act.sync [Res.ok]) = some s₃ ∧ m ++ [t] ∈ s₃.told ∧ s₃.j.broken = false
+Journal.without_openSyncs :
+  Lost
+    (have __src := fixed;
+    { openSyncs := false, cutSyncs := __src.cutSyncs, dirSyncs := __src.dirSyncs, fetchWaits := __src.fetchWaits })
+Journal.without_cutSyncs :
+  Back
+    (have __src := fixed;
+    { openSyncs := __src.openSyncs, cutSyncs := false, dirSyncs := __src.dirSyncs, fetchWaits := __src.fetchWaits })
+Journal.without_cutSyncs' :
+  Lost
+    (have __src := fixed;
+    { openSyncs := __src.openSyncs, cutSyncs := false, dirSyncs := __src.dirSyncs, fetchWaits := __src.fetchWaits })
+Journal.without_dirSyncs :
+  Lost
+    (have __src := fixed;
+    { openSyncs := __src.openSyncs, cutSyncs := __src.cutSyncs, dirSyncs := false, fetchWaits := __src.fetchWaits })
+Journal.without_fetchWaits :
+  Lost
+    (have __src := fixed;
+    { openSyncs := __src.openSyncs, cutSyncs := __src.cutSyncs, dirSyncs := __src.dirSyncs, fetchWaits := false })
+Journal.without_repaired : Lost fixed
+Journal.without_repaired' : Lost fixed
+Journal.without_repaired'' : Lost fixed
+Journal.out_of_order : ∃ s, Reach fixed (fun x x_1 => True) s ∧ s.mem = none ∧ Journal.read s.disk.main.cells = none
+Journal.something_happens : ∃ s, RunInOrder s ∧ s.mem = some [1, 5] ∧ s.told = [[1], [1, 5]] ∧ s.refused = [2, 3]
+ok  today: start without fsync: 508 states
+ok  today: the cut is not made last: 215 states
+ok  today: fsync of the folder fails: 1029 states
+ok  today: fetch before the fsync: 135 states
+ok  killed between a failed fsync and the cut: 1678 states
+ok  today: killed before the fsync of the folder: 1840 states
+ok  today: the line that proves the disk: 476 states
+ok  today: an fsync that fails for one line is not reported to the others: 9856 states
+ok  good: 4 changes, 3 failures, no kill: 32863 states, nothing found
+ok  good: 3 changes, 1 failure, writes out of order: 6791 states, nothing found
+ok  good: 2 changes, 3 failures: 12102 states, nothing found
+ok  good: 2 power losses: 6245 states, nothing found
+ok  good: rewriting, fetch: 18657 states, nothing found

@@ -1,0 +1,307 @@
+# Requests that want too much memory, in every way that limit.py could think of: PORT DATA
+table Item { key: str unique, group: int, note: str, tags: [str] = [] }
+
+table Total { items: int, notes: int }
+
+let kept: [str] = []
+
+struct Node { left: Node?, right: Node? }
+
+fn tree(depth: int) -> Node {
+    if depth == 0 { return Node(none, none) }
+    return Node(tree(depth - 1), tree(depth - 1))
+}
+
+route GET "/health" () -> str {
+    return "ok"
+}
+
+# Never ends, unless something stops it.
+route POST "/much" (way: str) -> int {
+    let n = 0
+    if way == "huge" { return len("x" * 1000000000000) }
+    if way == "large" { return len("x" * 3000000000) }
+    if way == "zeros" { return len([0] * 1000000000) }
+    if way == "double" {
+        let s = "x"
+        while true {
+            s = s + s
+        }
+    }
+    if way == "plus" {
+        let s = ""
+        while true {
+            s += "0123456789"
+        }
+    }
+    if way == "list" {
+        let xs: [str] = []
+        while true {
+            xs.append(str(n) * 5)
+            n += 1
+        }
+    }
+    if way == "ints" {
+        let xs: [int] = []
+        while true {
+            xs.append(n)
+            n += 1
+        }
+    }
+    if way == "map" {
+        let m: {int: str} = {}
+        while true {
+            m[n] = str(n)
+            n += 1
+        }
+    }
+    if way == "nodes" {
+        let all: [Node] = []
+        while true {
+            all.append(tree(10))
+        }
+    }
+    if way == "caught" {
+        while true {
+            try {
+                n += hoard()
+            } catch e {
+                if not e.startswith("out of memory") { return -1 }
+                n += 1
+            }
+            if n == 3 { return n }
+        }
+    }
+    if way == "global" {
+        while true {
+            kept.append(str(n) * 50)
+            n += 1
+        }
+    }
+    return -1
+}
+
+fn hoard() -> int {
+    let xs: [str] = []
+    while true {
+        xs.append("y" * 1000)
+    }
+    return len(xs)
+}
+
+route POST "/forget" () -> int {
+    let n = len(kept)
+    kept.clear()
+    return n
+}
+
+# The same without a change of anything: these requests have an arena.
+route GET "/read" (way: str) -> int {
+    let n = 0
+    if way == "list" {
+        let xs: [str] = []
+        while true {
+            xs.append(str(n) * 5)
+            n += 1
+        }
+    }
+    if way == "nodes" {
+        let all: [Node] = []
+        while true {
+            all.append(tree(10))
+        }
+    }
+    return -1
+}
+
+# Much garbage, and never more than a little of it at once.
+route GET "/garbage" (mb: int) -> int {
+    let sum = 0
+    for i in range(mb * 10) {
+        let xs = [str(i + k) * 4 for k in range(2000)]
+        sum += len(xs[i % 2000])
+    }
+    return sum
+}
+
+# Holds so many MB for a while.
+route GET "/hold" (mb: int, seconds: float) -> Events {
+    let xs: [str] = []
+    for i in range(mb * 8) {
+        xs.append(str(i % 10) * 131072)
+    }
+    sleep(seconds)
+    let n = 0
+    for x in xs {
+        n += len(x)
+    }
+    send(str(n))
+}
+
+route GET "/stream" (turns: int) -> Events {
+    for i in range(turns) {
+        let xs = [str(i + k) * 4 for k in range(20000)]
+        send(str(len(xs)))
+        sleep(0.01)
+    }
+}
+
+fn add(i: int, size: int) {
+    Item.add(key=f"k{i}", group=i % 100, note=str(i % 10) * size, tags=[f"t{i}", "all"])
+    let t = Total.get(1)!
+    t.items += 1
+    t.notes += size
+}
+
+route POST "/begin" () -> int {
+    if Total.get(1) == none { Total.add(items=0, notes=0) }
+    return len(Item)
+}
+
+# n rows more in one transaction; without end if n is 0.
+route POST "/fill" (n: int, size: int) -> int {
+    let from = Total.get(1)!.items
+    let i = from
+    while n == 0 or i < from + n {
+        add(i, size)
+        i += 1
+    }
+    return len(Item)
+}
+
+route POST "/grow" (size: int) -> int {  # longer notes for all
+    for r in Item {
+        r.note = r.note + "z" * size
+    }
+    return len(Item)
+}
+
+route POST "/drop" (n: int) -> int {
+    let last = Total.get(1)!
+    for i in range(n) {
+        let r = Item.find(key=f"k{last.items - 1}")
+        if r == none { break }
+        last.items -= 1
+        last.notes -= len(r.note)
+        r.delete()
+    }
+    return len(Item)
+}
+
+table Bit {
+    text: str
+}
+
+route POST "/bits" (n: int, size: int) -> int {
+    for i in range(n) { Bit.add(text="b" * size) }
+    return len(Bit)
+}
+
+# Of the rows with the numbers from..to every second group of step goes: with small steps no page is empty after that.
+route POST "/thin" (from: int, to: int, step: int) -> int {
+    for i in range(from, to) {
+        if i / step % 2 == 0 { continue }
+        let b = Bit.get(i)
+        if b != none { b.delete() }
+    }
+    return len(Bit)
+}
+
+route GET "/bits" () -> int {
+    let last = 0
+    for b in Bit { last = max(last, b.id) }
+    return last
+}
+
+let push = 0
+
+every 0.002 {
+    if push > 0 { Bit.add(text="e" * push) }
+}
+
+route POST "/push" (size: int) -> int { # rows of this size from now on, one each time; none if it is 0
+    push = size
+    return len(Bit)
+}
+
+struct Seen {
+    rows: int
+    items: int
+    notes: int
+    counted: int
+    by_group: int
+    by_key: int
+}
+
+# What the table holds, counted in every way that there is: by rows, by the index of a column and by the unique one.
+route GET "/seen" () -> Seen {
+    let counted = 0
+    let by_key = 0
+    for r in Item {
+        counted += len(r.note)
+        let same = Item.find(key=r.key)
+        if same != none and same.id == r.id { by_key += 1 }
+    }
+    let by_group = 0
+    for g in range(100) {
+        by_group += len(Item.all(group=g))
+    }
+    let t = Total.get(1)!
+    return Seen(len(Item), t.items, t.notes, counted, by_group, by_key)
+}
+
+# An answer of so many MB; with a change that must be gone if there is no memory for the answer.
+route GET "/answer" (mb: int) -> str {
+    return "a" * (mb * 1048576)
+}
+
+route POST "/answer" (mb: int) -> str {
+    Total.get(1)!.notes += 1
+    return "a" * (mb * 1048576)
+}
+
+route POST "/body" (body: [int]) -> int {
+    return len(body)
+}
+
+table Series { values: [int] }
+
+route POST "/series" (n: int) -> int {
+    return len(Series.add(values=[i * 7 for i in range(n)]).values)
+}
+
+route GET "/series" () -> int {
+    return sum([len(x.values) for x in Series.all()])
+}
+
+route POST "/keep" (kb: int) -> int {
+    kept.append("k" * (kb * 1024))
+    return len(kept)
+}
+
+route POST "/text" (req: Request) -> int {
+    return len(req.text())
+}
+
+route GET "/chunks" (n: int, times: int) -> Events {
+    let text = "e" * n
+    for i in range(times) {
+        send(text)
+    }
+}
+
+fn deep(depth: int, n: int) -> int {
+    if depth == 0 {
+        let text = "b" * n
+        return len(text)
+    }
+    return deep(depth - 1, n) + 1
+}
+
+route GET "/deep" (depth: int, n: int) -> int {
+    return deep(depth, n) - depth
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1], max_body=8000000)
+}

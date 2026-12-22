@@ -1,0 +1,11 @@
+# the length before and after a call of a function value, in one block
+fn around(xs: [int], more: fn()) -> int {
+    let before = len(xs)
+    more()
+    return before * 100 + len(xs)
+}
+
+fn main() {
+    let xs = [1]
+    print(around(xs, () => xs.append(2)))
+}

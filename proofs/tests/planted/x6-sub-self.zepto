@@ -1,0 +1,11 @@
+fn f(a: int, b: int, n: int) -> int {
+    let x = a * 3
+    for i in range(n) {
+        x = b - x
+    }
+    return x
+}
+
+fn main() {
+    print(f(int("5"), int("100"), int("3")))
+}

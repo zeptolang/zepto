@@ -109,15 +109,25 @@ i64 imod(i64 a, i64 b) { return a % b; }
 // --- memory ---
 #ifdef PLAIN_ALLOC
 static u64 host_scan, host_atomic; // bytes asked for
+static u64 host_most = ~0ull; // a larger block: "out of memory"
 void *rt_alloc(u64 size, int kind) {
+    if (size > host_most) host_most = ~0ull, failc("out of memory"); // the message has room
     if (kind) host_atomic += size;
     else host_scan += size;
     return calloc(1, size ? size : 1);
 }
+void rt_free_block(void *p, u64 size) { (void)size, free(p); }
 void rt_gc(void) {}
 static void host_init(void *top) { (void)top; }
 #else
 i64 rt_now(void) { return 0; } // the collector measures its pauses with it
+// the limit for memory (limit.h): none here
+u64 rt_limit = (u64)1 << 60, rt_limit_one = (u64)1 << 60, rt_limit_grow = (u64)1 << 60;
+bool rt_in_route = false;
+void rt_limit_init(void) {}
+bool rt_limit_look(void) { return false; }
+Str *rt_limit_text(void) { return str_c("none"); }
+Str *rt_size_text(u64 bytes) { return rt_sprintf("%d bytes", (i64)bytes); }
 void rt_gc(void);
 void rt_gc_init(u8 *globals, u8 *globals_end, u8 *rtdata, u8 *rtdata_end, void *top);
 u64 host_roots[64]; // what a test keeps alive beside its stack

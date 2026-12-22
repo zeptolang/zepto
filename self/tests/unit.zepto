@@ -1,4 +1,4 @@
-# Unit tests of the front end: zepto test self. The comparison with the Go compiler on whole programs is
+# Unit tests of the front end: zepto test self. The comparison with the frozen reference on whole programs is
 # self/tests/diff.sh.
 
 fn kinds(src: str) -> str {
@@ -171,6 +171,15 @@ test "the typed tree has the conversions and the unwrapped optionals" {
     assert "3:12 name t=int n=param d=1:6 u c=float>float" in ls
     assert "2:12 lambda t=fn(int) -> int r=int free=a@1:8" in typed_lines("fn add(a: int) -> fn(int) -> int {\n    return (b: int) => a + b\n}\nfn main() {}")
     assert "6:13 int t=int c=opt>int?" in ls
+}
+
+test "base64_encode and base64_decode take a text and `url`, by place or by name" {
+    let ls = typed_lines("fn main() {\n    let y = base64_encode(\"a\", url=true)\n    let z = base64_decode(y)\n    print(z)\n}")
+    assert "2:13 call t=str f=builtin base64_encode(str,url=bool) a=2:27:str=\"a\",2:36:bool=true" in ls
+    assert "3:13 call t=str f=builtin base64_decode(str) a=3:27:name,false" in ls
+    assert errors("fn main() {\n    let f: fn(str) -> str = base64_encode\n    let g: fn(str, bool) -> str = base64_decode\n    print(f(\"a\"), g(\"YQ\", true))\n}") == []
+    assert errors("fn base64_encode(n: int) -> int { return n }\nfn main() {\n    let base64 = base64_encode(1)\n    print(base64)\n}") == []
+    assert errors("fn main() {\n    print(base64_encode(\"a\", true, url=true), base64_decode(1), base64_decode([1]))\n}") == ["2:36 `url` is given twice", "2:61 the text should be str, but it is int", "2:79 the text should be str, but it is [int]"]
 }
 
 test "fma typechecks three floats, int promotion, function values, shadowing and errors" {

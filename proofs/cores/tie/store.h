@@ -20,7 +20,11 @@ enum {
 };
 void stop(i64 why); // sched.c: tells the scheduler and sleeps until it is this process's turn
 
-typedef struct Seen { i64 seq0, snap, cur, dur, last, top[2]; } Seen; // counts of changes since the start; the highest ids
+typedef struct Seen {
+    i64 seq0, snap, cur, dur, last; // counts of changes since the start
+    i64 top[2];                     // the highest ids
+    u64 block, epoch, says;         // where the snapshot for readers lies, its epoch, and the epoch that this worker announces
+} Seen;
 
 void store_open(i64 workers);           // after data_open: puts the tables into the shared memory
 void store_worker(i64 i);               // this process is worker i from here on (-1: the journal process)
@@ -32,6 +36,7 @@ void store_end(void);                   // gives back the lock or the snapshot (
 bool store_batch(i64 (*sync)(const u8 *p, i64 n)); // the journal process: one round
 i64 store_write(const u8 *p, i64 n);    // writes and makes last; stops with S_WRITTEN between the two
 void store_seen(Seen *s);
+u64 store_word(u64 at);                 // what stands at this place of the shared memory now
 bool store_locked(void);
 extern bool store_fine;                 // stop also with S_FINE
 #endif

@@ -3,7 +3,7 @@ parameters, int, float, str and bool mixed) called directly, as values, from a l
 higher-order function, as closures with a capture, as methods, as nested functions and recursively.
 
 usage: callgen.py DIR N [SEED]   writes DIR/c0000.zepto ... with N signatures in all (40 to a file);
-then  tests/native/diff.py build/zepto DIR  compares them with the Go build."""
+then  tests/native/diff.py path/to/zepto DIR  compares them with the frozen reference (ZEPTO_REF)."""
 import os, random, sys
 
 TYPES = ["int", "float", "str", "bool"]

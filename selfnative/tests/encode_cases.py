@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Writes selfnative/tests/encode.zepto: unit tests of the instruction encoder (selfnative/encode.zepto).
 
-Every form of every ARM64 instruction that native/arm64.go writes is assembled by the GNU assembler,
+Every form of every ARM64 instruction that selfnative/arm64.zepto writes is assembled by the GNU assembler,
 and the test asserts that the Zepto function gives the same word. Run in the dev container:
     python3 selfnative/tests/encode_cases.py
 """

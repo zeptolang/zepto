@@ -2,6 +2,7 @@
 # The runtime with the switches of the tests: a program built with it obeys ZEPTO_TEST_FSYNC, ZEPTO_TEST_KILL and
 # ZEPTO_TEST_CUT, which are not in the runtime of a release (native/rt/journal.c, ZEPTO_RUNTIME_TESTS).
 # An empty file named by ZEPTO_TEST_FSYNC makes every fsync fail, one with something in it only the next.
+# A route that allocates outside of its frame (native/rt/gc.c, rt_alloc) ends the service there, not only when there is no memory.
 #   usage: tests/test_runtime.sh OUTDIR      writes OUTDIR/rt_arm64.elf, or rt_amd64.elf on x86-64, for programs of Linux and of macOS
 # On ARM64 it needs GCC and binutils, as native/rt/build.sh, on x86-64 clang, lld and llvm, as native/x86/build.sh; exit
 # status 3 if this system has none. A Mac has none: make the file in the Linux container and give it to the tests,
@@ -13,7 +14,7 @@ Linux/x86_64/*)
     arch=amd64 script=$rt/../x86/build.sh
     clang=$(command -v clang) && LLD=${LLD:-$(command -v ld.lld)} || { echo "test_runtime.sh: no clang and ld.lld here" >&2; exit 3; }
     LLVM=${LLVM:-$(dirname "$(readlink -f "$clang")")}
-    [ -x "$LLVM/llvm-nm" ] && [ -x "$LLVM/llvm-strip" ] || { echo "test_runtime.sh: no llvm-nm and llvm-strip beside clang ($LLVM)" >&2; exit 3; }
+    [ -x "$LLVM/llvm-link" ] && [ -x "$LLVM/llvm-nm" ] && [ -x "$LLVM/llvm-strip" ] || { echo "test_runtime.sh: no llvm-link, llvm-nm and llvm-strip beside clang ($LLVM)" >&2; exit 3; }
     export LLVM LLD ;;
 */aarch64*linux*) arch=arm64 script=$rt/build.sh ;;
 *) echo "test_runtime.sh: no GCC for ARM64 Linux here" >&2; exit 3 ;;

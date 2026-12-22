@@ -1,7 +1,7 @@
 # A Zepto compiler front end written in Zepto: lexer, parser, formatter and type checker.
-# self tokens FILE: the tokens and comments, as `zepto emit --tokens FILE` prints them
-# self ast FILE: the syntax tree, as `zepto emit --ast FILE`
-# self fmt FILE: the file in the standard style, as `zepto emit --fmt FILE`
+# self tokens FILE: the tokens and comments
+# self ast FILE: the syntax tree
+# self fmt FILE: the file in the standard style
 # self check [--json] PATH: the errors that `zepto check [--json] PATH` prints, with its answers to bad command lines (PATH is a file or a folder), on stderr; exit code 1 if there are any,
 # 3 if the file uses something this checker does not handle yet
 
@@ -10,7 +10,7 @@ fn usage() {
     exit(2)
 }
 
-# zepto_usage is the usage of the compiler in Go (main.go), which `self check` answers like.
+# zepto_usage is the usage of Zepto 0.2.6 (main.go), which `self check` answers like.
 let zepto_usage = """usage:
   zepto build PATH [-o PROGRAM]   compile to a native program
   zepto run PATH [ARGS]           compile and run
@@ -110,7 +110,7 @@ fn main() {
     print("".join(out), end="")
 }
 
-# typed_command prints what the checker found in a program, as `zepto emit --typed` does.
+# typed_command prints what the checker found in a program (typed.zepto).
 fn typed_command(path: str) {
     let files, dir = load_files(path)
     let prog = Program()

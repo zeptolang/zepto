@@ -1,5 +1,4 @@
-// The speed of map.c: nanoseconds per operation, one line per case ("name value"). bench.go prints the same
-// lines for Go's map; bench.sh puts them side by side.   usage: bench [repeats=5] [part of a name]
+// The speed of map.c: nanoseconds per operation, one line per case ("name value"); table.py puts several runs side by side.   usage: bench [repeats=5] [part of a name]
 #include "host.h"
 
 static Desc D_int = {K_INT, 0}, D_str = {K_STR, 0};

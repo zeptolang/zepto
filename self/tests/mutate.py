@@ -1,6 +1,6 @@
 """Writes spoiled copies of programs that compile, each with one small change that is usually a type error,
-for comparing the error messages of two checkers.   usage: mutate.py ZEPTO OUTDIR FILE... | @LIST
-The places are found with `ZEPTO emit --tokens`; the choice is random but fixed by the name of the file.
+for comparing the error messages of two checkers (diff.sh).   usage: mutate.py ZEPTO OUTDIR FILE... | @LIST
+The places are found with `zc tokens`, of the compiler in lib/zepto beside ZEPTO; the choice is random but fixed by the name of the file.
 MUTANTS=N in the environment makes N copies per kind of change and file (default 1)."""
 import hashlib, os, random, subprocess, sys
 
@@ -8,10 +8,11 @@ zepto, out, files = sys.argv[1], sys.argv[2], sys.argv[3:]
 if len(files) == 1 and files[0].startswith("@"):  # @LIST: a file with one path per line
     files = open(files[0][1:]).read().splitlines()
 os.makedirs(out, exist_ok=True)
+zc = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(zepto))), "lib", "zepto", "zc")
 
 
 def tokens(path):
-    text = subprocess.run([zepto, "emit", "--tokens", path], capture_output=True).stdout.decode("utf-8", "replace")
+    text = subprocess.run([zc, "tokens", path], capture_output=True).stdout.decode("utf-8", "replace")
     toks = []
     for line in text.split("\n"):  # not splitlines: a token may hold \x0c or \u2028 as it is
         if line == "" or line.startswith(" ") or line.startswith("comment") or line.startswith("error"):

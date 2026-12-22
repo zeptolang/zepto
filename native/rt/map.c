@@ -45,9 +45,9 @@ enum { SMALL = 8, GROUP_SZ = 8 };
 // numbers made once per process. Keys often come from requests; who does not know the numbers cannot
 // choose keys that all land in one place.
 
-static u64 seed[2];
+static u64 seed[2]; // map_new is inlined into programs too (release/rt_inline.sh): what it calls is not static
 
-static void make_seed(void) {
+__attribute__((noinline)) void make_seed(void) {
     u64 s[2] = {0, 0};
     if (rt_os == 0) sys_call(278, 0, (i64)s, 16, 0, 0, 0, 0); // getrandom
     else sys_call(0, 500, (i64)s, 16, 0, 0, 0, 0);            // getentropy
@@ -796,7 +796,11 @@ static void reindex(Map *m) {
     i64 size = index_size(m->n);
     if (size > (i64)1 << 31) failc("out of memory");
     if (size && size == m->isize) memset(m->idx, 0, size * 4);
-    else m->idx = size ? rt_alloc(size * 4, ATOMIC) : 0;
+    else {
+        u32 *idx = size ? rt_alloc(size * 4, ATOMIC) : 0; // this can fail, and the map stays as it was
+        if (m->isize) rt_free(m->idx, m->isize * 4);
+        m->idx = idx;
+    }
     m->isize = size;
     fill_index(m);
 }
@@ -807,6 +811,7 @@ static void grow(Map *m) {
     if (m->dead) dead = rt_alloc((cap + 63) / 64 * 8, ATOMIC);
     if (m->n) memcpy(es, m->es, m->n * 8 << m->pair);
     if (m->dead) memcpy(dead, m->dead, (m->n + 63) / 64 * 8);
+    if (m->cap) rt_free(m->es, m->cap * 8 << m->pair);
     m->es = es, m->cap = cap, m->dead = dead;
 }
 

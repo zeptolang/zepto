@@ -1,0 +1,61 @@
+--- a/native/rt/mc_store.h
++++ b/native/rt/mc_store.h
+@@ -64,6 +64,7 @@
+     u32 lock __attribute__((aligned(128)));
+     Snap *cur __attribute__((aligned(128)));
+     i64 durable;
++    u64 shown; // the epoch of cur, or of the one before it: here, because the block of a snapshot is used again
+     u64 epoch __attribute__((aligned(128)));
+     i64 seq, ticket;
+     u64 txno;
+@@ -598,10 +599,12 @@
+         return;
+     }
+     Snap *s;
++    u64 e;
+     do {
+-        s = __atomic_load_n(&M->cur, SEQ);
+-        __atomic_store_n(&M->w[mc_me].reading, s->epoch, SEQ);
+-    } while (__atomic_load_n(&M->cur, SEQ) != s);
++        e = __atomic_load_n(&M->shown, SEQ);
++        __atomic_store_n(&M->w[mc_me].reading, e, SEQ);
++    } while (__atomic_load_n(&M->shown, SEQ) != e); // from here on nothing goes that snapshot e or a later one shows
++    s = __atomic_load_n(&M->cur, SEQ);
+     mc_snap = s, mc_t = s->t, mc_pos = 2 * s->ticket + 1;
+ #if MC_BUG == 1 // for testing the tests: readers look at what the writer is changing
+     mc_t = M->work;
+@@ -768,7 +771,7 @@
+ static bool mc_walk(Desc *d, u64 v, Row r, i64 c, u64 top) { // notes the blocks (r != 0), or says whether all are shared
+ #define BLOCK(p) do { \
+         void *b_ = (void *)(p); \
+-        if (!r) { if (b_ && rt_in_arena(b_)) return false; } \
++        if (!r) { if (b_ && !mc_in(b_)) return false; } /* also what a request without an arena has in the heap */ \
+         else if (mc_in(b_)) { \
+             gone_ = grown(gone_, ngone_, &capgone_, sizeof(Gone_)); \
+             gone_[ngone_++] = (Gone_){r, c, top, b_}; \
+@@ -857,7 +860,7 @@
+     for (i64 c = 0; c < t->d->ncols; c++) {
+         Desc *d = field_desc(t->d->row, c);
+         if (!copies(d)) r[c] = from[c];
+-        else if (!rt_eq(d, r[c], from[c]) || !mc_walk(d, r[c], 0, 0, 0)) r[c] = mc_keep(d, from[c]);
++        else r[c] = mc_keep(d, from[c]); // also if it is equal: it may be a value of this transaction, which mc_ended gives back
+     }
+ }
+ 
+@@ -1256,7 +1259,7 @@
+         t->rows = 0, t->n = t->cap = 0;
+         memset(t->index, 0, 8 * t->d->ncols);
+     }
+-    M->cur = mc_seal(), M->durable = M->seq;
++    M->cur = mc_seal(), M->shown = M->cur->epoch, M->durable = M->seq;
+     mc_mode = 0, mc_locked = false;
+     mc_on = true;
+ }
+@@ -1284,6 +1287,7 @@
+     if (n && sync(b, n) < 0) return -1;
+     old = M->cur;
+     __atomic_store_n(&M->cur, s, SEQ);
++    __atomic_store_n(&M->shown, s->epoch, SEQ);
+     __atomic_store_n(&M->durable, s->seq, SEQ);
+     for (i64 i = 0; i < M->nworkers; i++)
+         if (__atomic_load_n(&M->w[i].waiting, SEQ) && __atomic_exchange_n(&M->w[i].waiting, 0, SEQ)) {

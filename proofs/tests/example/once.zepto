@@ -1,0 +1,19 @@
+fn fill(n: int) -> [int] { return [n, n] }
+
+fn work(n: int) -> int {
+    if n == 3 { fail("no") }
+    return n
+}
+
+# The list is needed only in the try: if work collects and then fails, it is freed, and the block that catches must not look at it.
+fn once(n: int) -> int {
+    let xs = fill(n)
+    let r = 0
+    try {
+        r = len(xs)
+        r += work(n)
+    } catch e { r = len(e) }
+    return r
+}
+
+fn main() { print(once(2), once(3)) }

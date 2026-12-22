@@ -23,6 +23,8 @@ void journal_row(JournalLine *l, TableDecl *t, i64 id, Row r);
 // Appends the line and returns its number; -1 if it cannot be written (journal_why says why), -2 if the disk does not
 // hold data since an earlier failure. Nothing of it stays in the file then.
 i64 journal_write(JournalLine *l);
+Str *journal_take(const u8 *line, i64 n);
+void journal_peek(Str **path, i64 *size, i64 **lines); // for record.c: the open file (path 0: none) and its counter
 Str *journal_why(void); // "cannot store the data: write d/tables.jsonl: no space left on device"
 
 // Writes the file anew if it is mostly history. Called after a transaction, when all its changes are in the tables.
@@ -38,6 +40,7 @@ bool tables_share(i64 stored);              // the rows go where several workers
 i64 tables_back(i64 stored);                // after a failed fsync, with the last line that is on the disk: 1: the tables are as on the disk again; 0: they must be read; -1: no memory
 Row table_row(TableDecl *t, i64 id);        // or 0; unlike table_get also before serve() has opened the data
 void table_load(TableDecl *t, JNode *row);  // puts a row or replaces it; fails with "JSON: ..." if it is no row of t
+bool table_read(TableDecl *t, Parser *p, bool put); // the same for the text of a row, or only reads it; false: read it with json_value
 void table_drop(TableDecl *t, i64 id);      // deletes the row if it is there; the id is never used again
 void tables_empty(void);                    // no row is left, and what the program has changed belongs to no folder: the next one can be read
 void tables_opened(void);                   // from here on programs may use tables

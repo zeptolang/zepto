@@ -2,7 +2,7 @@
 
     python3 mutate.py WORK [NUMBER..]
 
-WORK holds a.txt, a.go, u.txt, u.go (gen.py and gocheck, see run.sh) and prog-mac or prog-linux. The last line is
+WORK holds a.txt, a.go, u.txt, u.go (run.sh unpacks them) and prog-mac or prog-linux. The last line is
 MUTATE OK if every change was noticed."""
 import os, shutil, subprocess, sys
 

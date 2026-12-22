@@ -1,0 +1,57 @@
+# irdump-x86 IR OUT RT: as irdump (main.zepto), for x86-64: for every function the instructions before optimize, after it, and after what
+# compile_x86 makes of them before it writes code (x86_tidy, x86_lower), then the homes, the frame and the bytes. Every place
+# in the code is a byte. RT is the runtime (rt_amd64.elf), which names the functions whose result is only in al.
+
+struct DumpX86 {
+    c: X86Code
+    before: [int]  # the bytes of the first k jumps
+}
+
+let dump_x86: [DumpX86] = []  # what compile_x86 worked with
+let dump_ins: [(int, int)] = []  # where the code of every instruction begins: bytes without the jumps, jumps
+
+fn dump_x86_function(out: [str], f: Func, opt: bool, low8: {str}) {
+    let noregs = if f.noregs { 1 } else { 0 }
+    out.append(f"func {f.name}\nparams {dump_nums(f.params)}\nnoregs {noregs}\nframe {f.frame_words}\nbefore\n")
+    dump_blocks(out, f)
+    let old = [b for b in f.blocks]
+    if opt { optimize(f) }
+    out.append(f"place {dump_nums([b.id for b in old])}\nafter\n")
+    dump_blocks(out, f)
+    old = [b for b in f.blocks]
+    if opt { x86_tidy(f) }
+    # a block that x86_tidy dropped keeps a number that says nothing
+    out.append(f"place2 {dump_nums([if b.id < len(f.blocks) and f.blocks[b.id] == b { b.id } else { -1 } for b in old])}\n")
+    dump_x86.clear()
+    dump_ins.clear()
+    let done = compile_x86(f, low8)
+    out.append("tidy\n")
+    dump_blocks(out, f)
+    let c = dump_x86[0].c
+    let before = dump_x86[0].before
+    let at = [c.label_at[k] + before[c.label_jumps[k]] for k in range(len(f.blocks))]
+    out.append(f"home {dump_nums(c.home)}\nslots {c.nslots}\nsaved {dump_nums(c.saved)}\nat {dump_nums(at)}\n")
+    out.append(f"ins {dump_nums([p.0 + before[p.1] for p in dump_ins])}\ncode {dump_nums(done.w)}\n")
+    for r in done.rels {
+        out.append(f"rel {r.at} {r.kind} {r.sym} {r.add}\n")
+    }
+    for l in done.lines {
+        out.append(f"line {l.at} {l.line} {l.file}\n")
+    }
+    out.append("end\n")
+}
+
+fn main() {
+    let a = args()
+    if len(a) != 3 {
+        eprint("usage: irdump-x86 IR OUT RT")
+        exit(2)
+    }
+    let low8 = {s[5:] for s in load_rt(read_file(a[2])).syms.keys() if s.startswith("ret8$")}
+    let m = read_ir(read_file(a[0]))
+    let out = ["low8 " + " ".join(sorted([s for s in low8])) + "\n"]
+    for f in m.funcs {
+        dump_x86_function(out, f, m.opt, low8)
+    }
+    write_file(a[1], "".join(out))
+}

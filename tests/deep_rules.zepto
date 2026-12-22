@@ -1,0 +1,343 @@
+# Rules inside a value: when a row is stored, every struct in a list, a map, an option, a tuple, an enum or another struct
+# is checked, and the message says where the wrong part is. Output: deep_rules.out
+type Rate = float(0.0..1.0)
+type Tag = str(1..5)
+
+struct Plain { x: int, y: str }
+
+struct Addr { street: str, floor: int(0..50) }
+
+struct Room { name: str(1..), size: int(1..), tags: [Tag](1..2) = ["ok"] }
+
+struct Metric {
+    label: str("ok" | "warn")
+    rate: Rate
+    day: str(date)
+    bigv: big(10..100)
+}
+
+struct Wrapper { plain: Plain, addr: Addr, metric: Metric }
+
+struct FloorPlan { rooms: [Room](1..2) }
+
+struct Node { val: int(0..10), next: Node? }
+
+enum Place { Empty, PlainOnly(Plain), One(Addr), Named(r: Room, a: Addr) }
+
+enum Tree { Branch(Tree, Tree), Leaf(Addr) }
+
+table T0 { v: Addr }
+
+table T1 { v: Room }
+
+table T2 { v: Metric }
+
+table T3 { v: Wrapper }
+
+table T4 { v: FloorPlan }
+
+table T5 { v: [Room] }
+
+table T6 { v: Addr? }
+
+table T7 { v: [Addr?] }
+
+table T8 { v: (int, Addr, Room) }
+
+table T9 { v: {str: Addr} }
+
+table T10 { v: {int: Room} }
+
+table T11 { v: Place }
+
+table T12 { v: Node }
+
+table T13 { v: Tree }
+
+table T14 { v: {str: [(Place, Addr?)]} }
+
+fn main() {
+    try {
+        T0.add(v=Addr(street="x", floor=3))
+        print("c01_addr_ok: ok")
+    } catch e {
+        print(f"c01_addr_ok: {e}")
+    }
+    try {
+        T0.add(v=Addr(street="x", floor=99))
+        print("c02_addr_hi: ok")
+    } catch e {
+        print(f"c02_addr_hi: {e}")
+    }
+    try {
+        T0.add(v=Addr(street="x", floor=-1))
+        print("c03_addr_lo: ok")
+    } catch e {
+        print(f"c03_addr_lo: {e}")
+    }
+    try {
+        T1.add(v=Room(name="k", size=4, tags=["a", "bb"]))
+        print("c04_room_ok: ok")
+    } catch e {
+        print(f"c04_room_ok: {e}")
+    }
+    try {
+        T1.add(v=Room(name="", size=4, tags=["a"]))
+        print("c05_room_name: ok")
+    } catch e {
+        print(f"c05_room_name: {e}")
+    }
+    try {
+        T1.add(v=Room(name="k", size=0, tags=["a"]))
+        print("c06_room_size: ok")
+    } catch e {
+        print(f"c06_room_size: {e}")
+    }
+    try {
+        T1.add(v=Room(name="k", size=4, tags=["ok", ""]))
+        print("c07_room_tag_elem: ok")
+    } catch e {
+        print(f"c07_room_tag_elem: {e}")
+    }
+    try {
+        T1.add(v=Room(name="k", size=4, tags=[]))
+        print("c08_room_tag_len: ok")
+    } catch e {
+        print(f"c08_room_tag_len: {e}")
+    }
+    try {
+        T2.add(v=Metric(label="ok", rate=0.5, day="2026-05-01", bigv=big(50)))
+        print("c09_metric_ok: ok")
+    } catch e {
+        print(f"c09_metric_ok: {e}")
+    }
+    try {
+        T2.add(v=Metric(label="bad", rate=0.5, day="2026-05-01", bigv=big(50)))
+        print("c10_metric_oneof: ok")
+    } catch e {
+        print(f"c10_metric_oneof: {e}")
+    }
+    try {
+        T2.add(v=Metric(label="warn", rate=1.5, day="2026-05-01", bigv=big(50)))
+        print("c11_metric_rate: ok")
+    } catch e {
+        print(f"c11_metric_rate: {e}")
+    }
+    try {
+        T2.add(v=Metric(label="ok", rate=0.5, day="not-a-date", bigv=big(50)))
+        print("c12_metric_date: ok")
+    } catch e {
+        print(f"c12_metric_date: {e}")
+    }
+    try {
+        T2.add(v=Metric(label="ok", rate=0.5, day="2026-05-01", bigv=big(101)))
+        print("c13_metric_big: ok")
+    } catch e {
+        print(f"c13_metric_big: {e}")
+    }
+    try {
+        T3.add(v=Wrapper(plain=Plain(x=1, y=""), addr=Addr(street="a", floor=0), metric=Metric(label="ok", rate=0.0, day="2026-05-01", bigv=big(10))))
+        print("c14_wrap_ok: ok")
+    } catch e {
+        print(f"c14_wrap_ok: {e}")
+    }
+    try {
+        T3.add(v=Wrapper(plain=Plain(x=1, y=""), addr=Addr(street="a", floor=51), metric=Metric(label="ok", rate=0.0, day="2026-05-01", bigv=big(10))))
+        print("c15_wrap_addr: ok")
+    } catch e {
+        print(f"c15_wrap_addr: {e}")
+    }
+    try {
+        T3.add(v=Wrapper(plain=Plain(x=1, y=""), addr=Addr(street="a", floor=5), metric=Metric(label="ok", rate=-0.5, day="2026-05-01", bigv=big(10))))
+        print("c16_wrap_metric: ok")
+    } catch e {
+        print(f"c16_wrap_metric: {e}")
+    }
+    try {
+        T4.add(v=FloorPlan(rooms=[Room(name="k", size=1)]))
+        print("c17_plan_ok: ok")
+    } catch e {
+        print(f"c17_plan_ok: {e}")
+    }
+    try {
+        T4.add(v=FloorPlan(rooms=[]))
+        print("c18_plan_len: ok")
+    } catch e {
+        print(f"c18_plan_len: {e}")
+    }
+    try {
+        T4.add(v=FloorPlan(rooms=[Room(name="k", size=1), Room(name="", size=2)]))
+        print("c19_plan_deep: ok")
+    } catch e {
+        print(f"c19_plan_deep: {e}")
+    }
+    try {
+        T5.add(v=[])
+        print("c20_list_empty: ok")
+    } catch e {
+        print(f"c20_list_empty: {e}")
+    }
+    try {
+        T5.add(v=[Room(name="a", size=1), Room(name="b", size=2)])
+        print("c21_list_ok: ok")
+    } catch e {
+        print(f"c21_list_ok: {e}")
+    }
+    try {
+        T5.add(v=[Room(name="a", size=1), Room(name="b", size=0)])
+        print("c22_list_bad: ok")
+    } catch e {
+        print(f"c22_list_bad: {e}")
+    }
+    try {
+        T6.add(v=none)
+        print("c23_opt_none: ok")
+    } catch e {
+        print(f"c23_opt_none: {e}")
+    }
+    try {
+        T6.add(v=Addr(street="a", floor=10))
+        print("c24_opt_ok: ok")
+    } catch e {
+        print(f"c24_opt_ok: {e}")
+    }
+    try {
+        T6.add(v=Addr(street="a", floor=-2))
+        print("c25_opt_bad: ok")
+    } catch e {
+        print(f"c25_opt_bad: {e}")
+    }
+    try {
+        T7.add(v=[none, none])
+        print("c26_list_opt_none: ok")
+    } catch e {
+        print(f"c26_list_opt_none: {e}")
+    }
+    try {
+        T7.add(v=[none, Addr(street="a", floor=5)])
+        print("c27_list_opt_ok: ok")
+    } catch e {
+        print(f"c27_list_opt_ok: {e}")
+    }
+    try {
+        T7.add(v=[none, Addr(street="a", floor=60)])
+        print("c28_list_opt_bad: ok")
+    } catch e {
+        print(f"c28_list_opt_bad: {e}")
+    }
+    try {
+        T8.add(v=(1, Addr(street="a", floor=2), Room(name="k", size=1)))
+        print("c29_tup_ok: ok")
+    } catch e {
+        print(f"c29_tup_ok: {e}")
+    }
+    try {
+        T8.add(v=(1, Addr(street="a", floor=70), Room(name="", size=0)))
+        print("c30_tup_first: ok")
+    } catch e {
+        print(f"c30_tup_first: {e}")
+    }
+    try {
+        T8.add(v=(1, Addr(street="a", floor=2), Room(name="", size=0)))
+        print("c31_tup_second: ok")
+    } catch e {
+        print(f"c31_tup_second: {e}")
+    }
+    try {
+        T9.add(v={"a": Addr(street="x", floor=1), "b": Addr(street="y", floor=2)})
+        print("c32_map_str_ok: ok")
+    } catch e {
+        print(f"c32_map_str_ok: {e}")
+    }
+    try {
+        T9.add(v={"ok": Addr(street="x", floor=1), "home": Addr(street="y", floor=99), "later": Addr(street="z", floor=-1)})
+        print("c33_map_str_bad: ok")
+    } catch e {
+        print(f"c33_map_str_bad: {e}")
+    }
+    try {
+        T10.add(v={1: Room(name="a", size=1), 2: Room(name="b", size=2)})
+        print("c34_map_int_ok: ok")
+    } catch e {
+        print(f"c34_map_int_ok: {e}")
+    }
+    try {
+        T10.add(v={10: Room(name="a", size=1), 20: Room(name="b", size=0)})
+        print("c35_map_int_bad: ok")
+    } catch e {
+        print(f"c35_map_int_bad: {e}")
+    }
+    try {
+        T11.add(v=Empty)
+        print("c36_enum_empty: ok")
+    } catch e {
+        print(f"c36_enum_empty: {e}")
+    }
+    try {
+        T11.add(v=PlainOnly(Plain(x=1, y="a")))
+        print("c37_enum_plain: ok")
+    } catch e {
+        print(f"c37_enum_plain: {e}")
+    }
+    try {
+        T11.add(v=One(Addr(street="a", floor=5)))
+        print("c38_enum_one_ok: ok")
+    } catch e {
+        print(f"c38_enum_one_ok: {e}")
+    }
+    try {
+        T11.add(v=One(Addr(street="a", floor=55)))
+        print("c39_enum_one_bad: ok")
+    } catch e {
+        print(f"c39_enum_one_bad: {e}")
+    }
+    try {
+        T11.add(v=Named(Room(name="", size=1), Addr(street="a", floor=99)))
+        print("c40_enum_named_0: ok")
+    } catch e {
+        print(f"c40_enum_named_0: {e}")
+    }
+    try {
+        T11.add(v=Named(Room(name="k", size=1), Addr(street="a", floor=-3)))
+        print("c41_enum_named_1: ok")
+    } catch e {
+        print(f"c41_enum_named_1: {e}")
+    }
+    try {
+        T12.add(v=Node(val=1, next=Node(val=2, next=none)))
+        print("c42_rec_struct_ok: ok")
+    } catch e {
+        print(f"c42_rec_struct_ok: {e}")
+    }
+    try {
+        T12.add(v=Node(val=1, next=Node(val=2, next=Node(val=11, next=none))))
+        print("c43_rec_struct_bad: ok")
+    } catch e {
+        print(f"c43_rec_struct_bad: {e}")
+    }
+    try {
+        T13.add(v=Branch(Leaf(Addr(street="a", floor=1)), Leaf(Addr(street="b", floor=2))))
+        print("c44_rec_enum_ok: ok")
+    } catch e {
+        print(f"c44_rec_enum_ok: {e}")
+    }
+    try {
+        T13.add(v=Branch(Leaf(Addr(street="a", floor=1)), Branch(Leaf(Addr(street="b", floor=2)), Leaf(Addr(street="c", floor=88)))))
+        print("c45_rec_enum_bad: ok")
+    } catch e {
+        print(f"c45_rec_enum_bad: {e}")
+    }
+    try {
+        T14.add(v={"k": [(Empty, none), (One(Addr(street="x", floor=99)), none)]})
+        print("c46_combo_1: ok")
+    } catch e {
+        print(f"c46_combo_1: {e}")
+    }
+    try {
+        T14.add(v={"k": [(Empty, none), (Empty, Addr(street="x", floor=-4))]})
+        print("c47_combo_2: ok")
+    } catch e {
+        print(f"c47_combo_2: {e}")
+    }
+    print(len(T0), len(T1), len(T2), len(T3), len(T4), len(T5), len(T6), len(T7), len(T8), len(T9), len(T10), len(T11), len(T12), len(T13), len(T14))
+}

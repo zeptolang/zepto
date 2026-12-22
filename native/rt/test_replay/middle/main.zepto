@@ -1,0 +1,49 @@
+# For recordings that begin in the middle of a process: requests that pause and then store, change and delete rows while the
+# logs change under them, and a data file that is written anew now and then. No globals: those cannot be known there.
+table Item { key: str unique, text: str, n: int = 0, at: int = now_ms() }
+table Step { item_id: Item.id?, what: str }
+
+fn put(key: str, text: str) -> Item {
+    let old = Item.find(key=key)
+    if old == none { return Item.add(key=key, text=text) }
+    old.text = text
+    old.n += 1
+    return old
+}
+
+route POST "/pay/{key}" (key: str(1..20), req: Request) -> str {
+    let before = len(Item)
+    let up = fetch(f"{args()[2]}/{key}").body
+    let i = put(key, req.body)
+    Step.add(item_id=i.id, what=f"{up} {before}")
+    if i.n % 7 == 3 { fail(409, f"not the {i.n}. time") }
+    return f"{i.id} {i.n} {len(Step)} {len(Item)}"
+}
+
+route GET "/live/{key}" (key: str(1..20)) -> Events {
+    for k in range(4) {
+        put(f"{key}-{k}", random_token(30))
+        send(f"{k} {len(Item)}")
+        sleep(0.02 + 0.03 * k)
+        let s = Step.add(what=f"{key} {k} {now_ms()}")
+        if k == 2 { s.delete() }
+    }
+}
+
+route DELETE "/old" () -> int {
+    let n = 0
+    for s in Step.all()[:20] {
+        s.delete()
+        n += 1
+    }
+    return n
+}
+
+route GET "/sum" () -> str { return f"{len(Item)} {len(Step)} {sum([i.n for i in Item])}" }
+
+every 0.05 {
+    Step.add(what=f"every {len(Item)}")
+    if len(Step) > 60 { for s in Step.all()[:30] { s.delete() } }
+}
+
+fn main() { serve(port=int(args()[0]), data=args()[1]) }

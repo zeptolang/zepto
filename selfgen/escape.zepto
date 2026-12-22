@@ -28,7 +28,7 @@ strRepeat T.. | str_strip T. | str_next_line T.. | str_ljust T.. | str_rjust T..
 list_new L...
 list_push -.k | list_pop -. | list_popAt -.. | list_popFront -. | list_insert -..k | list_extend -.. | list_clear -. | list_copy -. | list_reverse -. | reversed -.
 listSlice -...... | listConcat -.. | listRepeat -.. | list_remove -.. | sortList -... | sorted -... | sortByKeys -.... | bestByKeys -....
-heappush -.k. | heappop -.. | heapify -.. | sumInt -. | sumFloat -. | best -.... | eqList -...
+rt_show -.. | setFrom -... | splitCheck -.. | heappush -.k. | heappop -.. | heapify -.. | sumInt -. | sumFloat -. | best -.... | eqList -...
 bigOf B. | bigAdd B.. | bigSub B.. | bigMul B.. | bigDiv B.. | bigMod B.. | bigNeg B.
 strEq -.. | strCmp -.. | strHas -.. | str_find -.. | str_find_ -... | str_rfind -.. | str_startswith -.. | str_endswith -..
 str_count -.. | str_isalpha -. | str_isdigit -. | str_isalnum -. | str_isspace -. | str_islower -. | str_isupper -.
@@ -118,6 +118,7 @@ struct EscFn {
     gone: [int] = []       # objects that were dropped and are still in the sets (esc_sweep)
     texts: [int] = []      # the objects that may lie in a frame, by kind (esc_masks)
     bigs: [int] = []
+    lists: [int] = []
     leaks: [EscLeak] = []
     place: [int] = []      # per object: 0 none, 1 in the frame, 2 `to`
     slot: [int] = []       # per object: the first word in the frame
@@ -418,7 +419,7 @@ fn esc_order(fns: [EscFn]) -> [int] {
 fn esc_type(t: Type) -> int {
     let p = prune(t)
     if p.k == KOpt { p = prune(p.elem()) }
-    return if p.k == KStr or p.k == KHtml { ESC_TEXT } elif p.k == KBig { ESC_BIG } elif p.k == KVar { ESC_TEXT | ESC_BIG } else { 0 }
+    return if p.k == KStr or p.k == KHtml { ESC_TEXT } elif p.k == KBig { ESC_BIG } elif p.k == KList { ESC_LIST } elif p.k == KVar { ESC_TEXT | ESC_BIG | ESC_LIST } else { 0 }
 }
 
 # Whether parameter j can be a text or a big. (What is given for another one counts as kept.)
@@ -1053,10 +1054,12 @@ fn esc_uses_to(s: EscFn) -> bool {
 fn esc_masks(s: EscFn) {
     s.texts = [0] * s.words
     s.bigs = [0] * s.words
+    s.lists = [0] * s.words
     for o in range(1, len(s.at)) {
         let k = if o <= s.np { s.may[o - 1] } else { s.kinds[o] }
         if k & ESC_TEXT != 0 { s.texts[o // ESC_PER] |= 3 << o % ESC_PER * 2 }
         if k & ESC_BIG != 0 { s.bigs[o // ESC_PER] |= 3 << o % ESC_PER * 2 }
+        if k & ESC_LIST != 0 { s.lists[o // ESC_PER] |= 3 << o % ESC_PER * 2 }
     }
 }
 
@@ -1067,6 +1070,7 @@ fn esc_framed(s: EscFn, r: int) -> int {
         let v = esc_word(s, r, x)
         if v & s.texts[x] != 0 { kinds |= ESC_TEXT }
         if v & s.bigs[x] != 0 { kinds |= ESC_BIG }
+        if v & s.lists[x] != 0 { kinds |= ESC_LIST }
     }
     return kinds
 }
@@ -1120,7 +1124,7 @@ fn esc_rewrite(s: EscFn, fns: [EscFn], check: bool) {
     let own = (like: Ins, r: int) => {
         let kinds = esc_framed(s, r)
         if kinds == 0 { return r }
-        if kinds == 3 { fail("escape: a text and a big in one register") }
+        if kinds != ESC_TEXT and kinds != ESC_BIG { fail(f"escape: {f.name}, line {like.line}: values of two kinds in one register, or a list that is kept") }
         return put(like, "call", true, 0, if kinds == ESC_TEXT { "text_own" } else { "big_own" }, [r])
     }
     let spoil = (like: Ins, from: int, n: int) => {

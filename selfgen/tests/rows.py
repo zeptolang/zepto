@@ -57,6 +57,7 @@ class Gen:
         if deep and k < .75: return f"{self.num(fns, rows, deep - 1)} + {self.num(fns, rows, deep - 1)}"
         if k < .85: return f"{self.pick(*rows)}.log[{self.r.randrange(3)}] % 1000"
         return str(self.r.randrange(10))
+    def last(self, fns, rows): return str(-self.r.randrange(1, 4)) if self.r.random() < .3 else self.small(fns, rows)
     def small(self, fns, rows): return str(self.r.randrange(3)) if self.r.random() < .4 else f"({self.num(fns, rows, 1)}) % 3"
     def key(self, fns, rows): return f'"k{self.r.randrange(3)}"' if self.r.random() < .4 else f'f"k{{({self.num(fns, rows, 1)}) % 3}}"'
     def box(self, fns, rows):
@@ -65,7 +66,7 @@ class Gen:
     def ints(self, fns, rows):  # a list of at least 3 numbers
         return self.pick(f"{self.row(fns, rows)}.log", f"{self.box(fns, rows)}.xs", f"{self.box(fns, rows)}.m[{self.key(fns, rows)}]")
     def place(self, fns, rows):  # a number
-        return self.pick(f"{self.row(fns, rows)}.n", f"{self.ints(fns, rows)}[{self.small(fns, rows)}]", f"{self.row(fns, rows)}.by[{self.key(fns, rows)}]", f"{self.box(fns, rows)}.n")
+        return self.pick(f"{self.row(fns, rows)}.n", f"{self.ints(fns, rows)}[{self.last(fns, rows)}]", f"{self.row(fns, rows)}.by[{self.key(fns, rows)}]", f"{self.box(fns, rows)}.n")
     def change(self, fns, rows):
         n = lambda: self.num(fns, rows)
         k = self.r.randrange(13)

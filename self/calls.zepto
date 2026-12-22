@@ -465,7 +465,8 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
         if n != none { more.append(n.x) }
         if len(more) > 1 { c.check_to(more[1], ty_int, "`indent`") }
         let bad = jsonable(t, false, [])
-        if t.k != KVoid and bad != "" { c.err(a[0].pos(), "", bad) }
+        if t.k == KVoid { bad = "this expression has no value" }
+        if bad != "" { c.err(a[0].pos(), "", bad) }
         return ty_str
     }
     if name == "serve" {

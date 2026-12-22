@@ -533,7 +533,7 @@ fn place_of(g: NG, e: Expr) -> NPlace {
         Index(_, x, ie) => {
             let xt = g.vty(x)
             if xt.k != KMap and xt.k != KList { fail(refuse(f"assignment to an element of {xt.str()}")) }
-            let held = row_of(g, e, [], e)
+            let held = row_of(g, e, [], x)
             let a = g.operands([x, ie])
             row_done(g, held)
             if xt.k == KMap {

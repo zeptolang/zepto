@@ -608,13 +608,7 @@ fn partial_call(g: NG, x: Expr, name: str, args: [Expr]) -> NVal {
     }
     if name == "apply" {
         let to = g.vty(argv[1]).sdecl!
-        if to.table {
-            g.rt("table_before", none, [table_addr(g, to), a[1].r])
-            for fd in s.fields {
-                let j = field_index(to, fd.name)
-                note_move(g, a[1].r, to, j, none, to.fields[j].t!)
-            }
-        }
+        if to.table { g.rt("table_before", none, [table_addr(g, to), a[1].r]) }
         for i, fd in enumerate(s.fields) {
             let j = field_index(to, fd.name)
             let at = prune(fd.t!)
@@ -623,6 +617,7 @@ fn partial_call(g: NG, x: Expr, name: str, args: [Expr]) -> NVal {
             let next = g.new_block()
             g.br(g.load(has, 8 * i, ty_int).r, yes, next)
             g.enter(yes)
+            if to.table { note_move(g, a[1].r, to, j, none, bt) }
             let v = g.load(val, 8 * i, at)
             if bt.k == KOpt and at.k != KOpt {
                 g.store(a[1].r, 8 * j, g.wrap_opt(v))

@@ -1,0 +1,34 @@
+# A function literal inside the index of an assignment is checked one time, so its values are converted one time.
+let f = 0.0
+let o: int? = none
+
+fn ap(g: fn() -> int) -> int {
+    return g()
+}
+
+fn main() {
+    let ls = [[1, 2], [3, 4]]
+    ls[ap(() => {
+        f = 1
+        return 0
+    })][0] = 5
+    print(ls, f)
+    ls[ap(() => {
+        o = 7
+        return 1
+    })][1] += 5
+    print(ls, o)
+    let m = {"a": [1.5]}
+    m["a"][ap(() => {
+        f += 1
+        return 0
+    })] += 1
+    print(m, f)
+    let n: {int: {str: float?}} = {1: {}}
+    n[ap(() => {
+        f = 3
+        o = 8
+        return 1
+    })]["k"] = 2
+    print(n, f, o)
+}

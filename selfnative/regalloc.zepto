@@ -24,6 +24,7 @@ struct Alloc {
     home: [int]
     nslots: int
     used: [{int}]  # by class: the machine registers given out
+    first: [int]  # the values alive where the function begins: parameters, and what a way through it reads that never wrote it
 }
 
 # Sets of registers are lists of 32-bit words (a shift by 63 would overflow an int).
@@ -195,7 +196,7 @@ fn allocate(f: Func, pools: Pools) -> Alloc {
             for i in range(n) {
                 home[i] = ~i
             }
-            return Alloc(home, n, used)
+            return Alloc(home, n, used, [])
         }
         forced = info.forced
         enter_blocks = info.enter_blocks
@@ -412,7 +413,7 @@ fn allocate(f: Func, pools: Pools) -> Alloc {
         home[iv.r] = ~nslots
         nslots += 1
     }
-    return Alloc(home, nslots, used)
+    return Alloc(home, nslots, used, bit_members(live_in[0]))
 }
 
 # wishes says where a value would best live: an argument where the call wants it, a parameter where it comes, a copy where its source

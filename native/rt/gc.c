@@ -21,6 +21,7 @@
 #define MIN_HEAP (16ull << 20)
 #define LEAST_MADE (8ull << 20)
 #define MADE_PER_CYCLE 16
+#define GROWING (64ull << 20) // how much later at most, while the heap is being filled
 #define SLOT_SHIFT 21 // 2 MB slots relative to heap_lo; every arena is > 2 MB so at most 2 overlap any slot
 #define SLOT_N 8192   // covers 16 GB of virtual address span in O(1)
 #define SCAN_CHUNK_WORDS 512ull
@@ -1076,6 +1077,7 @@ __attribute__((used)) void rt_gc_from(u8 *sp) {
         }
     }
     st_allocated += since_gc;
+    u64 made = since_gc, before = live_bytes;
     build_slot_table();
     roots_read = 0;
     // If the route that runs could hold more than one request may, everything else is marked first: what its stack and its
@@ -1112,6 +1114,10 @@ __attribute__((used)) void rt_gc_from(u8 *sp) {
     if (live_bytes > st_max_live) st_max_live = live_bytes;
     threshold = live_bytes > MIN_HEAP ? live_bytes : MIN_HEAP;
     if (threshold > work * MADE_PER_CYCLE) threshold = work * MADE_PER_CYCLE > LEAST_MADE ? work * MADE_PER_CYCLE : LEAST_MADE;
+    // Where more than half of what was made is still alive, the heap is being filled, and the next collection would find little to
+    // free as well: it comes later, but after GROWING more at most, so that a large heap does not take much more memory. A small
+    // one would only take more: marking it costs nothing.
+    if (live_bytes > MIN_HEAP && live_bytes > before && live_bytes - before > made / 2) threshold += threshold < GROWING ? threshold : GROWING;
     // What the request may still take, so that it is stopped in time, but at least an eighth of its share. If nobody has
     // measured what it holds, it can be all that is alive.
     u64 holds = one || !rt_in_route ? own : live_bytes, left = holds < rt_limit_one / 8 * 7 ? rt_limit_one - holds : rt_limit_one / 8;

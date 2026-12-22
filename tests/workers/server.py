@@ -101,7 +101,7 @@ def holds(s, load, what):
 # --- the tests: exe, test build, workers ---
 
 def order(exe, test, w):
-    """With an fsync of 300 ms: nothing that tells of a change leaves before the change is on the disk."""
+    """With an fsync of 300 ms: nothing that tells of a change leaves before the change is on the disk. The disk itself says when that was."""
     told = []
     class Other(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -109,7 +109,7 @@ def order(exe, test, w):
             told.append((time.time(), int(self.rfile.read(int(self.headers["Content-Length"]))))); self.send_response(200); self.send_header("Content-Length", "2"); self.end_headers(); self.wfile.write(b"ok")
         def log_message(self, *a): pass
     other = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Other); threading.Thread(target=other.serve_forever, daemon=True).start(); port = other.server_address[1]
-    s = Server(test, folder("order"), w, ZEPTO_TEST_SYNC_MS=300); s.add("first")
+    d = folder("order"); s = Server(test, d, w, ZEPTO_TEST_SYNC_MS=300, ZEPTO_TEST_SYNC_LOG=d + ".synced"); s.add("first")
     s.ask("POST", f"/tell?port={port}", {})  # from here on the connection to the other service is open
     for i in range(3):
         told.clear(); start = time.time(); when = {}
@@ -117,11 +117,13 @@ def order(exe, test, w):
             time.sleep([0, .05, .1, .1, .1][k]); a = s.add(f"a{i}{k}") if k < 2 else s.ask("POST", f"/tell?port={port}", {}) if k == 2 else s.ask("GET", "/events") if k == 3 else s.ask("GET", "/items"); when[k] = time.time(); return a
         a = at_once(5, one); n = 2 * i + 3
         check([x[0] for x in a] == [201, 201, 200, 200, 200], f"{w}: answers while the disk is slow", a)
-        check(when[0] - start > .29 and when[1] - start > .34, f"{w}: a change is answered before the disk can have it", when[0] - start, when[1] - start)
+        text, synced = open(s.file, "rb").read(), list(struct.iter_unpack("qq", open(d + ".synced", "rb").read())); end = [text.find(b"\n", text.find(f'"a{i}{k}"'.encode())) + 1 if f'"a{i}{k}"'.encode() in text else float("inf") for k in (0, 1)]
+        disk = [min((ms / 1000 for ms, size in synced if size >= e), default=float("inf")) for e in end]; first, second = sorted(disk) # when each of the two was on the disk
+        for k in (0, 1): check(when[k] >= disk[k], f"{w}: change {k} is answered {disk[k] - when[k]:.3f} s before it is on the disk")
         for what, count, at in (("fetch", told[0][1], told[0][0]), ("stream", int(re.search(r"data: (\d+)", a[3][1])[1]), when[3]), ("answer", len(json.loads(a[4][1])), when[4])):
-            if count >= n - 1: check(at >= when[0] - .02, f"{w}: a {what} told of the first item {when[0] - at:.3f} s too early")
-            if count >= n: check(at >= when[1] - .02, f"{w}: a {what} told of the second item {when[1] - at:.3f} s too early")
-        check(max(when.values()) - start < 1.0, f"{w}: at most three fsyncs", max(when.values()) - start)
+            if count >= n - 1: check(at >= first, f"{w}: a {what} told of the first item {first - at:.3f} s too early")
+            if count >= n: check(at >= second, f"{w}: a {what} told of the second item {second - at:.3f} s too early")
+        last = max(when.values()); check(sum(start < ms / 1000 <= last for ms, _ in synced) <= 3, f"{w}: at most three fsyncs", start, last, synced); check(last - second < .9, f"{w}: an answer waits though the disk has all", last - second)
     a = at_once(20, lambda i: (s.add(f"b{i}"), time.time())); check(all(x[0][0] == 201 for x in a), f"{w}: 20 at once", a); s.stop(); other.shutdown()
 
 def failing(exe, test, w):

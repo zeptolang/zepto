@@ -125,11 +125,15 @@ static void sleep_ms(i64 ms) {
 }
 
 // Makes the file last: 0, or what went wrong. The tests make it fail while the file named by ZEPTO_TEST_FSYNC exists, only
-// once if there is something in it, and take ZEPTO_TEST_SYNC_MS longer.
+// once if there is something in it, and take ZEPTO_TEST_SYNC_MS longer. The file named by ZEPTO_TEST_SYNC_LOG gets 16 bytes for
+// each fsync that has worked, before anybody hears of it: the time in ms, and how long the file was before.
 enum { E_TEST = -2000 };
 
 i64 journal_sync_fd(i64 fd) {
 #ifdef ZEPTO_RUNTIME_TESTS
+    i64 now_ms_(void), write_fully(i64 fd, const u8 *p, i64 n);
+    i64 at = sys_call(62, 199, fd, 0, 1, 0, 0, 0), done[2] = {0, sys_call(62, 199, fd, 0, 2, 0, 0, 0)}; // lseek
+    sys_call(62, 199, fd, at, 0, 0, 0, 0);
     Str *ms = env_(S("ZEPTO_TEST_SYNC_MS"));
     if (ms) sleep_ms(strToInt(ms));
     Str *flag = env_(S("ZEPTO_TEST_FSYNC"));
@@ -141,6 +145,13 @@ i64 journal_sync_fd(i64 fd) {
         if (once) sys_unlink(cpath(flag));
         return E_TEST;
     }
+    Str *log = env_(S("ZEPTO_TEST_SYNC_LOG"));
+    i64 r = log ? sys_fsync(fd) : 0;
+    if (log && r == 0 && (t = open_file(log, oflags(L_WRONLY | L_CREAT | L_APPEND, D_WRONLY | D_CREAT | D_APPEND))) >= 0) {
+        done[0] = now_ms_();
+        write_fully(t, (u8 *)done, 16), sys_close(t);
+    }
+    if (log) return r;
 #endif
     return sys_fsync(fd);
 }

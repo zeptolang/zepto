@@ -1,22 +1,11 @@
 # Requests that want too much memory, in every way that limit.py could think of: PORT DATA
-table Item {
-    key: str unique
-    group: int
-    note: str
-    tags: [str] = []
-}
+table Item { key: str unique, group: int, note: str, tags: [str] = [] }
 
-table Total {
-    items: int
-    notes: int
-}
+table Total { items: int, notes: int }
 
 let kept: [str] = []
 
-struct Node {
-    left: Node?
-    right: Node?
-}
+struct Node { left: Node?, right: Node? }
 
 fn tree(depth: int) -> Node {
     if depth == 0 { return Node(none, none) }
@@ -35,31 +24,48 @@ route POST "/much" (way: str) -> int {
     if way == "zeros" { return len([0] * 1000000000) }
     if way == "double" {
         let s = "x"
-        while true { s = s + s }
+        while true {
+            s = s + s
+        }
     }
     if way == "plus" {
         let s = ""
-        while true { s += "0123456789" }
+        while true {
+            s += "0123456789"
+        }
     }
     if way == "list" {
         let xs: [str] = []
-        while true { xs.append(str(n) * 5); n += 1 }
+        while true {
+            xs.append(str(n) * 5)
+            n += 1
+        }
     }
     if way == "ints" {
         let xs: [int] = []
-        while true { xs.append(n); n += 1 }
+        while true {
+            xs.append(n)
+            n += 1
+        }
     }
     if way == "map" {
         let m: {int: str} = {}
-        while true { m[n] = str(n); n += 1 }
+        while true {
+            m[n] = str(n)
+            n += 1
+        }
     }
     if way == "nodes" {
         let all: [Node] = []
-        while true { all.append(tree(10)) }
+        while true {
+            all.append(tree(10))
+        }
     }
     if way == "caught" {
         while true {
-            try { n += hoard() } catch e {
+            try {
+                n += hoard()
+            } catch e {
                 if not e.startswith("out of memory") { return -1 }
                 n += 1
             }
@@ -67,14 +73,19 @@ route POST "/much" (way: str) -> int {
         }
     }
     if way == "global" {
-        while true { kept.append(str(n) * 50); n += 1 }
+        while true {
+            kept.append(str(n) * 50)
+            n += 1
+        }
     }
     return -1
 }
 
 fn hoard() -> int {
     let xs: [str] = []
-    while true { xs.append("y" * 1000) }
+    while true {
+        xs.append("y" * 1000)
+    }
     return len(xs)
 }
 
@@ -89,11 +100,16 @@ route GET "/read" (way: str) -> int {
     let n = 0
     if way == "list" {
         let xs: [str] = []
-        while true { xs.append(str(n) * 5); n += 1 }
+        while true {
+            xs.append(str(n) * 5)
+            n += 1
+        }
     }
     if way == "nodes" {
         let all: [Node] = []
-        while true { all.append(tree(10)) }
+        while true {
+            all.append(tree(10))
+        }
     }
     return -1
 }
@@ -111,10 +127,14 @@ route GET "/garbage" (mb: int) -> int {
 # Holds so many MB for a while.
 route GET "/hold" (mb: int, seconds: float) -> Events {
     let xs: [str] = []
-    for i in range(mb * 8) { xs.append(str(i % 10) * 131072) }
+    for i in range(mb * 8) {
+        xs.append(str(i % 10) * 131072)
+    }
     sleep(seconds)
     let n = 0
-    for x in xs { n += len(x) }
+    for x in xs {
+        n += len(x)
+    }
     send(str(n))
 }
 
@@ -149,8 +169,10 @@ route POST "/fill" (n: int, size: int) -> int {
     return len(Item)
 }
 
-route POST "/grow" (size: int) -> int { # longer notes for all
-    for r in Item { r.note = r.note + "z" * size }
+route POST "/grow" (size: int) -> int {  # longer notes for all
+    for r in Item {
+        r.note = r.note + "z" * size
+    }
     return len(Item)
 }
 
@@ -185,11 +207,37 @@ route GET "/seen" () -> Seen {
         if same != none and same.id == r.id { by_key += 1 }
     }
     let by_group = 0
-    for g in range(100) { by_group += len(Item.all(group=g)) }
+    for g in range(100) {
+        by_group += len(Item.all(group=g))
+    }
     let t = Total.get(1)!
     return Seen(len(Item), t.items, t.notes, counted, by_group, by_key)
 }
 
+# An answer of so many MB; with a change that must be gone if there is no memory for the answer.
+route GET "/answer" (mb: int) -> str {
+    return "a" * (mb * 1048576)
+}
+
+route POST "/answer" (mb: int) -> str {
+    Total.get(1)!.notes += 1
+    return "a" * (mb * 1048576)
+}
+
+route POST "/body" (body: [int]) -> int {
+    return len(body)
+}
+
+table Series { values: [int] }
+
+route POST "/series" (n: int) -> int {
+    return len(Series.add(values=[i * 7 for i in range(n)]).values)
+}
+
+route GET "/series" () -> int {
+    return sum([len(x.values) for x in Series.all()])
+}
+
 fn main() {
-    serve(port=int(args()[0]), data=args()[1])
+    serve(port=int(args()[0]), data=args()[1], max_body=8000000)
 }

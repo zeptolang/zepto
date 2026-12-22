@@ -2620,6 +2620,33 @@ void json_space(Parser *p) { space(p); }
 _Noreturn void json_fail(Parser *p, const char *what) { pfail(p, what, 0); }
 JNode *json_value(Parser *p, Str *at) { return pvalue(p, 0, at); }
 
+bool json_row(Parser *p, Desc *row, u64 *v, bool *has) {
+    FastParser fp;
+    fp.p = p->s + p->i, fp.end = p->s + p->n;
+    fp.depth = 0, fp.defs = fp.defs_inline, fp.ndefs = 0, fp.capdefs = 8;
+    memset(has, 0, (u64)row->n);
+    fp_space(&fp);
+    if (fp.p >= fp.end || *fp.p != '{') return false;
+    fp.p++;
+    for (u8 sep = ','; sep != '}'; sep = *fp.p++) {
+        const u8 *k;
+        i64 len, c = 0;
+        fp_space(&fp);
+        if (sep != ',' || !fp_key(&fp, &k, &len)) return false;
+        for (Str *name; c < row->n; c++)
+            if ((name = (Str *)row->args[1 + 2 * c])->len == len && bytes_eq(k, name->p, len)) break;
+        fp_space(&fp);
+        if (fp.p >= fp.end || *fp.p++ != ':') return false;
+        if (c == row->n ? !fp_skip(&fp) : has[c] || !fp_parse_into(&fp, row->args[2 + 2 * c], &v[c])) return false;
+        if (c < row->n) has[c] = true;
+        fp_space(&fp);
+        if (fp.p >= fp.end) return false;
+    }
+    for (i64 i = 0; i < fp.ndefs; i++) *fp.defs[i].slot = value_copy(fp.defs[i].d, fp.defs[i].fn());
+    p->i = fp.p - p->s;
+    return true;
+}
+
 i64 json_int(JNode *n) {
     static const Desc d = {K_INT, 0};
     return (i64)conv(n, (Desc *)&d);

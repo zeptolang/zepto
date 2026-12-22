@@ -8,13 +8,16 @@ extern u64 rt_limit, rt_limit_one, rt_limit_grow;
 void rt_limit_init(void);          // at the start: ZEPTO_MEMORY
 bool rt_limit_look(void);          // finds the limits if that is not done yet; false if they do not change
 Str *rt_limit_text(void);          // "ZEPTO_MEMORY=512M", or "18 GB: 75% of ..."
+bool rt_limit_is_off(void);
 Str *rt_size_text(u64 bytes);      // "384 MB"
+bool rt_is_no_memory(Str *msg);    // an error of gc.c: then nothing is wrong with what was being read
 
 // gc.c
 extern u64 rt_held;      // what the heap, the requests and the tables have from the system
 bool rt_room(u64 bytes); // room for so much more of the tables? It may run a collection.
 bool rt_room_to_grow(void);
 _Noreturn void rt_no_memory(void); // a table found none: fails with what they hold and the limit
+void rt_reserve(bool on); // while it is on, the heap may go beyond the limit: for the few KB that it takes to say what is wrong
 
 // May a new or a larger row stay? Everything else that tables need, such as what a delete remembers, has more room.
 static inline bool rt_may_grow(void) { return __builtin_expect(rt_held <= rt_limit_grow, 1) || rt_room_to_grow(); }

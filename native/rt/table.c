@@ -1318,19 +1318,8 @@ void table_set_last(TableDecl *d, i64 id) {
 }
 
 // The values of a row that is read or dropped while the file is read are given up at once: no program has seen it.
-void table_load(TableDecl *d, JNode *row) {
+static void put_row(TableDecl *d, u64 *v) {
     Table *t = d->table;
-    u64 small[64];
-    u64 *v = d->ncols <= 64 ? small : rt_alloc(8 * (u64)d->ncols, SCAN);
-    for (i64 c = 0; c < d->ncols; c++) {
-        Str *name = d->cols[c].name;
-        Desc *type = field_desc(d->row, c);
-        u64 (*def)(void) = (u64 (*)(void))d->row->args[1 + 2 * d->ncols + c];
-        JNode *n = json_field(row, name);
-        if (n) v[c] = json_conv(n, type);
-        else if (def) v[c] = def(); // it may be a list that a global holds: it is copied below
-        else json_missing(row, name);
-    }
     Row r = row_new(t), old = by_id(t, (i64)v[0]);
     if (!r || !pack_row(t, v, 0, 0, r)) rt_no_memory();
     if (old) {
@@ -1342,6 +1331,39 @@ void table_load(TableDecl *d, JNode *row) {
     if (!ids_room(&t->rows, (i64)r[0]) || !file_row(t, r, r)) rt_no_memory();
     ids_set(&t->rows, (i64)r[0], r), t->n++;
     table_set_last(d, (i64)r[0]);
+}
+
+typedef u64 (*Default)(void); // the value may be a list that a global holds: put_row copies it
+static Default column_default(TableDecl *d, i64 c) { return (Default)d->row->args[1 + 2 * d->ncols + c]; }
+
+void table_load(TableDecl *d, JNode *row) {
+    u64 small[64];
+    u64 *v = d->ncols <= 64 ? small : rt_alloc(8 * (u64)d->ncols, SCAN);
+    for (i64 c = 0; c < d->ncols; c++) {
+        Str *name = d->cols[c].name;
+        JNode *n = json_field(row, name);
+        if (n) v[c] = json_conv(n, field_desc(d->row, c));
+        else if (column_default(d, c)) v[c] = column_default(d, c)();
+        else json_missing(row, name);
+    }
+    put_row(d, v);
+}
+
+bool table_read(TableDecl *d, Parser *p, bool put) {
+    u64 v[64];
+    bool has[64];
+    i64 at = p->i;
+    if (d->ncols > 64 || !json_row(p, d->row, v, has)) return false;
+    for (i64 c = 0; c < d->ncols; c++)
+        if (!has[c] && (c == 0 || !column_default(d, c))) {
+            p->i = at;
+            return false;
+        }
+    if (!put) return true;
+    for (i64 c = 0; c < d->ncols; c++)
+        if (!has[c]) v[c] = column_default(d, c)();
+    put_row(d, v);
+    return true;
 }
 
 void table_drop(TableDecl *d, i64 id) {

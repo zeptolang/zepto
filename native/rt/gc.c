@@ -78,7 +78,7 @@ static RtStack *gc_stacks;
 static i64 hint; // where the search for a free page starts
 u64 rt_held, st_most_held;
 extern bool rt_in_route;     // web.c: true while a route runs
-static bool saying;          // the error that there is no memory is being written: it may use the reserve
+static bool saying;          // an error is being written: that may go beyond the limit
 static u64 own, coming;      // what only the running route held at the last collection; a large block that is about to be made
 void rt_cat_swap(u64 hold[]); // strings.c
 
@@ -150,10 +150,13 @@ static void hold(u64 bytes) {
     if ((rt_held += bytes) > st_most_held) st_most_held = rt_held;
 }
 
+void rt_reserve(bool on) { saying = on; }
+
 // May the heap and the requests have so much more from the system? The server itself may use an eighth more than a route.
 static bool fits(u64 bytes) {
+    if (saying) return true;
     do {
-        if (rt_held + bytes <= (rt_in_route && !saying ? rt_limit : rt_limit + rt_limit / 8)) return true;
+        if (rt_held + bytes <= (rt_in_route ? rt_limit : rt_limit + rt_limit / 8)) return true;
     } while (rt_limit_look());
     return false;
 }
@@ -174,21 +177,25 @@ static void unmap_heap(Arena *a) {
 void rt_gc(void);
 static void release(void);
 
+// Near the limit a program could collect again and again for a few blocks each time. worn: collections took a second more than
+// all the rest between them, so the program is told that there is no memory. Any pause ends this.
+static i64 gc_debt, gc_ended; // nanoseconds; when the last one ended
+static bool worn(void) { return gc_debt - (rt_now() - gc_ended) > 1000000000; }
+
 static bool below(const u64 *limit, u64 over, u64 bytes) { // for the tables
     for (int tried = 0;;) {
         if (rt_held + bytes <= *limit + *limit / 8 * over) return true;
         if (rt_limit_look()) continue;
         if (tried == 2) return false;
-        if (tried++ == 0) rt_gc();
-        else release();
+        if (tried++ == 1) release();
+        else if (!worn()) rt_gc();
     }
 }
 
 bool rt_room(u64 bytes) { return below(&rt_limit, !rt_in_route, bytes); }
 bool rt_room_to_grow(void) { return below(&rt_limit_grow, 0, 0); }
 
-// How much a route could still have, in pages that are free or not made yet. With very little of it a program would collect
-// again and again for a few blocks each time.
+// How much a route could still have, in pages that are free or not made yet: very little of it does not last.
 static bool too_little(void) {
     u64 all = rt_limit + (rt_in_route ? 0 : rt_limit / 8), left = all > rt_held ? all - rt_held : 0;
     for (i64 i = 0; i < narenas; i++)
@@ -230,10 +237,10 @@ static u8 *take(u64 n, int state, int cls, int kind, Arena **out, u64 *page) {
         Arena *a;
         if (k == narenas) {
             if (!fits(ARENA_BYTES)) { // look again after a collection, and after free pages have gone back to the system
-                if (tried == 0) {
+                if (tried == 0 && !worn()) {
                     collect(0);
-                    if (!saying && too_little()) oom(true);
-                } else if (tried == 1) release();
+                    if (too_little()) oom(true);
+                } else if (tried <= 1) release(), tried = 1;
                 else oom(true);
                 tried++, k = -1;
                 continue;
@@ -975,7 +982,11 @@ __attribute__((used)) void rt_gc_from(u8 *sp) {
     u64 holds = one || !rt_in_route ? own : live_bytes, left = holds < rt_limit_one / 8 * 7 ? rt_limit_one - holds : rt_limit_one / 8;
     if (threshold > left) threshold = left;
     since_gc = 0;
-    u64 took = (u64)(rt_now() - began) | 8;
+    i64 since = began - gc_ended;
+    gc_ended = rt_now();
+    u64 took = (u64)(gc_ended - began) | 8;
+    gc_debt = (gc_debt > since ? gc_debt - since : 0) + (i64)took;
+    if (gc_debt > 1100000000) gc_debt = 1100000000;
     i64 e = 63 - __builtin_clzll(took), b = (e - 3) * 8 + (i64)(took >> (e - 3) & 7);
     st_pauses[b < 40 * 8 ? b : 40 * 8 - 1]++;
     st_paused += took;

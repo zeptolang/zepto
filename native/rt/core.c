@@ -1,6 +1,7 @@
 // Start-up, system calls, errors, output, and the int and float helpers of runtime/rt.go.
 #include "desc.h"
 #include "fetch.h"
+#include "limit.h"
 #include "rt.h"
 #include "sys.h"
 #include "table.h"
@@ -448,9 +449,14 @@ _Noreturn void fail(Str *msg) {
     write_all(2, (const u8 *)"runtime error: ", 15);
     write_all(2, msg->p, msg->len);
     write_all(2, (const u8 *)"\n", 1);
-    Str *t = trace(true, 0);
-    write_all(2, t->p, t->len);
-    if (gc_stats) rt_gc_stats();
+    static bool ending;
+    if (!ending) { // or the trace itself has failed
+        ending = true;
+        rt_reserve(true); // there may be no memory left for it
+        Str *t = trace(true, 0);
+        write_all(2, t->p, t->len);
+        if (gc_stats) rt_gc_stats();
+    }
     sys_exit(1);
 }
 

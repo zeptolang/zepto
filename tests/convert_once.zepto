@@ -54,4 +54,18 @@ fn main() {
     }
     print(k((xs: [float]) => xs))
     print(i == 3 in [3, 4], i < 3 in [3, 4])
+    in_an_index()
+}
+
+# A block in an index of what is assigned to.
+fn in_an_index() {
+    let grid = [[0, 0], [0, 0]]
+    let b: big = 1
+    let o: int? = none
+    grid[if len(grid) == 2 {
+        b += len(grid)
+        o = len(grid)
+        1
+    } else { 0 }][0] = 7
+    print(b, o, grid)
 }

@@ -5,8 +5,21 @@
 [9, 10, 11]
 Box(n=12, xs=[13]) [Box(n=0, xs=[]), Box(n=17, xs=[16])] Box(n=18, xs=[14]) 18
 from a block 50
-the list was changed while the new value for a part of its element was calculated: put the value into a variable first
-the list was changed while the new value for a part of its element was calculated: put the value into a variable first
-[Box(n=51, xs=[]), Box(n=17, xs=[16]), Box(n=100, xs=[]), Box(n=100, xs=[])]
+index out of range [1] with length 0
+[Box(n=51, xs=[]), Box(n=18, xs=[16]), Box(n=100, xs=[]), Box(n=100, xs=[])]
 the value is none
 none
+[Column(name='todo2', cards=[], weight=inf), Column(name='done', cards=['x', 'y'], weight=inf)] [[3, 2], [], [1]] [[Box(n=1, xs=[]), Box(n=2, xs=[])], [Box(n=3, xs=[])]]
+pop | list: moved | element: moved
+insert | list: moved | element: moved
+reverse | list: moved | element: moved
+sort | list: moved | element: moved
+assign | list: moved | element: moved
+element | list: moved | element: moved
+two | list: moved | element: moved
+inner pop | list: [[2, 10], [3]] | element: moved
+append | list: [[1, 2, 10], [3], [9]] | element: [[1, 12], [3], [9]]
+inner append | list: [[1, 2, 9, 10], [3]] | element: [[1, 12, 9], [3]]
+number | list: [[2, 2, 10], [3]] | element: [[2, 12], [3]]
+numbers | list: [[1, 2, 10], [3]] | element: [[1, 12], [3]]
+other column | list: [[1, 2, 10], [3]] | element: [[1, 12], [3]]

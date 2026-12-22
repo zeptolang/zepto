@@ -459,6 +459,7 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
     if name == "to_json" {
         if not count(c, e, name, 1, 2, ["indent"]) { return ty_str }
         let t = c.check(a[0], none)
+        c.may_be_void(a[0], t)
         let n = named_arg(e, "indent")
         let more = a.copy()
         if n != none { more.append(n.x) }
@@ -507,6 +508,7 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
         let body = opt[0]
         if body != none and not is_none(body) {
             let bt = c.check(body, none)
+            c.may_be_void(body, bt)
             if bt.k == KVoid {
                 return c.err(body.pos(), "", "the body is missing: this expression has no value")
             }
@@ -995,6 +997,7 @@ fn map_method(c: Checker, e: CallX, t: Type, name: str) -> Type? {
         } else {
             let d = c.check(a[1], if prune(v).k == KVar { none } else { v })
             if d.k == KErr and prune(v).k == KVar { return ty_err }
+            c.may_be_void(a[1], d)
             c.conv(a[1], d, v, "the default")
         }
     }

@@ -6,7 +6,7 @@ targets, indexes and values call them. Python gives the reference: there a part 
 may also end with the error that says that a list was changed meanwhile: then all lines before it must be right."""
 import os, random, subprocess, sys, tempfile
 
-MOVED = "the list was changed while the new value for a part of its element was calculated"
+MOVED = "elements of the list moved while the new value for one of them was calculated"
 HEAD_Z = '''struct Box {
     n: int = 0
     xs: [int] = [1, 2, 3]

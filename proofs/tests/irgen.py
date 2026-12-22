@@ -2,7 +2,8 @@
 change values and fail. Taken from selfx86/tests/irrand.py (which compares the two processors), but all results are printed as whole numbers.
 `module(seed)` is one of them; `table()` calls every operation with every pair of awkward values. `wild(seed)` cannot be run: it is
 full of what the optimizer looks for (headers of lists, bounds, maps, loops with and without calls, failing blocks, closures) in every order.
-usage: irgen.py [--wild] DIR SEED N"""
+`numbers()` has every number at which a generator could choose another instruction.
+usage: irgen.py [--wild] DIR SEED N | irgen.py DIR --numbers"""
 import random, struct, sys
 INTS = [0, 1, 2, 3, 5, 7, 8, 63, 64, 100, 127, 128, 129, 255, 256, 4095, 4096, 65535, 65536, 2**31 - 1, 2**31, 2**31 + 1, 2**32 - 1, 2**32, 2**53, 2**62, 2**63 - 1,
         -1, -2, -3, -7, -127, -128, -129, -4096, -65536, -65537, -2**31, -2**31 - 1, -2**32, -2**62, -2**63 + 1, -2**63]
@@ -500,7 +501,47 @@ def table(part=0, parts=1, target='darwin/arm64'):
     return text(fns + callers + [main], 1, target), calls
 
 
+def numbers(target='darwin/arm64'):
+    """All numbers in an instruction at which a generator could choose another form, for check.py: an instruction with the number, whose
+    result is stored. ARM64 holds 12 bits (or 12 bits times 4096) and constants in pieces of 16; x86-64 holds 8 and 32 bits. Gives (name, module).
+    The divisors matter for x86-64, which multiplies instead."""
+    r = random.Random(5)
+    near = [s * 2**k + d for k in range(63) for s in (1, -1) for d in (-2, -1, 0, 1, 2)] + [2**63 - 1, 2**63 - 2, -2**63, -2**63 + 1]
+    halves = [sum(h << 16 * k for k, h in enumerate(q)) for q in ((a, b, c, d) for a in H for b in H for c in H for d in H)]
+    more = near + [h - 2**64 if h >= 2**63 else h for h in halves] + [r.randint(-2**63, 2**63 - 1) for _ in range(300)]
+    small = list(range(-4100, 4101)); bytes_ = list(range(-260, 261))
+    todo = [(o, small + more) for o in ('add', 'sub', 'addv', 'subv')] + [(('set', c), small + more) for c in ('lt', 'ult')] \
+        + [(('set', c), bytes_ + more) for c in ('eq', 'ne', 'le', 'gt', 'ge', 'uge')] + [(('br', c), bytes_ + more) for c in CONDS] + [('bound', small + more)] \
+        + [(o, bytes_ + more) for o in ('mul', 'mulv', 'and', 'or', 'xor')] + [('sdiv', small + more)] + [(o, range(64)) for o in ('shl', 'shr', 'sar')] \
+        + [('const', list(range(-66000, 66001)) + more), ('fconst', more)] \
+        + [((o, 1), range(-300, 4400)) for o in ('load', 'store')] + [((o, 8), list(range(-300, 300)) + [8 * k for k in range(-40, 4400)] + [2**k for k in range(16, 24)]) for o in ('load', 'store', 'fload', 'fstore')]
+    fns = []
+    for what, vs in todo:
+        op, x = what if isinstance(what, tuple) else (what, None); vs = list(dict.fromkeys(vs)); n = 25 if op == 'br' else 50
+        for k in range(0, len(vs), n):
+            g = Fn(r, f'f_n{len(fns)}', []); g.cls, g.params, g.np, g.words = list('iif'), [0, 1, 2], 3, 0
+            g.enter(g.block())
+            for j, v in enumerate(vs[k:k + n]):
+                d = g.reg('f' if op in ('fconst', 'fload') else 'i')
+                if op == 'br': t, e = g.block(), g.block(); g.ins('br', a=0, imm=v, cond=x, t=t, e=e); g.enter(t); g.ins('const', d, imm=1); g.ins('store', a=1, c=d, size=8); g.ins('jmp', t=e); g.enter(e); continue
+                if op == 'bound': g.ins('bound', a=0, imm=v); continue
+                if op in ('store', 'fstore'): g.ins('store', a=1, c=2 if op == 'fstore' else 0, imm=v, size=x); continue
+                if op in ('load', 'fload'): g.ins('load', d, 1, imm=v, size=x)
+                elif op in ('const', 'fconst'): g.ins(op, d, imm=v)
+                else: g.ins(op, d, 0, imm=v, cond=x or 'eq')
+                g.ins('store', a=1, c=d, imm=8 * j, size=8)
+            g.ins('ret', a=0); fns.append(g)
+    for k in range(0, len(fns), 200):
+        m = Fn(r, 'f_main', []); m.cls, m.params, m.np, m.words = [], [], 0, 0; m.enter(m.block()); m.ins('ret')
+        yield f'numbers{k // 200}', text(fns[k:k + 200] + [m], 1, target)
+
+H = (0, 1, 0x8000, 0xffff, 0x1234)
+
+
 if __name__ == '__main__':
+    if '--numbers' in sys.argv:
+        for name, m in numbers(): open(f'{sys.argv[1]}/{name}.ir', 'w').write(m)
+        sys.exit()
     make = wild if '--wild' in sys.argv else module
     work, seed, n = [a for a in sys.argv[1:] if a != '--wild']
     for k in range(int(seed) * 100000, int(seed) * 100000 + int(n)): open(f'{work}/{k}.ir', 'w').write(make(k, 'darwin/arm64'))

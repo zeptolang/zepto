@@ -5,8 +5,8 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 ## Security
 
 - A flood of logins holds up the logins of everybody else, though not other requests: a service checks at most about 40 passwords a second on a fast ARM64 processor, and only a few on an x86-64 processor without SHA instructions. If the machine is busy with other programs too, the other requests wait as well.
-- **Unfinished requests can use up the memory**, without a login: what has arrived is kept until the request is complete. With `ZEPTO_MEMORY=256M` about 200 of 1 MB each were enough. Then requests that change something answered 500 and connections were closed until the others had gone; the service itself went on. Limit the number of connections in a proxy.
-- What a slow client has not read yet lies in memory of the system, which the limit of the service does not count: 400 clients that read answers of 1 MB slowly held 332 MB there. In a small container that can end the service.
+- **Somebody who opens many large requests and never finishes them keeps other large ones out**, without a login: together they may take an eighth of the limit for memory, and the next one gets 503. Everything else goes on. Limit the number of connections in a proxy.
+- **Answers that nobody reads can fill the memory.** Then requests that change something get 500, and a few small ones that arrive in two pieces are closed without an answer, until those clients have gone. The service itself goes on. What the system has taken over from an answer does not count for the limit: 400 clients that read answers of 1 MB slowly held 332 MB there. In a small container that can end the service.
 - `read_file("files/" + name)` with a name from a query or a body can read outside the folder: only names that are a part of the path are checked. Allow only the characters that you need.
 - `fetch` with an address from a request reaches whatever the server can reach, unless you write `public=true` (see [SPEC-ops.md](SPEC-ops.md)).
 

@@ -112,8 +112,9 @@ static void growth(void) {
     static u8 want[ROUNDS * (LINE + 8) * 2];
     static const char *names[] = {"out += line", "out = out + line + x", "out += f\"{line}{x}\"", "t = line + x; t += x; out += t",
         "seven texts from one line, then out +=", "two texts grow in turn", "f\"{line}{x}\" kept, nothing grows",
-        "ten f-strings, then out +=", "eight texts grow in turn beside an f-string"};
-    for (int k = 0; k < 9; k++) {
+        "ten f-strings, then out +=", "eight texts grow in turn beside an f-string",
+        "out = empty + out + line"};
+    for (int k = 0; k < 10; k++) {
         Str *out = lit(want, 0), *two = out, *more[7] = {out, out, out, out, out, out, out};
         i64 n = 0, sum = 0, before = made;
         for (i64 i = 0; i < ROUNDS; i++) {
@@ -138,6 +139,7 @@ static void growth(void) {
                 for (int j = 0; j < 7; j++) more[j] = strCat(more[j], x);
                 out = strCat(out, t = strConcatN(two_parts, 2));
             }
+            if (k == 9) out = strCatN((Str *[]){lit(want, 0), out, line}, 3);
             if (k == 6) sum += t->len;
             else memcpy(want + n, t->p, (size_t)t->len), n += t->len;
             if (k == 5) sum += LINE, n -= 2; // out has the lines, two the lines with x

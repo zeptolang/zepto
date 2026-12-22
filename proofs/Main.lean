@@ -41,6 +41,7 @@ def main (args : List String) : IO UInt32 := do
     match parseDump text with
     | .error m => IO.println s!"{path}: {m}"; bad := bad + 1
     | .ok fs =>
+      if fs.isEmpty then IO.println s!"{path}: no function"; bad := bad + 1
       for f in fs do
         if f.hasTry then tries := tries + 1
         n := n + 1
@@ -53,4 +54,4 @@ def main (args : List String) : IO UInt32 := do
             | .ok _ => none
           for m in if said.isEmpty then [m] else said do IO.println s!"{path}: {f.name}: {m}"
   IO.println s!"{n} functions, {bad} not accepted, {tries} with try"
-  return if bad = 0 then 0 else 1
+  return if bad = 0 ∧ n > 0 then 0 else 1

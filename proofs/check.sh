@@ -1,6 +1,6 @@
 #!/bin/sh
 # Checks everything in proofs/: the theorems, then the compiler of this checkout against them, then the other parts (journal/, cores/).
-# About two minutes; exit status 1 if anything fails.
+# About two minutes; exit status 0 only if every part said ok (and what this machine cannot run is named).
 #   proofs/check.sh [compiler | PART...]      nothing: all; compiler: this folder without the other parts
 #   ZC=build/zc (a compiler built from this checkout)   LEAN_BIN (the folder of lean and lake; else wt/lean/toolchain/bin in a folder above,
 #   else the PATH)   TMPDIR   JOBS (programs at a time for each processor; else a quarter of the machine)
@@ -18,6 +18,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/proofs.XXXXXX") || exit 2
 trap 'rm -r -- "${work:?}"' EXIT
 cap=$(up bin/memcap)  # no program may take all the memory, where there is something that sees to it
 start=$(date +%s)
+expect() { echo "$@" >> "$work/expected"; }  # the parts that must end with ok; one that was killed says nothing
 part() {  # part NAME COMMAND...: runs it, keeps what it says and how it ended
     name=$1; shift; t=$(date +%s)
     if "$@" > "$work/$name.log" 2>&1; then s=ok; else s=FAILED; fi
@@ -27,21 +28,31 @@ part() {  # part NAME COMMAND...: runs it, keeps what it says and how it ended
 }
 lake() { (cd proofs && ${cap:+"$cap"} "$LEAN_BIN/lake" "$@"); }
 theorems() {  # they rest on the three axioms of Lean and nothing else
-    if grep -n -w -E 'sorry|axiom|native_decide|bv_decide|implemented_by|extern|unsafe|unsafeCast|skipKernelTC' proofs/Zepto/*.lean; then echo "that is not a proof"; return 1; fi
+    if grep -n -w -E 'sorry|axiom|native_decide|bv_decide|implemented_by|extern|unsafe|unsafeCast|skipKernelTC' proofs/Zepto/*.lean proofs/Main.lean proofs/Meaning.lean proofs/Proofs.lean; then echo "that is not a proof"; return 1; fi
     lake build && lake env lean Proofs.lean > "$work/axioms" || return 1
     tr '\n' ' ' < "$work/axioms" | sed 's/  */ /g; s/\] /]\
 /g' > "$work/lines"; cat "$work/lines"
     [ "$(grep -c "depends on axioms: \[propext, Classical.choice, Quot.sound\]" "$work/lines")" = 4 ] || { echo "other axioms, or not four theorems"; return 1; }
     echo "checkFn_sound, checkX86_sound, needs_all, Ahead.needs: propext, Classical.choice, Quot.sound"
 }
+known() {  # tests/known/: bugs of the compiler that are not repaired and that no program reaches; `zcheck` must refuse what comes out
+    for f in proofs/tests/known/*.ir; do
+        build/irdump "$f" "$work/known.dump" || return 1
+        proofs/.lake/build/bin/zcheck "$work/known.dump"; [ $? = 1 ] || { echo "$f: not refused. If the bug is repaired: move it to tests/planted/, see COVERAGE.md, irgen.py:wild"; return 1; }
+    done
+}
 compiler() {
     [ -x "$zc" ] || { echo "proofs/check.sh: no compiler at $zc" >&2; exit 2; }
+    expect theorems refuses dump dump86 known programs numbers laws programs86 numbers86
     part theorems theorems
     [ "$(cat "$work/theorems.end")" = ok ] || return
+    part refuses python3 proofs/tests/refuses.py
     part dump env ZC="$zc" OUT=build/irdump sh proofs/dump/build.sh
     part dump86 env ZC="$zc" OUT=build/irdump-x86 sh proofs/dump/build-x86.sh
+    part known known
     mkdir "$work/ir" "$work/ir86" && python3 proofs/tests/irgen.py "$work/ir" --numbers && python3 proofs/tests/irgen.py --wild "$work/ir" 1 200 || exit 1
     for f in "$work"/ir/*.ir; do sed 's|^target .*|target linux/amd64|' "$f" > "$work/ir86/$(basename "$f")"; done
+    for f in proofs/tests/planted/*.ir; do sed 's|^target .*|target linux/amd64|' "$f" > "$work/ir86/$(basename "$f")"; done
     c="python3 proofs/tests/check.py --zc $zc --jobs 1"
     part programs $c tests examples self proofs/tests/planted proofs/tests/planted/*.ir --random 300 &
     part numbers $c "$work"/ir/*.ir &
@@ -49,12 +60,18 @@ compiler() {
     part programs86 $c --x86 tests examples self proofs/tests/planted &
     part numbers86 $c --x86 "$work"/ir86/*.ir &
     wait
-    case $(uname -m) in arm64|aarch64) part meaning python3 proofs/tests/meaning.py --zc "$zc" --jobs "$jobs" ;; *) echo "--  meaning: only on ARM64" ;; esac &
-    if arch -x86_64 /usr/bin/true 2> /dev/null; then part meaning86 python3 proofs/tests/meaning_x86.py --zc "$zc" --on darwin --jobs "$jobs"
-    else echo "--  meaning86: only on a Mac with Rosetta (tests/meaning_x86.py --on linux: anywhere)"; fi &
+    if [ "$(uname -m)" = arm64 ] || [ "$(uname -m)" = aarch64 ]; then
+        expect meaning; part meaning python3 proofs/tests/meaning.py --zc "$zc" --jobs "$jobs" &
+    else echo "meaning: only on ARM64" >> "$work/left"; fi
+    if arch -x86_64 /usr/bin/true 2> /dev/null; then
+        expect meaning86; part meaning86 python3 proofs/tests/meaning_x86.py --zc "$zc" --on darwin --jobs "$jobs" &
+    else echo "meaning86: only on a Mac with Rosetta (tests/meaning_x86.py --on linux: anywhere)" >> "$work/left"; fi
     wait
 }
 [ $# -gt 0 ] || set -- compiler $(for d in proofs/journal proofs/cores; do [ ! -f "$d/check.sh" ] || basename "$d"; done)
-for p in "$@"; do if [ "$p" = compiler ]; then compiler; else part "$p" sh "proofs/$p/check.sh"; fi; done
-echo "$(($(date +%s) - start)) s"
-! grep -q FAILED "$work"/*.end
+for p in "$@"; do if [ "$p" = compiler ]; then compiler; else expect "$p"; part "$p" sh "proofs/$p/check.sh"; fi; done
+s=0
+for p in $(cat "$work/expected"); do [ "$(cat "$work/$p.end" 2> /dev/null)" = ok ] || { echo "FAILED  $p"; s=1; }; done
+[ ! -f "$work/left" ] || sed 's/^/NOT CHECKED HERE  /' "$work/left"
+echo "$(($(date +%s) - start)) s$([ $s = 0 ] || echo ', FAILED')"
+exit $s

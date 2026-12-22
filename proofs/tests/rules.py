@@ -9,7 +9,7 @@ import concurrent.futures, os, queue, re, shutil, subprocess, sys, tempfile
 
 here = os.path.dirname(os.path.abspath(__file__))
 proofs = os.path.dirname(here)
-lake = os.path.abspath(os.path.join(proofs, "..", "..", "lean", "toolchain", "bin", "lake"))
+lake = os.path.join(os.path.abspath(os.environ.get("LEAN_BIN") or os.path.join(proofs, "..", "..", "lean", "toolchain", "bin")), "lake")
 W, C, G, S, A, X, I, K = ("Zepto/" + f for f in ("Walk.lean", "Check.lean", "Gen.lean", "Statement.lean", "Arm.lean", "X86.lean", "IR.lean", "CheckX86.lean"))
 RULES = [
     (W, "store: size", "if n = n' ∧ (y.ofS a)", "if (y.ofS a)"),
@@ -164,13 +164,13 @@ RULES = [
     (S, "roots: what a try has kept, this one", "d == l && snapLoc 0 0 ≤ d", "snapLoc 0 0 ≤ d"),
     (S, "roots: what a try has kept, nothing else", "d == l && snapLoc 0 0 ≤ d && regs", "d == l && regs"),
     (S, "roots: what a try has kept, of these registers", "snapLoc 0 0 ≤ d && regs.contains r", "snapLoc 0 0 ≤ d"),
-    (C, "frame: a try has room", "within (8 * t) (8 * tryWords) && tries.all", "tries.all"),
-    (C, "frame: two tries share no word", "tries.all fun u => t == u || t + tryWords ≤ u || u + tryWords ≤ t", "true"),
-    (C, "frame: a store by an index", "if i.b.isSome then tries.isEmpty", "if i.b.isSome then true"),
-    (C, "frame: what a function gets", "i.args.all fun a => (at_[a]?).all fun k => free (8 * k) 8", "true"),
-    (C, "frame: a store stays inside", "within (8 * k + i.imm) i.size && free", "free"),
-    (C, "frame: a store beside a try", "within (8 * k + i.imm) i.size && free (8 * k + i.imm) i.size", "within (8 * k + i.imm) i.size"),
-    (C, "frame: from the beginning", "0 ≤ k && k + n", "k + n"),
+    (S, "frame: a try has room", "within (8 * t) (8 * tryWords) && tries.all", "tries.all"),
+    (S, "frame: two tries share no word", "tries.all fun u => t == u || t + tryWords ≤ u || u + tryWords ≤ t", "true"),
+    (S, "frame: a store by an index", "if i.b.isSome then tries.isEmpty", "if i.b.isSome then true"),
+    (S, "frame: what a function gets", "i.args.all fun a => (at_[a]?).all fun k => free (8 * k) 8", "true"),
+    (S, "frame: a store stays inside", "within (8 * k + i.imm) i.size && free", "free"),
+    (S, "frame: a store beside a try", "within (8 * k + i.imm) i.size && free (8 * k + i.imm) i.size", "within (8 * k + i.imm) i.size"),
+    (S, "frame: from the beginning", "0 ≤ k && k + n", "k + n"),
     (A, "reading ARM64: jumps lead to where an operation begins", "if !opened.contains t then", "if false then"),
     (A, "reading ARM64: the way out when the stack is full", "if overflow.isSome && !stackCall then", "if false then"),
     (A, "reading ARM64: nothing else goes that way", "ops := .call sym [] none { line, file } [] :: ops  -- only", "ops := ops  -- only"),
@@ -197,6 +197,9 @@ RULES = [
     (X, "reading x86-64: a result of 8 bits", "if behind = next && s.site.dst.isSome &&", "if false && s.site.dst.isSome &&"),
     (X, "reading x86-64: nothing behind the end", "blocks := close blocks cur ops .nowhere", "blocks := close blocks cur ops .trap"),
     (I, "reading IR: the frame has no name", "if i.sym = frameSym then", "if false then"),
+    (I, "reading IR: a register or a number", "if i.b.isSome && i.imm != 0 then", "if false then"),
+    (I, "reading a dump: each function is whole", 'if !whole then throw s!"no end of {f.name}"\n      whole := false', "whole := false"),
+    (I, "reading a dump: the last function is whole", 'if !whole then throw s!"no end of {f.name}"\n  return out', "return out"),
     (I, "reading IR: there are blocks", "if c.blocks.isEmpty then", "if false then"),
     (I, "reading IR: a value known to be a list from here on", "if i.hdr && marks then .op1 .known a else a", "a"),
     (I, "reading IR: jumps lead to blocks", "if !there then", "if false then"),

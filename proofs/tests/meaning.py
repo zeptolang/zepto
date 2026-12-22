@@ -14,7 +14,7 @@ sys.path.insert(0, here)
 import irgen
 
 PARTS = 8  # of the table, to run them side by side
-ZMEAN = os.path.join(root, "proofs", ".lake", "build", "bin", "zmean")
+ZMEAN = os.environ.get("ZMEAN") or os.path.join(root, "proofs", ".lake", "build", "bin", "zmean")
 
 
 def words_missing(dump, exe):

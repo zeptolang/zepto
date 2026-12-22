@@ -188,7 +188,7 @@ def XCtx.ins (c : XCtx) (i : Nat) : Except String (XIns × Nat) := do
       | 3 => return ← done (← arith .sub (.cst 0) x (some (toReg m))) next  -- NEG: 0 - x, also in the flags
       | 5 => return ← done [undefined, .set tmpLoc (.op2 .mul (.reg 0) x), .set 2 (.op2 .smulh (.reg 0) x), .set 0 (.reg tmpLoc)] next  -- rdx:rax = rax * x
       | 7 => return ← done [undefined, .guard (.op3 .divBad (.reg 2) (.reg 0) x) "#DE" [] {},
-          .set tmpLoc (.op3 .divq (.reg 2) (.reg 0) x), .set 2 (.op3 .remq (.reg 2) (.reg 0) x), .set 0 (.reg tmpLoc)] next
+          .set tmpLoc (.op3 .divq (.reg 2) (.reg 0) x), .any 2, .set 0 (.reg tmpLoc)] next  -- rdx is the remainder, which no code reads: left open
       | _ => bad
     | _ => bad
   if pre = 0 ∧ !esc then  -- 32 bits (the upper half of the register becomes 0), 8 bits, jumps

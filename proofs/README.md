@@ -9,7 +9,8 @@ The language has no proofs, and nobody who uses Zepto needs Lean. This folder is
 | `cores/` | The same, and the order of requests, with several cores (a design) | `cores/README.md` |
 
 **Check everything:** `sh proofs/check.sh` (Lean 4.37.1, no other packages; `LEAN_BIN` says where; two minutes; `compiler`, `journal` or `cores`
-as argument: only that). If our code changes and something no longer fits, a line says `FAILED`.
+as argument: only that). If our code changes and something no longer fits, a line says `FAILED`, and the exit status is 1. "Two minutes" is with
+several parts at a time on a Mac with 10 cores or more; one after the other they take four.
 
 ## The compiler
 
@@ -24,18 +25,21 @@ it accepts is right is a theorem, for every function, every input and every stat
 > is, where the collector looks: in the frame, or in a register that calls keep.
 
 What "still needs" leaves out can make no difference (`needs_all`), and it holds every list whose length may be read early (`Ahead.needs`). All four
-rest on Lean's three axioms only (`propext`, `Classical.choice`, `Quot.sound`). `Zepto/Statement.lean` is the claim in Lean and says what else to read to understand it; no proof has to be read.
+rest on Lean's three axioms only (`propext`, `Classical.choice`, `Quot.sound`). `Zepto/Statement.lean` is the claim in Lean and says what else to read
+to understand it; no proof has to be read.
 
 | `check.sh` says | which means |
 |---|---|
 | `theorems` | the proofs hold, and rest on nothing else |
+| `refuses` | the program `zcheck` that the other parts run says no to wrong code |
 | `programs`, `numbers`, `programs86`, `numbers86` | `zcheck` accepts what this compiler makes of all tests, examples, itself, random programs, and every number at which a generator chooses another instruction. Proven for exactly these functions |
-| `meaning`, `meaning86` | the meaning that Lean gives to IR and machine code is that of the processor: 158,000 results, every form that the decoders know (x86-64 by Rosetta; `--on linux` in the container) |
+| `meaning`, `meaning86` | the meaning that Lean gives to IR and machine code is that of the processor: 158,000 results. Every form that the decoders know occurs there, but not every result of each: `COVERAGE.md` (x86-64 by Rosetta; `--on linux` in the container) |
 | `laws` | what is assumed about the runtime and the marks of the generator holds in the programs of the test |
 
 By hand, after a change of the checker or its tests: `tests/rules.py` (without each rule of the checker a wrong pair in `Zepto/Cases.lean`,
 `CasesX86.lean` or `Example.lean` is accepted), `tests/planted.py`, `tests/planted_x86.py` (mistakes planted in the compiler are found),
-`tests/flips.py` (machine code with one changed bit is refused, or does the same).
+`tests/flips.py` (machine code with one changed bit is refused, or does the same). Each takes 4 to 12 minutes. Nobody runs them by himself: run
+them when `proofs/Zepto/` or `proofs/tests/` change.
 
 **Assumed.** `COVERAGE.md` has every assumption with its place in our code and the test that fails when it no longer holds. The main ones: only
 a call changes the length or data pointer of a list; loads marked `hdr` read those; the map functions mean the same slot; `overflow` and
@@ -46,11 +50,12 @@ a call changes the length or data pointer of a list; loads marked `hdr` read tho
 
 **Not covered.** The front end (is the IR what the program says?), the linker, the runtime in C, the back end through LLVM; that the functions of a
 module fit together (the theorems speak of one at a time); what a runtime function does with an address in the frame; the bits of a NaN; time and
-memory used. `framesOk` (writes beside the words of the frame) is a test, not a proof. The end of `Statement.lean` says it in full. A program that was never put through `zcheck` is not proven, only likely.
+memory used. `framesOk` (writes beside the words of the frame) is a test, not a proof. The end of `Statement.lean` says it in full. A program that was
+never put through `zcheck` is not proven, only likely.
 
 **When the compiler changes.** A new instruction of the IR: its meaning in `Ins.ops` (`IR.lean`), its row in `irgen.py`. A new machine
-instruction: a line in the decoder; `meaning` says if no test reaches it. A function that is right but refused: `COVERAGE.md` has the known cases; else the message shows the
-block and the two values; mostly the finder of claims (`Gen.lean`, `Check.lean`: not trusted, no proof to repair) lacks a hint, sometimes
+instruction: a line in the decoder; `meaning` says if no test reaches it. A function that is right but refused: `COVERAGE.md` has the known cases; else
+the message shows the block and the two values; mostly the finder of claims (`Gen.lean`, `Check.lean`: not trusted, no proof to repair) lacks a hint, sometimes
 `Simp.lean` lacks a rule (one lemma in `SimpProof.lean`).
 
 **CI (proposed, not set up):** a job of its own that runs `proofs/check.sh` only if `selfnative/`, `selfx86/`, `selfgen/`, `native/rt/` or

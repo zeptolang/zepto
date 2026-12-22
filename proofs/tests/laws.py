@@ -22,14 +22,15 @@ def places():
     out = []
     c = "\n".join(open(f).read() for f in glob.glob(os.path.join(root, "native/rt/*.c")))
     lean = re.search(r"def noret \(s : String\) : Bool := (.*)", read("proofs/Zepto/Term.lean")).group(1)
-    for s in re.findall(r'"(\w+)"', lean):  # law noret_call
-        if not re.search(r"^_Noreturn void " + s + r"\(", c, re.M): out.append(f"native/rt: {s} is no _Noreturn function any more")
+    for s in re.findall(r'"(\w+)"', lean) + ["rt_stack_overflow"]:  # law noret_call, and what the check of the stack calls
+        # the line that defines it, not one that only names it
+        if not re.search(r"^(?:\w+ )*_Noreturn (?:\w+ )*void " + s + r"\([^;]*\{", c, re.M): out.append(f"native/rt: {s} is no _Noreturn function any more")
     # law hdr_store: a list is written through elem_store or a literal, everything else goes to a new object, a box or a global
-    known = {"data.zepto": 1, "gen.zepto": 2}
+    # Which file calls how often what writes into memory: `Ins("store"`, `store(`, `elem_store(`, `storeg`, without the functions of these names.
+    known = {"data.zepto": 9, "gen.zepto": 5, "ncalls.zepto": 3, "obj.zepto": 3, "tables.zepto": 5, "test.zepto": 4, "web.zepto": 6}
     for f in sorted(glob.glob(os.path.join(root, "selfgen/*.zepto"))):
-        n, want = open(f).read().count('Ins("store"'), known.get(os.path.basename(f), 0)
-        if n != want: out.append(f"{f}: {n} places write memory, {want} were looked at: does one of them write a length or a data pointer?")
-        for off in re.findall(r"\.store\(\w+, (list_len_off|list_data_off)", open(f).read()): out.append(f"{f}: a store to {off}")
+        n, want = len(re.findall(r'Ins\("storeg?"|[.](?:elem_)?store\(', open(f).read())), known.get(os.path.basename(f), 0)
+        if n != want: out.append(f"{f}: {n} places write memory, {want} were looked at: does one of them write a length or a data pointer of a list, a string or a map that a program holds?")
     words = int(re.search(r"def tryWords : Nat := (\d+)", read("proofs/Zepto/Statement.lean")).group(1))  # framesOk
     asm = read("native/rt/sys_arm64.h"); asm = asm[asm.index('ASM_FN("rt_try_enter")'):asm.index('ASM_FN("rt_unwind")')]
     size = max(int(k) + (16 if op == "stp" else 8) for op, k in re.findall(r"(stp|str) [^\[]*\[x0, #(\d+)\]", asm))

@@ -251,8 +251,8 @@ theorem mkX_bits (cf pf zf sf of : Bool) : (mkX cf pf zf sf of).getLsbD 0 = cf �
     (mkX cf pf zf sf of).getLsbD 7 = sf ∧ (mkX cf pf zf sf of).getLsbD 11 = of := by
   cases cf <;> cases pf <;> cases zf <;> cases sf <;> cases of <;> decide
 
-theorem xflag_sub (n : Nat) (c : Cond) (w : Bool) (h : xCond n = some (c, w)) (a b : W) :
-    xHolds n (xSubFlags a b) = if w then c.eval b a else c.eval a b := by
+theorem xflag_sub (n : Nat) (c : Cond) (w : Bool) (h : xCond n = some (c, w)) (j a b : W) :
+    xHolds n (xSubFlags j a b) = if w then c.eval b a else c.eval a b := by
   have := a.isLt; have := b.isLt
   have hs := toNat_sub' a b
   have hr := (a - b).isLt
@@ -264,8 +264,8 @@ theorem xflag_sub (n : Nat) (c : Cond) (w : Bool) (h : xCond n = some (c, w)) (a
     by_cases hR : 9223372036854775808 ≤ r <;> by_cases hL : b.toNat ≤ a.toNat <;>
     simp [hA, hB, hR, hL, Nat.not_lt.2, Nat.lt_of_not_le] at hs ⊢ <;> try (first | omega | (rw [Bool.eq_iff_iff]; simp; omega))
 
-theorem xflag_ovf (a b j : W) : xHolds 0 (xAddFlags a b) = a.saddOverflow b ∧ xHolds 0 (xSubFlags a b) = a.ssubOverflow b ∧
-    xHolds 0 (xMulFlags j a b) = a.smulOverflow b ∧ xHolds 1 (xSubFlags a b) = !a.ssubOverflow b := by
+theorem xflag_ovf (a b j : W) : xHolds 0 (xAddFlags j a b) = a.saddOverflow b ∧ xHolds 0 (xSubFlags j a b) = a.ssubOverflow b ∧
+    xHolds 0 (xMulFlags j a b) = a.smulOverflow b ∧ xHolds 1 (xSubFlags j a b) = !a.ssubOverflow b := by
   simp only [xHolds, xAddFlags, xSubFlags, xMulFlags, mkX_bits, and_self]
 
 theorem xflag_rel (n : Nat) (m : Mask) (h : xMask n = some m) (r : FRel) : xHolds n (xRelFlags r) = (m &&& r.bit != 0) := by
@@ -606,7 +606,7 @@ theorem mkFlag_eval {ρ : Rho E} {cc : Nat} {f : Term} {v : W} (h : f.eval ρ = 
   unfold mkFlag
   split
   · obtain ⟨x, y, hx, hy, rfl⟩ := eval_op2.1 h
-    have ho := xflag_ovf x y 0
+    have ho := xflag_ovf x y (E.f2 .xfSub x y)
     split
     · rw [mkOp2_eval hx hy]; simp only [Env.e2, ho.2.1]
     · refine eval_op2.2 ⟨_, 0, mkOp2_eval hx hy, rfl, ?_⟩
@@ -618,7 +618,7 @@ theorem mkFlag_eval {ρ : Rho E} {cc : Nat} {f : Term} {v : W} (h : f.eval ρ = 
   · split
     · rename_i h0; subst h0
       obtain ⟨x, y, hx, hy, rfl⟩ := eval_op2.1 h
-      rw [mkOp2_eval hx hy]; simp only [Env.e2, (xflag_ovf x y 0).1]
+      rw [mkOp2_eval hx hy]; simp only [Env.e2, (xflag_ovf x y _).1]
     · exact rest
   · split
     · rename_i h0; subst h0

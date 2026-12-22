@@ -187,6 +187,12 @@ def regs_ (g : Ins → Ins) (last : Bool) : Bool :=
 -- a value that is known to be a list from here on: only in the reading with marks
 def known (marks : Bool) : Except String (List Op) := { arm.before.blocks[0]![0]! with op := "mov", dst := some 1, a := some 0, hdr := true }.ops marks fun _ => false
 #guard (known true).toOption == some [.set 1 (.op1 .known (.reg 0))] && (known false).toOption == some [.set 1 (.reg 0)]
+-- a register as the second operand, and a number besides
+def two (imm : Int) : Except String (List Op) := { arm.before.blocks[0]![0]! with op := "add", dst := some 1, a := some 0, b := some 0, imm }.ops true fun _ => false
+#guard (two 0).toBool && !(two 1).toBool
+-- a dump that breaks off, at its end and between two functions
+def dumps (l : List String) : Bool := (parseDump ("\n".intercalate l)).toBool
+#guard dumps ["func f", "end", "func g", "end"] && !dumps ["func f", "end", "func g"] && !dumps ["func f", "func g", "end"]
 /-- An instruction that takes the address of a symbol. -/
 def named (sym : String) : Ins := { arm.before.blocks[0]![0]! with op := "addr", dst := some 0, sym }
 #guard ((named "d.0").ops true fun _ => false).toBool && !((named frameSym).ops true fun _ => false).toBool

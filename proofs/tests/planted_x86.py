@@ -3,7 +3,7 @@
 usage: planted_x86.py [--zc build/zc] [--jobs 2] [--random 300] [--only NAME] [PATH...]
 
 Each mistake below goes into a copy of the compiler of this checkout; `irdump` is built from the copy and runs over the IR of the
-programs (PATH as for check.py; default: tests examples), `zcheck` looks at the result. It is found if a function is not accepted, or if
+programs (PATH as for check.py; default: tests examples and the witnesses in planted/), `zcheck` looks at the result. It is found if a function is not accepted, or if
 the compiler itself stops. The modules of irgen.py come first, then the programs. ZCHECK: another checker. Needs build/rt_amd64.elf
 (proofs/dump/build-x86.sh). Exit status 1 if one is not found or does not fit the code."""
 import concurrent.futures, glob, os, shutil, subprocess, sys, tempfile
@@ -65,6 +65,7 @@ MISTAKES = [
     ("copy-old-value", "tidy", "                if ins[j].dst == x { break }\n", ""),
     ("copy-in-try", "tidy", " or (f.noregs and x86_can_fail(d.op))", ""),
     ("copy-reads", "tidy", "d.dst == t or x86_reads(d, t) > 0 or", "d.dst == t or"),
+    ("sub-into-the-second", "amd64", "    } elif commutes {\n        x86_src(c, op, d, i.a)", "    } elif commutes or checked {\n        x86_src(c, op, d, i.a)"),
     ("jump-to-jump", "tidy", "x = b.ins[0].t\n", "x = b.ins[0].t + 0 * steps\n            steps += n\n            if x > 0 { x = x - 1 }\n"),
 ]
 
@@ -86,13 +87,13 @@ def main():
     # the IR of the programs: the front end is not touched
     ir = os.path.join(tmp, "ir")
     os.mkdir(ir)
-    keep = subprocess.run([sys.executable, os.path.join(here, "check.py"), "--x86", "--zc", zc, "--keep", ir, "--random", opt["random"], *(paths or ["tests", "examples"])],
+    keep = subprocess.run([sys.executable, os.path.join(here, "check.py"), "--x86", "--zc", zc, "--keep", ir, "--random", opt["random"], *(paths or ["tests", "examples", "proofs/tests/planted"])],
                           cwd=root, capture_output=True, text=True)
     if keep.returncode: sys.exit(f"without a mistake: {keep.stdout[-2000:]}{keep.stderr[-2000:]}")
     texts = [(f"module{k}", irgen.module(k, "darwin/amd64")) for k in range(40)] + list(irgen.numbers("darwin/amd64"))
     texts += [(f"table{k}", irgen.table(k, 40, "darwin/amd64")[0]) for k in range(40)] + [(f"wild{k}", irgen.wild(k, "darwin/amd64")) for k in range(200)]
     for name, m in texts: open(os.path.join(tmp, name + ".ir"), "w").write(m)
-    modules = [os.path.join(tmp, name + ".ir") for name, _ in texts] + sorted(glob.glob(os.path.join(ir, "*.ir"))) + [os.path.abspath(p) for p in paths if p.endswith(".ir")]
+    modules = [os.path.join(tmp, name + ".ir") for name, _ in texts] + sorted(glob.glob(os.path.join(ir, "*.ir"))) + [os.path.abspath(p) for p in paths or glob.glob(os.path.join(here, "planted", "x*.ir")) if p.endswith(".ir")]
     chunks, size = [[]], 0
     for m in modules:  # 2 MB of IR at once: the checker holds all of it
         if chunks[-1] and size + os.path.getsize(m) > 2000000: chunks.append([]); size = 0

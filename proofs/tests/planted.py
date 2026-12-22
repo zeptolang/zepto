@@ -16,7 +16,7 @@ root = os.path.abspath(os.path.join(here, "..", ".."))
 sys.path.insert(0, here)
 import irgen
 
-ZCHECK = os.path.join(root, "proofs", ".lake", "build", "bin", "zcheck")
+ZCHECK = os.environ.get("ZCHECK") or os.path.join(root, "proofs", ".lake", "build", "bin", "zcheck")
 
 
 def main():

@@ -85,6 +85,71 @@ fn headers(n: int) -> int {
     return t + len(a)
 }
 
+# Each method that changes a list, alone in its loop, between two readings of the length and of an element: a method that wrote the length itself
+# instead of calling the runtime would leave the first reading in place of the second, or in place of the next round's.
+fn changes(xs: [int]) -> [int] {
+    let t: [int] = []
+    let add = (v: int) => { t.append(v) }
+    for i in range(3) { add(len(xs)); xs.append(i); add(len(xs)); add(xs[-1]) }
+    for i in range(3) { add(len(xs)); xs.extend([i, i + 1]); add(len(xs)); add(xs[-1]) }
+    for i in range(3) { add(len(xs)); xs.insert(0, i + 50); add(len(xs)); add(xs[0]) }
+    for i in range(3) { add(len(xs)); xs.pop(); add(len(xs)); add(xs[-1]) }
+    for i in range(3) { add(len(xs)); xs.pop(0); add(len(xs)); add(xs[0]) }
+    for i in range(2) { add(len(xs)); xs.remove(1); add(len(xs)); add(xs[0]) }
+    for i in range(3) { add(len(xs)); xs.reverse(); add(len(xs)); add(xs[0]) }
+    for i in range(3) { add(len(xs)); xs.sort(); add(len(xs)); add(xs[0]) }
+    for i in range(3) { add(len(xs)); xs += [7]; add(len(xs)); add(xs[-1]) }
+    for i in range(3) { add(len(xs)); xs.clear(); add(len(xs)) }
+    return t
+}
+
+# The same without another call in the loop, where a length may leave it.
+fn cleared(xs: [int]) -> int {
+    let t = 0
+    for i in range(3) {
+        t = t * 10 + len(xs)
+        xs.clear()
+        t = t * 10 + len(xs)
+    }
+    return t
+}
+
+fn appended(xs: [int]) -> int {
+    let t = 0
+    for i in range(3) {
+        t = t * 10 + len(xs)
+        xs.append(i)
+        t = t * 10 + len(xs)
+    }
+    return t
+}
+
+fn popped(xs: [int]) -> int {
+    let t = 0
+    for i in range(3) {
+        t = t * 10 + len(xs)
+        xs.pop()
+        t = t * 10 + len(xs)
+    }
+    return t
+}
+
+fn keys(m: {int: int}) -> int {
+    let t = 0
+    for i in range(3) {
+        t = t * 10 + len(m)
+        m[i + 100] = i
+        t = t * 10 + len(m)
+    }
+    for i in range(3) {
+        t = t * 10 + len(m)
+        m.pop(i + 100)
+        t = t * 10 + len(m)
+    }
+    m.clear()
+    return t * 10 + len(m)
+}
+
 fn maybe(xs: [int]?, n: int) -> int {  # a list from the question on, not before: its length must not be read before the loop
     let t = 0
     for i in range(n) {
@@ -137,6 +202,7 @@ fn main() {
     let t: {str: [int]} = {}
     print(texts(t, 200), len(t))
     print(headers(50), headers(3), maybe([4, 5, 6], 10), maybe(none, 10), lines())
+    print(changes([4, 5, 6]), cleared([4, 5, 6]), appended([4, 5, 6]), popped([4, 5, 6]), keys({1: 1}))
     nans()
     print("the laws hold")
 }

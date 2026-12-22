@@ -15,8 +15,7 @@ generator changes its choice: -4100..4100 and 17-bit constants completely, 2^k -
 | copies are followed to their source, small constants become operands | `opt.zepto` `simplify` | programs, `wild`, `numbers` |
 | a comparison and the branch behind it become one | `opt.zepto` `simplify` | programs, `wild` |
 | what nobody reads goes | `opt.zepto` `simplify` | programs, `wild` |
-| jump to a jump | `opt.zepto` `pure_jmp_target` | programs, `wild` |
-| `m[k] = m.get(k, d) op x`, `m[k] += x`: one search | `opt.zepto` `find_map_pair`, `fuse_map_updates` | programs, `wild` (keys that are the same or not, floats, closures between) |
+| `m[k] = m.get(k, d) op x`, `m[k] += x`: one search; what stood behind is not copied if it is only a jump | `opt.zepto` `find_map_pair`, `fuse_map_updates`, `pure_jmp_target` | programs, `wild` (keys that are the same or not, floats, closures between) |
 | registers, places in the frame, saved registers | `regalloc.zepto` | programs, `wild` (up to 25 values at a time, tries, blocks in any order), `table` (4,300 values) |
 | constants from 16-bit pieces (`movz`, `movn`, `movk`) | `arm64.zepto` `mov_imm` | `numbers` |
 | operand of 12 bits, or two instructions, or a register; `add` for `sub` of the negative | `arm64.zepto` `add_imm`, `cmp`, `add`..`subv` | `numbers` |
@@ -31,7 +30,7 @@ generator changes its choice: -4100..4100 and 17-bit constants completely, 2^k -
 | x86-64: copies, jumps, joined blocks, turned loops | `tidy.zepto` `x86_copies`, `x86_blocks`, `x86_loops` | `programs86` |
 | x86-64: two addresses, `lea`, moves all at once, short and long jumps | `amd64.zepto` `x86_two`, `x86_sum`, `x86_moves`, `x86_finish` | `programs86`, `numbers86` |
 | x86-64: `floor`, `ceil`, `min`, `max`, float to int, sign, on several ways each | `amd64.zepto` `x86_round`, `x86_minmax`, `x86_to_int`, `x86_sign` | `numbers86`, `programs86` |
-| x86-64: `fma` becomes a call | `amd64.zepto` `x86_lower` | `programs86` |
+| x86-64: `fma` becomes a call | `amd64.zepto` `x86_lower` | `numbers86` |
 
 ## Every assumption
 
@@ -39,13 +38,13 @@ generator changes its choice: -4100..4100 and 17-bit constants completely, 2^k -
 
 | Assumption | Why it holds | What fails when it no longer does |
 |---|---|---|
-| a store of generated code changes no length and no data pointer, and nothing that can be read becomes unreadable (`hdr_store`, `read_store`) | generated code stores to elements, new objects, boxes, globals, its frame: `gen.zepto:store`, `gen.zepto:elem_store`, `data.zepto:expr_data`; objects do not overlap | `laws.py` counts the places that write; `laws.zepto` `headers` |
-| wherever a run comes, a register through which a marked load may follow in the text holds a list, a string or a map already (`HeadersOk`; the hypothesis about each run) | `gen.zepto:hdr` marks only loads through such registers, `gen.zepto:unbox` marks the value of an optional from the question on | `laws.py` puts a load at the first place where the assumption speaks of a header, 12,000 places: a program that does something else, or ends there, shows it. Without the marks of `unbox` it does (tried each time) |
+| a store of generated code changes no length and no data pointer, and nothing that can be read becomes unreadable (`hdr_store`, `read_store`) | generated code stores to elements, new objects, boxes, globals, its frame: `gen.zepto:store`, `gen.zepto:elem_store`, `data.zepto:expr_data`; objects do not overlap | `laws.py` counts the places that write, and who calls them, for each file; `laws.zepto` `changes`, `cleared`: each method that changes a list, in a loop, with and without `optimize` |
+| wherever a run comes, a register through which a marked load may follow in the text holds a list, a string or a map already (`HeadersOk`; the hypothesis about each run) | `gen.zepto:hdr` marks only loads through such registers, `gen.zepto:unbox` marks the value of an optional from the question on | `laws.py` puts a load at the first place where the assumption speaks of a header, 6,600 places in `check.sh`: a program that does something else, or ends there, shows it. Without the marks of `unbox` it does (tried each time) |
 | the program itself reads and writes only what is there (not `.fault`; the hypothesis about each run) | every list is an object, `!= none` is asked first, indexes are checked: the front end | nothing here; the language tests. If the program does, the theorem says nothing; that the machine code reads no more than the program is proven |
 | a call of a map function gets a map and a key of its kind (`canRead` of `.key`; the hypothesis about each run), words where it is no float (`Site.words`) | the front end; the laws of the maps speak only of such calls | nothing here for the front end; a call with other kinds of arguments is no search for `zcheck` |
 | `map_find` gives null or the address of a value, and changes nothing that a program can see (`find_slot`, `find_call`) | `map.c:map_find`; it writes `m->last`, a hint that every reader compares with the key again (`map.c:same_key`) | `laws.zepto`: with and without `optimize`, for five kinds of keys |
 | `map_getOr`, `map_at`, `map_set` mean the slot that `map_find` gives (`getOr_hit`, `getOr_miss`, `at_hit`, `at_miss`, `set_hit`) | the same search in all: `map.c:map_getOr`, `map.c:map_at`, `map.c:map_set`, `map.c:map_at_fail` | the same |
-| `overflow`, `badIndex`, `rt_stack_overflow` do not return (`noret_call`) | `core.c:overflow`, `core.c:badIndex`, `core.c:rt_stack_overflow` | `laws.py`: they are `_Noreturn` |
+| `overflow`, `badIndex`, `rt_stack_overflow` do not return (`noret_call`) | `core.c:overflow`, `core.c:badIndex`, `core.c:rt_stack_overflow` | `laws.py`: they are `_Noreturn` where they are defined |
 | whether a caller takes the result of a call changes nothing else (`call_drop`) | a function cannot see it | - (it is so by the calling convention) |
 | the message of an error is not null (`thrown_ne`) | `core.c:fail` gets a `Str *` that it reads | every test with `catch` |
 | no program sees the bits of a NaN: `a + b` is `b + a` (`fadd_comm`, `fmul_comm`) | a NaN is printed `nan`, equals nothing, is a new key in a map each time (`map.c:K_FLOAT`) | `laws.zepto` `nans` |
@@ -62,6 +61,15 @@ generator changes its choice: -4100..4100 and 17-bit constants completely, 2^k -
 | the IR before `optimize` keeps no address in a register of floats, and none only in another form (`Shown`) | the front end gives a float register only to floats, and computes no addresses but those of elements and fields | nothing here; the language tests in which the collector runs. That neither `optimize`, `x86_tidy` nor the generator does it is proven |
 | nobody else changes the memory between two calls | one thread for each program; the planned use of several cores must keep it so for what generated code reads without a call | - (`cores/` is about it) |
 
+## Results of the processor that no test compares
+
+`meaning` and `meaning86` run code that the generators wrote, so they see only what this code looks at. What Lean says about the rest is either left
+open or taken from the manual:
+
+* **Left open**, so that code that relied on it would be refused: the remainder that IDIV leaves in rdx; PF behind a sum, a difference and a product, ZF and SF
+  behind a product; all flags behind shifts, AND, OR, XOR; the upper bits of a result of 8 bits.
+* **From the manual, not compared:** MINSD and MAXSD of equal numbers (0.0 and -0.0) and of NaN: the second operand. `x86_minmax` asks before, and never comes there with one.
+
 ## Right, and refused all the same
 
 None of the functions that we have (see below) is refused. These would be, and nothing is wrong with them:
@@ -71,8 +79,14 @@ None of the functions that we have (see below) is refused. These would be, and n
   uses. To allow it, the claim would have to say less about what the collector finds.
 * **A length read earlier than a branch to which the text knows the answer** (`if 0 != 0 { len(xs) }`): there the program does not need the list, so the
   collector may have freed it.
+* **A check that was known before a fused map update and is asked for again behind it**: `optimize` may drop it, the checker has forgotten it. The front end reads
+  the length anew there.
 
 ## Bugs found
 
-None in the optimizer, the register allocator and the generators so far (22 Dec 2026): 194,000 functions for ARM64 and x86-64, see
-`wt/handoff/lean.md`.
+* **None that a program in Zepto shows**, up to 22 Dec 2026. Once, by hand, 194,000 functions went through `zcheck`, about half for each processor: tests, examples,
+  the compiler, 26 services and 12 programs of a benchmark, 1,102 programs written by models, 1,500 random programs, the modules of `irgen.py`. `check.sh`
+  looks at 23,600 of them.
+* **One in `regalloc.zepto:allocate` that the front end cannot reach today, as far as we know**: a value that lives into a block that begins with a call, and that is defined
+  further down in the text, gets a register that the call destroys (`tests/known/value-from-below.ir`: 0 instead of 42 on both processors). `gen.zepto`
+  writes the blocks in the order of the text, and in none of these functions it happened; `zcheck` refuses it.

@@ -6,8 +6,9 @@ PATH: a program, a folder of programs, or a module that is already IR (*.ir). --
 For each, `zc emit-ir` writes the IR, `irdump` (proofs/dump) runs the compiler's own optimizer and code generator over it
 and writes down every step, `zcheck` (proofs/Main.lean) decides whether each step kept the meaning.
 --x86: the code for x86-64 (build/irdump-x86 and build/rt_amd64.elf, both from proofs/dump/build-x86.sh).
-Programs the front end refuses are counted apart. Exit status 1 if any function is not accepted."""
-import concurrent.futures, importlib.util, os, shutil, subprocess, sys, tempfile
+Programs the front end refuses are counted apart: among tests/ and examples/ about a quarter, the tests of its errors. Exit status 1 if any
+function is not accepted, if one of the IR was not looked at, or if the front end refuses more than a third."""
+import concurrent.futures, importlib.util, os, re, shutil, subprocess, sys, tempfile
 
 here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.abspath(os.path.join(here, "..", ".."))
@@ -47,7 +48,7 @@ def main():
     keep = opt["keep"]
     tmp = keep or tempfile.mkdtemp(prefix="zcheck-")
     os.makedirs(tmp, exist_ok=True)
-    refused, crashed = [], []
+    refused, crashed, wanted = [], [], {}  # wanted: how many functions each dump has
 
     def dump(i):
         item, base = items[i], os.path.join(tmp, f"p{i}")
@@ -69,6 +70,9 @@ def main():
         if r.returncode:
             crashed.append((item, r.stderr[-200:]))
             return None
+        names, seen = (sorted(re.findall(r"^func (.*)$", open(p).read(), re.M)) for p in (ir, base + ".dump"))
+        if names != seen: crashed.append((item, f"{len(names)} functions in the IR, {len(seen)} in the dump, the difference: {sorted(set(names) ^ set(seen))[:5]}"))
+        wanted[base + ".dump"] = len(names)
         if src and not keep: os.remove(ir)
         return base + ".dump"
 
@@ -83,6 +87,7 @@ def main():
             for d, item in dumps.items(): l = l.replace(d + ":", f"{item if isinstance(item, str) else f'random {item[1][0]}..'}:")
             out.append(l)
         n = [int(w) for w in lines[-1].replace(",", "").split() if w.isdigit()]
+        if n[0] != sum(wanted[d] for d in dumps): crashed.append((", ".join(dumps)[:300], f"zcheck looked at {n[0]} functions of {sum(wanted[d] for d in dumps)}"))
         if not keep:
             for d in dumps: os.remove(d)
         return n[0], n[1], n[2], out
@@ -95,6 +100,7 @@ def main():
             for l in out: print(l)
     if not keep: shutil.rmtree(tmp)
     for item, m in crashed: print(f"irdump failed: {item}: {m}")
+    if 3 * len(refused) > len(items): print(f"the front end refuses {len(refused)} of {len(items)} programs"); bad += 1
     print(f"{len(items)} programs ({len(refused)} refused by the front end), {fn} functions, {bad} not accepted, {tries} with try")
     sys.exit(1 if bad or crashed or not fn else 0)
 

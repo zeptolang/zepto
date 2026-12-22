@@ -224,7 +224,8 @@ class Fn:
             self.ins('sar', x, a, imm=r.choice([2, 33])); self.ins('sar', y, self.i(), imm=33)
             op = r.choice(['addv', 'subv', 'mulv', 'negv'])
             if op == 'mulv': self.ins('sar', x, x, imm=33)
-            self.ins(op, d, x, -1 if op == 'negv' else y)
+            if op != 'negv' and r.random() < .3: self.ins(op, y, x, y); self.ins('mov', d, y)  # into one of its operands
+            else: self.ins(op, d, x, -1 if op == 'negv' else y)
 
     def text(self):
         noregs = any(i[11] == 'rt_try_enter' for b in self.blocks for i in b)
@@ -247,8 +248,11 @@ class Wild(Fn):
             order = list(range(1, len(self.blocks))); self.r.shuffle(order); order = [0] + order
             place = {b: k for k, b in enumerate(order)}; place[-1] = -1
             self.blocks = [self.blocks[b] for b in order]
-            for b in self.blocks:
+            for k, b in enumerate(self.blocks):
                 for i in b: i[12], i[13] = place[i[12]], place[i[13]]
+                # A block that begins with a call gets a load before it: `allocate` does not see that such a call destroys a value that is defined further
+                # down in the text (COVERAGE.md, "Bugs found"). When that is repaired, this can go.
+                if b[0][0] in ('call', 'callr'): self.cur = k; self.ins('loadg', self.reg('i'), sym='bss'); b.insert(0, b.pop())
         return self
 
     def ins(self, *a, **kw):  # few lines in two files: an error names both

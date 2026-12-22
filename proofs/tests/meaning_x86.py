@@ -16,7 +16,7 @@ sys.path.insert(0, here)
 import irgen
 
 PARTS = 8
-ZMEAN = os.path.join(root, "proofs", ".lake", "build", "bin", "zmean")
+ZMEAN = os.environ.get("ZMEAN") or os.path.join(root, "proofs", ".lake", "build", "bin", "zmean")
 RUN = {"darwin": ["arch", "-x86_64"], "linux": [os.path.join(root, "..", "bin", "dx")]}
 NOT_RUN = {"0f b"}  # UD2 ends the program
 

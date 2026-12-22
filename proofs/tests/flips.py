@@ -14,7 +14,7 @@ sys.path.insert(0, here)
 import irgen
 
 PARTS = 8
-ZCHECK = os.path.join(root, "proofs", ".lake", "build", "bin", "zcheck")
+ZCHECK = os.environ.get("ZCHECK") or os.path.join(root, "proofs", ".lake", "build", "bin", "zcheck")
 
 
 def places(dump, exe):

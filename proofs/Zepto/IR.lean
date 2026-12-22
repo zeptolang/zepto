@@ -81,9 +81,9 @@ def parseDump (text : String) : Except String (Array Fn) := do
   let mut out := #[]
   let mut f : Fn := {}
   let mut low8 : List String := []
-  let mut second := false
   let mut code : Code := {}
   let mut inCode := false
+  let mut whole := true
   for l in text.splitOn "\n" do
     if l.isEmpty then continue
     if inCode && l == "block" then code := { code with blocks := code.blocks.push #[] }; continue
@@ -91,12 +91,14 @@ def parseDump (text : String) : Except String (Array Fn) := do
     let rest := (l.drop (key.length + 1)).toString
     match key with
     | "low8" => low8 := nums rest
-    | "func" => f := { name := rest, low8 }; second := false; inCode := false
+    | "func" =>
+      if !whole then throw s!"no end of {f.name}"
+      whole := false; f := { name := rest, low8 }; inCode := false
     | "params" => f := { f with params := (nums rest).map String.toNat! }
     | "noregs" => f := { f with hasTry := rest == "1" }
-    | "before" => code := {}; second := false; inCode := true
+    | "before" => code := {}; inCode := true
     | "place" => f := { f with place := ((nums rest).map String.toNat!).toArray }
-    | "after" => f := { f with before := code }; code := {}; second := true; inCode := true
+    | "after" => f := { f with before := code }; code := {}; inCode := true
     | "regs" => code := { code with float := (rest.toList.map (· == 'f')).toArray }
     | "place2" => f := { f with after := code, place2 := ((nums rest).map reg?).toArray }; inCode := false
     | "tidy" => code := {}; inCode := true
@@ -116,13 +118,13 @@ def parseDump (text : String) : Except String (Array Fn) := do
     | "line" => match nums rest with
       | [a, n, k] => f := { f with lines := f.lines.push (a.toNat!, (n.toNat!, k.toNat!)) }
       | _ => throw s!"bad line: {l}"
-    | "end" => out := out.push f
+    | "end" => whole := true; out := out.push f
     | _ =>
       if key == "frame" && !inCode then f := { f with frameWords := rest.toNat! }
       else
         let i ← parseIns l
         code := { code with blocks := code.blocks.modify (code.blocks.size - 1) (·.push i) }
-  let _ := second
+  if !whole then throw s!"no end of {f.name}"
   return out
 
 def op2Of : String → Option Op2

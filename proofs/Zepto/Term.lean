@@ -29,7 +29,7 @@ inductive Op2 | add | sub | mul | smulh | sdiv | and | or | xor | shl | shr | sa
 deriving DecidableEq, Repr, Hashable, Ord
 
 inductive Op3 | sel | fmadd | fmsub | fnmsub | fnmadd
-  | divq | remq | divBad  -- idiv of the 128 bits a:b by c: quotient, remainder, 1 if the processor refuses
+  | divq | divBad  -- idiv of the 128 bits a:b by c: quotient, 1 if the processor refuses
 deriving DecidableEq, Repr, Hashable, Ord
 
 /-- A value. `reg r` is what location r held at the last cut point, `res k` the result of the k-th call since then; a load names
@@ -207,19 +207,16 @@ def condHolds (code : Nat) (f : W) : Bool :=
 def mkX (cf pf zf sf of : Bool) : W :=
   (if cf then 1 else 0) ||| (if pf then 4 else 0) ||| (if zf then 64 else 0) ||| (if sf then 128 else 0) ||| (if of then 2048 else 0)
 
-/-- PF: the low 8 bits have an even number of ones. -/
-def parity (r : W) : Bool :=
-  !(r.getLsbD 0 ^^ r.getLsbD 1 ^^ r.getLsbD 2 ^^ r.getLsbD 3 ^^ r.getLsbD 4 ^^ r.getLsbD 5 ^^ r.getLsbD 6 ^^ r.getLsbD 7)
-
-/-- ADD: CF the carry, OF the signed overflow, the others by the result. -/
-def xAddFlags (a b : W) : W :=
+/-- ADD: CF the carry, OF the signed overflow, ZF and SF by the result. PF, which no code asks for behind a sum or a difference, is left open, here
+and for SUB: a bit of an unknown j. -/
+def xAddFlags (j a b : W) : W :=
   let r := a + b
-  mkX (r.ult a) (parity r) (r == 0) r.msb (a.saddOverflow b)
+  mkX (r.ult a) (j.getLsbD 2) (r == 0) r.msb (a.saddOverflow b)
 
 /-- SUB, CMP: CF the borrow. -/
-def xSubFlags (a b : W) : W :=
+def xSubFlags (j a b : W) : W :=
   let r := a - b
-  mkX (a.ult b) (parity r) (r == 0) r.msb (a.ssubOverflow b)
+  mkX (a.ult b) (j.getLsbD 2) (r == 0) r.msb (a.ssubOverflow b)
 
 /-- IMUL: CF and OF say that the product does not fit; the manual leaves ZF, SF and PF undefined: here the bits of an unknown j. -/
 def xMulFlags (j a b : W) : W :=
@@ -285,7 +282,7 @@ def Env.e2 (E : Env) (o : Op2) (a b : W) : W :=
   | .ovfAdd => b2w (a.saddOverflow b) | .ovfSub => b2w (a.ssubOverflow b) | .ovfMul => b2w (a.smulOverflow b)
   | .cmp c => b2w (c.eval a b) | .fcmp c => b2w (c.evalF (E.frel a b))
   | .frel m => b2w (m &&& (E.frel a b).bit != 0)
-  | .xfAdd => xAddFlags a b | .xfSub => xSubFlags a b | .xfMul => xMulFlags (E.f2 .xfMul a b) a b | .xfF => xRelFlags (E.frel a b)
+  | .xfAdd => xAddFlags (E.f2 .xfAdd a b) a b | .xfSub => xSubFlags (E.f2 .xfSub a b) a b | .xfMul => xMulFlags (E.f2 .xfMul a b) a b | .xfF => xRelFlags (E.frel a b)
   -- NaN if one is NaN; equal floats have the same bits, or they are 0.0 and -0.0
   | .fmin => match E.frel a b with | .un => E.f2 .fadd a b | .eq => a ||| b | .lt => a | .gt => b
   | .fmax => match E.frel a b with | .un => E.f2 .fadd a b | .eq => a &&& b | .lt => b | .gt => a
@@ -298,7 +295,6 @@ def Env.e3 (E : Env) (o : Op3) (a b c : W) : W :=
   | .fnmsub => E.f3 .fmadd a b (c ^^^ minInt)             -- a*b - c
   | .fnmadd => E.f3 .fmadd (a ^^^ minInt) b (c ^^^ minInt)  -- -a*b - c
   | .divq => BitVec.ofInt 64 (quot a b c)
-  | .remq => BitVec.ofInt 64 ((a ++ b).toInt.tmod c.toInt)
   | .divBad => b2w (divBad a b c)
   | o => E.f3 o a b c
 

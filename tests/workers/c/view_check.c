@@ -3,6 +3,7 @@
 i64 strEq(Str *a, Str *b);
 void rt_gc(void);
 #include "files.h"
+#include "limit.h"
 #include "sys.h"
 extern bool rt_in_route; // off while something is checked here: the frame of the route is gone by then, and gc.c wants none of it to allocate
 static u64 seen_blocks, seen_waiting;
@@ -78,7 +79,7 @@ static void view_check(void) {
     static u64 turn;
     bool in_route = rt_in_route;
     rt_in_route = false;
-    if (!turn) keep_check();
+    if (!turn) rt_reserve(true), keep_check(), rt_reserve(false); // whatever the program may have
     if (!view_on || ++turn % VIEW_CHECK) {
         rt_in_route = in_route;
         return;

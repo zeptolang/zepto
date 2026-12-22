@@ -20,6 +20,7 @@ enum { RUNS, SYNCS, HOLDERS };
 bool view_on, view_lame;
 static Table **tables;
 static i64 ntables;
+static bool moving; // the rows that were read, into the shared memory
 static const Version *at; // the version under the view
 
 static Desc *type_of(Table *t, i64 c) { return t->d->row->args[2 + 2 * c]; }
@@ -88,7 +89,7 @@ Row view_own(Table *t, Row s) {
 
 // In a collection, before anything is freed: own rows that nothing points to are forgotten.
 static void forget_dead(void) {
-    if (!view_on) return;
+    if (!view_on && !moving) return;
     for (i64 i = 0; i < ntables; i++) {
         Table *t = tables[i];
         for (i64 n = 256, from = INT64_MIN; n == 256;) {
@@ -277,26 +278,58 @@ bool view_back(void) {
 
 // --- the start ---
 
+static void free_moved(u64 bytes) { // the pages of the rows that have moved go back to the system, too
+    rt_gc(); // however long the collections have taken: there are only so many rounds
+    rt_room(bytes);
+}
+
+// Rows that were read become own rows, since a migrate may have put some into a variable. Whoever is in none goes with the next
+// collection, and there is one each time that some more have moved: all rows twice could be more than the program may have.
 static bool move(Table *t, u64 end) {
-    ByIdScan c;
-    byid_scan(&c, &t->rows, INT64_MIN);
-    Row r = (Row)byid_next(&c);
+    enum { MOST = 4096 };
+    static Row moved[MOST];
+    static u64 seen; // shared_held at the last collection
+    if (shared_held() < seen) seen = 0; // another folder
+    u64 less = 1; // one round goes so many times less far, since there was no room for more
+    Row r;
     do {
+        u64 gap = store_held() / 8 > 16 << 20 ? store_held() / 8 : 16 << 20;
+        if (gap > rt_limit / 16) gap = rt_limit / 16;
+        count();
         Space s;
+        ByIdScan c;
+        byid_scan(&c, &t->rows, INT64_MIN);
+        i64 n = 0;
+        u64 used = shared_used();
         Version *w = commit_begin(&s);
         Part *p = w ? commit_part(w, t->v.no, part_size(t)) : 0;
-        if (!p) {
-            if (w) commit_undo();
-            return false;
-        }
-        p->last = t->last;
-        for (i64 k = 0; r && k < 4096 && !shared_busy(); k++, r = (Row)byid_next(&c)) {
+        if (p) p->last = t->last;
+        for (r = (Row)byid_next(&c); p && r && n < MOST && !shared_busy() && shared_used() - used < gap / less; r = (Row)byid_next(&c)) {
             Row new = pack(t, r);
             if (!new) break;
             byid_set(&s, &p->rows, (i64)r[0], new), p->n++;
+            moved[n++] = r;
         }
-        w->end = end;
-        if (!commit_publish(w)) return false;
+        if (p) w->end = end;
+        else if (w) commit_undo();
+        if (!p || !commit_publish(w)) {
+            if (less > 64) return false;
+            r = (Row)t, less *= 4;
+            free_moved(gap / less);
+            continue;
+        }
+        less = 1;
+        for (i64 k = 0; k < n; k++) {
+            i64 id = (i64)moved[k][0];
+            if (!view_room_for(t, id)) {
+                free_moved(0);
+                if (!view_room_for(t, id)) return false;
+            }
+            view_remember(t, moved[k]), view_loosen(t, moved[k]);
+            byid_set(space_here(), &t->rows, id, 0), byid_trim(space_here(), &t->rows, id);
+        }
+        count();
+        if (shared_held() - seen >= gap) rt_gc(), store_release(), seen = shared_held();
     } while (r);
     return true;
 }
@@ -305,11 +338,19 @@ bool view_open(Table **all, i64 n, i64 stored) {
     if (!shared_open((u64)16 << 30) || !versions_open(HOLDERS, n)) return false;
     tables = all, ntables = n;
     versions_synced(SYNCS, (u64)(told = stored)); // always: these versions are new, also if another folder was open before
-    for (i64 i = 0; i < n; i++) {
-        tables[i]->v.no = i, tables[i]->v.touched = true;
-        if (!move(tables[i], (u64)stored)) return false;
-    }
-    rt_gc_dead = forget_dead;
     while (rt_limit_look()) {}
+    forget_all();
+    rt_gc_dead = forget_dead;
     return true;
+}
+
+bool view_move(void) {
+    moving = true;
+    bool good = true;
+    for (i64 i = 0; good && i < ntables; i++) {
+        tables[i]->v.no = i, tables[i]->v.touched = true;
+        good = move(tables[i], (u64)told);
+    }
+    moving = false;
+    return good;
 }

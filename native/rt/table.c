@@ -1532,20 +1532,15 @@ bool table_broken(TableDecl *d, i64 *id, Str **why, Str **fix) {
 // --- several workers ---
 
 bool tables_share(i64 stored) {
-    if (!view_open(all_tables, program->ntables, stored)) return false;
-    for (i64 i = 0; i < program->ntables; i++) { // the rows lie in the shared memory now
-        Table *t = all_tables[i];
-        for (i64 c = 0; c < t->d->ncols; c++)
-            if (t->index[c]) index_drop(t, c);
-        // Those that were read are own rows from here on: a migrate may have put some into a variable.
-        t->v.own = t->rows, t->rows = (Ids){0}, t->v.touched = true;
-        ByIdScan all;
-        byid_scan(&all, &t->v.own, INT64_MIN);
-        for (Row r; (r = (Row)byid_next(&all));) view_loosen(t, r);
-    }
+    if (!view_open(all_tables, program->ntables, stored)) fail(S("there is not enough memory to share the tables"));
+    for (i64 i = 0; i < program->ntables; i++)
+        for (i64 c = 0; c < all_tables[i]->d->ncols; c++)
+            if (all_tables[i]->index[c]) index_drop(all_tables[i], c);
+    if (!view_move()) return false;
+    for (i64 i = 0; i < program->ntables; i++) ids_free(&all_tables[i]->rows);
     view_on = true;
     view_reset();
-    rt_gc(); // all others go before anybody is served
+    rt_gc(), store_release(); // all others go before anybody is served, and their pages back to the system
     return true;
 }
 

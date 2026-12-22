@@ -17,7 +17,8 @@ extern bool view_on;   // the tables are shared
 extern bool view_lame; // there was no memory for a change of the view: it is of no use until view_reset, and nobody may look at it
 
 // After the data has been read, and before anybody is served: moves all rows. False: there is no memory for it.
-bool view_open(Table **tables, i64 n, i64 stored);
+bool view_open(Table **all, i64 n, i64 stored); // no version has a row yet. False: the system refuses the memory, and nothing has changed
+bool view_move(void); // all rows of the tables into it, then t->rows has none. False: no memory, and some have moved already
 
 Row view_own(Table *t, Row r);      // the own row for a shared one; 0: no memory
 void view_remember(Table *t, Row r); // a row that was added; view_room_for has said yes

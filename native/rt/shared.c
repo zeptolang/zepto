@@ -11,7 +11,7 @@ u8 *shared_base;
 u64 shared_bytes;
 i64 shared_shift;
 
-enum { SPAGE = 16 << 10, SMALL = SPAGE / 2, CLASSES = 38, BINS = 32, HEAD = 64 << 10, CALM = 64 };
+enum { SPAGE = 16 << 10, SMALL = SPAGE / 2, CLASSES = 39, BINS = 32, HEAD = 64 << 10, CALM = 64 };
 
 typedef struct Word { // a word that is noted once in each commit
     u64 v, noted;
@@ -50,7 +50,7 @@ enum { INSIDE, FREE, FREE_END, BLOCKS, LARGE };
 
 // Sizes: in steps of at most an eighth, and those of which most fit into a page. The nodes of trees.c have 512, 528, 816 and up to 1,088.
 static const u16 sizes[CLASSES] = {32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256, 288, 320, 352, 384, 448, 512, 528,
-                                   576, 640, 704, 768, 816, 896, 960, 1024, 1088, 1248, 1488, 1632, 2048, 2336, 2720, 4096, 5456, 8192};
+                                   576, 640, 704, 768, 816, 896, 960, 1024, 1088, 1248, 1488, 1632, 2048, 2336, 2720, 3264, 4096, 5456, 8192};
 static u8 class_of[SMALL / 16 + 1];
 
 // All of these are addresses to write; every worker has them from the start.

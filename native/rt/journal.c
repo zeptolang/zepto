@@ -1014,7 +1014,7 @@ void data_open(Str *dir) {
     journal.broken = false;
     journal.open = true;
     jproc_open(path, journal.fd, size, journal.seq);
-    if (jproc_wanted() && !tables_share(journal.seq)) fail(S("there is not enough memory to share the tables"));
+    if (jproc_wanted() && !tables_share(journal.seq)) refuse_large(); // some of the rows have moved: the program cannot go on
     rt_try_leave(&f);
     rt_arena_on = arena;
 }

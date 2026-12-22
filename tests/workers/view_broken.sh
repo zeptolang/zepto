@@ -6,6 +6,7 @@ zc=$(realpath "$1"); only=$2; cd "$(dirname "$0")/../.." || exit 1
 here=$(pwd); export ZEPTO_WORKERS=1; ulimit -c 0
 runs() { # RUNTIME FOLDER PORT: 0: nothing is found; 1: something is; 124: the time was up
     timeout 300 python3 tests/workers/same.py "$zc" "$1" --seeds 1-4 --jobs 1 > "$2/out" 2>&1 || return $?
+    timeout 300 python3 tests/workers/same.py "$zc" "$2/plain.elf" --only moving --jobs 1 > "$2/out" 2>&1 || return $? # the other runtime collects so often that this shows nothing
     "$zc" build tests/memory/model -o "$2/model" --rt "$1" --tls native/rt/tls_arm64.elf || exit 1
     for a in "0 1-2" "25 3-4"; do STRESS=${a% *} timeout 300 python3 tests/memory/model.py "$2/model" --seeds "${a#* }" --steps 400 --wait 30 --port "$3" --dir "$2" > "$2/out" 2>&1 || return $?; done
     for a in failing once twice; do timeout 150 python3 tests/workers/server.py "$zc" "$1" "$1" --only $a --rounds 1 > "$2/out" 2>&1 || return $?; done
@@ -14,6 +15,7 @@ runs() { # RUNTIME FOLDER PORT: 0: nothing is found; 1: something is; 124: the t
 if [ "$2" = one ]; then # FOLDER NUMBER: one of the mistakes
     d="$3/$4"; name=$(cat "$d/name")
     RT="$d/rt" sh tests/workers/view.sh rt "$d/check.elf" > "$d/build" 2>&1 || { echo "DOES NOT BUILD: $name: $(grep -m1 error "$d/build" | cut -c1-150)"; exit 0; }
+    HOOKS="$d/plain.elf" sh "$d/rt/build.sh" > "$d/build" 2>&1 || { echo "DOES NOT BUILD: $name"; exit 0; }
     cp native/rt/tls_arm64.elf "$d"; runs "$d/check.elf" "$d" $((8000 + 20 * $4)); r=$?
     grep -a "FAILED:\|DIFFERENT:" "$d/out" | grep -q "\(does not start\|server ended\).*address already in use" && r=port
     case $r in 0) echo "NOT CAUGHT: $name" ;; port) echo "NO RESULT, another program had the port: $name" ;; 124) echo "TIME IS UP: $name" ;; *) echo "caught: $name: $(grep -a -m1 "VIEW:\|FOUND\|FAILED:\|DIFFERENT:" "$d/out" | cut -c1-150)" ;; esac
@@ -31,7 +33,7 @@ open(p, "w").write(s.replace(a, b))
 PY
 }
 if [ -z "$only" ]; then
-    mkdir "$t/good" && sh tests/workers/view.sh rt "$t/good/check.elf" > /dev/null && cp native/rt/tls_arm64.elf "$t/good" && runs "$t/good/check.elf" "$t/good" 8000 && echo "without a mistake: ok" || { echo "FAILS WITHOUT A MISTAKE"; tail -5 "$t/good/out"; exit 1; }
+    mkdir "$t/good" && sh tests/workers/view.sh rt "$t/good/check.elf" > /dev/null && HOOKS="$t/good/plain.elf" sh native/rt/build.sh > /dev/null && cp native/rt/tls_arm64.elf "$t/good" && runs "$t/good/check.elf" "$t/good" 8000 && echo "without a mistake: ok" || { echo "FAILS WITHOUT A MISTAKE"; tail -5 "$t/good/out"; exit 1; }
 fi
 try "an own row does not wait for the collector" view.c 'view_remember(t, r), view_loosen(t, r);' 'view_remember(t, r);'
 try "an own row is not remembered" view.c 'view_remember(t, r), view_loosen(t, r);' 'view_loosen(t, r);'
@@ -43,7 +45,7 @@ try "the old value stays in the index" view.c 'if (old) index_cut_in(s, &x, old[
 try "a deleted row stays in the index" view.c 'if (old) index_cut_in(s, &x, old[c], new ? new : old);' 'if (old && new) index_cut_in(s, &x, old[c], new);'
 try "the number of rows is not stored" view.c 'p->n = t->n, p->last = t->last;' 'p->last = t->last;'
 try "the last id is not stored" view.c 'p->n = t->n, p->last = t->last;' 'p->n = t->n;'
-try "after the start the last id is another one" view.c '        p->last = t->last;
+try "after the start the last id is another one" view.c '        if (p) p->last = t->last;
 ' ''
 try "the view stays as it was before the commit" view.c 'if (!t->v.touched && t->v.part == p) continue;' 'if (!t->v.touched) continue;'
 try "a table that was touched in vain is not looked at" table.c '    t->v.touched = true; // also if it comes to nothing
@@ -87,7 +89,13 @@ try "after a failing disk the view stays" view.c '    forget_all();
     view_reset();' '    forget_all();'
 try "after a failing disk lost rows are forgotten" view.c 'if (*b >= *(u64 *)arg) commit_drop(b, *b);' '(void)b, (void)arg;'
 try "after a failing disk the view goes back to where it was heard of last" table.c '    view_synced(stored); // it may' '    (void)stored; // it may'
-try "the rows that were read at the start are not own ones" table.c 't->v.own = t->rows, t->rows = (Ids){0}, ' 't->rows = (Ids){0}, '
+try "the rows that were read at the start are not own ones" view.c '            view_remember(t, moved[k]), view_loosen' '            view_loosen'
+try "nothing is collected while the rows move" view.c 'if (shared_held() - seen >= gap) rt_gc(), store_release(), seen = shared_held();' ''
+try "the rows that have moved stay where they were" view.c '            byid_set(space_here(), &t->rows, id, 0), byid_trim(space_here(), &t->rows, id);
+' '            if (k < n - 1) byid_set(space_here(), &t->rows, id, 0);
+'
+try "a round of the start that finds no room is not made again" view.c 'if (less > 64) return false;' 'return false;'
+try "a collection does not forget own rows while they move" view.c 'if (!view_on && !moving) return;' 'if (!view_on) return;'
 try "after serve() a change is no version" table.c 'if (!tx.first || (!line && !view_on)) {' 'if (!tx.first || !line) {'
 try "after serve() the versions wait for the disk" table.c '    if (!line) view_synced(no); // no' '    // no'
 try "after a loss the first line still counts" journal.c 'journal.lost_from + journal.header, journal.header = 0;' 'journal.lost_from;'

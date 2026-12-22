@@ -3,7 +3,7 @@ what it prints, the exit code and the data file must be the same. On macOS and L
      same.py ZC RT_TEST [--seeds 1-6] [--only NAME] [--jobs 2]
 RT_TEST is the runtime built with HOOKS=RT_TEST sh native/rt/build.sh, or that of view.sh. The random requests start the program again and
 again, so that the first search in a column, which makes its index, often comes in the middle of a transaction."""
-import http.client, json, os, random, resource, shutil, signal, socket, subprocess, sys, tempfile, threading, time
+import http.client, json, os, random, re, resource, shutil, signal, socket, subprocess, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__)); ARGS = sys.argv[1:]
@@ -186,6 +186,19 @@ def let_go(): # what a change replaces is given back as soon as the disk has the
     both("120 MB of changes", two("let"), lambda s: [s.run(*FIVE, o("leaf", 1, 1))] + [s.run(o("big", 1, 17000 + i % 9, s=text)) for i in range(100)] + [setattr(s, "end", lambda: mb.append((s.workers, s.mb)))])
     if len(mb) != 2 or max(mb)[1] > min(mb)[1] + 60: raise Different(f"120 MB of changes: with and without the switch it took so many MB: {mb}")
 
+def full(): # the memory is full, and what was stored then can be read again at the next start: with the switch, too, where all rows move
+    for size in (20, 3000):
+        d = two("full")[1]; env = {"ZEPTO_MEMORY": "48M"}; s = Server("new", d, 1, **env); s.run(*FIVE); n = 0
+        while n < 400 and s.run(*[o("log", s="x" * size)] * (400 if size > 999 else 5000))[0] == 200: n += 1
+        s.stop(); lines = sum(1 for l in open(d + "/tables.jsonl", "rb")); s = Server("new", d, 1, **env); one = s.run(o("last", s="p1")); code = s.stop()
+        if n < 2 or n == 400 or one[0] != 200 or code: raise Different(f"full, rows of {size}: {n} times until it was full, {lines} lines, {one}, exit code {code}\n    {s.said()}")
+
+def moving(): # at the start all rows move, but never more than some are there twice, also if the program may have as much as it likes
+    d = two("moving")[1]; s = Server("new", d, 1); s.run(*FIVE); [s.run(*[o("log", s="x" * 3000)] * 1000) for _ in range(40)]; s.stop(); mb = []
+    for w in (0, 1): # what the program itself counts: macOS counts shared memory once for each address that it has
+        s = Server("new", d, w, ZEPTO_GC_STATS=1); s.run(o("last", s="p1")); s.stop(); mb.append(int(re.search(r"(\d+) bytes of the system at most", s.said())[1]) >> 20)
+    if mb[0] < 120 or mb[1] > mb[0] + 40: raise Different(f"a start with 120 MB of rows: without and with the switch the program had so many MB: {mb}")
+
 def anew(): # at which change is the file written anew, if lines are lost before, or the new file cannot take the place?
     def fill(s, k):
         def some(i): c = s.conn(); return [s.ask("POST", f"/set?n={n}", c=c)[0] for n in range(i, k, 16)]
@@ -246,7 +259,7 @@ def main():
     text = open(HERE + "/same.zepto").read(); old = "\n".join(l for l in text.split("\n") if not l.startswith("migrate "))
     def build(name, t): os.mkdir(f"{BOX}/{name}.src"); open(f"{BOX}/{name}.src/main.zepto", "w").write(t); subprocess.run([ZC, "build", f"{BOX}/{name}.src", "-o", f"{BOX}/{name}", "--rt", RT, "--tls", TLS], check=True)
     for name, t in (("new", text), ("old", old)): build(name, t)
-    lo, hi = map(int, SEEDS.split("-")); cases = [(f.__name__, f) for f in (first_search, migrated, after_serve, second_folder, unwritable, half_stored, far_back, let_go, anew)] + [(f"seed {s}", lambda s=s: play(s)) for s in range(lo, hi + 1)]
+    lo, hi = map(int, SEEDS.split("-")); cases = [(f.__name__, f) for f in (first_search, migrated, after_serve, second_folder, unwritable, half_stored, far_back, let_go, full, moving, anew)] + [(f"seed {s}", lambda s=s: play(s)) for s in range(lo, hi + 1)]
     cases = [c for c in cases if ONLY in c[0]]; bad = []
     def one(c):
         t = time.time()

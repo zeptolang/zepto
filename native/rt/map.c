@@ -1201,13 +1201,17 @@ void map_pack(Map *m, u8 *out) {
 }
 
 // Gives the entries of a map without removed ones the places that they had among n, where dead has a bit for every removed one.
+// If there is no memory for it, nothing has changed.
 void map_spread(Map *m, const u64 *dead, i64 n) {
     u64 *es = rt_alloc(n * 8 << m->pair, m->kkind && (!m->pair || m->vkind)), *bits = rt_alloc((n + 63) / 64 * 8, ATOMIC);
+    i64 size = index_size(n); // (it had an index of this size once)
+    u32 *idx = size ? rt_alloc(size * 4, ATOMIC) : 0;
     memcpy(bits, dead, (n + 63) / 64 * 8);
     for (i64 i = 0, from = 0; i < n; i++)
         if (!(dead[i >> 6] >> (i & 63) & 1)) memcpy(&es[i << m->pair], entry(m, from++), 8 << m->pair);
-    m->es = es, m->dead = bits, m->n = m->cap = n, m->isize = 0, m->last = NONE;
-    reindex(m);
+    m->es = es, m->dead = bits, m->n = m->cap = n, m->last = NONE;
+    m->idx = idx, m->isize = size;
+    fill_index(m);
 }
 
 i64 eqMap(Map *a, Map *b, Desc *vd) {

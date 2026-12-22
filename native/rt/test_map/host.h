@@ -109,7 +109,9 @@ i64 imod(i64 a, i64 b) { return a % b; }
 // --- memory ---
 #ifdef PLAIN_ALLOC
 static u64 host_scan, host_atomic; // bytes asked for
+static u64 host_most = ~0ull; // a larger block: "out of memory"
 void *rt_alloc(u64 size, int kind) {
+    if (size > host_most) host_most = ~0ull, failc("out of memory"); // the message has room
     if (kind) host_atomic += size;
     else host_scan += size;
     return calloc(1, size ? size : 1);

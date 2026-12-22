@@ -1289,9 +1289,15 @@ fn esc_rewrite(s: EscFn, fns: [EscFn], check: bool) {
         if at == 0 {
             for w in lists { empty(b.ins[0], w) }
         }
-        if at in ends.start { give_back(b.ins[0], ends.start[at]) }
-        for i in b.ins {
+        # Given back before the next call, not at once: the instructions between a call and the use of what it gave, or between a check
+        # of an index and the load, stay together. And not before a call that ends the program or the function by an error.
+        let due = ends.start.get(at, [])
+        for n, i in enumerate(b.ins) {
             k += 1
+            if len(due) > 0 and i.op in ["call", "callr", "jmp", "br", "fbr", "ret", "dead"] {
+                if i.op != "dead" and b.ins[min(n + 1, len(b.ins) - 1)].op != "dead" { give_back(i, due) }
+                due = []
+            }
             while next < len(s.leaks) and s.leaks[next].at == k {
                 let l = s.leaks[next]
                 next += 1
@@ -1341,13 +1347,14 @@ fn esc_rewrite(s: EscFn, fns: [EscFn], check: bool) {
                     }
                 }
             }
-            let done = k in ends.after
-            if done and i.op in ["jmp", "br", "fbr", "ret"] {
-                give_back(i, ends.after[k])
-                done = false
+            if k in ends.after {
+                due += ends.after[k]
+                if i.op in ["jmp", "br", "fbr", "ret"] {
+                    give_back(i, due)
+                    due = []
+                }
             }
             out.append(i)
-            if done { give_back(i, ends.after[k]) }
         }
         b.ins = out
     }

@@ -6,10 +6,10 @@
 
 Groups: files (the programs of this repository, with their inputs, each built with and without --release), random (2,000
 programs of tests/native/rand.py), ir (300 modules of selfx86/tests/irrand.py for the generator alone), tls (a server of
-Python with every kind of key and cipher), c (fma and rounding of the runtime in C: needs clang).
+Python with every kind of key and cipher), c (fma and rounding of the runtime in C). files and c need clang, files lld too.
 Continuous integration runs it on real processors of both kinds and compares. Here a Mac and an emulator have to do:
 EMULATED=1 repeats a program once that ends with signal 11 and no output, as the emulator does with some of 1,000.
-PART=1: compare does not miss a group that is in none of the files.
+PART=1: compare takes files without all groups, and of one system.
 JOBS: programs at a time (default: one per processor). SLOW: seconds that a program may take (default 60)."""
 import base64, glob, gzip, hashlib, importlib.util, json, os, re, shutil, ssl, subprocess, sys, tempfile, threading
 from concurrent.futures import ThreadPoolExecutor
@@ -224,11 +224,11 @@ def compare(paths):
         if plain != n and plain in all_[0]["results"]:
             rows.append((all_[0]["target"] + " without --release", all_[0]["results"][plain]))
         t, r = rows[0]
-        done = isinstance(r[1], int) or r[1] == "endless"
+        done = isinstance(r[1], int) or r[1] == "endless"  # not a random program that is refused or takes too long
         group = n.split("/")[0] if n.split("/")[0] in LEAST else "files"
         count[group] += done
-        if not done and group != "random":  # not built, too slow, or a wrong answer over https: a fault, also on both; a random program may be so
-            wrong(n, f"{t}: {r[1]} {base64.b85decode(r[3])[-300:].decode(errors='replace')}")
+        if (not done and group != "random") or (done and r[1] != "endless" and r[1] < 0):  # a signal, not built, too slow, or a wrong answer over https: a fault, also if it is one on both
+            wrong(n, f"{t}: exit status {r[1]} {base64.b85decode(r[3])[-300:].decode(errors='replace')}")
             continue
         for u, s in rows[1:]:
             if r != s:
@@ -240,7 +240,10 @@ def compare(paths):
     few = [k for k in LEAST if count[k] < LEAST[k] and not (os.environ.get("PART") and count[k] == 0)]
     if few:
         print("too few results: " + ", ".join(few))
-    ok = not bad and not few and names and len(all_) > 1
+    same = len({a["target"] for a in all_}) < 2 and not os.environ.get("PART")
+    if same:
+        print("these are results of one system, not of two")
+    ok = not bad and not few and not same and names
     print(f"SAME OK: {len(names)} results" if ok else f"SAME FAILED: {bad} of {len(names)} differ")
     sys.exit(not ok)
 

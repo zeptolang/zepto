@@ -35,7 +35,8 @@ for v in "asked -DASKED" "plain -DZEPTO_PLAIN_SHA"; do # as cpuid says, and with
     "$t/$name" check < "$t/cases" > "$t/said" 2>&1 || fail "keys, $name"
     echo "   $name: $(tail -n 5 "$t/said")"
 done
-"$t/asked" bench | tee "$t/bench"
+"$t/asked" bench > "$t/bench" || fail "bench"
+cat "$t/bench"
 if has $sha; then
     head -n 1 "$t/bench" | grep -q "SHA-256 instructions" || fail "the processor has $sha, but the runtime does not use it"
 fi

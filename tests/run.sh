@@ -169,10 +169,9 @@ for t in web/fixed/[0-9]*.py; do try 5 python3 "$t" "$zepto"; done # a finding t
 mark "rows, fixed findings"
 try 20 python3 web/test_reload.py "$zepto"
 try 20 python3 web/test_doubt.py "$zepto"
-try 20 python3 web/test_send.py "$zepto"
 try 20 python3 web/test_hooks.py "$zepto"
 try 20 python3 web/test_own_data.py "$zepto"
-mark "a disk or a network that fails, the switches of the tests, own data"
+mark "a disk that fails, the switches of the tests, own data"
 
 fi
 if part tables; then

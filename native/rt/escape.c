@@ -314,3 +314,24 @@ Big *bigNeg_at(BigPlace *to, Big *a) {
     to->neg = to->n ? !to->neg : 0;
     return (Big *)to;
 }
+
+// --- lists ---
+// A list that does not leave its function: its head lies in the frame, and up to PLACE_LIST words of its elements. The place is
+// used again for the next list made there, with the memory that the last one had got; list_drop gives that back at the end.
+// cap is 0 before the first one.
+typedef struct ListPlace { List l; u64 words[PLACE_LIST]; } ListPlace;
+_Static_assert(sizeof(ListPlace) == 13 * 8, "ESC_WORDS of selfgen/escape.zepto");
+void list_drop(List *l) {
+    if (l->cap && l->data != ((ListPlace *)l)->words) rt_free(l->data, l->cap * l->esz);
+}
+List *list_new_at(ListPlace *to, i64 len, i64 esz, int kind) {
+    List *l = &to->l;
+    i64 need = len * esz, have = l->cap ? l->cap * l->esz : 0;
+    if (__builtin_expect(l->data == to->words || !have, 1)) have = 0;
+    if (have && (have < need || l->kind != kind || (have > 4096 && have / 8 > l->len * l->esz))) rt_free(l->data, have), have = 0;
+    if (have) memset(l->data, 0, kind == SCAN ? l->len * esz : need); // behind the last element all is 0 already where the collector reads
+    else if (need <= (i64)sizeof to->words) l->data = to->words, have = sizeof to->words, memset(to->words, 0, sizeof to->words);
+    else l->data = rt_alloc((u64)need, kind), have = need;
+    l->len = len, l->cap = have / esz, l->esz = esz, l->kind = kind;
+    return l;
+}

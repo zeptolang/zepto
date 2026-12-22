@@ -176,7 +176,9 @@ check | build | run)
         esac
         new=$out.new-$$
         [ ! -e "$new" ] || { echo "zepto: cannot write the program to $out: $new is in the way" >&2; exit 2; }
-        trap 'rm -f "$new"; exit 129' HUP; trap 'rm -f "$new"; exit 130' INT; trap 'rm -f "$new"; exit 143' TERM
+        # a second signal must not stop the rm
+        away='trap "" HUP INT TERM; rm -f "$new"; exit'
+        trap "$away 129" HUP; trap "$away 130" INT; trap "$away 143" TERM
         compile build "$file" "$new" || { status=$?; [ ! -e "$new" ] || rm -f "$new"; exit $status; }
         log=$(mv -f "$new" "$out" 2>&1) || { rm -f "$new"; echo "zepto: cannot write the program to $out: ${log##*: }" >&2; exit 2; } ;;
     run)

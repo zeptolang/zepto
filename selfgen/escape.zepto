@@ -101,7 +101,8 @@ struct EscFn {
     freq: [float] = []     # how often a block runs when the function is called once
     np: int = 0
     # what callers know, per parameter:
-    keeps: [float] = []    # how often it is kept (0 never, then it can lie in a frame)
+    keeps: [float] = []    # how often it is kept
+    kept: [bool] = []      # whether it ever is, if only on a way that ends in an error (keeps is 0 then): enough for a list or a map
     hard: [bool] = []      # a pointer into it is kept: nobody could move it
     back: [bool] = []      # it can be the result
     may: [int] = []        # a caller gives one that lies in a frame: 1 a text, 2 a big, 3 both
@@ -207,6 +208,7 @@ fn esc_calls(f: Func, known: {str: int}, taken: {str}) -> EscFn {
     s.used = not s.typed or any([x != 0 for x in f.texts])
     s.at = [-1] * (s.np + 1)
     s.keeps = [0.0] * s.np
+    s.kept = [false] * s.np
     s.hard = [false] * s.np
     s.back = [false] * s.np
     s.may = [0] * s.np
@@ -657,7 +659,7 @@ fn esc_leaks(s: EscFn, fns: [EscFn]) {
                         leak(k, j, r, ESC_KEPT, q)
                     } elif fns[g].hard[j] {
                         leak(k, j, r, ESC_INSIDE, q)
-                    } elif fns[g].keeps[j] > 0.0 {
+                    } elif fns[g].kept[j] {
                         leak(k, j, r, ESC_BELOW, q * min(fns[g].keeps[j], 1.0))
                     }
                     continue
@@ -714,6 +716,10 @@ fn esc_summary(s: EscFn, fns: [EscFn]) -> bool {
                     }
                 } else {
                     keeps[j] += l.often
+                    if not s.kept[j] {
+                        s.kept[j] = true
+                        new = true
+                    }
                 }
             }
         }

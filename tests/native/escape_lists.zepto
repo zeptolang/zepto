@@ -267,6 +267,21 @@ fn texts_in(n: int) {  # the elements are texts from places
     print(long, first, queue)
 }
 
+fn looked_at(xs: [int], m: {str: int}, i: int) -> int {  # keeps them only before it fails
+    if i == 2 {
+        lists.append(xs)
+        maps.append(m)
+        fail("kept " + str(i))
+    }
+    return len(xs) + len(m)
+}
+
+fn handed_on(i: int) -> int {
+    let xs = [i * 7, i]
+    let m = {"handed on": i}
+    return looked_at(xs, m, i) + xs[0]
+}
+
 fn half(i: int) -> int {  # its list is made on one way only, and an error may leave an old one in the frame
     let xs = shelf_numbers
     if i < 2 {
@@ -324,6 +339,10 @@ fn main() {
     texts_in(11)
     made()
     after_an_error()
+    for i in range(1, 4) {
+        try { print(handed_on(i)) } catch e { print(e) }
+    }
+    print(noise(9), lists[-1], maps[-1])
     print(tally("a b c a b a dd ee ff gg hh dd dd dd dd".split()), tally(["one"]), tally(["x", "x"]))
     sizes(12)
     print([two_names(i) for i in range(4)])

@@ -10,6 +10,8 @@ index out of range [1] with length 0
 the value is none
 none
 [Column(name='todo2', cards=[], weight=inf), Column(name='done', cards=['x', 'y'], weight=inf)] [[3, 2], [], [1]] [[Box(n=1, xs=[]), Box(n=2, xs=[])], [Box(n=3, xs=[])]]
+index out of range [-1]
+[[8, 10], [], [7]]
 pop | list: moved | element: moved
 insert | list: moved | element: moved
 reverse | list: moved | element: moved

@@ -108,6 +108,15 @@ fn cards() {
     b.grid[0].append(b.grid[1].pop(0))
     b.columns[0].name += str(len(b.columns[1].cards))
     print(b.columns, b.stacks, b.grid)
+    b.stacks[len(b.stacks) - 1][-1] = 7  # the last index is counted from the end, also if one before it calls something
+    b.stacks[len(b.stacks) - 3][-2], b.stacks[len(b.stacks) - 3][-1] = 8, 9
+    b.stacks[len(b.stacks) - 3][-1] += 1
+    try {
+        b.stacks[len(b.stacks) - 3][-3] = 5
+    } catch e {
+        print(e)
+    }
+    print(b.stacks)
 }
 
 fn put(b: Board, f: fn(Board)) -> int {

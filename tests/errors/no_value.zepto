@@ -6,4 +6,5 @@ fn main() {
         _ => print("?")
     }
     print(map(x => print(x), [1, 2]))
+    print(to_json(print(4)))
 }

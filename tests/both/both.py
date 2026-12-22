@@ -8,7 +8,7 @@ Groups: files (the programs of this repository, with their inputs, each built wi
 programs of tests/native/rand.py), ir (300 modules of selfx86/tests/irrand.py for the generator alone), tls (a server of
 Python with every kind of key and cipher), c (fma and rounding of the runtime in C). files and c need clang, files lld too.
 Continuous integration runs it on real processors of both kinds and compares. Here a Mac and an emulator have to do:
-EMULATED=1 repeats a program once that ends with signal 11 and no output, as the emulator does with some of 1,000.
+EMULATED=1 repeats a build or a program once that ends with signal 11 and no output, as the emulator does with 5 of 1,000.
 PART=1: compare takes files without all groups, and of one system.
 JOBS: programs at a time (default: one per processor). SLOW: seconds that a program may take (default 60)."""
 import base64, glob, gzip, hashlib, importlib.util, json, os, re, shutil, ssl, subprocess, sys, tempfile, threading
@@ -49,7 +49,7 @@ def result(command, source, stdin="/dev/null", cwd=None, **env):
         if endless:
             status, err = "endless", [b""]
         elif slow:
-            return [source, f"more than {SLOW:g} seconds", "", ""]
+            return [source, "too slow", "", ""]
         if not (os.environ.get("EMULATED") and status == -11 and not out and not err[0]):
             break
         again.append(command[0])
@@ -63,6 +63,14 @@ def short(text):
     return base64.b85encode(text).decode()
 
 
+def build(*command):
+    p = subprocess.run(command, cwd=root, capture_output=True, text=True, errors="replace")
+    if os.environ.get("EMULATED") and (p.returncode in (-11, 139) or "Segmentation fault" in p.stderr):
+        again.append(command[0])
+        p = subprocess.run(command, cwd=root, capture_output=True, text=True, errors="replace")
+    return p
+
+
 def hashed(path):
     return hashlib.sha256(open(path, "rb").read()).hexdigest()[:16]
 
@@ -71,7 +79,7 @@ def program(zepto, work, name, path, inputs, releases):
     out = []
     for how in ([], ["--release"])[:1 + releases]:
         exe = f"{work}/{hashlib.sha256((name + str(how)).encode()).hexdigest()[:16]}"
-        b = subprocess.run([zepto, "build", *how, path, "-o", exe], cwd=root, capture_output=True, text=True, errors="replace")
+        b = build(zepto, "build", *how, path, "-o", exe)
         key = f"{name}{' --release' if how else ''}"
         if b.returncode:
             out.append((key, [hashed(path), f"build: {b.returncode}", "", base64.b85encode(b.stderr.encode()).decode()]))
@@ -113,7 +121,7 @@ def ir(zepto, work, pool, target):
         text = irrand.module(k, target)
         open(exe + ".ir", "w").write(text)
         source = hashlib.sha256(text.replace(target, "").encode()).hexdigest()[:16]
-        b = subprocess.run([lib + "/zc", "link", exe + ".ir", "-o", exe, "--rt", f"{lib}/rt_{target.split('/')[1]}.elf"], cwd=root, capture_output=True, text=True)
+        b = build(lib + "/zc", "link", exe + ".ir", "-o", exe, "--rt", f"{lib}/rt_{target.split('/')[1]}.elf")
         r = [source, f"link: {b.returncode} {b.stderr[-300:]}", "", ""] if b.returncode else result([exe], source)
         return f"ir/{k}", r
     return list(pool.map(one, range(300)))

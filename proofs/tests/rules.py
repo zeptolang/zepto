@@ -1,14 +1,14 @@
 """Is every rule of the checker needed, and does Zepto/Cases.lean show it?      usage: rules.py [--jobs 2] [WORD]
 
-Each rule below is switched off in a copy of proofs/ (the text on the left is replaced by the one on the right), and Cases.lean must then
-fail. A rule whose absence nothing notices is either not needed or not shown. Exit status 1 if there is one.
+Each rule below is switched off in a copy of proofs/ (the text on the left is replaced by the one on the right), and Cases.lean or CasesX86.lean must
+then fail. A rule whose absence nothing notices is either not needed or not shown. Exit status 1 if there is one.
 WORD: only the rules whose description contains it."""
 import concurrent.futures, os, queue, re, shutil, subprocess, sys, tempfile
 
 here = os.path.dirname(os.path.abspath(__file__))
 proofs = os.path.dirname(here)
 lake = os.path.abspath(os.path.join(proofs, "..", "..", "lean", "toolchain", "bin", "lake"))
-W, C = "Zepto/Walk.lean", "Zepto/Check.lean"
+W, C, X = "Zepto/Walk.lean", "Zepto/Check.lean", "Zepto/CheckX86.lean"
 RULES = [
     (W, "store: size", "if n = n' ∧ (y.ofS a)", "if (y.ofS a)"),
     (W, "store: address", "(y.ofS a).isSome ∧ y.ofS a = y.ofT a' ∧ (y.ofS v)", "(y.ofS v)"),
@@ -88,13 +88,65 @@ RULES = [
     (C, "readings: the second keeps registers over calls", "P.killed.isEmpty && Q.killed.isEmpty &&", "P.killed.isEmpty &&"),
     (C, "readings: the place of the message is not kept", "!kept.contains excLoc &&", ""),
     (C, "readings: as many blocks", "P.blocks.size == Q.blocks.size &&\n", "\n"),
-    (C, "headers: read through registers of the source", "return (bases f.after ++ bases f.tidy).all known.contains", "return true"),
+    (C, "headers: read through registers of the source", "return (bases f.after).all known.contains", "return true"),
     (C, "headers: a marked copy is no copy", 'if i.op == "mov" && !i.hdr && d ≠ a', 'if i.op == "mov" && d ≠ a'),
     (C, "headers: asked by zcheck", 'if !basesOk f then throw "a header is read through a register that may be null"\n', "\n"),
     (C, "frame: a try has room", 'i.sym != "rt_try_enter" || within', 'true || within'),
     (C, "frame: a store stays inside", "i.b.isSome || within", "true || within"),
     (C, "frame: from the beginning", "0 ≤ k && k + n", "k + n"),
     (C, "readings: kept registers are not written", "&& p.ops.all (fun o => o.dst?.all fun d => !kept.contains d) &&\n", "&&\n"),
+    (W, "floats: the first operand of the comparison", "if a' = a ∧ b' = b then r &&&", "if b' = b then r &&&"),
+    (W, "floats: the second operand of the comparison", "if a' = a ∧ b' = b then r &&&", "if a' = a then r &&&"),
+    (W, "floats: a comparison that did not hold", "r &&& (if k then m else ~~~m)", "r &&& m"),
+    (W, "floats: a comparison that held", "r &&& (if k then m else ~~~m)", "r &&& ~~~m"),
+    (W, "floats: one with itself is equal or NaN", "if a = b then y.ways a b &&& 10 else if after", "if after"),
+    (W, "floats: the operands the other way round", "then swapMask (y.ways b a) else", "then y.ways b a else"),
+    (W, "floats: a question is answered by what is known", "y.rel p q &&& (if b then ~~~m else m) == 0", "true"),
+    (W, "floats: answered yes", "(if b then ~~~m else m) == 0", "m == 0"),
+    (W, "floats: answered no", "(if b then ~~~m else m) == 0", "~~~m == 0"),
+    (W, "idiv: the question asked before", "| .op3 .divBad h l d => y.facts.contains (u, b) || ", "| .op3 .divBad h l d => "),
+    (W, "idiv: only that it does not fail", "(!b && h == mkOp2", "(h == mkOp2"),
+    (W, "idiv: the upper half is the sign", "!b && h == mkOp2 .sar l (.cst 63) && y", "!b && y"),
+    (W, "idiv: the divisor is neither 0 nor -1", "(.cst 63) && y.facts.contains (small d, true))", "(.cst 63))"),
+    (W, "division by 0 or -1 as a product", "if y.knows (small d) false then mkOp2 .mul a d else t", "mkOp2 .mul a d"),
+    (W, "the smallest int: how the code asks for it", "mkOp2 .ovfSub n (.cst 1)", "mkOp2 .ovfSub n (.cst 2)"),
+    (W, "rounding: too large for an int, it is whole", "if y.knows (isMin n) true then some a else if", "if true then some a else if"),
+    (W, "rounding: small enough for an int", "if !y.knows (isMin n) false then none", "if false then none"),
+    (W, "rounding: cut off on the right side", "else if y.rel w a &&& r.bit = 0 then", "else if true then"),
+    (W, "rounding: cut off on the wrong side", "else if y.rel w a &&& ~~~r.bit = 0 then", "else if true then"),
+    (W, "rounding: the sign of zero", "then some (mkOp2 .or sign w)", "then some w"),
+    (W, "rounding down", "y.round .gt .fsub a", "y.round .lt .fsub a"),
+    (W, "rounding up", "y.round .lt .fadd a", "y.round .gt .fadd a"),
+    (W, "the smaller of two floats: not equal", "if m &&& 10 = 0 then mk3 .sel (mkRel 1 a b) a b else if m &&& 13 = 0 then mkOp2 .or a b else if m &&& 7 = 0 then", "if m &&& 8 = 0 then mk3 .sel (mkRel 1 a b) a b else if m &&& 13 = 0 then mkOp2 .or a b else if m &&& 7 = 0 then"),
+    (W, "the smaller of two floats: none is NaN", "if m &&& 10 = 0 then mk3 .sel (mkRel 1 a b) a b else if m &&& 13 = 0 then mkOp2 .or a b else if m &&& 7 = 0 then", "if m &&& 2 = 0 then mk3 .sel (mkRel 1 a b) a b else if m &&& 13 = 0 then mkOp2 .or a b else if m &&& 7 = 0 then"),
+    (W, "the smaller of two floats as `or`: none is NaN", "if m &&& 10 = 0 then mk3 .sel (mkRel 1 a b) a b else if m &&& 13 = 0 then mkOp2 .or a b else if m &&& 7 = 0 then", "if m &&& 10 = 0 then mk3 .sel (mkRel 1 a b) a b else if m &&& 5 = 0 then mkOp2 .or a b else if m &&& 7 = 0 then"),
+    (W, "the smaller of two floats as `or`: they are equal", "if m &&& 10 = 0 then mk3 .sel (mkRel 1 a b) a b else if m &&& 13 = 0 then mkOp2 .or a b else if m &&& 7 = 0 then", "if m &&& 10 = 0 then mk3 .sel (mkRel 1 a b) a b else if m &&& 8 = 0 then mkOp2 .or a b else if m &&& 7 = 0 then"),
+    (W, "the smaller of two floats as a sum: one is NaN", "if m &&& 10 = 0 then mk3 .sel (mkRel 1 a b) a b else if m &&& 13 = 0 then mkOp2 .or a b else if m &&& 7 = 0 then", "if m &&& 10 = 0 then mk3 .sel (mkRel 1 a b) a b else if m &&& 13 = 0 then mkOp2 .or a b else if true then"),
+    (W, "the larger of two floats: not equal", "if m &&& 10 = 0 then mk3 .sel (mkRel 4 a b) a b else if m &&& 13 = 0 then mkOp2 .and a b else if m &&& 7 = 0 then", "if m &&& 8 = 0 then mk3 .sel (mkRel 4 a b) a b else if m &&& 13 = 0 then mkOp2 .and a b else if m &&& 7 = 0 then"),
+    (W, "the larger of two floats: none is NaN", "if m &&& 10 = 0 then mk3 .sel (mkRel 4 a b) a b else if m &&& 13 = 0 then mkOp2 .and a b else if m &&& 7 = 0 then", "if m &&& 2 = 0 then mk3 .sel (mkRel 4 a b) a b else if m &&& 13 = 0 then mkOp2 .and a b else if m &&& 7 = 0 then"),
+    (W, "the larger of two floats as `and`: none is NaN", "if m &&& 10 = 0 then mk3 .sel (mkRel 4 a b) a b else if m &&& 13 = 0 then mkOp2 .and a b else if m &&& 7 = 0 then", "if m &&& 10 = 0 then mk3 .sel (mkRel 4 a b) a b else if m &&& 5 = 0 then mkOp2 .and a b else if m &&& 7 = 0 then"),
+    (W, "the larger of two floats as `and`: they are equal", "if m &&& 10 = 0 then mk3 .sel (mkRel 4 a b) a b else if m &&& 13 = 0 then mkOp2 .and a b else if m &&& 7 = 0 then", "if m &&& 10 = 0 then mk3 .sel (mkRel 4 a b) a b else if m &&& 8 = 0 then mkOp2 .and a b else if m &&& 7 = 0 then"),
+    (W, "the larger of two floats as a sum: one is NaN", "if m &&& 10 = 0 then mk3 .sel (mkRel 4 a b) a b else if m &&& 13 = 0 then mkOp2 .and a b else if m &&& 7 = 0 then", "if m &&& 10 = 0 then mk3 .sel (mkRel 4 a b) a b else if m &&& 13 = 0 then mkOp2 .and a b else if true then"),
+    (W, "float to int: it fits", "if y.knows (isMin n) false then n else if !y.knows (isMin n) true then t\n    else if m &&& 7 = 0 then .cst 0 else if m &&& 11 = 0 then .op1 .not n else if m &&& 12 = 0 then n else t", "if true then n else if !y.knows (isMin n) true then t\n    else if m &&& 7 = 0 then .cst 0 else if m &&& 11 = 0 then .op1 .not n else if m &&& 12 = 0 then n else t"),
+    (W, "float to int: it does not fit", "if y.knows (isMin n) false then n else if !y.knows (isMin n) true then t\n    else if m &&& 7 = 0 then .cst 0 else if m &&& 11 = 0 then .op1 .not n else if m &&& 12 = 0 then n else t", "if y.knows (isMin n) false then n else if false then t\n    else if m &&& 7 = 0 then .cst 0 else if m &&& 11 = 0 then .op1 .not n else if m &&& 12 = 0 then n else t"),
+    (W, "float to int, 0: it is NaN", "if y.knows (isMin n) false then n else if !y.knows (isMin n) true then t\n    else if m &&& 7 = 0 then .cst 0 else if m &&& 11 = 0 then .op1 .not n else if m &&& 12 = 0 then n else t", "if y.knows (isMin n) false then n else if !y.knows (isMin n) true then t\n    else if true then .cst 0 else if m &&& 11 = 0 then .op1 .not n else if m &&& 12 = 0 then n else t"),
+    (W, "float to int, the largest: it is not NaN", "if y.knows (isMin n) false then n else if !y.knows (isMin n) true then t\n    else if m &&& 7 = 0 then .cst 0 else if m &&& 11 = 0 then .op1 .not n else if m &&& 12 = 0 then n else t", "if y.knows (isMin n) false then n else if !y.knows (isMin n) true then t\n    else if m &&& 7 = 0 then .cst 0 else if m &&& 3 = 0 then .op1 .not n else if m &&& 12 = 0 then n else t"),
+    (W, "float to int, the largest: it is above 0", "if y.knows (isMin n) false then n else if !y.knows (isMin n) true then t\n    else if m &&& 7 = 0 then .cst 0 else if m &&& 11 = 0 then .op1 .not n else if m &&& 12 = 0 then n else t", "if y.knows (isMin n) false then n else if !y.knows (isMin n) true then t\n    else if m &&& 7 = 0 then .cst 0 else if m &&& 8 = 0 then .op1 .not n else if m &&& 12 = 0 then n else t"),
+    (W, "float to int, the smallest: it is not NaN", "if y.knows (isMin n) false then n else if !y.knows (isMin n) true then t\n    else if m &&& 7 = 0 then .cst 0 else if m &&& 11 = 0 then .op1 .not n else if m &&& 12 = 0 then n else t", "if y.knows (isMin n) false then n else if !y.knows (isMin n) true then t\n    else if m &&& 7 = 0 then .cst 0 else if m &&& 11 = 0 then .op1 .not n else if m &&& 4 = 0 then n else t"),
+    (W, "float to int, the smallest: it is not above 0", "if y.knows (isMin n) false then n else if !y.knows (isMin n) true then t\n    else if m &&& 7 = 0 then .cst 0 else if m &&& 11 = 0 then .op1 .not n else if m &&& 12 = 0 then n else t", "if y.knows (isMin n) false then n else if !y.knows (isMin n) true then t\n    else if m &&& 7 = 0 then .cst 0 else if m &&& 11 = 0 then .op1 .not n else if m &&& 8 = 0 then n else t"),
+    (W, "branch of the target alone: what it tells, yes", "{ y with facts := (u, b) :: y.facts } c [] (.jmp t)", "{ y with facts := (u, !b) :: y.facts } c [] (.jmp t)"),
+    (W, "branch of the target alone: the source waits", "else if c.moved && stay (c.i, c.p) then split ()", "else if false then split ()"),
+    (W, "branch of the target alone: only a source that moved waits", "c.moved && stay (c.i, c.p)", "stay (c.i, c.p)"),
+    (C, "readings: fma, target", "d == d' && a == a' && b == b' && c == c'", "a == a' && b == b' && c == c'"),
+    (C, "readings: fma, first factor", "d == d' && a == a' && b == b' && c == c'", "d == d' && b == b' && c == c'"),
+    (C, "readings: fma, second factor", "d == d' && a == a' && b == b' && c == c'", "d == d' && a == a' && c == c'"),
+    (C, "readings: fma, summand", "d == d' && a == a' && b == b' && c == c'", "d == d' && a == a' && b == b'"),
+    (X, "x86-64: optimize is checked", "  checkOpt f\n  checkTidy f\n  checkCode f\n", "  checkTidy f\n  checkCode f\n"),
+    (X, "x86-64: x86_tidy is checked", "  checkOpt f\n  checkTidy f\n  checkCode f\n", "  checkOpt f\n  checkCode f\n"),
+    (X, "x86-64: the code is checked", "  checkOpt f\n  checkTidy f\n  checkCode f\n", "  checkOpt f\n  checkTidy f\n"),
+    (X, "x86-64: headers", 'if !basesOk f then throw "a header is read through a register that may be null"', 'if false then throw ""'),
+    (X, "x86-64: the frame", 'if !framesOk f then throw "a write beside the words of the frame"', 'if false then throw ""'),
+    (X, "x86-64: the two readings", "if !bridge P S (xKept.map keptReg) then throw", "if false then throw"),
 ]
 # Without these two the theorem would still be true (the registers of the source can be given the values that the claims compute), but
 # the proof in CheckProof.lean takes the simpler way and uses them. No program shows them.
@@ -123,10 +175,10 @@ def main():
         try:
             if text.count(old) != 1: return what, f"the rule is not in {f} any more (found {text.count(old)} times): this list must follow", True
             open(path, "w").write(text.replace(old, new))
-            r = subprocess.run([lake, "build", "Zepto.Cases"], cwd=d, capture_output=True, text=True)
-            lines = re.findall(r"Cases\.lean:(\d+):\d+: error|error: \S*Cases\.lean:(\d+)", r.stdout)
-            lines = sorted({int(x or y) for x, y in lines})
-            if lines: return what, "shown by line " + ", ".join(map(str, lines[:6])) + (" ..." if len(lines) > 6 else ""), False
+            r = subprocess.run([lake, "build", "Zepto.Cases", "Zepto.CasesX86"], cwd=d, capture_output=True, text=True)
+            lines = re.findall(r"error: \S*(Cases(?:X86)?)\.lean:(\d+)", r.stdout)
+            lines = sorted({(x, int(y)) for x, y in lines})
+            if lines: return what, "shown by " + ", ".join(f"{x}:{y}" for x, y in lines[:6]) + (" ..." if len(lines) > 6 else ""), False
             if r.returncode == 0 and what in PROOF: return what, "only the proof needs it", False
             return what, "NOTHING NOTICES" if r.returncode == 0 else "does not build: " + r.stdout[-400:], True
         finally:

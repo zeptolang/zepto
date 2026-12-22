@@ -113,7 +113,7 @@ def XCtx.store (c : XCtx) (v : Term) : Opnd → Except String Op
 
 /-- The conditions of jcc, setcc and cmovcc that generated code uses. The rest, like every form of an instruction that no code of
 tests/meaning.py contains, is refused: what is read here was compared with a processor. -/
-def jccCodes : List Nat := [0, 2, 3, 4, 5, 6, 7, 10, 12, 13, 14, 15]
+def jccCodes : List Nat := [0, 1, 2, 3, 4, 5, 6, 7, 10, 12, 13, 14, 15]
 def setCodes : List Nat := [2, 3, 4, 5, 7, 12, 13, 14, 15]
 def movCodes : List Nat := [12, 15]
 

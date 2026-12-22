@@ -50,7 +50,8 @@ def forms (c : XCtx) (i : Nat) : List String := Id.run do
   let i := if esc then i + 1 else i
   let op := c.byte i
   let name := pre ++ (if bits rex 3 1 = 1 then "w " else "") ++ (if esc then "0f " else "") ++ hex op
-  if !esc ∧ (op >>> 3 = 0xb8 >>> 3 ∨ op >>> 4 = 7 ∨ [0x99, 0xeb, 0xe9, 0xe8].contains op) ∨ esc ∧ (op = 0x0b ∨ op >>> 4 = 8) then return [name]
+  if op >>> 4 = (if esc then 8 else 7) then return [s!"jump on condition {op % 16}", if esc then "0f 8x" else "7x"]
+  if !esc ∧ (op >>> 3 = 0xb8 >>> 3 ∨ [0x99, 0xeb, 0xe9, 0xe8].contains op) ∨ esc ∧ op = 0x0b then return [name]
   let .ok (r, o, j) := c.modrm (i + 1) rex 0 | return [name ++ " ?"]
   let group := if esc then op = 0x73 else [0x81, 0x83, 0xc1, 0xc7, 0xd1, 0xd3, 0xf7, 0xff].contains op
   let m := c.byte (i + 1)

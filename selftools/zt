@@ -46,7 +46,7 @@ limited() {
     most=$1; shift
     "$@" </dev/null &
     child=$!
-    ( sleep "$most" & nap=$!; trap 'kill $nap 2>/dev/null; exit' TERM; wait $nap; echo "zt: no end after $most seconds, stopped" >&2; kill -9 $child 2>/dev/null ) &
+    ( sleep "$most" & nap=$!; trap 'kill $nap 2>/dev/null; exit' TERM; wait $nap; echo "zepto: no end after $most seconds, stopped" >&2; kill -9 $child 2>/dev/null ) &
     guard=$!
     wait "$child"
     code=$?

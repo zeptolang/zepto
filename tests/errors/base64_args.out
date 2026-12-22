@@ -36,3 +36,17 @@ base64_args.zepto:10:18: error: the value should be int, but it is str
         let n: int = base64_decode("eA==")
                      ^
     help: use `int(x)`
+base64_args.zepto:11:11: error: there is no function `a_to_b`
+        print(a_to_b("x"), lib64("x"), b64("x"), "x".to_b64())
+              ^
+base64_args.zepto:11:24: error: there is no function `lib64`
+        print(a_to_b("x"), lib64("x"), b64("x"), "x".to_b64())
+                           ^
+base64_args.zepto:11:36: error: there is no function `b64`
+        print(a_to_b("x"), lib64("x"), b64("x"), "x".to_b64())
+                                       ^
+    help: use `base64_encode(s)` or `base64_decode(s)`, for URLs with `url=true`
+base64_args.zepto:11:50: error: str has no method `to_b64`
+        print(a_to_b("x"), lib64("x"), b64("x"), "x".to_b64())
+                                                     ^
+    help: use `base64_encode(s)`, for URLs `base64_encode(s, url=true)`

@@ -40,10 +40,13 @@ let str_methods = {
 
 # base64_help reads from a name that Base64 has elsewhere (b64encode, atob, base64UrlDecode, base64) which function is meant.
 fn base64_help(name: str) -> str {
-    let n = name.lower().replace("_", "").replace("base64", "b64")
-    if "b64" not in n and n != "btoa" and n != "atob" { return "" }
-    let to = n == "btoa" or "enc" in n or "tob64" in n
-    let from = n == "atob" or "dec" in n or "fromb64" in n
+    let low = name.lower()
+    if "base64" not in low and "_b64" not in "_" + low and name != "btoa" and name != "atob" {  # lib64 and a_to_b are something else
+        return ""
+    }
+    let n = low.replace("_", "").replace("base64", "b64")
+    let to = name == "btoa" or "enc" in n or "tob64" in n
+    let from = name == "atob" or "dec" in n or "fromb64" in n
     if to == from {
         return "use `base64_encode(s)` or `base64_decode(s)`, for URLs with `url=true`"
     }

@@ -1344,7 +1344,7 @@ define available_externally hidden ptr @map_find(ptr readonly %0, i64 %1) #0 {
 ;;@map_find_other
 declare hidden ptr @map_find_other(ptr readonly, i64) nounwind
 ;;@map_find_str
-declare hidden ptr @map_find_str(ptr readonly, i64) nofree nounwind
+declare hidden ptr @map_find_str(ptr readonly, i64) nounwind
 ;;@map_find_word
 declare hidden ptr @map_find_word(ptr readonly, i64) nofree norecurse nosync nounwind
 ;;@map_getOr @map_find_other @map_find_str @map_find_word
@@ -1492,8 +1492,40 @@ define available_externally hidden ptr @map_new(ptr %0, i64 %1, i64 %2) #0 {
   store i8 %21, ptr %22, align 4
   ret ptr %8
 }
-;;@map_next
-declare hidden i64 @map_next(ptr readonly, i64, i64) nounwind
+;;@map_next @map_next_live @rt.changed
+define available_externally hidden i64 @map_next(ptr readonly %0, i64 %1, i64 %2) #0 {
+  %4 = load i64, ptr %0, align 8
+  %5 = icmp eq i64 %4, %2
+  br i1 %5, label %7, label %6, !prof !{!"branch_weights", i32 2000, i32 1}
+
+6:                                                ; preds = %3
+  call void @rt.changed() nobuiltin nomerge noreturn
+  unreachable
+
+7:                                                ; preds = %3
+  %8 = getelementptr inbounds i8, ptr %0, i64 32
+  %9 = load ptr, ptr %8, align 8
+  %10 = icmp eq ptr %9, null
+  br i1 %10, label %13, label %11, !prof !{!"branch_weights", i32 2000, i32 1}
+
+11:                                               ; preds = %7
+  %12 = call i64 @map_next_live(ptr nonnull %0, i64 %1) nobuiltin nomerge
+  br label %19
+
+13:                                               ; preds = %7
+  %14 = getelementptr inbounds i8, ptr %0, i64 8
+  %15 = load i32, ptr %14, align 8
+  %16 = zext i32 %15 to i64
+  %17 = icmp slt i64 %1, %16
+  %18 = select i1 %17, i64 %1, i64 -1
+  br label %19
+
+19:                                               ; preds = %13, %11
+  %20 = phi i64 [ %12, %11 ], [ %18, %13 ]
+  ret i64 %20
+}
+;;@map_next_live
+declare hidden i64 @map_next_live(ptr readonly, i64) nofree norecurse nosync nounwind
 ;;@map_pack
 declare hidden void @map_pack(ptr readonly, ptr) nounwind
 ;;@map_packed
@@ -2224,6 +2256,11 @@ define internal void @rt.bad_index_str(i64 %0, i64 %1) cold noreturn #0 {
 @rt.cc908e781a50 = private unnamed_addr constant [7 x i8] c"[%d]%s\00", align 1
 ;;@rt.ce6245b502b3
 @rt.ce6245b502b3 = private unnamed_addr constant [27 x i8] c"expected %d values, got %d\00", align 1
+;;@rt.changed @failc @rt.9c8c2dd49c72
+define internal void @rt.changed() noreturn #0 {
+  call void @failc(ptr nonnull @rt.9c8c2dd49c72) nobuiltin nomerge noreturn nounwind
+  unreachable
+}
 ;;@rt.d350e1370171
 @rt.d350e1370171 = private unnamed_addr constant [31 x i8] c"out of memory: the limit is %s\00", align 1
 ;;@rt.d428402e0676
@@ -3175,7 +3212,7 @@ declare hidden ptr @set_difference(ptr readonly, ptr readonly) nounwind
 ;;@set_discard
 declare hidden void @set_discard(ptr, i64) nounwind
 ;;@set_find_str
-declare hidden ptr @set_find_str(ptr readonly, i64) nofree nounwind
+declare hidden ptr @set_find_str(ptr readonly, i64) nounwind
 ;;@set_find_word
 declare hidden ptr @set_find_word(ptr readonly, i64) nofree norecurse nosync nounwind
 ;;@set_intersection

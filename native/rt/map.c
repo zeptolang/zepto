@@ -5,11 +5,11 @@
 // length, and of all others 56 bits of the hash. The codes stand in front of the entries, from there backwards: es[-1] is
 // the code of entry 0. So a text of up to 7 bytes is found, and any key is given a new place, without reading the keys.
 //
-// Up to 8 entries are found by looking at all their codes at once; if the keys are words, at a tag of 7 bits for each of them.
+// Up to 8 entries have no index: a word in the head has a tag of 7 bits for each of them, compared all at once.
 // More have an index: an open table of 4-byte slots, at most half full. A slot is 0 (empty), 1 (removed), or has the number
-// of an entry and above it bits of the hash. The hash of a key names two slots next to each other, and nearly every entry
-// is in one of them; if both are taken it goes to any other in the same 8 slots, or in the next 8 (quadratic steps). A
-// search looks at the two, then at 8 at once (NEON, SSE2).
+// of an entry and above it bits of the hash. The hash of a key names 8 slots, and nearly every entry is in one of them; else
+// it is in the next 8 (quadratic steps). A search compares 8 slots at once (NEON, SSE2): so there is no branch in it that the
+// processor cannot guess.
 //
 // Nothing here may show in what a program does: the order is that of the entries, whatever the hash. Searching changes
 // nothing in a map.
@@ -39,7 +39,7 @@ typedef struct Map { // table.c, pack.c and parts.c read it as MapHead (store.h)
     u8 kkind, vkind; // SCAN or ATOMIC, for the lists that keys() and values() make
     union {
         u32 used;    // slots that are not empty
-        u64 tags;    // without an index and with words as keys: a byte for every entry (word_tag), 0 for a removed one or none
+        u64 tags;    // without an index: a byte for every entry (tag_of), 0 for a removed one or none
     };
 } Map;
 
@@ -47,7 +47,6 @@ enum { WORD, STR, WORDS, OTHER, SHORT }; // how: an int, bool or enum by its wor
 // their description; SHORT only while searching: a str whose code is all of it
 enum { SMALL = 8 };    // so many entries have no index
 enum { GROUP_SZ = 8 }; // slots read at once
-enum { LARGE = (1 << 20) - 1 }; // the mask of an index of 4 MB
 #define INLINE static inline __attribute__((always_inline))
 #define NOINLINE static __attribute__((noinline))
 #define LIKELY(x) __builtin_expect(!!(x), 1)
@@ -96,14 +95,15 @@ INLINE bool is_long(u64 c) { return (u8)c == LONG_CODE; }
 INLINE u64 long_code(u64 h) { return h | LONG_CODE; }
 
 // load_over reads 8 bytes, of which only the first one has to be there. Those behind a text are in the same page, so the
-// processor can read them; C cannot (its compiler may give anything for them if it knows the text), hence the instruction.
+// processor can read them; C cannot (its compiler may give anything for them if it knows the text), hence the instruction;
+// volatile, or GCC does it before the tests that allow it.
 typedef struct { u8 b[8]; } Eight;
 INLINE u64 load_over(const u8 *p) {
     u64 w;
 #if defined(__aarch64__)
-    __asm__("ldr %0, %1" : "=r"(w) : "Q"(*(const Eight *)p));
+    __asm__ __volatile__("ldr %0, %1" : "=r"(w) : "Q"(*(const Eight *)p));
 #elif defined(__x86_64__)
-    __asm__("movq %1, %0" : "=r"(w) : "m"(*(const Eight *)p));
+    __asm__ __volatile__("movq %1, %0" : "=r"(w) : "m"(*(const Eight *)p));
 #endif
     return w;
 }
@@ -220,16 +220,10 @@ INLINE u64 *entry(Map *m, i64 i) { return m->es + (i << m->pair); }
 INLINE bool coded(Map *m) { return m->how != WORD; }
 #define CODE(es, i) (es)[-1 - (i64)(i)] // (signed: below es, not far above it)
 
-// same_key says whether entry i is that of the key k with the code c.
-INLINE bool same_key(Map *m, u64 *es, i64 i, int pair, u64 k, u64 c, int how) {
-    if (how == WORD) return es[i << pair] == k;
-    if (CODE(es, i) != c) return false;
-    if (how == SHORT) return true;
-    if (how == STR) return !is_long(c) || same_long((Str *)es[i << pair], (Str *)k);
-    if (how == WORDS) return same_words((u64 *)es[i << pair], (u64 *)k, m->kd->n);
-    return same_value(m->kd, es[i << pair], k); // a NaN equals nothing, as in Go
+// same_as says whether two keys are the same: how is WORD, WORDS or OTHER.
+INLINE bool same_as(Map *m, u64 a, u64 b, int how) {
+    return how == WORD ? a == b : how == WORDS ? same_words((u64 *)a, (u64 *)b, m->kd->n) : same_value(m->kd, a, b); // a NaN equals nothing, as in Go
 }
-
 // live returns the number of the first entry from i on that is not removed, or n or more at the end.
 static inline i64 live(Map *m, i64 i) {
     if (!m->dead) return i;
@@ -242,8 +236,6 @@ static inline i64 live(Map *m, i64 i) {
 }
 #define EACH(m, i) for (i64 i = live(m, 0); i < (m)->n; i = live(m, i + 1))
 
-// room is the room for n entries: without an index, 4 codes are read at once.
-INLINE i64 room(i64 n) { return n <= SMALL ? (n + 3) & ~(i64)3 : n; }
 INLINE i64 room_bytes(Map *m, i64 cap) { return (cap * 8 << m->pair) + (coded(m) ? cap * 8 : 0); }
 static u64 *new_entries(Map *m, i64 cap) {
     u64 *b = rt_alloc(room_bytes(m, cap), m->kkind && (!m->pair || m->vkind));
@@ -277,31 +269,9 @@ Map *map_new(Desc *kd, i64 kkind, i64 vkind) {
 
 // --- a few entries ---
 
-// word_tag is 7 bits made of a word, and never 0. (An entry too many with the same ones is only compared in vain.)
-INLINE u64 word_tag(u64 k) { return k * seed[1] >> 57 | 0x80; }
+// tag_of is 7 bits made of a code (of a word: the word itself), and never 0.
+INLINE u64 tag_of(u64 c) { return c * seed[1] >> 57 | 0x80; }
 #define BYTES 0x0101010101010101ull
-
-// four_codes compares the codes of the entries i to i + 3, of which some may not be there, but have room: a mask with
-// FOUR_BITS bits for each of them, entry i lowest.
-#if defined(__aarch64__)
-#define FOUR_BITS 16
-INLINE u64 four_codes(const u64 *es, i64 i, u64 c) {
-    uint64x2_t v = vdupq_n_u64(c), a = vceqq_u64(vld1q_u64(es - 4 - i), v), b = vceqq_u64(vld1q_u64(es - 2 - i), v);
-    uint32x4_t r = vrev64q_u32(vuzp1q_u32(vreinterpretq_u32_u64(b), vreinterpretq_u32_u64(a)));
-    return vget_lane_u64(vreinterpret_u64_u16(vmovn_u32(r)), 0);
-}
-#elif defined(__x86_64__)
-#define FOUR_BITS 1
-INLINE u64 two_codes(const u64 *p, __m128i v) {
-    __m128i e = _mm_cmpeq_epi32(_mm_loadu_si128((const __m128i *)p), v);
-    e = _mm_and_si128(e, _mm_shuffle_epi32(e, 0xb1)); // both halves of a word
-    return (u64)(u32)_mm_movemask_pd(_mm_castsi128_pd(_mm_shuffle_epi32(e, 0x4e)));
-}
-INLINE u64 four_codes(const u64 *es, i64 i, u64 c) {
-    __m128i v = _mm_set1_epi64x((i64)c);
-    return two_codes(es - 2 - i, v) | two_codes(es - 4 - i, v) << 2;
-}
-#endif
 
 // --- 8 slots at once ---
 
@@ -352,31 +322,29 @@ INLINE u64 grp_avail(Grp g) {
 
 // --- finding ---
 // All of these return the address of the value of a key (in a set: of the key itself), or 0 if it is not there. They change
-// nothing in the map. The common case, a key in one of its two slots, is straight code without a frame; all else is in
-// functions of its own.
+// nothing in the map.
 
 INLINE u64 *value(Map *m, i64 i, int pair) { return m->es + (i << pair) + pair; }
 
+// same_entry compares k, whose code is c, with entry i, whose tag or slot has the same bits of the hash. They say nearly as much
+// as a code that is one, so the code is only read if it is all there is to compare.
+INLINE bool same_entry(Map *m, u64 *es, i64 i, int pair, u64 k, u64 c, int how) {
+    if (how == SHORT) return CODE(es, i) == c;
+    if (how == STR) return same_long((Str *)es[i << pair], (Str *)k);
+    return same_as(m, es[i << pair], k, how);
+}
+
+// how is SHORT or STR for a text from here on, never STR for a short one.
 INLINE u64 *scan(Map *m, u64 k, u64 c, int how, int pair) { // of a map without an index
-    u64 *es = m->es;
-    if (how == WORD) {
-        u64 x = m->tags ^ BYTES * word_tag(k); // a byte of 0 where the tag is the same
-        for (u64 hit = (x - BYTES) & ~x & BYTES << 7; hit; hit &= hit - 1) { // (or of 1, above such a one)
-            i64 i = __builtin_ctzll(hit) >> 3;
-            if (LIKELY(es[i << pair] == k)) return value(m, i, pair);
-        }
-        return 0;
+    u64 *es = m->es, x = m->tags ^ BYTES * tag_of(c); // a byte of 0 where the tag is the same
+    for (u64 hit = (x - BYTES) & ~x & BYTES << 7; hit; hit &= hit - 1) { // (or of 1, above such a one)
+        i64 i = __builtin_ctzll(hit) >> 3;
+        if (LIKELY(same_entry(m, es, i, pair, k, c, how))) return value(m, i, pair);
     }
-    for (i64 i = 0, n = m->n; i < n; i += 4)
-        for (u64 hit = four_codes(es, i, c); hit; hit &= hit - 1) { // (what is not there has the code 0)
-            i64 j = i + __builtin_ctzll(hit) / FOUR_BITS;
-            if (LIKELY(same_key(m, es, j, pair, k, c, how))) return value(m, j, pair);
-        }
     return 0;
 }
 
-// search looks at whole groups, for a key that is not in one of its two slots, or that may be.
-INLINE u64 *search(Map *m, u64 k, u64 c, u64 h, int how, int pair) {
+INLINE u64 *search(Map *m, u64 k, u64 c, u64 h, int how, int pair) { // of one with an index
     u32 *idx = m->idx, isize = m->isize, mask = isize - 1, tag = slot_tag(h) & ~mask;
     u64 *es = m->es, gmask = (u64)mask & ~(u64)(GROUP_SZ - 1);
     for (u64 g = h & gmask, step = 0;; step += GROUP_SZ, g = (g + step) & gmask) {
@@ -385,49 +353,15 @@ INLINE u64 *search(Map *m, u64 k, u64 c, u64 h, int how, int pair) {
         while (hit) {
             u64 j = (u64)__builtin_ctzll(hit) >> GRP_SHIFT;
             u32 x = idx[g + j] ^ tag;
-            if (LIKELY(same_key(m, es, x, pair, k, c, how))) return value(m, x, pair);
+            if (LIKELY(same_entry(m, es, x, pair, k, c, how))) return value(m, x, pair);
             hit &= ~(GRP_LANE_MASK << (j << GRP_SHIFT));
         }
         if (LIKELY(grp_has_empty(grp))) return 0;
     }
 }
 
-NOINLINE u64 *search_word(Map *m, u64 k, u64 h) { return search(m, k, k, h, WORD, m->pair); }
-NOINLINE u64 *search_str(Map *m, u64 k, u64 c, u64 h) { return search(m, k, c, h, STR, m->pair); }
-NOINLINE u64 *search_other(Map *m, u64 k, u64 c, u64 h) { return search(m, k, c, h, m->how, m->pair); }
-NOINLINE u64 *scan_word(Map *m, u64 k) { return scan(m, k, k, WORD, m->pair); }
-NOINLINE u64 *scan_short(Map *m, u64 k, u64 c) { return scan(m, k, c, SHORT, m->pair); }
-NOINLINE u64 *scan_long(Map *m, u64 k, u64 c) { return scan(m, k, c, STR, m->pair); }
-NOINLINE u64 *scan_other(Map *m, u64 k, u64 c) { return scan(m, k, c, m->how, m->pair); }
-
-// in_two looks for the key k with the code c and the hash h where it is nearly always: an entry goes to one of the two slots
-// that its hash names if one of them is empty, the first one before the second. Which of them has it is found without a
-// branch, for the processor cannot guess it. No slot becomes empty again: so if the second one is, no other place can have
-// the key. The result is the number of the entry, NOT_THERE or ELSEWHERE.
-// In an index too large for the caches the whole group is read at once instead: to guess wrong costs more there, as it stops
-// the processor from reading ahead for the next keys.
-enum { NOT_THERE = -1, ELSEWHERE = -2 };
-INLINE i64 in_two(Map *m, u64 k, u64 c, u64 h, int how, int pair) {
-    u32 mask = m->isize - 1, tag = slot_tag(h);
-    u64 two = load8((const u8 *)(m->idx + (h & mask & ~1u)));
-    u32 s = (u32)two, t = (u32)(two >> 32);
-    s = ((s ^ tag) & ~mask) == 0 ? s : t;
-    if (LIKELY(((s ^ tag) & ~mask) == 0)) return LIKELY(same_key(m, m->es, s & mask, pair, k, c, how)) ? (i64)(s & mask) : ELSEWHERE;
-    return LIKELY(t == 0) ? NOT_THERE : ELSEWHERE;
-}
-INLINE bool small_or_large(Map *m) { return m->isize - 1 >= LARGE; } // no index, or one too large for the caches
-
-INLINE u64 *find_as(Map *m, u64 k, u64 c, int how, int pair) { // how is SHORT or STR for a text, never STR for a short one
-    if (UNLIKELY(small_or_large(m))) {
-        u64 h = hash_as(c, how);
-        if (UNLIKELY(m->isize)) return how == WORD ? search(m, k, k, h, WORD, pair) : how == SHORT || how == STR ? search_str(m, k, c, h) : search_other(m, k, c, h);
-        return how == WORD ? scan_word(m, k) : how == SHORT ? scan_short(m, k, c) : how == STR ? scan_long(m, k, c) : scan_other(m, k, c);
-    }
-    u64 h = hash_as(c, how);
-    i64 i = in_two(m, k, c, h, how, pair);
-    if (LIKELY(i >= 0)) return value(m, i, pair);
-    if (i == NOT_THERE) return 0;
-    return how == WORD ? search_word(m, k, h) : how == SHORT || how == STR ? search_str(m, k, c, h) : search_other(m, k, c, h);
+INLINE u64 *find_as(Map *m, u64 k, u64 c, int how, int pair) {
+    return m->isize ? search(m, k, c, hash_as(c, how), how, pair) : scan(m, k, c, how, pair);
 }
 
 NOINLINE u64 *find_far(Map *m, u64 k) { // a text of more than 16 bytes
@@ -518,9 +452,8 @@ static i64 index_size(i64 n) { // slots for n entries, so that some can come bef
     return size;
 }
 
-INLINE void put_slot(u32 *idx, u32 mask, u64 h, i64 i, u32 *used) { // the first free one
-    u64 p = h & mask & ~1u, gmask = (u64)mask & ~(u64)(GROUP_SZ - 1);
-    p += idx[p] >> 31;
+INLINE void put_slot(u32 *idx, u32 mask, u64 h, i64 i, u32 *used) { // the first one of the hash if it is free, or the first free one
+    u64 p = h & mask, gmask = (u64)mask & ~(u64)(GROUP_SZ - 1);
     if (UNLIKELY(idx[p] >> 31))
         for (u64 g = h & gmask, step = 0;; step += GROUP_SZ, g = (g + step) & gmask) {
             u64 av = grp_avail(grp_load(idx + g));
@@ -540,7 +473,7 @@ static void fill_index(Map *m) {
     u8 how = m->how, pair = m->pair;
     m->tags = 0;
     if (!m->isize) {
-        if (how == WORD) EACH(m, i) m->tags |= word_tag(es[i << pair]) << 8 * i;
+        EACH(m, i) m->tags |= tag_of(how == WORD ? es[i << pair] : CODE(es, i)) << 8 * i;
         return;
     }
     if (how == WORD) EACH(m, i) put_slot(idx, mask, hash_word(es[i << pair]), i, &used);
@@ -583,7 +516,7 @@ INLINE void append(Map *m, u64 k, u64 v, u64 c, u64 h) {
     i64 i = m->n;
     u64 *es = m->es;
     if (m->isize) put_slot(m->idx, m->isize - 1, h, i, &m->used);
-    else if (!coded(m)) m->tags |= word_tag(k) << 8 * i;
+    else m->tags |= tag_of(c) << 8 * i;
     if (coded(m)) CODE(es, i) = c;
     es[i << m->pair] = k;
     if (m->pair) es[2 * i + 1] = v;
@@ -601,31 +534,11 @@ NOINLINE void add(Map *m, u64 k, u64 v, u64 c, u64 h) {
     else append(m, k, v, c, h);
 }
 
-// Setting goes the ways of finding. First what is not in one of the two slots:
-INLINE void set_at(Map *m, u64 *at, u64 k, u64 v, u64 c, u64 h) {
-    if (!at) add(m, k, v, c, h);
-    else if (m->pair) *at = v;
-}
-NOINLINE void set_word_small(Map *m, u64 k, u64 v) { set_at(m, scan(m, k, k, WORD, m->pair), k, v, k, 0); }
-NOINLINE void set_short_small(Map *m, u64 k, u64 v, u64 c) { set_at(m, scan(m, k, c, SHORT, m->pair), k, v, c, 0); }
-NOINLINE void set_code_small(Map *m, u64 k, u64 v, u64 c) { set_at(m, scan(m, k, c, m->how, m->pair), k, v, c, 0); }
-NOINLINE void set_word_far(Map *m, u64 k, u64 v, u64 h) { set_at(m, search(m, k, k, h, WORD, m->pair), k, v, k, h); }
-NOINLINE void set_code_far(Map *m, u64 k, u64 v, u64 c, u64 h) { set_at(m, search(m, k, c, h, m->how, m->pair), k, v, c, h); }
-
+// Setting goes the ways of finding.
 INLINE void set_as(Map *m, u64 k, u64 v, u64 c, int how, int pair) {
-    if (UNLIKELY(m->isize == 0)) {
-        if (how == WORD) set_word_small(m, k, v);
-        else if (how == SHORT) set_short_small(m, k, v, c);
-        else set_code_small(m, k, v, c);
-        return;
-    }
-    u64 h = hash_as(c, how);
-    i64 i = LIKELY(!small_or_large(m)) ? in_two(m, k, c, h, how, pair) : ELSEWHERE;
-    if (LIKELY(i >= 0)) {
-        if (pair) *value(m, i, 1) = v;
-    } else if (i == NOT_THERE) add(m, k, v, c, h);
-    else if (how == WORD) set_word_far(m, k, v, h);
-    else set_code_far(m, k, v, c, h);
+    u64 h = m->isize ? hash_as(c, how) : 0, *at = m->isize ? search(m, k, c, h, how, pair) : scan(m, k, c, how, pair);
+    if (!at) add(m, k, v, c, h);
+    else if (pair) *at = v;
 }
 
 NOINLINE void set_far(Map *m, u64 k, u64 v) { // a text of more than 16 bytes
@@ -684,7 +597,7 @@ u64 map_setdefault(Map *m, u64 k, u64 d) {
 // --- removing ---
 
 static void squeeze(Map *m) { // the same entries without the removed ones
-    i64 cap = room((i64)m->count + m->count / 2 + 1), n = 0;
+    i64 cap = (i64)m->count + m->count / 2 + 1, n = 0;
     u64 *es = m->es, *from = es;
     if (cap < m->cap / 4) es = new_entries(m, cap);
     else cap = m->cap;
@@ -698,16 +611,13 @@ static void squeeze(Map *m) { // the same entries without the removed ones
         if (pair) es[2 * n + 1] = e[1];
         n++;
     }
-    if (es == from) {
-        memset(es + (n << pair), 0, (m->n - n) * 8 << pair);
-        if (coded(m)) memset(es - m->n, 0, (m->n - n) * 8);
-    }
+    if (es == from) memset(es + (n << pair), 0, (m->n - n) * 8 << pair);
     m->es = es, m->n = (u32)n, m->cap = (u32)cap, m->dead = 0;
     use_index(m, idx, size);
 }
 
+NOINLINE void need_dead(Map *m) { m->dead = rt_alloc(((i64)m->cap + 63) / 64 * 8, ATOMIC); }
 NOINLINE void cut_slow_dead(Map *m, i64 i) {
-    if (!m->dead) m->dead = rt_alloc(((i64)m->cap + 63) / 64 * 8, ATOMIC);
     m->dead[i >> 6] |= (u64)1 << (i & 63);
     if (m->n > 16 && m->count < m->n / 2) squeeze(m); // when rt.go does it
 }
@@ -727,16 +637,16 @@ static bool cut(Map *m, u64 k, u64 *v) {
     if (UNLIKELY(!at)) return false;
     int pair = m->pair;
     i64 i = (at - m->es) >> pair;
+    if (UNLIKELY(!m->dead) && i != (i64)m->n - 1) need_dead(m); // before anything changes: there may be no memory
     u64 *e = entry(m, i);
     if (m->isize) {
         u64 h = coded(m) ? code_hash(CODE(m->es, i)) : hash_word(e[0]);
         m->idx[slot_of(m, h, i)] = 1;
     } else {
-        m->tags &= ~(0xffull << (8 * i & 63)); // (they are 0 anyway if there are codes)
+        m->tags &= ~(0xffull << (8 * i & 63));
     }
     *v = *at;
     e[0] = *at = 0;
-    if (coded(m)) CODE(m->es, i) = 0;
     m->count--;
     if (i == (i64)m->n - 1) m->n--;
     else cut_slow_dead(m, i);
@@ -762,9 +672,14 @@ void map_clear(Map *m) {
 // --- going over all entries ---
 
 // map_next returns the number of the first entry from i on, or -1 at the end. n is the size of the map when the loop began.
-i64 map_next(Map *m, i64 i, i64 n) {
-    if (UNLIKELY(m->count != n)) failc("the map or set changed size during the loop (loop over a copy: list(m))");
-    if (UNLIKELY(m->dead)) i = live(m, i);
+__attribute__((noinline)) i64 map_next_live(Map *m, i64 i) {
+    i = live(m, i);
+    return i < m->n ? i : -1;
+}
+_Noreturn NOINLINE void changed(void) { failc("the map or set changed size during the loop (loop over a copy: list(m))"); }
+i64 map_next(Map *m, i64 i, i64 n) { // (short, so that it is inlined into programs)
+    if (UNLIKELY(m->count != n)) changed();
+    if (UNLIKELY(m->dead)) return map_next_live(m, i);
     return i < m->n ? i : -1;
 }
 
@@ -822,7 +737,7 @@ Map *map_copy(Map *m) {
     Map *r = map_new(m->kd, m->kkind, m->vkind);
     r->pair = m->pair;
     if (!m->count) return r;
-    i64 n = m->n, cap = room(m->count);
+    i64 n = m->n, cap = m->count;
     r->es = new_entries(r, cap), r->cap = (u32)cap;
     if (!m->dead) {
         copy_entries(m, r->es, m->es, n);
@@ -847,14 +762,19 @@ Map *map_copy(Map *m) {
 // For values in tables (pack.c): map_pack writes the map as one block of map_packed(m) bytes: this struct, the codes, the
 // entries that are not removed, the index. Its pointers are right for a block at out. Nothing is allocated.
 u64 map_packed(Map *m) {
-    return sizeof(Map) + room_bytes(m, room(m->count)) + (m->dead ? index_size(m->count) : m->isize) * 4;
+    if (m->count == 0) return sizeof(Map);
+    return sizeof(Map) + room_bytes(m, m->count) + (m->dead ? index_size(m->count) : m->isize) * 4;
 }
 
 void map_pack(Map *m, u8 *out) {
     Map *r = (Map *)out;
     *r = *m;
-    i64 cap = room(m->count);
+    i64 cap = m->count;
     r->n = (u32)m->count, r->cap = (u32)cap, r->dead = 0;
+    if (r->n == 0) { // no index stays from the entries there were: pack.c does not look for one
+        r->es = 0, r->idx = 0, r->isize = 0, r->tags = 0;
+        return;
+    }
     memset(r + 1, 0, room_bytes(m, cap));
     r->es = (u64 *)(r + 1) + (coded(m) ? cap : 0);
     u32 *idx = (u32 *)(r->es + (cap << r->pair));
@@ -879,15 +799,14 @@ void map_pack(Map *m, u8 *out) {
 
 // Gives the entries of a map without removed ones the places that they had among n, where dead has a bit for every removed one.
 void map_spread(Map *m, const u64 *dead, i64 n) {
-    i64 cap = room(n);
-    u64 *es = new_entries(m, cap), *bits = rt_alloc((cap + 63) / 64 * 8, ATOMIC);
+    u64 *es = new_entries(m, n), *bits = rt_alloc((n + 63) / 64 * 8, ATOMIC);
     memcpy(bits, dead, (n + 63) / 64 * 8);
     for (i64 i = 0, from = 0; i < n; i++)
         if (!(dead[i >> 6] >> (i & 63) & 1)) {
             if (coded(m)) CODE(es, i) = CODE(m->es, from);
             memcpy(&es[i << m->pair], entry(m, from++), 8 << m->pair);
         }
-    m->es = es, m->dead = bits, m->n = (u32)n, m->cap = (u32)cap, m->isize = 0;
+    m->es = es, m->dead = bits, m->n = m->cap = (u32)n, m->isize = 0;
     reindex(m);
 }
 

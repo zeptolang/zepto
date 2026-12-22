@@ -204,7 +204,7 @@ map_clear	void	ptr	nofree norecurse nosync nounwind willreturn memory(argmem: wr
 map_copy	ptr	ptr	nounwind
 map_find	ptr	ptr,i64	nounwind
 map_find_other	ptr	ptr,i64	nounwind
-map_find_str	ptr	ptr,i64	nofree nounwind memory(read)
+map_find_str	ptr	ptr,i64	nounwind
 map_find_word	ptr	ptr,i64	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 map_getOr	i64	ptr,i64,i64	nounwind
 map_has	i64	ptr,i64	nounwind
@@ -212,6 +212,7 @@ map_key	i64	ptr,i64	nofree norecurse nosync nounwind willreturn memory(read, ina
 map_keys	ptr	ptr	nounwind
 map_new	ptr	ptr,i64,i64	nounwind
 map_next	i64	ptr,i64,i64	nounwind
+map_next_live	i64	ptr,i64	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 map_pack	void	ptr,ptr	nounwind
 map_packed	i64	ptr	nofree norecurse nosync nounwind memory(argmem: read)
 map_pop	i64	ptr,i64	nounwind
@@ -472,7 +473,7 @@ set_cookie_	void	ptr,ptr,ptr,ptr	nounwind
 set_copy	ptr	ptr	nounwind
 set_difference	ptr	ptr,ptr	nounwind
 set_discard	void	ptr,i64	cold nounwind
-set_find_str	ptr	ptr,i64	nofree nounwind memory(read)
+set_find_str	ptr	ptr,i64	nounwind
 set_find_word	ptr	ptr,i64	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 set_intersection	ptr	ptr,ptr	nounwind
 set_issubset	i64	ptr,ptr	nounwind

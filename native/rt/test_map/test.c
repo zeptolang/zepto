@@ -473,6 +473,36 @@ static void slots(void) {
     }
 }
 
+u64 map_packed(Map *m);
+void map_pack(Map *m, u8 *out);
+// A map packed into one block (the rows of tables: pack.c) has the same entries and nothing that points out of the block.
+static void packs(void) {
+    what = "packing";
+    for (int t = 0; t < 2; t++)
+        for (i64 n = 0; n < 50; n++)
+            for (int how = 0; how < 6; how++) { // what is removed: nothing, all from the end, all from the beginning, all but one, every second, the first
+                Map *m = map_new(t ? &D_str : &D_int, t ? SCAN : ATOMIC, ATOMIC);
+                bool there[50] = {0};
+#define KEY(i) (t ? (u64)rt_sprintf(i & 1 ? "a longer text %d" : "%d", (int)(i)) : (u64)(i) * 7)
+                for (i64 i = 0; i < n; i++) map_set(m, KEY(i), (u64)i + 1), there[i] = true;
+                for (i64 i = 0; i < n; i++) {
+                    i64 j = how == 1 ? n - 1 - i : i;
+                    if (how == 0 || (how == 3 && j == n / 2) || (how == 4 && j % 2) || (how == 5 && j)) continue;
+                    CHECK(map_pop(m, KEY(j)) == (u64)j + 1), there[j] = false;
+                }
+                step = n * 100 + how * 10 + t;
+                u64 size = map_packed(m), *b = malloc(size + 8);
+                b[size / 8] = 0x1234567890abcdef;
+                map_pack(m, (u8 *)b);
+                Map *r = (Map *)b;
+                CHECK(size % 8 == 0 && b[size / 8] == 0x1234567890abcdef && map_len(r) == map_len(m));
+                CHECK(map_len(m) || *(u32 **)((u8 *)r + 24) == 0); // see Map: pack.c does not look for the index of an empty map
+                for (i64 i = 0; i < n; i++) CHECK(map_has(r, KEY(i)) == there[i] && map_getOr(r, KEY(i), 0) == (there[i] ? (u64)i + 1 : 0));
+                free(b);
+            }
+#undef KEY
+}
+
 // --- what the collector reads ---
 #ifdef PLAIN_ALLOC
 static void kinds(void) {
@@ -546,9 +576,14 @@ static void no_room(void) {
         Map *m = map_new(&D_int, ATOMIC, ATOMIC);
         for (i64 i = 0; i < from; i++) map_set(m, (u64)i * 7, (u64)i);
         for (i64 i = 0; i < from; i++) {
-            host_most = 64 + below(4096);
-            failed += TRY(map_pop(m, (u64)i * 7));
+            host_most = i ? 64 + below(4096) : 0; // (the first one needs memory to mark it)
+            bool no = TRY(map_pop(m, (u64)i * 7));
             host_most = ~0ull;
+            i64 seen = 0, len = map_len(m); // a loop sees just the entries there are
+            for (i64 j = 0; (j = map_next(m, j, len)) >= 0; j++, seen++) CHECK(map_key(m, j) == (u64)(from - len + seen) * 7);
+            CHECK(seen == len && ((List *)map_keys(m))->len == len);
+            if (no && len == from - i) map_pop(m, (u64)i * 7);
+            failed += no;
             CHECK(map_len(m) == from - i - 1 && !map_has(m, (u64)i * 7));
             for (i64 j = i + 1; j < from; j += 1 + j / 16) CHECK(map_getOr(m, (u64)j * 7, 9999) == (u64)j);
         }
@@ -819,7 +854,7 @@ int main(int argc, char **argv) {
     for (u64 i = 0; i < 64; i++) variant[i] = i;
     D_set.kind = K_SET, D_map.kind = K_MAP;
     D_ii.kind = K_TUPLE, D_ii.n = 2, D_ii.a[0] = D_ii.a[1] = &D_int;
-    hashes(), slots(), short_texts();
+    hashes(), slots(), short_texts(), packs();
     if (argc > 3) map_weak(), weak = true; // a third argument
     corners();
 #ifdef PLAIN_ALLOC

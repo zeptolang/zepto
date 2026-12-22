@@ -48,7 +48,6 @@ static struct {
     i64 done_size;  // the length of the file at that fsync
     i64 lost_from, lost_to; // lines after the first up to the second were lost by the last fsync that failed
     bool broken;    // an fsync failed, and no write has reached the disk since
-    bool lasts;     // this start has written the file anew: it is on the disk, with its name
     i64 losses;     // the tables were read back so often
     Str *why;       // the last line could not be written
     RanList migrated;
@@ -133,14 +132,19 @@ void journal_kill(const char *point) {
     (void)point;
 }
 
-// Makes the names in the folder of the file last. As in Go, nothing is said if that fails: not every file system can do it.
-static void sync_folder(Str *path, bool file_follows) {
-    i64 d = open_file(folder_of(path), oflags(L_CLOEXEC, D_CLOEXEC));
-    if (d < 0) return;
-    // On macOS an ordinary fsync hands the names to the drive, and the next F_FULLFSYNC of any file makes them last.
-    if (rt_os && file_follows) sys_call(0, 95, d, 0, 0, 0, 0, 0);
-    else sys_fsync(d);
-    sys_close(d);
+enum { E_BADF = 9, E_ACCES = 13 };
+
+// Makes the names in the folder of the file last. A file system that cannot do it for a folder says EINVAL or EBADF, and
+// a folder may be closed to reading: that is no failure of the disk (as in PostgreSQL).
+static Str *sync_folder(Str *path) {
+    Str *dir = folder_of(path);
+    i64 d = open_file(dir, oflags(L_CLOEXEC, D_CLOEXEC)), r = d;
+    if (d == -E_ACCES) return 0;
+    if (d >= 0) {
+        r = sys_fsync(d), sys_close(d);
+        if (r == -E_INVAL || r == -E_BADF) r = 0;
+    }
+    return r < 0 ? path_error("sync", dir, r) : 0;
 }
 
 static void remove_quietly(Str *path) {
@@ -882,7 +886,6 @@ void data_open(Str *dir) {
     Str *path = journal.path = path_join(dir, "tables.jsonl");
     lock_folder(dir);
     rt_fail_hook = refuse_row, rt_fail_hook_frame = &f;
-    journal.lasts = false;
     i64 size = open_journal(dir, path);
     rt_fail_hook = 0, rt_fail_hook_frame = 0;
     if (store_held() > rt_limit / 16 * 11) // of the 14 that they may have
@@ -894,15 +897,13 @@ void data_open(Str *dir) {
         if (journal.fd >= 0) sys_close(journal.fd), journal.fd = -1;
         failf("%s: %s", path, rt_errno_text(-r));
     }
-    // The program before this one may have been killed before its last fsync, or between the rename and the fsync of a new
-    // file. What it left would be served from here on, so it has to be on the disk first.
-    if (!journal.lasts) {
-        sync_folder(path, true);
-        e = sync_file(journal.fd, path);
-        if (e) {
-            sys_close(journal.fd), journal.fd = -1;
-            fail(rt_sprintf("cannot store the data: %s", e));
-        }
+    // What was read may be only in the memory of the system, if the program before was killed: nobody may see it before it
+    // is on the disk, and the name of the file too, if that program was writing it anew.
+    e = sync_file(journal.fd, path);
+    if (!e) e = sync_folder(path);
+    if (e) {
+        sys_close(journal.fd), journal.fd = -1;
+        fail(rt_sprintf("cannot store the data: %s", e));
     }
     journal.size = journal.done_size = size;
     journal.open = true;
@@ -922,30 +923,37 @@ void journal_row(JournalLine *l, TableDecl *t, i64 id, Row r) {
 
 // Brings the file back to a length, so that no half-written line stays: the next one would be glued to it.
 static bool cut_file(i64 size) {
+#ifdef ZEPTO_RUNTIME_TESTS
+    if (env_(S("ZEPTO_TEST_CUT"))) return !(journal.broken = true);
+#endif
     if (sys_truncate(journal.fd, size) == 0) return true;
     journal.broken = true;
     return false;
 }
 
+// After an fsync that failed: cuts off what was refused and makes that last, or a power loss could bring it back. The
+// disk has proved that it holds data again if both succeed. (proofs/journal/Model.lean: repair)
+static bool repair(void) {
+    if (cut_file(journal.size)) journal.broken = sync_file(journal.fd, journal.path) != 0;
+    return !journal.broken;
+}
+
 i64 journal_write(JournalLine *l) {
-    bool was = journal.broken;
-    // The cut comes first and has to last: a crash could leave the new line on top of longer ones that were refused.
-    if (was && (!cut_file(journal.size) || sync_file(journal.fd, journal.path))) return -2;
+    // An fsync that fails here is not reported again to data_sync, so none is tried while lines of others wait for theirs.
+    if (journal.broken && (journal.done != journal.seq || !repair())) return -2;
     buf_c(&l->b, "]\n");
     i64 r = write_fully(journal.fd, l->b.p, l->b.n);
-    Str *e = r < 0 ? path_error("write", journal.path, r) : 0;
-    if (!e && was) e = sync_file(journal.fd, journal.path); // the disk must prove that it holds data again
-    if (e) {
-        if (cut_file(journal.size) && was) sync_file(journal.fd, journal.path); // see data_sync
+    if (r < 0) {
+        Str *e = path_error("write", journal.path, r);
+        cut_file(journal.size);
         bool arena = rt_arena_on;
         rt_arena_on = false;
         journal.why = rt_sprintf("cannot store the data: %s", e);
         rt_arena_on = arena;
-        return was ? -2 : -1;
+        return -1;
     }
     journal.size += l->b.n;
     journal.lines++, journal.seq++;
-    if (was) journal.broken = false, journal.done = journal.seq, journal.done_size = journal.size;
     return journal.seq;
 }
 
@@ -980,13 +988,11 @@ i64 data_sync(void) {
     bool arena = rt_arena_on;
     rt_arena_on = false;
     rt_err_str(rt_sprintf("%s: cannot store the data: %s\n", journal.path, e));
-    // The cut gets an fsync of its own before anybody is told that a change did not happen: after a power loss the lines
-    // would be there again. If that fails too, nobody can know; then nothing is written until an fsync of the cut succeeds.
-    if (cut_file(journal.done_size)) sync_file(journal.fd, journal.path);
     journal.size = journal.done_size;
     journal.lost_from = journal.done, journal.lost_to = journal.seq;
     journal.seq++; // what is read from here on is what the disk holds
     journal.done = journal.seq, journal.broken = true;
+    repair(); // before anybody is told that a change did not happen
     journal.losses++;
     reload_tables();
     rt_arena_on = arena;
@@ -1050,8 +1056,11 @@ i64 journal_rewrite(Str *path, RanList migrated, void (*keep)(Str *path)) {
     r = sys_rename(cpath(o.path), cpath(path));
     if (r < 0) failf("rename %s %s: %s", o.path, path, rt_errno_text(-r));
     journal_kill("renamed");
-    sync_folder(path, false);
-    journal.lasts = true;
+    Str *e = sync_folder(path);
+    if (e) { // after a power loss the old file could be back, without what is promised from here on
+        rt_err_str(rt_sprintf("cannot store the data: %s\n", e));
+        sys_exit(1);
+    }
     return o.n;
 }
 

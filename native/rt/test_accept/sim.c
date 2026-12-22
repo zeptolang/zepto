@@ -228,8 +228,6 @@ i64 sim_call(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f_) {
         D->calls++;
         bool hit = D->calls == fault_at, on = fault_at > 0 && D->calls >= fault_at;
         if (hit) D->last_call = n;
-        // a failed open or fsync of the folder itself, which both builds ignore: a known weakness, counted on its own
-        if (on && fault >= F_ERR && ((n == 82 && fds[a].file < 0) || (n == 56 && !strrchr((const char *)b, '/')))) D->folder = 1;
         if (hit && fault == F_KILL) { if (n == 64) half = c / 2; else _exit(99); }
         if (hit && fault == F_KILL_AFTER) after = true;
         if (hit && fault == F_ERR) { if (n == 64) half = c / 3; else return -fault_errno; }
@@ -531,7 +529,6 @@ static void crash_all(i64 step) { // every step-th call; SIM_FROM=0..step-1: whi
                     continue;
                 }
                 if (hit < 0 && refused < 0) {
-                    if (D->folder) { tally[k].known++; continue; }
                     i64 old = -1;
                     for (i64 i = 0; i < D->floor; i++) if (!strcmp(state_text(i), D->opened)) old = i;
                     printf("FOUND: %s, at call %lld (number %lld), variant %lld: %s (state %lld, confirmed %lld of %lld)\n      %.300s\n", faults[k].name, (long long)at, (long long)D->last_call,

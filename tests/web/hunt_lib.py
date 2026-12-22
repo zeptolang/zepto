@@ -24,7 +24,7 @@ atexit.register(shutil.rmtree, _tmp, True)
 
 
 def hooks():
-    """The environment for `zepto build` that makes a program obey ZEPTO_TEST_FSYNC, _KILL, _CUT and _NOBUFS:
+    """The environment for `zepto build` that makes a program obey ZEPTO_TEST_FSYNC, ZEPTO_TEST_KILL and ZEPTO_TEST_CUT:
     ZEPTO_TEST_RT names the runtime made for it (tests/test_runtime.sh). None if there is none here: the checks that need it
     are left out, and say so."""
     rt = os.environ.get("ZEPTO_TEST_RT")

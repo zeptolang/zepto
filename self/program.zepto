@@ -382,6 +382,9 @@ fn checked(prog: Program, files: [Source], dir: bool, src: str, hint: fn(str) ->
             }
         }
     }
+    for p, t in c.maybe_void {
+        if prune(t).k == KVoid { c.err(p, "", "this expression has no value") }
+    }
     rules_unchecked(c)
     order(c)
     rows(c)

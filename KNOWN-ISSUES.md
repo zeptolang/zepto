@@ -4,10 +4,9 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 
 ## Security
 
-- The example login answers faster for a name that does not exist, so names can be guessed by measuring time.
-- A login hash holds up all other requests for about 25 ms on ARM64 and for some tenths of a second on x86-64, so a flood of logins makes a service slow for everybody.
-- **One client can stall a service, without a login.** One request with 50,000 different parameters, form fields or headers keeps it busy for some seconds, one with 200,000, which fits into a form of 1 MB, for a minute; so do bodies sent in very many small chunks. The number of header lines and the length of chunk extensions have no limit, and neither have answers that a client asks for and does not read. 0.2.6 refused most of this. Until it is fixed, put a proxy in front that limits headers, addresses, forms and connections, and reads bodies completely before it passes them on.
-- **On a Mac one client can end a service**: if it sends a request and resets the connection before the service has accepted it, the program ends without a message (SIGPIPE). Linux is not concerned.
+- A login hash holds up all other requests, for about 25 ms on a fast ARM64 processor and for some tenths of a second on an x86-64 processor without SHA instructions, so a flood of logins makes a service slow for everybody.
+- **Memory has no limit.** Requests that have begun are kept whole until they are complete, without a login: 400 of 1 MB each hold about 500 MB. A number from a request in `"x" * n` can fill the machine. Limit the number of connections in a proxy, and the memory of the service in the system.
+- A part of a path may contain `..%2f`, so `read_file("files/" + name)` with a name from a request reads outside the folder. Allow only the characters that you need.
 - `fetch` with an address from a request reaches whatever the server can reach (see [SPEC-ops.md](SPEC-ops.md)).
 
 ## Services
@@ -36,4 +35,4 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 ## Compiler
 
 - A change of a copy of a part of a row is refused if nobody can see it. If the copy was also put somewhere else, for example into a list, the compiler says nothing.
-- There is no generator for x86-64 yet: every build there needs clang and lld and takes seconds.
+- The generator for x86-64 was tested on emulated processors only.

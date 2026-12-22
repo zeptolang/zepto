@@ -14,7 +14,6 @@ import collections
 import concurrent.futures as cf
 import hashlib
 import os
-import platform
 import random
 import re
 import shutil
@@ -49,8 +48,6 @@ class Ctx:
         self.known = load_known()
         self.n = 0
         self.lock = threading.Lock()
-        # x86-64 is built through LLVM, a second for each program: there most are only built, for ARM64, and few are run
-        self.cross = ["--target", "linux/arm64"] if platform.machine() == "x86_64" else []
 
     def file(self, data, ext=".zepto"):
         with self.lock:
@@ -139,9 +136,9 @@ def build_many(ctx, items, jobs):
         f = ctx.file(src)
         exe = f.with_suffix(".bin")
         t = time.time()
-        code, out, err = ctx.run("build", *ctx.cross, f, "-o", exe, timeout=10)
+        code, out, err = ctx.run("build", f, "-o", exe, timeout=10)
         if code is None:  # once more with more time: the machine may be busy
-            code, out, err = ctx.run("build", *ctx.cross, f, "-o", exe, timeout=60)
+            code, out, err = ctx.run("build", f, "-o", exe, timeout=60)
         ctx.stats["build seconds"] += time.time() - t
         return origin, src, exe, code, err, ctx.run("check", f, timeout=60)
     res = []
@@ -163,12 +160,7 @@ def build_many(ctx, items, jobs):
 
 def run_programs(ctx, progs, n):
     """Run n of the generated programs: a runtime error with its message is fine, a signal or a hang is not."""
-    for origin, src, exe in progs[:max(4, n // 30) if ctx.cross else n]:
-        if ctx.cross:
-            code, _, err = ctx.run("build", exe.with_suffix(".zepto"), "-o", exe, timeout=300)
-            if code != 0:
-                classify(ctx, src, code, err, origin)
-                continue
+    for origin, src, exe in progs[:n]:
         try:
             r = subprocess.run([str(exe)], capture_output=True, timeout=20, stdin=subprocess.DEVNULL)
             code, err = r.returncode, r.stderr.decode("utf-8", "replace")

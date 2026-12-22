@@ -210,8 +210,17 @@ fn check_args(c: Checker, e: CallX) {
 # call_value calls a function stored in a variable, a field or returned by a call.
 fn call_value(c: Checker, e: CallX) -> Type {
     let t = c.check(e.callee, none)
-    if t.k == KVar {
-        let f = fn_of(new_var(), [c.check(a, none) for a in e.args])
+    let known = t.k != KVar
+    if not known {  # g => g(1): the arguments say what g takes
+        let ps: [Type] = []
+        for i, a in enumerate(e.args) {
+            let q = new_var()
+            let at = c.check(a, none)
+            c.may_be_void(a, at)
+            c.conv(a, at, q, f"argument {i + 1}")
+            ps.append(q)
+        }
+        let f = fn_of(new_var(), ps)
         unify(t, f)
         t = f
     }
@@ -227,8 +236,10 @@ fn call_value(c: Checker, e: CallX) -> Type {
         check_args(c, e)
         return c.err(e.pos, "", f"this function takes {len(t.args)} argument(s), not {len(e.args)}")
     }
-    for i, a in enumerate(e.args) {
-        c.check_to(a, t.args[i], f"argument {i + 1}")
+    if known {
+        for i, a in enumerate(e.args) {
+            c.check_to(a, t.args[i], f"argument {i + 1}")
+        }
     }
     c.value_calls.add(e.key)
     return t.ret!
@@ -346,6 +357,7 @@ fn key_fn(c: Checker, e: CallX, el: Type) {
     }
     let k = new_var()
     c.check_to(n.x, fn_of(k, [el]), "the key")
+    c.may_be_void(n.x, prune(k))
     need_order(c, n.x.pos(), k)
 }
 
@@ -409,6 +421,7 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
         if not count(c, e, name, 0, -1, ["sep", "end"]) { return ty_void }
         for x in a {
             let t = c.check(x, none)
+            c.may_be_void(x, t)
             if t.k == KVoid or t.k == KFn {
                 c.err(x.pos(), "", "this expression has no printable value")
             }
@@ -446,12 +459,14 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
     if name == "to_json" {
         if not count(c, e, name, 1, 2, ["indent"]) { return ty_str }
         let t = c.check(a[0], none)
+        c.may_be_void(a[0], t)
         let n = named_arg(e, "indent")
         let more = a.copy()
         if n != none { more.append(n.x) }
         if len(more) > 1 { c.check_to(more[1], ty_int, "`indent`") }
         let bad = jsonable(t, false, [])
-        if t.k != KVoid and bad != "" { c.err(a[0].pos(), "", bad) }
+        if t.k == KVoid { bad = "this expression has no value" }
+        if bad != "" { c.err(a[0].pos(), "", bad) }
         return ty_str
     }
     if name == "serve" {
@@ -494,6 +509,7 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
         let body = opt[0]
         if body != none and not is_none(body) {
             let bt = c.check(body, none)
+            c.may_be_void(body, bt)
             if bt.k == KVoid {
                 return c.err(body.pos(), "", "the body is missing: this expression has no value")
             }
@@ -571,6 +587,7 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
         if name == "map" and prune(r).k == KVoid {
             return list_of(c.err(a[0].pos(), "use a `for` loop", "this function returns nothing"))
         }
+        if name == "map" { c.may_be_void(a[0], prune(r)) }
         return list_of(if name == "map" { r } else { el })
     }
     if name == "sorted" or name == "reversed" {
@@ -720,6 +737,7 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
     if name == "str" {
         if count(c, e, name, 1, 1, []) {
             let t = c.check(a[0], none)
+            c.may_be_void(a[0], t)
             if t.k == KVoid or t.k == KFn {
                 c.err(e.pos, "", "this expression has no printable value")
             }
@@ -978,10 +996,10 @@ fn map_method(c: Checker, e: CallX, t: Type, name: str) -> Type? {
         if name == "get" and is_none(a[1]) {  # m.get(k, none)
             two = false
         } else {
-            if prune(v).k == KVar {
-                if c.check(a[1], none).k == KErr { return ty_err }
-            }
-            c.check_to(a[1], v, "the default")
+            let d = c.check(a[1], if prune(v).k == KVar { none } else { v })
+            if d.k == KErr and prune(v).k == KVar { return ty_err }
+            c.may_be_void(a[1], d)
+            c.conv(a[1], d, v, "the default")
         }
     }
     if name == "keys" { return list_of(k) }
@@ -1036,6 +1054,7 @@ fn fstr(c: Checker, parts: [FmtPart]) -> [Type] {
         if x == none { continue }
         let t = c.check(x, none)
         types.append(t)
+        c.may_be_void(x, t)
         if t.k == KVoid or t.k == KFn {
             c.err(x.pos(), "", "this expression has no printable value")
             continue

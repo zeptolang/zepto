@@ -52,6 +52,7 @@ fn infer(c: Checker, e: Expr, want: Type?) -> Type {
                     }
                     let t = c.check(x, none)
                     if t.k == KVoid { t = c.err(x.pos(), "", "this expression has no value") }
+                    c.may_be_void(x, t)
                     if t.k == KNever {
                         t = new_var()
                         c.conv(x, ty_never, t, "this value")
@@ -375,6 +376,8 @@ fn compare(c: Checker, p: Pos, xs: [Expr], ops: [str]) -> Type {
         let a = prune(ts[i])
         let b = prune(ts[i + 1])
         if a.k == KErr or b.k == KErr { continue }
+        c.may_be_void(xs[i], a)
+        c.may_be_void(xs[i + 1], b)
         if op == "in" or op == "not in" {
             let el = ty_str
             if b.k == KStr {} elif b.k == KList or b.k == KSet or b.k == KMap {
@@ -386,7 +389,12 @@ fn compare(c: Checker, p: Pos, xs: [Expr], ops: [str]) -> Type {
                 c.err(p, "", f"`in` does not work on {b.str()}")
                 continue
             }
-            c.conv(xs[i], a, el, "the left side of `in`")
+            if len(xs) == 2 {
+                c.conv(xs[i], a, el, "the left side of `in`")
+            } elif not unify(a, el) {  # the comparison before it uses the same value as it is
+                c.err(p, "split the chain with `and`", f"a chained comparison needs values of one type, not {a.str()} and {el.str()}")
+                continue
+            }
             cts[i] = b
             continue
         }
@@ -444,7 +452,12 @@ fn coalesce(c: Checker, p: Pos, x: Expr, d: Expr, want: Type?) -> Type {
 }
 
 fn index(c: Checker, p: Pos, x: Expr, i: Expr) -> Type {
+    let changed = c.target_key != "" and c.target_key == expr_key(Index(p, x, i))
+    c.target_key = ""  # an assignment in x sets it for itself
     let t = c.check(x, none)
+    if changed and (t.k == KStr or t.k == KTuple) {
+        return c.err(p, "build a new one, or use a list", f"{t.str()} values cannot be changed")
+    }
     c.borrow(x)
     return match t.k {
         KErr => {
@@ -615,6 +628,7 @@ fn comp(c: Checker, kind: str, key: Expr?, val: Expr, clauses: [CompClause], wan
             return w
         }
         if t.k == KVoid { return c.err(x.pos(), "", "this expression has no value") }
+        c.may_be_void(x, t)
         if t.k == KNever {
             let v = new_var()
             c.conv(x, t, v, "this value")
@@ -649,7 +663,11 @@ fn comp(c: Checker, kind: str, key: Expr?, val: Expr, clauses: [CompClause], wan
 
 # loop_elem checks something a loop goes over and returns the element type.
 fn loop_elem(c: Checker, e: Expr) -> Type {
-    let t = c.check(e, none)
+    return elem_known(c, e, c.check(e, none))
+}
+
+# elem_known is loop_elem for a value that is checked already: t is its type.
+fn elem_known(c: Checker, e: Expr, t: Type) -> Type {
     c.borrow(e)
     let el = elem_of(t)
     if el != none { return el }
@@ -680,7 +698,7 @@ fn as_list_elem(c: Checker, e: Expr, want: Type?) -> Type {
     let t = c.check(e, list_of(want))
     let el = elem_of(t)
     if el != none { return el }
-    return loop_elem(c, e)
+    return elem_known(c, e, t)
 }
 
 fn lambda(c: Checker, p: Pos, params: [Param], rt: TypeExpr?, body: Block, want: Type?) -> Type {
@@ -691,7 +709,7 @@ fn lambda(c: Checker, p: Pos, params: [Param], rt: TypeExpr?, body: Block, want:
         }
         ret = want.ret!
     }
-    if rt != none { ret = c.typ(rt) }
+    if rt != none { ret = c.result_typ(rt) }
     let saved = c.fn_ctx
     let nn = c.non_none
     if c.early { c.forget_absent() }  # a function value in a global runs when the program may have changed them
@@ -711,7 +729,11 @@ fn lambda(c: Checker, p: Pos, params: [Param], rt: TypeExpr?, body: Block, want:
             unify(ret, ty_void)
         } else {
             let ok, val = c.tail(body.stmts[-1])
-            if not (ok and val and not c.silent(body.stmts[-1])) and not returns_value(body) { unify(ret, ty_void) }
+            let never = match body.stmts[-1] {  # `x => fail("stop")` fits every result
+                ExprS(_, x) => c.gone(x)
+                _ => false
+            }
+            if not (ok and val and not c.silent(body.stmts[-1])) and not returns_value(body) and not never { unify(ret, ty_void) }
         }
     }
     c.body(body, ret, "this function")
@@ -733,6 +755,7 @@ fn match_expr(c: Checker, p: Pos, x: Expr, arms: [Arm], want: Type?, val: bool) 
     } elif t.k == KVoid {
         t = c.err(x.pos(), "", "this expression has no value")
     }
+    c.may_be_void(x, t)
     let saved = c.non_none
     let none_seen = false
     let covered = false

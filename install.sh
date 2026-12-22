@@ -59,9 +59,6 @@ main() { # a function, so that a download that breaks off runs nothing
     ln -sf "../$name/bin/zepto" "$home/bin/zepto"
     "$home/$name/lib/zepto/zc" > /dev/null 2>&1 || [ $? -lt 126 ] || die "Zepto is in $home/$name, but this system does not run its compiler"
     echo "Installed $("$home/bin/zepto" version) in $home/$name"
-    if [ $system = linux-amd64 ] && ! { command -v clang && command -v ld.lld; } > /dev/null; then
-        echo "Programs for x86-64 are compiled with clang and ld.lld, version 18 or newer, which are missing: apt install clang lld"
-    fi
     case ":$PATH:" in
     *":$home/bin:"*) ;;
     *) printf 'To have the command `zepto`, add this line to the profile of your shell:\n    export PATH="%s/bin:$PATH"\n' "$home" ;;

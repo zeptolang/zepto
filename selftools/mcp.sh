@@ -1,6 +1,7 @@
 #!/bin/sh
-# zepto mcp [FOLDER]: a server for agents (Model Context Protocol) on stdin and stdout. Its tools see only FOLDER,
-# the current one if none is given. Everything is decided in selftools/mcp.zepto; here is only what a program in
+# zepto mcp [FOLDER]: a server for agents (Model Context Protocol) on stdin and stdout. Its tools take only
+# paths in FOLDER, the current one if none is given; a program that they run may do all that its user may.
+# Everything is decided in selftools/mcp.zepto; here is only what a program in
 # Zepto cannot do: wait for the next piece of input, start programs, and stop them. Nothing that a client sends is
 # ever read by this shell as a command: it gets numbers of calls, and paths and arguments as lines of files.
 #   ZEPTO_ZC is the compiler (default build/zc), ZEPTO_RT and ZEPTO_TLS its runtime.

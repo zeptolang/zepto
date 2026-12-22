@@ -1,0 +1,71 @@
+# Every expression is checked one time, so a value in it is converted one time (int to float, a value to an optional).
+let f = 0.0
+let o: int? = none
+
+struct S {
+    o: [str]?
+    f: float = 0.0
+
+    fn has(self, x: str) -> bool {
+        return x in (self.o ?? []) and self.f == 3.0
+    }
+}
+
+fn ap(g: fn() -> int) -> int {
+    return g()
+}
+
+fn main() {
+    let ls = [[1, 2], [3, 4]]
+    ls[ap(() => {
+        f = 1
+        return 0
+    })][0] = 5
+    print(ls, f)
+    ls[ap(() => {
+        o = 7
+        return 1
+    })][1] += 5
+    print(ls, o)
+    let m = {"a": [1.5]}
+    m["a"][ap(() => {
+        f += 1
+        return 0
+    })] += 1
+    print(m, f)
+    let n: {int: {str: float?}} = {1: {}}
+    n[ap(() => {
+        f = 3
+        o = 8
+        return 1
+    })]["k"] = 2
+    print(n, f, o)
+    let i = 3
+    if S(["a", "b"], i).has("a") { print("has") }
+    let seen = {}
+    let l: [str?] = seen.setdefault("a", ["x", none])
+    print(l)
+    let h = g => g([i, 2.5])
+    print(h((xs: [float]) => xs))
+    let k = g => {
+        let ys = [1.0]
+        ys.extend(g([i, 2.5]))
+        return ys
+    }
+    print(k((xs: [float]) => xs))
+    print(i == 3 in [3, 4], i < 3 in [3, 4])
+    in_an_index()
+}
+
+# A block in an index of what is assigned to.
+fn in_an_index() {
+    let grid = [[0, 0], [0, 0]]
+    let b: big = 1
+    let o: int? = none
+    grid[if len(grid) == 2 {
+        b += len(grid)
+        o = len(grid)
+        1
+    } else { 0 }][0] = 7
+    print(b, o, grid)
+}

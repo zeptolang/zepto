@@ -1,0 +1,8 @@
+changed_parts.zepto:11:26: error: `upd` changes its `p`, but it gets a copy: a part of a row is changed through the row
+        upd(body, Box.get(1)!.part)
+                             ^
+    help: take it out, change it and put it back: `let x = row.part`, `upd(x)`, `row.part = x`
+changed_parts.zepto:19:7: error: str values cannot be changed
+        })[0] = "x"
+          ^
+    help: build a new one, or use a list

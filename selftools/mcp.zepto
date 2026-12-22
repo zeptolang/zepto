@@ -680,7 +680,7 @@ fn mcp_command(a: [str]) -> int {
     } elif len(a) in [5, 6] and a[1] == "end" {
         mcp_end(f"{a[2]}/{a[3]}", int(a[4]), if len(a) == 6 { a[5] } else { "" })
     } else {
-        eprint("usage: zepto mcp [FOLDER]   a server for agents on stdin and stdout; its tools see only FOLDER (selftools/mcp.sh)")
+        eprint("usage: zepto mcp [FOLDER]   a server for agents on stdin and stdout; its tools take only paths in FOLDER; a program they run may do all that you may (selftools/mcp.sh)")
         return 2
     }
     return 0

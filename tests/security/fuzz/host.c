@@ -72,6 +72,9 @@ i64 rt_arena_changes;
 void (*rt_gc_more)(void);
 void rt_gc_owe(u64 bytes) { (void)bytes; }
 void rt_gc_poll(void) {}
+void rt_gc_try(void) {}
+void rt_reserve(bool on) { (void)on; }
+u64 rt_made(void) { return 0; }
 void rt_gc_scan(void *from, void *to) { (void)from, (void)to; }
 bool rt_room(u64 bytes) { return (void)bytes, true; }
 bool rt_room_to_grow(void) { return true; }

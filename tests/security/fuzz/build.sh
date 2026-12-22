@@ -53,7 +53,7 @@ for name in "$@"; do
 static inline i64 sys_darwin_pair(i64 n, i64 a, i64 b, i64 c, i64 *second) { (void)n, (void)a, (void)b, (void)c, (void)second; __builtin_trap(); }
 #endif
 END
-        (cd disk && for f in table journal json desc map list strings str float big files misc form schema schema_types math fmt acc; do
+        (cd disk && for f in table pack parts index journal json desc map list strings str float big files misc form schema schema_types math fmt acc; do
             $CC $flags -fsanitize=fuzzer-no-link -c $f.c -o $f.o || exit 1
         done && $CC $flags -fsanitize=fuzzer fuzz_data.c *.o -Wl,-stack_size,0x10000000 -o "$out/fuzz_data") || exit 1
         continue

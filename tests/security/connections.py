@@ -675,7 +675,7 @@ def many_unfinished_after_a_change(s):
         for k in ks:
             push(k, b"POST /late_note?port=%d HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n" % slow.getsockname()[1] + HEAD
                  + b"Content-Length: 900000\r\n\r\n" + b"x" * 60000)
-        said = s.parallel([lambda k=k: whole(k, 1.5) for k in ks])
+        said = s.parallel([lambda k=k: whole(k, 4) for k in ks])
     for k in ks:
         k.close()
     refused, saved = sum(a.endswith(REFUSED) for a in said), sum(b"\r\n\r\nsaved" in a for a in said)

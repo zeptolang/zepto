@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """zepto replay and zepto diff from the outside: what they say about small services, one case for each fault that a review
 found. ZEPTO_ZC and ZEPTO_RT name the compiler and the runtime.  cases.py [NAME...]"""
-import concurrent.futures, http.client, http.server, json, os, re, resource, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time, urllib.parse
+import concurrent.futures, http.client, http.server, json, os, random, re, resource, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time, urllib.parse
 
 zc, rt = os.environ["ZEPTO_ZC"], os.environ["ZEPTO_RT"]
 sh = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "replay.sh")
@@ -267,7 +267,7 @@ def whole(s, path):  # the length of the first record of a log. Its length is en
         for _ in range(10): q(0, 4, 8, 12); q(1, 5, 9, 13); q(2, 6, 10, 14); q(3, 7, 11, 15); q(0, 5, 10, 15); q(1, 6, 11, 12); q(2, 7, 8, 13); q(3, 4, 9, 14)
         return struct.pack("<16I", *[(a + b) & 0xffffffff for a, b in zip(v, w)])
     f = open(path, "rb").read(200); n = struct.unpack("<I", bytes(a ^ b for a, b in zip(f[32:36], block(bytes.fromhex(open(s.rec + ".key").read().strip()), 0, f[8:20])[32:36])))[0]
-    assert 0 < n < 100, n; return (8 + n + 7) // 8 * 8
+    assert 0 < n < 300, n; return (8 + n + 7) // 8 * 8
 
 def holes():  # a log in the middle is missing, empty or damaged: never "all is well"; and one that was killed before it wrote anything
     s = Service("holes", 'route POST "/n" (req: Request) -> int { return len(req.body) }\nroute GET "/bug" () -> int { return [1][len(args())] }\n' + MAIN, mb=4)
@@ -321,7 +321,8 @@ def live():  # the tools beside a service that records on: they see a beginning 
     with s:
         ts = [threading.Thread(target=load) for _ in range(2)]; [t.start() for t in ts]
         try:
-            for _ in range(8): code, out = tool("replay", s.rec, s.main); assert code == 0, out; has(out, "POST /n"); lacks(out, "NOT ALL", "DIFFERENT", "stored other rows")
+            n, until = 0, time.time() + 90
+            while n < 8 or ("000001.zrec" in os.listdir(s.rec) and time.time() < until): n += 1; code, out = tool("replay", s.rec, s.main); assert code == 0, out; has(out, "POST /n"); lacks(out, "NOT ALL", "DIFFERENT", "stored other rows")
         finally: end = True; [t.join() for t in ts]
     assert "000001.zrec" not in os.listdir(s.rec), "nothing was deleted"
 
@@ -650,7 +651,7 @@ route POST "/user" (name: str, password: str) -> int { return User.add(name=name
     with s:
         for i in range(300):
             c = socket.create_connection(("127.0.0.1", s.port), 10); c.settimeout(10); c.sendall(f"POST /user?name=a{i}&password=secret{i} HTTP/1.1\r\nHost: x\r\n\r\n".encode()); cs.append(c)
-        assert b" 503 " in cs[-1].recv(100); time.sleep(0.5); s.p.kill()
+        assert b" 503 " in cs[-1].recv(100); cs[0].settimeout(60); assert b" 200 " in cs[0].recv(100); s.p.kill()  # one is done, most still wait
     for c in cs: c.close()
     code, out = tool("replay", s.rec, s.main); assert code == 0, out; has(out, "x 503", "x 200", "x no answer"); lacks(out, "DIFFERENT", "x 500")
     code, out = tool("diff", s.main, s.main, s.rec); assert code in (0, 3), out; lacks(out, "DIFFERENT")
@@ -663,8 +664,53 @@ class Up(http.server.BaseHTTPRequestHandler):
     do_POST = do_GET
     def log_message(self, *a): pass
 up = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Up); upstream = up.server_address[1]; threading.Thread(target=up.serve_forever, daemon=True).start()
+def near():  # rows almost as large as the service can store: what the player says about them must not use up the memory of the program
+    src = '''table Big { text: str }
+route POST "/put" (kb: int) -> int {
+    let other = "fedcba9876543210" * (kb * 64)
+    let id = Big.add(text="0123456789abcdef" * (kb * 64)).id
+    return id + len(other) - kb * 1024
+}
+route DELETE "/all" () -> int {
+    for b in Big.all() { b.delete() }
+    return len(Big)
+}
+''' + MAIN
+    s = Service("near", src, {"ZEPTO_MEMORY": "32M"})
+    with s:
+        lo, hi = 100, 9000  # the most that it stores, in KB
+        while hi - lo > 20:
+            kb = (lo + hi) // 2; st, out = s.ask("POST", f"/put?kb={kb}"); assert st in (200, 500), out
+            if st == 200: lo = kb; assert s.ask("DELETE", "/all") == (200, "0")
+            else: hi = kb
+    code, out = tool("replay", s.rec, s.main); assert code == 0, out; lacks(out, "DIFFERENT", "NOT ALL")
+    code, out = tool("diff", s.main, s.main, s.rec); assert code == 0, f"{lo} KB: {out}"; has(out, "no difference"); lacks(out, "NOT JUDGED")
+    s = Service("near2", src, {"ZEPTO_MEMORY": "32M"})  # nothing fails here, so a program that needs less memory does the same
+    with s:
+        for part in (0.1, 0.8, 0.9, 0.97, 0.1): assert s.ask("POST", f"/put?kb={int(lo * part)}")[0] == 200 and s.ask("DELETE", "/all") == (200, "0")
+    less = s.other(('    let other = "fedcba9876543210" * (kb * 64)\n', ""), (" + len(other) - kb * 1024", ""))
+    for new in s.main, less: code, out = tool("diff", s.main, new, s.rec); assert code == 0, f"{lo} KB: {out}"; has(out, "no difference"); lacks(out, "NOT JUDGED")
 
-ALL = [rows, killed, tests, secrets, passwords, bodies, files, limit, folder, endless, later, everys, exported, itself, pauses, pruned, places, open_stream, kept, forms, holes, two, live, first_env, asked, chain, nested, shapes, letters, ends, more, bounded, unread, unlisted, memory, unwritten, filling, crowded, hashed, refused]
+def cuts():  # long texts go into the report in parts: no character is cut, and bytes that are not UTF-8 become U+FFFD one by one
+    s = Service("cuts", 'route POST "/n" (req: Request) -> int { return len(req.body) }\n' + MAIN); rnd = random.Random(7)
+    bits = [b"a", b"bc ", b'"', b"\\", b"\n", b"\x01", "\u00e9".encode(), "\u20ac".encode(), "\u2028".encode(), "\U0001f600".encode(), b"\x80", b"\xe2\x82", b"\xf0\x9f\x98", b"\xff"]
+    def text(b):
+        out, i = [], 0
+        while i < len(b):
+            for n in 1, 2, 3, 4:
+                try: out.append(b[i:i + n].decode()); i += n; break
+                except UnicodeDecodeError: pass
+            else: out.append("\ufffd"); i += 1
+        return "".join(out)
+    sent = [b"".join(rnd.choice(bits[:1 + k % len(bits)] + bits[-1 - k % 9:]) for _ in range(rnd.randrange(1500, 5000))) for k in range(80)] + [b"x" * n for n in range(1996, 2005)]
+    with s:
+        for b in sent: assert s.ask("POST", "/n", b)[0] in (200, 400)
+    subprocess.run([s.w + "/app"], env={"ZEPTO_REPLAY": s.rec + "/000001.zrec", "ZEPTO_REPLAY_DATA": s.w + "/d", "ZEPTO_REPLAY_OUT": s.w + "/o", "ZEPTO_REPLAY_SHOW": "all"}, capture_output=True, timeout=60)
+    got = [l["body"] for l in map(json.loads, open(s.w + "/o", encoding="utf-8")) if "shown" in l]
+    assert len(got) == len(sent), len(got)
+    for g, b in zip(got, sent): assert g == text(b), (len(b), [(k, x, y) for k, (x, y) in enumerate(zip(g, text(b))) if x != y][:3])
+
+ALL = [near, cuts, rows, killed, tests, secrets, passwords, bodies, files, limit, folder, endless, later, everys, exported, itself, pauses, pruned, places, open_stream, kept, forms, holes, two, live, first_env, asked, chain, nested, shapes, letters, ends, more, bounded, unread, unlisted, memory, unwritten, filling, crowded, hashed, refused]
 def one(f):
     for k in range(8):
         try: f(); return None

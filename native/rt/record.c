@@ -1016,22 +1016,71 @@ static _Noreturn void play_die(Str *s) {
     sys_exit(4);
 }
 
-static void say(Buf *b) { // a line of JSON
-    buf_c(b, "\n");
-    i64 at = 0;
-    while (at < b->n) {
-        i64 r = sys_write(pl.out, b->p + at, b->n - at);
+// What the player says: JSON, a line each. It goes through places of its own and not through the heap, for a playback gives the
+// program the memory that the service had, and nothing that the player says may come out of that.
+static struct {
+    i64 n;
+    bool some;
+    u8 b[1 << 14];
+} line;
+static void line_out(void) {
+    for (i64 at = 0; at < line.n;) {
+        i64 r = sys_write(pl.out, line.b + at, line.n - at);
+        if (r == -E_INTR) continue;
         if (r <= 0) break;
         at += r;
     }
+    line.n = 0;
 }
-static void key(Buf *b, const char *k) { buf_c(b, b->n > 1 ? ", \"" : "\""), buf_c(b, k), buf_c(b, "\": "); }
-static void say_num(Buf *b, const char *k, i64 v) { key(b, k), buf_str(b, rt_sprintf("%d", v)); }
-static void say_str(Buf *b, const char *k, Str *s) { key(b, k), json_add_str(b, s); }
-static void say_hash(Buf *b, const char *k, u64 h) {
+static void line_add(const u8 *p, i64 n) {
+    while (n > 0) {
+        if (line.n == sizeof line.b) line_out();
+        i64 k = (i64)sizeof line.b - line.n;
+        if (k > n) k = n;
+        memcpy(line.b + line.n, p, (u64)k);
+        line.n += k, p += k, n -= k;
+    }
+}
+static void line_c(const char *s) {
+    i64 n = 0;
+    while (s[n]) n++;
+    line_add((const u8 *)s, n);
+}
+static void key(const char *k) { line_c(line.some ? ", \"" : "{\""), line_c(k), line_c("\": "), line.some = true; }
+static void say(void) { line_c("}\n"), line_out(), line.some = false; } // the end of the line
+static void say_num(const char *k, i64 v) {
+    u8 t[24];
+    int i = sizeof t;
+    u64 n = v < 0 ? 0 - (u64)v : (u64)v;
+    do t[--i] = (u8)('0' + n % 10);
+    while (n /= 10);
+    if (v < 0) t[--i] = '-';
+    key(k), line_add(t + i, (i64)sizeof t - i);
+}
+static void say_bytes(const char *k, const u8 *p, i64 n) {
+    enum { PART = 2000 };
+    static u8 room[6 * PART + 64]; // the most that a part becomes, so json_add_str never asks for more
+    key(k), line_c("\"");
+    while (n > 0) {
+        i64 m = n;
+        if (m > PART) { // not in the middle of a character
+            for (m = PART; m > PART - 3 && (p[m] & 0xC0) == 0x80;) m--;
+            if ((p[m] & 0xC0) == 0x80) m = PART; // four bytes that only go on: no character reaches over this place
+        }
+        Buf b = {0};
+        b.p = room, b.cap = sizeof room;
+        Str part = {m, p};
+        json_add_str(&b, &part);
+        line_add(b.p + 1, b.n - 2); // without its quotes
+        p += m, n -= m;
+    }
+    line_c("\"");
+}
+static void say_str(const char *k, Str *s) { say_bytes(k, s->p, s->len); }
+static void say_hash(const char *k, u64 h) {
     u8 t[16];
     for (int i = 0; i < 16; i++) t[i] = (u8)"0123456789abcdef"[h >> (60 - 4 * i) & 15];
-    say_str(b, k, str_new(t, 16));
+    say_bytes(k, t, 16);
 }
 
 static u8 *read_whole(Str *path, i64 *n) {
@@ -1308,19 +1357,13 @@ static void play_start(Str *log) {
     if (!pl.all || rt_limit < pl.all) pl.all = rt_limit, pl.all_words = pl.most_words;
     if (!pl.one || rt_limit_one < pl.one) pl.one = rt_limit_one;
     rec_run = 1, limits();
-    Buf b = {0};
-    buf_c(&b, "{");
-    say_num(&b, "begins", pl.first), say_num(&b, "log", pl.log);
-    buf_c(&b, "}");
-    say(&b);
+    say_num("begins", pl.first), say_num("log", pl.log);
+    say();
 }
 
 _Noreturn void play_differs(i64 rec, Str *what) {
-    Buf b = {0};
-    buf_c(&b, "{");
-    say_num(&b, "differs", rec - 1), say_num(&b, "held", pl.held ? pl.held[rec] | (pl.held_env ? HELD_ENV : 0) | (pl.rows_off ? HELD_ROWS : 0) | (pl.short_of ? HELD_MEMORY : 0) | (pl.small ? HELD_SMALL : 0) : 0), say_str(&b, "what", what);
-    buf_c(&b, "}");
-    say(&b);
+    say_num("differs", rec - 1), say_num("held", pl.held ? pl.held[rec] | (pl.held_env ? HELD_ENV : 0) | (pl.rows_off ? HELD_ROWS : 0) | (pl.short_of ? HELD_MEMORY : 0) | (pl.small ? HELD_SMALL : 0) : 0), say_str("what", what);
+    say();
     flushOut();
     sys_exit(3);
 }
@@ -1359,12 +1402,9 @@ static Ev *peek(void) {
 // after it either. So the playback ends here, and nothing is made up.
 extern void (*rt_tx_undo)(void); // web.c
 static _Noreturn void cut(Str *why) {
-    Buf b = {0};
-    buf_c(&b, "{");
-    say_num(&b, "cut", rec_run - 1);
-    if (why) say_str(&b, "what", why);
-    buf_c(&b, "}");
-    say(&b);
+    say_num("cut", rec_run - 1);
+    if (why) say_str("what", why);
+    say();
     if (rt_tx_undo) rt_tx_undo();
     pl.at = pl.end, pl.ended = true;
     rec_finish(), sys_exit(0);
@@ -1390,11 +1430,8 @@ static bool beyond(void) {
 static void cut_loose(void) {
     if (!beyond()) return;
     if (rec_run == 1) cut(0);
-    Buf b = {0};
-    buf_c(&b, "{");
-    say_num(&b, "cut", rec_run - 1);
-    buf_c(&b, "}");
-    say(&b);
+    say_num("cut", rec_run - 1);
+    say();
     if (rt_tx_undo) rt_tx_undo();
     for (;;) play_yield(); // it never goes on
 }
@@ -1530,11 +1567,8 @@ static Ev *take(int kind) {
 }
 
 static void missing(Str *what) { // loose mode: the program asks for something that the recorded one never asked for
-    Buf b = {0};
-    buf_c(&b, "{");
-    say_num(&b, "missing", rec_run - 1), say_str(&b, "what", what);
-    buf_c(&b, "}");
-    say(&b);
+    say_num("missing", rec_run - 1), say_str("what", what);
+    say();
 }
 
 // --- values ---
@@ -1599,14 +1633,11 @@ extern Str *rt_route_trace; // core.c: the lines "    at file:line" of the failu
 
 // {"what": run, "is": value, "k1": "s1", ...}
 static void fact(const char *what, i64 is, const char *k1, Str *s1, const char *k2, Str *s2, const char *k3, Str *s3) {
-    Buf b = {0};
-    buf_c(&b, "{");
-    say_num(&b, what, rec_run - 1), say_num(&b, "is", is);
-    if (k1) say_str(&b, k1, s1);
-    if (k2) say_str(&b, k2, s2);
-    if (k3) say_str(&b, k3, s3);
-    buf_c(&b, "}");
-    say(&b);
+    say_num(what, rec_run - 1), say_num("is", is);
+    if (k1) say_str(k1, s1);
+    if (k2) say_str(k2, s2);
+    if (k3) say_str(k3, s3);
+    say();
 }
 
 Str *rec_known(int kind) {
@@ -1623,8 +1654,8 @@ void rec_failed(Str *why) {
     if (rec_on == REC_PLAY) fact("failed", 0, "why", why, "trace", rt_route_trace ? rt_route_trace : S(""), 0, 0);
 }
 
-void rec_wrote(const u8 *line, i64 n) {
-    u64 h = rec_hash(line, n);
+void rec_wrote(const u8 *row, i64 n) {
+    u64 h = rec_hash(row, n);
     if (rec_on == REC_WRITE) {
         if (begin(K_WROTE)) put(&h, 7), end();
         return;
@@ -1635,12 +1666,9 @@ void rec_wrote(const u8 *line, i64 n) {
     if (e) memcpy(&was, e->p, 7);
     bool same = e ? was == h << 8 >> 8 : pl.loose && beyond();
     if (rec_run > 1) {
-        Buf b = {0};
-        buf_c(&b, "{");
-        say_num(&b, "wrote", rec_run - 1), say_hash(&b, "hash", h), say_num(&b, "same", same);
-        if (pl.loose || shown(rec_run)) say_str(&b, "line", str_new(line, n - 1));
-        buf_c(&b, "}");
-        say(&b);
+        say_num("wrote", rec_run - 1), say_hash("hash", h), say_num("same", same);
+        if (pl.loose || shown(rec_run)) say_bytes("line", row, n - 1);
+        say();
     }
     if (same || pl.loose) return;
     if (!pl.rows_off && !(pl.held[rec_run] & HELD_PASSWORD)) play_differs(rec_run, S("the program stores other rows"));
@@ -1649,11 +1677,11 @@ void rec_wrote(const u8 *line, i64 n) {
 
 // A run that an earlier log began: a player that begins with this log does not have it, so it gets what the run stores.
 // (One that begins with the earlier log runs it, and passes over this.)
-void rec_stored(const u8 *line, i64 n) {
+void rec_stored(const u8 *row, i64 n) {
     if (rec_on != REC_WRITE || !foreign() || !begin(K_FOREIGN)) return;
     Small b = {0};
     num(&b, (u64)rec_run - 1), num(&b, (u64)io_calls), put_small(&b);
-    if (n <= w.limit / 2) put(line, n); // nothing: the playback ends there
+    if (n <= w.limit / 2) put(row, n); // nothing: the playback ends there
     end();
 }
 
@@ -2286,11 +2314,8 @@ void rec_done(i64 rec, Str *why, bool every) {
         if (why && every) rec_failed(why);
         if (!pl.loose && rec > 1) take(K_DONE);
         if (every || pl.sent_n) {
-            Buf b = {0};
-            buf_c(&b, "{");
-            say_num(&b, "done", rec - 1), say_num(&b, "ok", why == 0);
-            buf_c(&b, "}");
-            say(&b);
+            say_num("done", rec - 1), say_num("ok", why == 0);
+            say();
         }
     }
     rec_run = 0;
@@ -2332,14 +2357,11 @@ void rec_answer(i64 rec, i64 status, Str *wire) {
         was = word(in.p);
     }
     pl.answered[rec] = 1;
-    Buf b = {0};
-    buf_c(&b, "{");
-    say_num(&b, "answer", rec - 1), say_num(&b, "status", status), say_hash(&b, "hash", h);
-    say_num(&b, "sent", pl.ans[rec] != 0), say_num(&b, "same", !pl.ans[rec] || (was == h && was_status == status));
+    say_num("answer", rec - 1), say_num("status", status), say_hash("hash", h);
+    say_num("sent", pl.ans[rec] != 0), say_num("same", !pl.ans[rec] || (was == h && was_status == status));
     bool want = shown(rec);
-    if (want) say_str(&b, "text", wire);
-    buf_c(&b, "}");
-    say(&b);
+    if (want) say_str("text", wire);
+    say();
     if (want && !pl.show_all) copy_file(pl.data ? pl.data : S(""), rt_sprintf("%s.after-%d", pl.data ? pl.data : S("state"), rec - 1), -1);
     if (!pl.loose && pl.ans[rec] && was != h)
         play_differs(rec, was_status != status ? rt_sprintf("the answer has the status %d; when it was recorded it was %d", status, was_status)
@@ -2359,12 +2381,9 @@ void rec_sent(Str *payload) {
     bool same = e ? word(e->p) == h : pl.loose && beyond();
     if (e && !same && !pl.loose) play_differs(rec_run, S("the stream sends another text"));
     pl.sent_n++;
-    Buf b = {0};
-    buf_c(&b, "{");
-    say_num(&b, "sent", rec_run - 1), say_hash(&b, "hash", h), say_num(&b, "same", same);
-    if (shown(rec_run)) say_str(&b, "text", payload);
-    buf_c(&b, "}");
-    say(&b);
+    say_num("sent", rec_run - 1), say_hash("hash", h), say_num("same", same);
+    if (shown(rec_run)) say_str("text", payload);
+    say();
 }
 
 void rec_step(i64 flags) {
@@ -2387,11 +2406,8 @@ i64 play_step(Str *payload) {
 
 // Why the playback ends before the recording does, or goes on without something.
 static void gap(Str *why, bool on) {
-    Buf b = {0};
-    buf_c(&b, "{");
-    say_num(&b, "gap", on ? 2 : 1), say_str(&b, "what", why);
-    buf_c(&b, "}");
-    say(&b);
+    say_num("gap", on ? 2 : 1), say_str("what", why);
+    say();
 }
 
 void rec_sync(bool lost) { event(lost ? K_LOST : K_SYNC, 0, false); }
@@ -2433,11 +2449,8 @@ void play_next(PlayStep *s) {
             s->kind = e->kind == K_REQ ? PLAY_REQ : e->kind == K_EVERY ? PLAY_EVERY : PLAY_RESUME;
             if (e->kind == K_EVERY) {
                 s->index = (i64)rnum(&in);
-                Buf b = {0};
-                buf_c(&b, "{");
-                say_num(&b, "every", e->run - 1), say_num(&b, "index", s->index), say_num(&b, "ms", e->ms);
-                buf_c(&b, "}");
-                say(&b);
+                say_num("every", e->run - 1), say_num("index", s->index), say_num("ms", e->ms);
+                say();
                 if (s->index >= 0 && s->index < 64) s->index = pl.everys[s->index];
             }
             if (e->kind == K_REQ) {
@@ -2486,22 +2499,16 @@ void play_next(PlayStep *s) {
 }
 
 void play_req_info(i64 rec, Str *method, Str *path, Str *route) {
-    Buf b = {0};
-    buf_c(&b, "{");
-    say_num(&b, "request", rec - 1), say_num(&b, "ms", pl.ms), say_str(&b, "method", method), say_str(&b, "path", path);
-    if (route) say_str(&b, "route", route);
-    buf_c(&b, "}");
-    say(&b);
+    say_num("request", rec - 1), say_num("ms", pl.ms), say_str("method", method), say_str("path", path);
+    if (route) say_str("route", route);
+    say();
     if (!shown(rec)) return;
     Ev *e = &pl.ev[pl.at];
     In in = in_of(e);
     rnum(&in), rnum(&in), rnum(&in);
     i64 flags = (i64)rnum(&in), nhead = (i64)rnum(&in), nbody = (i64)rnum(&in);
-    b.n = 0;
-    buf_c(&b, "{");
-    say_num(&b, "shown", rec - 1), say_num(&b, "flags", flags), say_str(&b, "head", str_new(in.p, nhead)), say_str(&b, "body", str_new(in.p + nhead, nbody));
-    buf_c(&b, "}");
-    say(&b);
+    say_num("shown", rec - 1), say_num("flags", flags), say_bytes("head", in.p, nhead), say_bytes("body", in.p + nhead, nbody);
+    say();
     if (pl.data && !pl.show_all) copy_file(pl.data, rt_sprintf("%s.before-%d", pl.data, rec - 1), -1);
 }
 
@@ -2528,23 +2535,17 @@ void rec_finish(void) {
     if (pl.hole) gap(pl.hole, false);
     i64 left = 0;
     for (i64 r = pl.first + 1; r <= pl.nruns; r++) left += pl.ans[r] != 0 && !pl.answered[r] && r > 1;
-    Buf b = {0};
-    buf_c(&b, "{");
-    say_num(&b, "end", pl.nruns - 1), say_num(&b, "first", pl.first), say_num(&b, "unanswered", left), say_num(&b, "logs", pl.bases + 1), say_num(&b, "stopped", !pl.ended);
-    if (pl.damaged) say_num(&b, "damaged", pl.damaged);
-    buf_c(&b, "}");
-    say(&b);
+    say_num("end", pl.nruns - 1), say_num("first", pl.first), say_num("unanswered", left), say_num("logs", pl.bases + 1), say_num("stopped", !pl.ended);
+    if (pl.damaged) say_num("damaged", pl.damaged);
+    say();
 }
 
 // --- what a run saw: the tool links the program that it plays back to these instead of the functions of table.c ---
 
 static void saw(TableDecl *t, i64 id) {
     if (rec_on != REC_PLAY || pl.show_all || !shown(rec_run)) return;
-    Buf b = {0};
-    buf_c(&b, "{");
-    say_num(&b, "saw", rec_run - 1), say_str(&b, "table", t->name), say_num(&b, "id", id);
-    buf_c(&b, "}");
-    say(&b);
+    say_num("saw", rec_run - 1), say_str("table", t->name), say_num("id", id);
+    say();
 }
 Row rec_table_get(TableDecl *t, i64 id) {
     Row r = table_get(t, id);

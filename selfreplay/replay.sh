@@ -100,6 +100,9 @@ play() {
         ZEPTO_REPLAY_EVERYS="${7-}" "$1" > /dev/null 2> "$tmp/err" < /dev/null 3<&- &
     player=$!
     rm -f "$tmp/stuck"
+    # Without the trap for a moment: the shell of Debian (dash) loses a signal that comes before a new process has put the traps
+    # of its parent away, and a short playback is over that soon. Then it would wait for the guard, and call the program stuck.
+    trap - TERM
     (
         still=0 was=
         while sleep 1; do
@@ -109,6 +112,7 @@ play() {
         done
     ) > /dev/null 2>&1 3<&- &
     guard=$!
+    trap 'exit 143' TERM
     wait $player 2> /dev/null
     code=$?
     player= # ended: its number may soon belong to another program, so nothing may send it a signal

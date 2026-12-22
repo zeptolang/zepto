@@ -1,4 +1,4 @@
-// Added to the end of gc.c for the check mode of llgen.go (rt.sh with CHECK=1). The block at i of page pg of an arena
+// Added to the end of gc.c for the check mode of selfll/ (rt.sh with CHECK=1), the part after //--- to store.c. The block at i of page pg of an arena
 // knows how many bytes were asked for: want[pg * 1024 + i], 0 for a free one.
 #define WANT(a) (*(u16 **)((u8 *)(a) + HEAD_PAGES * PAGE - 8))
 
@@ -24,6 +24,8 @@ extern char image_start[] __asm("segment$start$__TEXT"), data_start[] __asm("seg
 extern char image_start[] __asm("__ehdr_start"), data_start[] __asm("__data_start"), data_end[] __asm("_end");
 #endif
 
+i64 store_check(u64 p, u64 size);
+
 // rt_check is 0 if the size bytes at p lie in one living block, in the program itself or on its stack.
 i64 rt_check(u64 p, u64 size, i64 store) {
     if (p >= (u64)(store ? data_start : image_start) && p + size <= (u64)data_end) return 0;
@@ -46,7 +48,7 @@ i64 rt_check(u64 p, u64 size, i64 store) {
         if (a->state[pg] == P_CONT) pg -= a->back[pg];
         return a->state[pg] == P_LARGE && off - pg * PAGE + size <= a->lsize[pg] ? 0 : 5;
     }
-    return 1;
+    return store_check(p, size);
 }
 
 void flushOut(void);
@@ -55,4 +57,23 @@ _Noreturn void rt_check_fail(const char *msg, i64 value) {
     Str *s = rt_sprintf("llcheck: %c (value %d)\n", msg, value);
     sys_write(2, s->p, s->len);
     sys_exit(99);
+}
+//---
+
+// The same for the memory of the tables: 0 if the size bytes at p lie in one block that is in use or waits (store.h), 1 if
+// p points to none of its arenas. A block may be a few bytes larger than what was asked for.
+i64 store_check(u64 p, u64 size) {
+    for (i64 k = 0; k < store_narenas; k++) {
+        SArena *s = (SArena *)store_arenas[k];
+        Arena *a = &s->a;
+        u64 off = p - (u64)s, pg = off / PAGE;
+        if (off >= a->npages * PAGE) continue;
+        if (a->npages != ARENA_PAGES) pg = pg < HEAD_PAGES ? 0 : HEAD_PAGES;
+        else if (a->state[pg] == P_CONT) pg -= a->back[pg];
+        if (a->state[pg] == P_LARGE) return a->mark[pg][0] & 1 && off - pg * PAGE + size <= a->lsize[pg] ? 0 : 7;
+        if (a->state[pg] != P_SMALL) return 8;
+        u64 cs = sizes[a->cls[pg]], i = off % PAGE / cs;
+        return i < count[a->cls[pg]] && a->mark[pg][i >> 6] >> (i & 63) & 1 && off % PAGE - i * cs + size <= cs ? 0 : 9;
+    }
+    return 1;
 }

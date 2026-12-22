@@ -32,9 +32,9 @@ if [ -n "$STRESS" ]; then
 fi
 # CHECK=1: the collector can tell whether an address lies in a living block (check.c), for ZEPTO_LL_CHECK=1.
 if [ -n "$CHECK" ]; then
-    python3 - "$src/gc.c" "$here/check.c" <<'PY'
+    python3 - "$src/gc.c" "$here/check.c" "$src/store.c" <<'PY'
 import sys
-p, extra = sys.argv[1:]; s = open(p).read()
+p, extra, store = sys.argv[1:]; s = open(p).read(); extra, tables = open(extra).read().split('//---\n')
 def change(a, b, n=1):
     global s
     assert s.count(a) == n, (a, s.count(a)); s = s.replace(a, b)
@@ -42,7 +42,8 @@ change('void *rt_alloc(u64 size, int kind) {', 'static void want_set(void *, u64
        'void *rt_alloc(u64 size, int kind) {\n    void *p = alloc_(size, kind);\n    if (size <= MAX_SMALL && !rt_arena_on) want_set(p, size);\n    return p;\n}\nstatic void *alloc_(u64 size, int kind) {')
 change('if (alive == 0) {', 'if (alive == 0) {\n                want_clear(a, pg, -1);')
 change('                *obj = ~(u64)freelist[c][kind];', '                want_clear(a, pg, i);\n                *obj = ~(u64)freelist[c][kind];')
-open(p, 'w').write(s + open(extra).read())
+open(p, 'w').write(s + extra)
+with open(store, 'a') as f: f.write(tables)
 PY
 fi
 # The lines of runtime errors: the functions of lines.c instead of those of core.c, and calls that fail are never merged,

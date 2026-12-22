@@ -18,6 +18,9 @@ READ = {
     **{f'{n} 1': 'a key that is looked up; add_set of map.c copies a new one' for n in ('map_at', 'map_find', 'map_getOr', 'map_has', 'map_pop', 'map_popOr', 'map_setdefault', 'map_set', 'set_add', 'set_discard', 'set_remove')},
     **{f'{n} 1': 'an element that is only compared' for n in ('listCount', 'listFind', 'listHas', 'listIndex', 'listRemove')},
     'rt_none_check 0': 'compared with none',
+    **{f'grow_{n} 0': 'a variable that grows, always in a frame: it holds the address of its own first buffer, and no text lies there (grow_make copies below 256 bytes)'
+       for n in ('clear', 'int', 'new', 'set', 'text')},
+    'grow_word 1': 'up to 8 bytes as a number', 'strIsChar 0': 'only compared (strEq)',
     'str_next_line_at 1': 'the variable with the position',
     **{f'{n}_at {i}': PLACE for n, k in (('fmtStr', 1), ('rt_cat', 2), ('strCat', 2), ('strCatN', 1), ('strConcatN', 1), ('strRepeat', 1), ('strSlice', 1), ('strSub', 1),
                                          ('str_ljust', 1), ('str_next_line', 1), ('str_rjust', 1), ('str_strip', 1)) for i in range(k)},

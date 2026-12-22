@@ -144,13 +144,16 @@ def answers(d):
     """An answer is copied for its connection after the route has ended. If there is no room for that, it is 500 and the change is undone."""
     s = Service(d); s.ask("/begin")
     def run():
-        for mb in (one // 4, one * 6 // 10): # both fit, with their copies
+        sizes = (one // 4, one * 6 // 10, one * 9 // 10, one * 9 // 10) # all fit, with their copies; the one before must not count
+        for mb in sizes:
             for m in ("GET", "POST"): st, x = s.ask("/answer", m, mb=mb); check((st, len(x)) == (200, mb * MB), f"{m} an answer of {mb} MB", st, len(x), s.said()[-300:])
-        notes = s.ask("/seen", "GET")[1]["notes"]; check(notes == 2, "two changes", notes)
+        notes = s.ask("/seen", "GET")[1]["notes"]; check(notes == len(sizes), "the changes", notes)
+        for w in ("double", "plus", "list", "ints", "map", "nodes"): # what a request had that failed must not count for the next one either
+            st, _ = s.ask("/much", way=w); check(st == 500, w, st); st, x = s.ask("/answer", "GET", mb=one * 9 // 10); check(st == 200, f"a large answer after too much of {w}", st, x)
         while s.ask("/much", way="global")[0] != 500: pass # little is left now
         for m in ("GET", "POST"): st, x = s.ask("/answer", m, mb=one // 2); check(st == 500, f"{m} an answer that finds no memory", st, len(x))
         check(f"POST /answer: out of memory: " in s.said(), "the log", s.said()[-300:]); check(s.ask("/health", "GET")[0] == 200, "the service after that"); s.ask("/forget")
-        check(s.ask("/seen", "GET")[1]["notes"] == 2, "the change of a request that failed")
+        check(s.ask("/seen", "GET")[1]["notes"] == notes, "the change of a request that failed")
         st, x = s.ask("/body", body=b"[" + b"1," * 900000 + b"1]"); check(st == (500 if a.mb <= 256 else 200), "a body that wants too much", st, x)
         # clients that ask for much and read nothing
         cs = []

@@ -195,6 +195,7 @@ static bool below(const u64 *limit, u64 over, u64 bytes) { // for the tables
 
 bool rt_room(u64 bytes) { return below(&rt_limit, !rt_in_route, bytes); }
 bool rt_room_to_grow(void) { return below(&rt_limit_grow, 0, 0); }
+u64 rt_made(void) { return st_allocated + since_gc; }
 
 // How much a route could still have, in pages that are free or not made yet: very little of it does not last.
 static bool too_little(void) {

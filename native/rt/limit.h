@@ -16,6 +16,7 @@ bool rt_is_no_memory(Str *msg);    // an error of gc.c: then nothing is wrong wi
 extern u64 rt_held;      // what the heap, the requests and the tables have from the system
 bool rt_room(u64 bytes); // room for so much more of the tables? It may run a collection.
 bool rt_room_to_grow(void);
+u64 rt_made(void);       // bytes of all blocks that were ever made, about
 _Noreturn void rt_no_memory(void); // a table found none: fails with what they hold and the limit
 // While it is on, the program may go beyond the limit: for the few KB that it takes to say what is wrong, and to end or take
 // back the change of one row, which must not stop halfway. An error ends it.

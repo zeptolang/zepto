@@ -230,6 +230,7 @@ def scripts(seed, arena):
         b = data(g.d) + b'[["Key", {"id": 1, "name": "a", "n": 1, "x": "b", "f": 0.5}]]\n' * r.randint(960, 1010)
         put(g.d, b); put(n.d, b)
     def start():
+        if os.path.exists(FLAG): os.remove(FLAG) # native refuses to start on a disk without fsync: see disk()
         a, b = g.start(), n.start()
         if not check(a is None and b is None, f"{name}: both start", a, b): finish()
         x, y = g.run(DUMP), n.run(DUMP)
@@ -451,11 +452,17 @@ def disk(base):
         for i in range(1020): p.run(b'[{"k": "name", "id": 1, "s": "m%d"}]' % i); a.append(len(data(d)))
         p.kill(); got.append(a)
     check(got[0] == got[1] and min(got[0][2:]) < len(got[0][0]), "no second file can be made, and then it can", *got)
-    # an fsync that fails for real
+    # an fsync that fails for real. Go started on such a disk; here a start makes last what it is going to show, or refuses
+    put(d, base); p = Native(d, jail=82); e = p.start(); p.kill()
+    check(e and e[0] == 1 and e[1] == f"runtime error: cannot store the data: sync {d}/tables.jsonl: input/output error\n" and data(d) == base, "a start without fsync", e)
+    def broken_later(b):
+        p = b(d) if b is Native else b(d, jail=82); e = p.start()
+        if b is Native: p.send(b"@jail 82")
+        return p, e
     got = []
     for b in (Go, Native):
-        put(d, base); p = b(d, jail=82)
-        if p.start() is not None: check(False, "a start without fsync", p.stderr()); break
+        put(d, base); p, e = broken_later(b)
+        if e is not None: check(False, "a start before the disk fails", p.stderr()); break
         a = [p.run(b'[{"k": "key", "s": "one", "n": 0, "x": "f"}]'), p.run(b'[{"k": "key", "s": "two", "n": 0, "x": "f"}]'), p.run(DUMP), data(d) == base]
         e = log(p); p.kill(); got.append(a + [e])
     check(len(got) == 2 and got[0] == got[1] and got[0][0][0] == 500 and got[0][1][0] == 503 and "sync DIR/tables.jsonl: input/output error" in got[0][4][0], "an fsync that fails", *got)
@@ -464,7 +471,7 @@ def disk(base):
         a = []
         for raw in (base + HISTORY * 1010, b""): put(d, raw); p = b(d, jail=82); e = p.start(); a += [e and (e[0], e[1].split("\n")[0]), sorted(os.listdir(d)), data(d) == raw]; p.kill()
         n = Go(d); put(d, base); n.start(); rows = n.run(DUMP)[1].count(b'{"id": '); n.kill() # the first change goes over the limit
-        put(d, base + HISTORY * (2 * rows + 1000 - base.count(b"\n") + 1)); p = b(d, jail=82); p.start(); check(len(data(d)) > 50000, "not yet written anew"); fds = len(os.listdir(f"/proc/{p.p.pid}/fd"))
+        put(d, base + HISTORY * (2 * rows + 1000 - base.count(b"\n") + 1)); p, e = broken_later(b); check(len(data(d)) > 50000, "not yet written anew"); fds = len(os.listdir(f"/proc/{p.p.pid}/fd"))
         for i in range(2): a += [p.run(b'[{"k": "name", "id": 1, "s": "n%d"}]' % i), p.run(DUMP), len(data(d)), sorted(os.listdir(d))]
         if b is Native: check(len(os.listdir(f"/proc/{p.p.pid}/fd")) == fds, "no file stays open when the file cannot be written anew")
         a += [log(p)]; p.kill(); got.append(a)

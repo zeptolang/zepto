@@ -167,16 +167,17 @@ static bool blocks_left(const char *when) {
 
 // --- the simulated files ---
 enum { CAP = 1 << 21, NFILES = 24, NPEND = 4096, NDIR = 64, NSTATES = 4096 };
-typedef struct Pend { i64 kind, off, n, at; } Pend; // 'w' at off, n bytes kept in bytes[at]; 't' to length off
-typedef struct File { i64 used, len, dlen; u8 data[CAP], durable[CAP]; i64 npend; Pend pend[NPEND]; } File;
+typedef struct Pend { i64 kind, off, n, at; } Pend; // 'w' at off, n bytes kept in bytes[at]; 't' to length off; 'f': a 'w' that an fsync has failed on
+typedef struct File { i64 used, len, dlen, forgot; // forgot: from here on lie bytes that the system believes to be stored, or -1
+    u8 data[CAP], durable[CAP]; i64 npend; Pend pend[NPEND]; } File;
 typedef struct Names { char name[6][40]; i64 file[6]; } Names; // the folder d: names -> files
 typedef struct Disk {
     File f[NFILES];
     Names now, durable, steps[NDIR]; // steps: the folder after every change since its last fsync
     i64 nsteps;
     u8 bytes[CAP * 4]; i64 nbytes;
-    i64 folder, floor, lost, trying, calls, last_call, nstates, confirmed, current; // what the server has seen: states[i] as offsets into text
-    i64 state[NSTATES], refused[NSTATES]; // refused: an answer said that it did not happen
+    i64 floor, lost, trying, calls, stores, last_call, nstates, confirmed, current; // what the server has seen: states[i] as offsets into text
+    i64 state[NSTATES], refused[NSTATES]; // refused: an answer said that it did not happen (2: nobody could say, the client got no answer)
     char text[1 << 25]; i64 ntext;
     char report[4096];
     char opened[1 << 20]; i64 opened_ok;
@@ -184,7 +185,7 @@ typedef struct Disk {
 } Disk;
 static Disk *D;
 static struct { i64 file, pos; bool open; } fds[64];
-enum { F_NONE, F_KILL, F_KILL_AFTER, F_ERR, F_SHORT, F_EINTR, F_FULL, F_FSYNCS, F_ALL, F_FSYNC_TRUNC };
+enum { F_NONE, F_KILL, F_KILL_AFTER, F_ERR, F_SHORT, F_EINTR, F_FULL, F_FSYNCS, F_ALL, F_FSYNC_TRUNC, F_PAIR };
 static i64 fault, fault_at = -1, fault_errno;
 static bool counting;
 
@@ -212,12 +213,23 @@ i64 sim_call(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f_) {
     if (n == 278) { for (i64 i = 0; i < b; i++) ((u8 *)a)[i] = (u8)(i * 37 + 11); return b; }
     i64 half = -1;
     bool after = false;
+    bool stores = n == 64 || n == 46 || n == 82; // write, cut, fsync: number fault_at of these fails, and the one fault_errno later
+    if (counting && stores) D->stores++;
+    if (counting && stores && fault == F_PAIR && (D->stores == fault_at || D->stores == fault_at + fault_errno)) {
+        D->calls++, D->last_call = n;
+        if (n == 64) do_write(&D->f[fds[a].file], fds[a].pos, (const u8 *)b, c / 3, true);
+        // Linux says once that an fsync has failed. After that it takes what was not stored for stored.
+        if (n == 82 && fds[a].file >= 0) {
+            File *f = &D->f[fds[a].file];
+            for (i64 i = 0; i < f->npend; i++)
+                if (f->pend[i].kind == 'w') { f->pend[i].kind = 'f'; if (f->pend[i].off < f->len && (f->forgot < 0 || f->pend[i].off < f->forgot)) f->forgot = f->pend[i].off; }
+        }
+        return -5;
+    }
     if (counting) {
         D->calls++;
         bool hit = D->calls == fault_at, on = fault_at > 0 && D->calls >= fault_at;
         if (hit) D->last_call = n;
-        // a failed open or fsync of the folder itself, which both builds ignore: a known weakness, counted on its own
-        if (on && fault >= F_ERR && ((n == 82 && fds[a].file < 0) || (n == 56 && !strrchr((const char *)b, '/')))) D->folder = 1;
         if (hit && fault == F_KILL) { if (n == 64) half = c / 2; else _exit(99); }
         if (hit && fault == F_KILL_AFTER) after = true;
         if (hit && fault == F_ERR) { if (n == 64) half = c / 3; else return -fault_errno; }
@@ -251,12 +263,12 @@ i64 sim_call(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f_) {
             i64 k = 0, i = 0;
             while (D->f[k].used) k++;
             while (D->now.name[i][0]) i++;
-            D->f[k].used = 1, D->f[k].len = D->f[k].dlen = D->f[k].npend = 0;
+            D->f[k].used = 1, D->f[k].len = D->f[k].dlen = D->f[k].npend = 0, D->f[k].forgot = -1;
             snprintf(D->now.name[i], 40, "%s", s + 1), D->now.file[i] = k, at = i;
             dir_changed();
         }
         File *f = &D->f[D->now.file[at]];
-        if ((c & 0x200) && f->len) f->len = 0, f->pend[f->npend++] = (Pend){'t', 0, 0, 0};
+        if ((c & 0x200) && f->len) f->len = 0, f->forgot = -1, f->pend[f->npend++] = (Pend){'t', 0, 0, 0};
         fds[fd].open = true, fds[fd].file = D->now.file[at], fds[fd].pos = 0, r = fd;
         break;
     }
@@ -284,12 +296,21 @@ i64 sim_call(i64 n, i64 a, i64 b, i64 c, i64 d, i64 e, i64 f_) {
         if (b > f->len) memset(f->data + f->len, 0, b - f->len);
         if (b != f->len) f->pend[f->npend++] = (Pend){'t', b, 0, 0};
         f->len = b, r = 0;
+        if (f->forgot >= b) f->forgot = -1;
         break;
     }
     case 82: {
         if (fds[a].file < 0) { D->durable = D->now, D->nsteps = 0, r = 0; break; }
         File *f = &D->f[fds[a].file];
-        memcpy(f->durable, f->data, f->len), f->dlen = f->len, f->npend = 0, r = 0;
+        for (i64 i = 0; i < f->npend; i++) { // what was forgotten is not stored, only the length of the file is
+            Pend p = f->pend[i];
+            i64 end = p.kind == 't' ? p.off : p.off + p.n, from = p.kind == 'w' ? p.off : end;
+            if (from > f->dlen) memset(f->durable + f->dlen, 0, from - f->dlen);
+            if (p.kind == 'w') memcpy(f->durable + p.off, D->bytes + p.at, p.n);
+            if (p.kind == 't' || end > f->dlen) f->dlen = end;
+        }
+        if (f->dlen != f->len) { fprintf(stderr, "sim: the disk has another length\n"); abort(); }
+        f->npend = 0, r = 0;
         break;
     }
     case 35: {
@@ -323,6 +344,7 @@ static void power_off(i64 variant, u64 *seed) {
         memcpy(f->data, f->durable, f->dlen), f->len = f->dlen, f->npend = 0;
         for (i64 i = 0; i < keep; i++) {
             Pend p = f->pend[i];
+            if (p.kind == 'f') { u8 *z = calloc(1, p.n + 1); do_write(f, p.off, z, p.n, false), free(z); continue; }
             if (p.kind == 'w') { do_write(f, p.off, D->bytes + p.at, p.n, false); continue; }
             if (p.off > f->len) memset(f->data + f->len, 0, p.off - f->len);
             f->len = p.off;
@@ -343,7 +365,7 @@ static void power_off(i64 variant, u64 *seed) {
         bool named = false;
         for (i64 i = 0; i < 6; i++) named = named || (D->now.name[i][0] && D->now.file[i] == k);
         if (!named) D->f[k].used = 0;
-        if (D->f[k].used) memcpy(D->f[k].durable, D->f[k].data, D->f[k].len), D->f[k].dlen = D->f[k].len, D->f[k].npend = 0;
+        if (D->f[k].used) memcpy(D->f[k].durable, D->f[k].data, D->f[k].len), D->f[k].dlen = D->f[k].len, D->f[k].npend = 0, D->f[k].forgot = -1;
     }
     D->durable = D->now, D->nsteps = 0, D->nbytes = 0;
 }
@@ -383,6 +405,10 @@ static _Noreturn void trouble(const char *what, const char *a, const char *b) {
     _exit(77);
 }
 // The server: 1 to 3 transactions in a turn, then data_sync and the answers, as table.h says.
+static bool forgotten(void) { // are there lines in the file that the disk does not have and never will?
+    i64 at = lookup("d/tables.jsonl");
+    return at >= 0 && D->f[D->now.file[at]].forgot >= 0;
+}
 static void serve(i64 from, i64 to, bool quick) {
     for (i64 i = from; i < to;) {
         i64 turn = 1 + (i * 7 + 3) % 3, n = 0, after[3];
@@ -402,6 +428,7 @@ static void serve(i64 from, i64 to, bool quick) {
         i64 done = data_sync();
         rt_arena_on = false;
         request_over();
+        if (forgotten() && !data_in_doubt()) trouble("the service relies on lines that the disk has forgotten", "", "");
         if (done >= 0) {
             for (i64 k = 0; k < n; k++) if (a[k].wait > done) trouble("data_sync does not reach an answer", "", "");
             D->confirmed = D->current;
@@ -411,11 +438,14 @@ static void serve(i64 from, i64 to, bool quick) {
         }
         i64 seen = D->confirmed; // answers that are not lost are sent: what they saw is confirmed
         for (i64 k = 0; k < n; k++)
-            if (data_lost(a[k].wait)) D->refused[after[k]] = 1;
+            if (data_lost(a[k].wait)) D->refused[after[k]] = data_in_doubt() ? 2 : 1;
             else seen = after[k];
         i64 now = add_state(acc_dump());
         if (strcmp(state_text(seen), state_text(now))) trouble("after a failed fsync the tables are not what was confirmed", state_text(seen), state_text(now));
         D->current = D->confirmed = D->lost = now;
+        // Does the cut last? Then nothing that was refused may come back. With one call that fails it has to last.
+        if (D->f[D->now.file[lookup("d/tables.jsonl")]].npend == 0) D->floor = now, D->lost = 0;
+        else if (fault == F_ERR || !data_in_doubt()) trouble("a transaction was refused, but only the cache of the system knows", "", "");
     }
 }
 static void reopen(void) { // opens the folder, says what it holds; then one more transaction must work and last
@@ -429,6 +459,13 @@ static void reopen(void) { // opens the folder, says what it holds; then one mor
     s = acc_dump();
     i64 k = strlen(D->opened) + 1;
     memcpy(D->opened + k, s->p, s->len), D->opened[k + s->len] = 0;
+    _exit(0);
+}
+static void look(void) { // opens the folder and says what it holds, as a route would, and changes nothing
+    acc_declare();
+    data_open(S("d"));
+    Str *s = acc_dump();
+    memcpy(D->opened, s->p, s->len), D->opened[s->len] = 0;
     _exit(0);
 }
 static int run_child(void (*f)(void)) {
@@ -452,26 +489,31 @@ static void server(void) {
 static void reset_disk(void) {
     for (i64 k = 0; k < NFILES; k++) D->f[k].used = 0;
     memset(&D->now, 0, sizeof D->now), memset(&D->durable, 0, sizeof D->durable), memset(D->refused, 0, sizeof D->refused);
-    D->nsteps = D->nbytes = D->calls = D->nstates = D->confirmed = D->current = D->ntext = D->opened_ok = D->folder = D->floor = D->lost = D->trying = 0, D->report[0] = D->said[0] = 0;
+    D->nsteps = D->nbytes = D->calls = D->nstates = D->confirmed = D->current = D->ntext = D->opened_ok = D->stores = D->floor = D->lost = D->trying = 0, D->report[0] = D->said[0] = 0;
 }
 static i64 bad;
 static struct { const char *name; i64 runs, opened, behind, known, flight; } tally[16];
 
-static void crash_all(i64 step) {
+static void crash_all(i64 step) { // every step-th call; SIM_FROM=0..step-1: which of them, for several processes side by side
+    i64 first_call = getenv("SIM_FROM") ? atoi(getenv("SIM_FROM")) : 0;
     static const struct { const char *name; i64 kind, err; } faults[] = {
         {"killed before or in the middle of a call", F_KILL, 0}, {"killed after a call", F_KILL_AFTER, 0}, {"one call gives EIO", F_ERR, 5},
         {"one call gives ENOSPC", F_ERR, 28}, {"one short write or read", F_SHORT, 0}, {"one EINTR", F_EINTR, 0}, {"the disk is full from here on", F_FULL, 0},
-        {"every fsync fails from here on", F_FSYNCS, 0}, {"every call fails from here on", F_ALL, 0}, {"fsync and truncate fail for 12 calls", F_FSYNC_TRUNC, 0}};
+        {"every fsync fails from here on", F_FSYNCS, 0}, {"every call fails from here on", F_ALL, 0}, {"fsync and truncate fail for 12 calls", F_FSYNC_TRUNC, 0},
+        // these four at every write, cut and fsync (not every step-th call), on a disk that forgets as Linux does
+        {"a write, cut or fsync fails", F_PAIR, 0}, {"it and the next one fail", F_PAIR, 1}, {"it and the second after it fail", F_PAIR, 2},
+        {"it and the third after it fail", F_PAIR, 3}};
     reset_disk(), fault = F_NONE, fault_at = -1;
     int code = run_child(server);
-    i64 calls = D->calls;
+    i64 calls = D->calls, stores = D->stores;
     printf("%lld transactions, %lld system calls, ended with %d %s\n", (long long)server_lines, (long long)calls, code, D->report);
     if (code) { bad++; return; }
     Disk *save = malloc(sizeof(Disk));
     u64 seed = 7;
     for (size_t k = 0; k < sizeof faults / sizeof faults[0]; k++) {
         tally[k].name = faults[k].name;
-        for (i64 at = 1 + (i64)k % step; at <= calls && bad < 12; at += step) {
+        bool pair = faults[k].kind == F_PAIR;
+        for (i64 at = 1 + ((i64)k + first_call) % step; at <= (pair ? stores : calls) && bad < 12; at += step) {
             reset_disk(), fault = faults[k].kind, fault_errno = faults[k].err, fault_at = at;
             code = run_child(server);
             fault = F_NONE, fault_at = -1, tally[k].runs++;
@@ -479,6 +521,17 @@ static void crash_all(i64 step) {
             if (problem) printf("FOUND: %s, at call %lld (number %lld), code %d\n    %s\n    %s\n", faults[k].name, (long long)at, (long long)D->last_call, code, problem, D->said), bad++;
             if (problem) continue;
             memcpy(save, D, sizeof(Disk));
+            // Only the process dies, the next one shows what it finds, then the power fails: what it has shown is still there.
+            if (run_child(look) == 0) {
+                static char shown[1 << 20];
+                strcpy(shown, D->opened);
+                bool cannot_know = forgotten();
+                power_off(0, &seed);
+                if (cannot_know) tally[k].known++; // the program ended after a failed fsync, before the cut: no start can know it
+                else if (run_child(look) || strcmp(shown, D->opened))
+                    printf("FOUND: %s, at call %lld (number %lld): the next start showed what was not on the disk\n      %.200s\n      %.200s\n", faults[k].name, (long long)at, (long long)D->last_call, shown, D->opened), bad++;
+            }
+            memcpy(D, save, sizeof(Disk));
             for (i64 v = 0; v < 6; v++) {
                 if (v) memcpy(D, save, sizeof(Disk));
                 power_off(v, &seed);
@@ -486,17 +539,16 @@ static void crash_all(i64 step) {
                 if (o != 0) { printf("FOUND: %s, at call %lld (number %lld), variant %lld: cannot be opened again: %d %s\n", faults[k].name, (long long)at, (long long)D->last_call, (long long)v, o, D->said), bad++; continue; }
                 tally[k].opened++;
                 i64 hit = -1, refused = -1;
+                bool nobody_knows = false; // two changes may lead to the same rows, and a 503 for the second says nothing about the first
                 for (i64 i = D->floor; i < D->nstates && hit < 0; i++)
-                    if (!strcmp(state_text(i), D->opened)) { if (D->refused[i]) refused = i; else hit = i; }
+                    if (!strcmp(state_text(i), D->opened)) { if (D->refused[i]) refused = i, nobody_knows |= D->refused[i] == 2; else hit = i; }
                 if (D->nstates == 0) continue; // it ended before the folder was open
                 if (hit < 0 && D->trying && refused == D->nstates - 1) hit = refused, tally[k].flight++; // the one that was being written
-                bool cannot_cut = faults[k].kind == F_ALL || faults[k].kind == F_FSYNC_TRUNC || D->last_call == 46;
-                if (hit < 0 && refused >= 0 && v == 1 && !cannot_cut) { // only the process died, and the file could be cut
+                if (hit < 0 && refused >= 0 && !nobody_knows) { // the client was told that it did not happen
                     printf("FOUND: %s, at call %lld (number %lld): a change that was refused is there\n", faults[k].name, (long long)at, (long long)D->last_call), bad++;
                     continue;
                 }
                 if (hit < 0 && refused < 0) {
-                    if (D->folder) { tally[k].known++; continue; }
                     i64 old = -1;
                     for (i64 i = 0; i < D->floor; i++) if (!strcmp(state_text(i), D->opened)) old = i;
                     printf("FOUND: %s, at call %lld (number %lld), variant %lld: %s (state %lld, confirmed %lld of %lld)\n      %.300s\n", faults[k].name, (long long)at, (long long)D->last_call,
@@ -512,7 +564,7 @@ static void crash_all(i64 step) {
                     printf("FOUND: %s, at call %lld, variant %lld: what was added after the crash did not last (%d)\n", faults[k].name, (long long)at, (long long)v, o), bad++;
             }
         }
-        printf("%-45s %6lld runs, %7lld openings, %lld with the change in flight, %lld with a change that was refused, %lld lost by the ignored fsync of the folder\n", faults[k].name, (long long)tally[k].runs, (long long)tally[k].opened, (long long)tally[k].flight, (long long)tally[k].behind, (long long)tally[k].known), fflush(stdout);
+        printf("%-45s %6lld runs, %7lld openings, %lld with the change in flight, %lld with a change that nobody was told about, %lld ended before the cut\n", faults[k].name, (long long)tally[k].runs, (long long)tally[k].opened, (long long)tally[k].flight, (long long)tally[k].behind, (long long)tally[k].known), fflush(stdout);
     }
 }
 

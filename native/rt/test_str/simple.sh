@@ -11,7 +11,7 @@ one() { # NAME CASES SEED FLAGS...
     ${CC:-cc} -std=gnu11 -DZEPTO_RT_VISIBLE -D_FORTIFY_SOURCE=0 -I.. "$@" simple.c ../float.c ../math.c -o "$t/$name" >"$t/$name.txt" 2>&1 && "$t/$name" "$cases" "$s" >>"$t/$name.txt" 2>&1
     echo $? >"$t/$name.exit"
 }
-one plain "$n" "$seed" -O2 -Wall & one checked $((n / 5)) $((seed + 1)) -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all &
+one plain "$n" "$seed" -O2 -Wall & one checked $((n / 5)) $((seed + 1)) -g -O1 -DSB_COPY=5000 -fsanitize=address,undefined -fno-sanitize-recover=all &
 all="plain checked"
 if [ "$(uname -sm)" = "Darwin arm64" ]; then one x86-64 "$n" $((seed + 2)) -O2 -arch x86_64 & all="$all x86-64"; fi
 wait

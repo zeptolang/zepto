@@ -310,6 +310,8 @@ define available_externally hidden i64 @byteAt(ptr readonly %0, i64 %1) #0 {
 }
 ;;@bytes_
 declare hidden ptr @bytes_(ptr readonly) nounwind
+;;@charCmp
+declare hidden i64 @charCmp(i64, i64) nofree norecurse nosync nounwind willreturn
 ;;@char_code
 declare hidden i64 @char_code(i64) nounwind
 ;;@char_in

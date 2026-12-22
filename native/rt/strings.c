@@ -285,6 +285,7 @@ static inline i64 wide_len(const u8 *p, i64 n) {
     u8 b = p[0];
     if (n >= 2 && is_two(p)) return 2;
     if (n >= 3 && b > 0xE0 && b < 0xF0 && b != 0xED && (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80) return 3;
+    if (n >= 4 && b > 0xF0 && b < 0xF4 && (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80 && (p[3] & 0xC0) == 0x80) return 4;
     i32 r;
     return decode(p, n, &r);
 }
@@ -700,15 +701,15 @@ static __attribute__((noinline)) Str *char_make(i64 c) {
     wide_tab[at].c = c, wide_tab[at].s = s, wide_used = true;
     return s;
 }
+static inline Str *wide_char(i64 c) {
+    i64 at = (u32)c * 0x9E3779B1u >> 23;
+    return wide_tab[at].c == c ? wide_tab[at].s : char_make(c);
+}
+
 __attribute__((noinline)) Str *char_str_long(i64 c) {
-    if (c < 0x10000) {
-        Str *h = &two_tab.h[(c >> 8 & 0x1F) << 6 | (c & 0x3F)];
-        if (c >= 0xC280 && c < 0xE000 && (c & 0xC0) == 0x80 && h->len) return h;
-    } else {
-        i64 at = (u32)c * 0x9E3779B1u >> 23;
-        if (wide_tab[at].c == c) return wide_tab[at].s;
-    }
-    return char_make(c);
+    if (c >= 0x10000) return wide_char(c);
+    Str *h = &two_tab.h[(c >> 8 & 0x1F) << 6 | (c & 0x3F)];
+    return c >= 0xC280 && c < 0xE000 && (c & 0xC0) == 0x80 && h->len ? h : char_make(c);
 }
 Str *char_str(i64 c) { return (u64)c < 256 ? one_byte((u8)c) : char_str_long(c); }
 
@@ -760,26 +761,9 @@ List *strChars(Str *s) {
         for (i64 i = 0; i < n; i++) a[i] = &rt_str_tab.one[p[i]];
         return l;
     }
-    // Longer characters: blocks of headers with their bytes behind them, ATOMIC as in small_split.
-    struct wide { Str h; u8 b[8]; } *w = 0;
-    i64 room = 0;
     for (i64 i = 0, k = 0; i < n; k++) {
         i64 m = p[i] < 0x80 ? 1 : wide_len(p + i, n - i);
-        if (m == 1) {
-            a[k] = one_byte(p[i]);
-        } else if (m == 2) {
-            a[k] = two_byte(p + i);
-        } else {
-            if (room == 0) {
-                room = rc - k < 170 ? rc - k : 170;
-                w = rt_alloc((u64)room * sizeof(struct wide), ATOMIC);
-            }
-            for (i64 j = 0; j < m; j++) w->b[j] = p[i + j];
-            w->h.len = m;
-            w->h.p = w->b;
-            a[k] = &w->h;
-            w++, room--;
-        }
+        a[k] = m == 1 ? one_byte(p[i]) : m == 2 ? two_byte(p + i) : wide_char(m == 3 ? p[i] << 16 | p[i + 1] << 8 | p[i + 2] : (i64)p[i] << 24 | p[i + 1] << 16 | p[i + 2] << 8 | p[i + 3]);
         i += m;
     }
     return l;
@@ -1495,7 +1479,8 @@ Str *str_next_line(Str *s, i64 *at) {
 
 // Loops over a split: `for x in s.split()` and its like take a part of the pieces at a time, as a small list, so a long
 // text needs no list of all. *at is where the next part begins, 0 at first, and -1 when nothing is left; a part without a
-// piece is 0. A part has at most PART pieces and ends when it has PART_BYTES.
+// piece is 0. A part has at most PART pieces and ends when it has PART_BYTES. Before the first part of a long text the stack is cleared as for a
+// long job: the loop runs for long, and the collector would find in it what the program had before.
 #define PART 64
 #define PART_BYTES 4096
 
@@ -1507,7 +1492,7 @@ static List *part_of(Str *s, const i64 *st, const i64 *en, i64 cnt) {
     return r.l;
 }
 
-List *str_split_part(Str *s, i64 *at) {
+static LONG_JOB List *split_part(Str *s, i64 *at) {
     const u8 *p = s->p;
     i64 n = s->len, from = *at;
     i64 st[PART + 16], en[PART + 16];
@@ -1531,8 +1516,7 @@ List *str_split_part(Str *s, i64 *at) {
     return part_of(s, st, en, ks);
 }
 
-List *str_split_part_(Str *s, Str *sep, i64 *at) {
-    if (sep->len == 0) failc("empty separator (use list(s) for the characters)");
+static LONG_JOB List *split_part_at(Str *s, Str *sep, i64 *at) {
     const u8 *p = s->p;
     i64 n = s->len, from = *at, k = 0;
     i64 st[PART + 16 + 1], en[PART + 16 + 1];
@@ -1560,7 +1544,7 @@ full:
     return part_of(s, st, en, k);
 }
 
-List *str_splitlines_part(Str *s, i64 *at) {
+static LONG_JOB List *splitlines_part(Str *s, i64 *at) {
     const u8 *p = s->p;
     i64 n = s->len, from = *at, i = from, k = 0;
     if (n == 0) return 0;
@@ -1572,6 +1556,20 @@ List *str_splitlines_part(Str *s, i64 *at) {
     } while (i < n && k < PART && i - from < PART_BYTES);
     *at = i < n ? i : -1;
     return part_of(s, st, en, k);
+}
+
+List *str_split_part(Str *s, i64 *at) {
+    if (*at == 0) rt_long_job(s->len);
+    return split_part(s, at);
+}
+List *str_split_part_(Str *s, Str *sep, i64 *at) {
+    if (sep->len == 0) failc("empty separator (use list(s) for the characters)");
+    if (*at == 0) rt_long_job(s->len);
+    return split_part_at(s, sep, at);
+}
+List *str_splitlines_part(Str *s, i64 *at) {
+    if (*at == 0) rt_long_job(s->len);
+    return splitlines_part(s, at);
 }
 
 // --- stripping ---

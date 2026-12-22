@@ -335,7 +335,7 @@ def caughtBy (l : List Nat) : Prog := { prog [([collect [], leave_ 0], ret []), 
 #guard result (caughtBy [0]) == some ("ret", [], #[1])
 #guard bad (caughtBy [0]) (caughtBy [1]) [at_ 2 [0, 1], at_ 1 [0] (catches := true)]
 #guard bad (caughtBy [0]) (caughtBy []) [at_ 2 [0, 1], at_ 1 [0] (catches := true)]
-def checkedIn (l : List Nat) : Prog := { prog [([check 1 "badIndex", leave_ 0], ret []), ([], ret [r 0]), ([], enter_ 0 0 1)] with wanted := #[[], l, []] }
+def checkedIn (l : List Nat) : Prog := { prog [([check 1 "badIndex"], .trap), ([], ret [r 0]), ([], enter_ 0 0 1)] with wanted := #[[], l, []] }
 #guard good (checkedIn [0]) (checkedIn [0]) [at_ 2 [0, 1], at_ 1 [0] (catches := true)]
 #guard bad (checkedIn [0]) (checkedIn [1]) [at_ 2 [0, 1], at_ 1 [0] (catches := true)]
 

@@ -233,7 +233,7 @@ RULES = [
 # of the source can be given the values that the claims compute. Error: the block that catches is always a cut point, which forgets the same.
 # Collector: `listsOf` names all that is needed, and the proof does not trust it. Readings: `Code.prog` lets no instruction write such a register.
 PROOF = {"start: values do not depend on each other", "start: one value for each register", "error: what was read before may be gone",
-         "collector: asked for the lists"}
+         "collector: asked for the lists", "the two readings go together"}
 
 
 def main():

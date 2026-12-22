@@ -107,13 +107,17 @@ i64 sys_rename(const char *from, const char *to) {
     return sys_call(0, 128, (i64)from, (i64)to, 0, 0, 0, 0);
 }
 
-// Makes the file last: 0, or what went wrong. The tests make it fail while the file named by ZEPTO_TEST_FSYNC exists.
+// Makes the file last: 0, or what went wrong. The tests make it fail while the file named by ZEPTO_TEST_FSYNC exists; only
+// once if there is something in it.
 static Str *sync_file(i64 fd, Str *path) {
 #ifdef ZEPTO_RUNTIME_TESTS
     Str *flag = env_(S("ZEPTO_TEST_FSYNC"));
     i64 t = flag ? open_file(flag, 0) : -1;
     if (t >= 0) {
+        u8 c;
+        bool once = sys_read(t, &c, 1) == 1;
         sys_close(t);
+        if (once) sys_unlink(cpath(flag));
         return S("fsync failed (test)");
     }
 #endif

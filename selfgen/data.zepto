@@ -300,7 +300,7 @@ fn comp_sized(g: NG, val: Expr, cl: CompClause, et: Type) -> int {
         lt = prune(g.vty(src)).elem()
         n = g.list_len(l)
     }
-    let first = Ins("const", new_reg(g.f, 0), imm=64)
+    let first = Ins("const", new_reg(g.f, 0), imm=64 // elem_size(et))
     g.emit(first)
     let res = g.rt("list_for", list_of(et), [n, g.konst(elem_size(et)), g.konst(kind_of(scalar(et))), first.dst])
     let room = hold(g.list_len(res))
@@ -327,7 +327,7 @@ fn comp_sized(g: NG, val: Expr, cl: CompClause, et: Type) -> int {
     }
     g.elem_store(res, k, g.expr(val), et)
     let quiet = not any([calls(b) for b in g.made[head:]])
-    if quiet { first.imm = 1 << 15 }
+    if quiet { first.imm = (1 << 15) // elem_size(et) }
     g.jmp(next)
     g.enter(next)
     g.emit(Ins("add", k, k, imm=1))

@@ -18,11 +18,9 @@ List *list_new(i64 len, i64 esz, int kind) {
     return l;
 }
 
-// The room goes to the next power of two, not to twice the old one: a list that was made with exactly its size, 30 elements or
-// 4,000,000, then needs 32 or 4,194,304, not 60 or 8,000,000.
 static __attribute__((noinline)) void grow(List *l, i64 need) {
     if (need <= l->cap) return;
-    i64 cap = l->cap < 8 ? 8 : (i64)2 << (63 - __builtin_clzll(l->cap));
+    i64 cap = l->cap < 8 ? 8 : l->cap * 2;
     if (cap < need) cap = need;
     void *d = rt_alloc(cap * l->esz, l->kind);
     if (l->len > 0) memcpy(d, l->data, l->len * l->esz);
@@ -30,23 +28,35 @@ static __attribute__((noinline)) void grow(List *l, i64 need) {
     l->data = d, l->cap = cap;
 }
 
+// The room that a list of n elements would have after n times append, if that is at most a third more than n; else n. A list
+// made with exactly 30 elements would have room for 60 after the first append, and one of 4,000,000 for twice as many.
+// (grow() must double, not go to the next power of two: pop(0) makes the room smaller, too, and a queue of 65,535 elements would
+// be copied at every append.)
+static inline u64 room_for(u64 n) {
+    u64 p = (u64)2 << (63 - __builtin_clzll((n - 1) | 7)); // the power of two from n on, at least 8; 0 for 0
+    return n < p - p / 4 ? n : p;
+}
+
 // A comprehension that knows how many elements it makes, n: its list has room for them, and its length, from the start,
-// since nobody sees it before it is full. If they need more than `first` bytes, that is its first room, and it grows to so many
+// since nobody sees it before it is full. If there are more than `first`, that is its first room, and it grows to so many
 // times its size when the elements have come so far (list_more). list_cut: fewer came than expected.
 List *list_for(u64 n, i64 esz, int kind, u64 first) {
-    u64 most = first / esz;
-    return list_new(n < most ? n : most, esz, kind);
+    List *l = rt_alloc(sizeof(List), SCAN);
+    l->esz = esz, l->kind = kind;
+    l->len = n < first ? n : first, l->cap = n < first ? room_for(n) : first;
+    if (n > 0) l->data = rt_alloc(l->cap * esz, kind);
+    return l;
 }
 
 void list_more(List *l, u64 n, u64 times) {
-    u64 old = l->len, len = old * times;
-    if (len == 0 || len > n) len = n;
-    void *d = rt_alloc(len * l->esz, l->kind);
+    u64 old = l->len, len = old * times, cap = len;
+    if (len == 0 || len >= n) len = n, cap = room_for(n);
+    void *d = rt_alloc(cap * l->esz, l->kind);
     if (old > 0) {
         memcpy(d, l->data, old * l->esz);
-        rt_free(l->data, old * l->esz);
+        rt_free(l->data, l->cap * l->esz);
     }
-    l->data = d, l->len = l->cap = len;
+    l->data = d, l->len = len, l->cap = cap;
 }
 
 void list_cut(List *l, i64 n) { l->len = n; }

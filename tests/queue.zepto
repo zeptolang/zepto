@@ -1,0 +1,16 @@
+# Queues of a steady length: every append and every pop(0) must take the same time, however long the queue is. pop(0) makes the
+# room of a list smaller, too, so an append that only fills up the room would copy the whole list again and again.
+fn main() {
+    for n in [7, 1023, 1024, 65535, 65536] {
+        let made = [i for i in range(n)]
+        let grown: [int] = []
+        for i in range(n) { grown.append(i) }
+        let s = 0
+        for i in range(1000000) {
+            made.append(i)
+            grown.append(i * 3)
+            s += made.pop(0) - grown.pop(0) % 1000
+        }
+        print(n, s, len(made), len(grown), made[0], grown[n - 1])
+    }
+}

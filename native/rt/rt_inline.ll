@@ -1171,31 +1171,47 @@ define available_externally hidden void @list_cut(ptr writeonly %0, i64 %1) nofr
 declare hidden ptr @list_dir(ptr) nounwind
 ;;@list_extend
 declare hidden void @list_extend(ptr, ptr readonly) nounwind
-;;@list_for @llvm.umin.i64 @rt_alloc
+;;@list_for @llvm.ctlz.i64 @llvm.umin.i64 @rt_alloc
 define available_externally hidden ptr @list_for(i64 %0, i64 %1, i32 %2, i64 %3) #0 {
-  %5 = udiv i64 %3, %1
-  %6 = call i64 @llvm.umin.i64(i64 %0, i64 %5)
-  %7 = call ptr @rt_alloc(i64 40, i32 0) nobuiltin nomerge nounwind
-  %8 = getelementptr inbounds i8, ptr %7, i64 8
-  store i64 %6, ptr %8, align 8
-  store i64 %6, ptr %7, align 8
-  %9 = getelementptr inbounds i8, ptr %7, i64 24
-  store i64 %1, ptr %9, align 8
-  %10 = sext i32 %2 to i64
-  %11 = getelementptr inbounds i8, ptr %7, i64 32
-  store i64 %10, ptr %11, align 8
-  %12 = icmp sgt i64 %6, 0
-  br i1 %12, label %13, label %17
+  %5 = call ptr @rt_alloc(i64 40, i32 0) nobuiltin nomerge nounwind
+  %6 = getelementptr inbounds i8, ptr %5, i64 24
+  store i64 %1, ptr %6, align 8
+  %7 = sext i32 %2 to i64
+  %8 = getelementptr inbounds i8, ptr %5, i64 32
+  store i64 %7, ptr %8, align 8
+  %9 = icmp ult i64 %0, %3
+  %10 = call i64 @llvm.umin.i64(i64 %0, i64 %3)
+  store i64 %10, ptr %5, align 8
+  br i1 %9, label %11, label %21
 
-13:                                               ; preds = %4
-  %14 = mul i64 %6, %1
-  %15 = call ptr @rt_alloc(i64 %14, i32 %2) nobuiltin nomerge nounwind
-  %16 = getelementptr inbounds i8, ptr %7, i64 16
-  store ptr %15, ptr %16, align 8
-  br label %17
+11:                                               ; preds = %4
+  %12 = add i64 %0, -1
+  %13 = or i64 %12, 7
+  %14 = call i64 @llvm.ctlz.i64(i64 %13, i1 true)
+  %15 = xor i64 %14, 63
+  %16 = shl i64 2, %15
+  %17 = lshr i64 %16, 2
+  %18 = sub i64 %16, %17
+  %19 = icmp ult i64 %0, %18
+  %20 = select i1 %19, i64 %0, i64 %16
+  br label %21
 
-17:                                               ; preds = %13, %4
-  ret ptr %7
+21:                                               ; preds = %11, %4
+  %22 = phi i64 [ %20, %11 ], [ %3, %4 ]
+  %23 = getelementptr inbounds i8, ptr %5, i64 8
+  store i64 %22, ptr %23, align 8
+  %24 = icmp eq i64 %0, 0
+  br i1 %24, label %29, label %25
+
+25:                                               ; preds = %21
+  %26 = mul i64 %22, %1
+  %27 = call ptr @rt_alloc(i64 %26, i32 %2) nobuiltin nomerge nounwind
+  %28 = getelementptr inbounds i8, ptr %5, i64 16
+  store ptr %27, ptr %28, align 8
+  br label %29
+
+29:                                               ; preds = %25, %21
+  ret ptr %5
 }
 ;;@list_insert
 declare hidden void @list_insert(ptr, i64, i64) nounwind
@@ -1312,6 +1328,8 @@ declare hidden void @list_reverse(ptr readonly) nofree norecurse nosync nounwind
 declare double @llvm.ceil.f64(double)
 ;;@llvm.copysign.f64
 declare double @llvm.copysign.f64(double, double)
+;;@llvm.ctlz.i64
+declare i64 @llvm.ctlz.i64(i64, i1 immarg)
 ;;@llvm.fabs.f64
 declare double @llvm.fabs.f64(double)
 ;;@llvm.floor.f64

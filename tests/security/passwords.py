@@ -14,9 +14,9 @@ ONCE = ["scalar", "in a function", "pattern", "append", "argument", "result", "o
         "method", "function value", "literal", "caught", "print", "eprint", "file", "fetch"]
 
 
-def hash_ms(s):
+def hash_ms(s, of=statistics.median):
     """How long this machine needs for a hash, now."""
-    return statistics.median(timed(s, "/unknown", {"known": False}) for _ in range(5)) * 1000
+    return of([timed(s, "/unknown", {"known": False}) for _ in range(5)]) * 1000
 
 
 def timed(s, path, value):
@@ -30,11 +30,11 @@ def once(s):
     bad = []
     for what in BESIDE + ONCE:
         got = [s.post("/do/" + what.replace(" ", "%20").replace("+", "%2B"), timeout=60) for _ in range(3)]
-        one = hash_ms(s)
+        one = hash_ms(s, min)  # the fastest, here and below: a run that hashes itself is never faster than that, however busy the machine is
         if any(r.status != 200 for r in got):
             bad.append(f"{what}: {got[0].status} {got[0].text[:200]}")
             continue
-        took = sorted(int(r.text) for r in got)[1]  # the run that answered: a hash and a check, or nothing
+        took = min(int(r.text) for r in got)  # the run that answered: a hash and a check, or nothing
         if (took < one / 2) != (what in BESIDE):
             bad.append(f"{what}: the last run took {took} ms, a hash {one:.0f}")
     counts, want = s.get("/counts").text, "12 3 3 15 6 0 3 3 3 3 6"

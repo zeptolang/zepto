@@ -2,14 +2,15 @@ ok    main.zepto:19  the answer of a fake
 ok    main.zepto:27  the longest prefix wins, and a status is a result
 ok    main.zepto:35  fetch outside a route uses the fakes too
 ok    main.zepto:41  fetch after a change is a 500, and the change is undone
-FAIL  main.zepto:47  every test starts without fakes
-    main.zepto:49: assert r.status == 200
+ok    main.zepto:47  an address that a service would refuse is refused here too
+FAIL  main.zepto:56  every test starts without fakes
+    main.zepto:58: assert r.status == 200
         left:  500
         right: 200
     last call: GET /weather/Oslo -> 500 {"error": "internal error"}
     GET /weather/Oslo: fetch in a test: no fake_fetch for https://api.weather.test/now?city=Oslo
         help: add `fake_fetch("https://api.weather.test/", Response(...))` to the test
         at main.zepto:7
-        at main.zepto:48
-5 tests, 1 failed
+        at main.zepto:57
+6 tests, 1 failed
 exit 1

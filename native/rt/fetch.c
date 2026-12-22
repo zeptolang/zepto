@@ -1527,6 +1527,9 @@ static bool gives_keys(NetAddr *a) {
         {0xfd, 0, 0x0e, 0xc2, [14] = 2, 0x54}, {0xfd, 0, 0x0e, 0xc2, [15] = 0x23}, // AWS: fd00:ec2::254, fd00:ec2::23
         {0xfd, 0x20, 0, 0xce, [14] = 2, 0x54},                                     // Google: fd20:ce::254
         {0xfd, 0, 0, 0x42, [15] = 0x42},                                           // Scaleway: fd00:42::42
+        {0xfe, 0x80, [12] = 0xa9, 0xfe, 0xa9, 0xfe},                               // OpenStack, Akamai: fe80::a9fe:a9fe
+        {0xfd, 0, 0xa9, 0xfe, 0xa9, 0xfe, [15] = 1},                               // Akamai: fd00:a9fe:a9fe::1
+        {0xfd, 0, 0, 0xc1, [12] = 0xa9, 0xfe, 0xa9, 0xfe},                         // Oracle: fd00:c1::a9fe:a9fe
     };
     const u8 *v4 = inner_v4(a);
     for (u64 i = 0; v4 && i < sizeof four / 4; i++)

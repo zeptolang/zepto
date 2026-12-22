@@ -30,7 +30,7 @@
 #endif
 
 // 9.9.9.9 stands for a public address: a connection to it goes to this computer, so nothing leaves it.
-#include "../fetch.h"
+#include "fetch.h"
 static i64 test_connect(i64 fd, NetAddr *a, i64 port);
 #define net_connect test_connect
 #include "../fetch.c"
@@ -64,6 +64,7 @@ typedef struct Arena {
 static Arena *cur, *freed;
 static u64 allocated;
 bool rt_arena_on;
+bool rt_seen; // core.c
 
 static Arena *arena_take(void) {
     Arena *a = freed;

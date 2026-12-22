@@ -572,11 +572,9 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
         return ty_never
     }
     if name == "fail" {
-        if len(a) == 2 {  # fail(404, "no such note")
-            c.check_to(a[0], ty_int, "the status")
-            c.check_to(a[1], ty_str, "the message")
-        } elif count(c, e, name, 1, 2, []) {
-            c.check_to(a[0], ty_str, "the message")
+        if count(c, e, name, 1, 2, []) {
+            if len(a) == 2 { c.check_to(a[0], ty_int, "the status") }  # fail(404, "no such note")
+            c.check_to(a[-1], ty_str, "the message")
         }
         return ty_never
     }

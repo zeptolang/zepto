@@ -627,7 +627,7 @@ fn df_check_row_obj(s: str, b: [int], a: int, e: int) -> bool {
         let is_id = false
         if ke - ks == 4 and b[ks + 1] != 92 and b[ks + 2] != 92 {
             is_id = (b[ks + 1] | 32) == 105 and (b[ks + 2] | 32) == 100
-        } elif s.find("\\", ks + 1) >= 0 and s.find("\\", ks + 1) < ke - 1 {
+        } elif "\\" in s[ks:ke] {  # not s.find: a request with many rows is one line
             let db = df_decode_str(s, b, ks, ke).bytes()
             is_id = len(db) == 2 and (db[0] | 32) == 105 and (db[1] | 32) == 100
         }

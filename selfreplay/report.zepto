@@ -38,7 +38,7 @@ struct RpLine {
     missing: int = -1
     what: str = ""
     differs: int = -1
-    held: int = 0  # what the recording does not have: 1 a password of the request, 2 its body, 4 one in the environment, 8 rows with one, 16 where a request ran out of memory
+    held: int = 0  # what the recording does not have: 1 a password of the request, 2 its body, 4 one in the environment, 8 rows with one, 16 where a request ran out of memory, 32 this machine has less than the service had
     made: int = -1
     memory: int = -1
     end: int = -9  # the last request; -1: there was none

@@ -300,6 +300,7 @@ void make_dirs(Str *path, i64 mode) { // of the data; make_dir is for programs
 void make_dir(Str *path) {
     u64 known;
     if (rec_run && replayed(REC_MKDIR, path, 0, &known)) return;
+    rt_seen = true;
     Str *bad = path;
     i64 e = mkdir_all(path, 0755, &bad);
     if (e) path_fail(bad, e);

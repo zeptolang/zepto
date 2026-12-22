@@ -300,6 +300,8 @@ rec_answer	void	i64,i64,ptr	nounwind
 rec_answering	void	i64	nofree norecurse nosync nounwind memory(readwrite, argmem: read, inaccessiblemem: none)
 rec_args	ptr		nounwind
 rec_bytes	void	ptr,i64	nounwind
+rec_compact	i1		nofree norecurse nosync nounwind memory(readwrite, inaccessiblemem: none)
+rec_compacted	void	ptr	nounwind
 rec_date	void	ptr	nofree norecurse nosync nounwind willreturn memory(readwrite, inaccessiblemem: none)
 rec_done	void	i64,ptr,i1	nounwind
 rec_enter	void	i64	nofree norecurse nosync nounwind willreturn memory(readwrite, argmem: read, inaccessiblemem: none)
@@ -410,7 +412,7 @@ rt_out_str	void	ptr	nounwind
 rt_pad	ptr	ptr,ptr,i64,i64	nounwind
 rt_parse_float	i64	ptr,i64,ptr	nofree norecurse nosync nounwind memory(argmem: readwrite)
 rt_regex	i64	ptr,ptr	nounwind
-rt_reserve	void	i1	nofree norecurse nosync nounwind willreturn memory(write, argmem: none, inaccessiblemem: none)
+rt_reserve	i1	i1	nofree norecurse nosync nounwind willreturn memory(readwrite, argmem: none, inaccessiblemem: none)
 rt_room	i1	i64	nounwind
 rt_room_to_grow	i1		nounwind
 rt_run_tests	void	ptr	noreturn nounwind

@@ -150,7 +150,11 @@ static void hold(u64 bytes) {
     if ((rt_held += bytes) > st_most_held) st_most_held = rt_held;
 }
 
-void rt_reserve(bool on) { saying = on; }
+bool rt_reserve(bool on) { // gives what it was
+    bool was = saying;
+    saying = on;
+    return was;
+}
 
 // May the heap and the requests have so much more from the system? The server itself may use an eighth more than a route.
 static bool fits(u64 bytes) {

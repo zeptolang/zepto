@@ -23,4 +23,6 @@ void rec_file_put(int op, Str *path, i64 e, Str *text, u64 result) { (void)op, (
 Response *rec_fetch(Str *url, Str *method, Str *body, void *headers, f64 timeout, bool public) { (void)url, (void)method, (void)body, (void)headers, (void)timeout, (void)public; __builtin_trap(); }
 Str *rec_memory(Str *why, Str **trace) { (void)why, (void)trace; __builtin_trap(); }
 void rec_stored(const u8 *line, i64 n) { (void)line, (void)n; __builtin_trap(); }
+bool rec_compact(void) REC_OFF
+void rec_compacted(Str *e) { (void)e; __builtin_trap(); }
 void rec_bytes(u8 *p, i64 n) { (void)p, (void)n; __builtin_trap(); }

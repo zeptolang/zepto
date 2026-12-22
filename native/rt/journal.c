@@ -1123,6 +1123,10 @@ i64 journal_rewrite(Str *path, RanList migrated, void (*keep)(Str *path)) {
 // The new file holds every change, also those that no fsync covers yet, and it is on the disk before it takes the place.
 void journal_compact(void) {
     if (!journal.open || !mostly_history()) return;
+    if (rec_on && rec_compact()) { // it is recorded that there was no room
+        journal.lines = 0;
+        return;
+    }
     bool arena = rt_arena_on;
     rt_arena_on = false;
     TryFrame f;
@@ -1132,10 +1136,12 @@ void journal_compact(void) {
         remove_quietly(strCat(journal.path, S(".new")));
         journal.lines = 0;
         rt_arena_on = arena;
+        if (rec_on) rec_compacted(e);
         return;
     }
     i64 n = journal_rewrite(journal.path, journal.migrated, 0);
     rt_try_leave(&f);
+    if (rec_on) rec_compacted(0);
     i64 fd = open_file(journal.path, oflags(L_RDWR | L_CLOEXEC, D_RDWR | D_CLOEXEC)), r = fd;
     if (fd >= 0) r = sys_truncate(fd, n);
     if (r < 0) { // everything that was promised is in the new file

@@ -292,7 +292,7 @@ fn rp_diff_show(d: RpDiff, tables: [str]) -> int {
         for g in d.groups.values() {
             if g.unlike > 0 { print(f"  {g.label}: {g.unlike} of {g.total}") }
         }
-        print(if unlike * 2 > runs { "Is it the program that was recorded?" } else { "It may use a password for more than hash_password and check_password, get a body that was too large for the recording, have run out of memory that others held, or depend on what happened before the recording begins." })
+        print(if unlike * 2 > runs { "Is it the program that was recorded?" } else { "It may use a password for more than hash_password and check_password, get a body that is not in the recording because it was too large, have run out of memory that others held, or depend on what happened before the recording begins." })
     }
     let missing: {str: int} = {}
     for g in d.groups.values() {

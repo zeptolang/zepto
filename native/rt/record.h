@@ -47,6 +47,8 @@ void rec_room(void);                      // played back: a run that had failed 
 
 i64 rec_io(i64 r);                // the result of a system call of the data file: a failure is kept, and comes again
 void rec_bytes(u8 *p, i64 n);     // the random bytes in its header
+bool rec_compact(void);           // before it is written anew. Played back, true: that failed then
+void rec_compacted(Str *e);       // after it: 0, or why it failed (the old file goes on, and the program does not notice)
 extern bool rec_opening;          // serve() is opening the data
 extern bool rec_no_compact;       // the state of a running process is being opened: its counter comes afterwards
 

@@ -531,15 +531,48 @@ route GET "/wait" () -> Events {
 def memory():  # a request over the limit fails in the playback too, the machine is not filled, and diff sees a program that needs less
     s = Service("memory", HOARD, {"ZEPTO_MEMORY": "64M"})
     with s:
+        for _ in range(3): assert s.ask("POST", "/keep?kb=11000")[0] == 200
         for _ in range(2): assert s.ask("POST", "/big")[0] == 500 and s.ask("GET", "/caught") == (200, "no: out of memory") and s.ask("GET", "/rows") == (200, "0")
     code, out = tool("replay", s.rec, s.main); assert code == 0, out
     has(out, "2 x 500", "2 x 200", "error: out of memory: one request may hold 16 MB, a quarter of the limit (ZEPTO_MEMORY=64M)", "main.zepto:5", "main.zepto:10"); lacks(out, "DIFFERENT", "NOT ALL", "enough memory")
-    code, out = tool("replay", "--at", "2", s.rec, s.main); assert code == 0, out; has(out, "answered 200: no: out of memory", "it caught: out of memory: one request may hold")
-    for run in "1", "2":
+    code, out = tool("replay", "--at", "5", s.rec, s.main); assert code == 0, out; has(out, "answered 200: no: out of memory", "it caught: out of memory: one request may hold")
+    for run in "4", "5":
         t = f"{s.w}/m{run}_test.zepto"; code, out = tool("replay", "--test", t, "--at", run, s.rec, s.main); assert code == 0 and not os.path.exists(t), out; has(out, "the limit of the service")
     code, out = tool("diff", s.main, s.main, s.rec); assert code == 0, out
     code, out = tool("diff", s.main, s.other(("while true { xs.append", "while len(xs) < 9 { xs.append")), s.rec); assert code == 1, out; has(out, "POST /big", "500", "200"); lacks(out, "NOT JUDGED")
+    code, out = tool("diff", s.main, s.other(("{ return len(Row) }", "{ return hoard() }")), s.rec); assert code == 1, out; has(out, "GET /rows", "ZEPTO_MEMORY=64M"); lacks(out, "of this machine")
     code, out = tool("replay", s.rec, s.other(("    return hoard()\n", "    return 7\n"))); assert code == 0, out; has(out, "There was enough memory in the playback", "this program needs less")
+    subprocess.run([s.w + "/app"], env={"ZEPTO_REPLAY": s.rec + "/000001.zrec", "ZEPTO_REPLAY_DATA": s.w + "/d", "ZEPTO_REPLAY_OUT": s.w + "/o", "ZEPTO_MEMORY": "32M"}, capture_output=True, timeout=60)
+    last = [l for l in map(json.loads, open(s.w + "/o", encoding="utf-8")) if "differs" in l]; assert last and last[0]["held"] & 32 and last[0]["what"].endswith("it may take 32 MB on this machine, and the service might take 64 MB"), last  # less memory than the service had
+
+def unwritten():  # the data file cannot be written anew for want of memory: nobody notices, the service goes on, and so does the playback, which has the memory
+    s = Service("unwritten", '''table Text { t: str }
+table Tick { n: int }
+every 0.02 { if len(Text) == 0 { Text.add(t=chr(1) * 2000000) } }  # 12 MB in the file
+route GET "/ready" () -> int { return len(Text) }
+route POST "/tick" () -> int {
+    if len(Tick) == 0 { Tick.add(n=0) }
+    Tick[0].n += 1
+    return Tick[0].n
+}
+route GET "/large" () -> str { return "k" * 3000000 }
+''' + MAIN, {"ZEPTO_MEMORY": "100M"})
+    def ticks(_):
+        c = http.client.HTTPConnection("127.0.0.1", s.port, timeout=30); got = []
+        for _ in range(90): c.request("POST", "/tick"); r = c.getresponse(); r.read(); got.append(r.status)
+        c.close(); return got
+    with s:
+        for _ in range(200):
+            if s.ask("GET", "/ready") == (200, "1"): break
+            time.sleep(0.05)
+        cs = []
+        for _ in range(27):  # clients that do not read hold the memory: 80 of the 100 MB
+            c = socket.create_connection(("127.0.0.1", s.port), 10); c.sendall(b"GET /large HTTP/1.1\r\nHost: x\r\n\r\n"); assert c.recv(12)[9:] == b"200"; cs.append(c)
+        with concurrent.futures.ThreadPoolExecutor(24) as ex: assert set(sum(ex.map(ticks, range(24)), [])) == {200}
+        for c in cs: c.close()
+    n = open(s.w + "/data/tables.jsonl", "rb").read().count(b"\n"); assert n > 2160, n  # it was not written anew, both times
+    code, out = tool("replay", s.rec, s.main); assert code == 0, out[-900:]; has(out, "2160 x 200"); lacks(out, "DIFFERENT", "NOT ALL")
+    code, out = tool("diff", s.main, s.main, s.rec); assert code == 0, out[-900:]
 
 def filling():  # killed while a request, or an `every`, fills the memory and asks for nothing: the playback must not fill this machine
     big = lambda: resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss >> (20 if sys.platform == "darwin" else 10)
@@ -631,7 +664,7 @@ class Up(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 up = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Up); upstream = up.server_address[1]; threading.Thread(target=up.serve_forever, daemon=True).start()
 
-ALL = [rows, killed, tests, secrets, passwords, bodies, files, limit, folder, endless, later, everys, exported, itself, pauses, pruned, places, open_stream, kept, forms, holes, two, live, first_env, asked, chain, nested, shapes, letters, ends, more, bounded, unread, unlisted, memory, filling, crowded, hashed, refused]
+ALL = [rows, killed, tests, secrets, passwords, bodies, files, limit, folder, endless, later, everys, exported, itself, pauses, pruned, places, open_stream, kept, forms, holes, two, live, first_env, asked, chain, nested, shapes, letters, ends, more, bounded, unread, unlisted, memory, unwritten, filling, crowded, hashed, refused]
 def one(f):
     for k in range(8):
         try: f(); return None

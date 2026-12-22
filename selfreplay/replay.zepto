@@ -81,14 +81,16 @@ fn rp_summary(p: RpProgram, r: RpReport, no: int) {
 fn rp_differs(r: RpReport) {
     print(f"DIFFERENT FROM THE RECORDING: {r.what}")
     print("")
-    if r.held % 2 == 1 {
+    if r.held & 32 != 0 {
+        print("This machine has less memory than the service had. That is no error of the program: play the recording back on a larger one.")
+    } elif r.held % 2 == 1 {
         print("This request held a password. A recording has another text in its place, so a program that does more with it than")
         print("hash_password() and check_password(), such as comparing it with a name, goes another way here. That is no error of the program.")
     } elif r.held & 8 != 0 {
         print("An earlier request held a password, and the program stored it or something made of it. A recording has another text in its")
         print("place, so what follows from these rows is different here. That need not be an error of the program.")
     } elif r.held & 2 != 0 {
-        print("The body of this request was too large for the recording, so another one stands in its place. ZEPTO_RECORD_MB sets the limit.")
+        print("The body of this request was too large for the recording (ZEPTO_RECORD_MB), or the service had no memory left to write it down. Another one stands in its place.")
     } elif r.held & 16 != 0 {
         print("This request, or one before it, ran out of memory. A recording does not have where exactly, so a program that goes on after")
         print("such an error, or that changes a global around it, may go another way here. That need not be an error of the program.")

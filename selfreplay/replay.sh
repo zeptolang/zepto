@@ -45,7 +45,7 @@ logs() {
         [ -f "$f" ] || continue
         [ $(wc -c < "$f") -ge 32 ] || continue # killed when it had just created it
         # (The name of the format, as in native/rt/record.c.)
-        [ "$(head -c 8 "$f" | LC_ALL=C tr -d '\000')" = ZREC0005 ] || { : > "$tmp/unread"; echo "zepto $cmd: $shown/${f##*/} is not played: its head is damaged, or another version of Zepto recorded it" >&2; continue; }
+        [ "$(head -c 8 "$f" | LC_ALL=C tr -d '\000')" = ZREC0006 ] || { : > "$tmp/unread"; echo "zepto $cmd: $shown/${f##*/} is not played: its head is damaged, or another version of Zepto recorded it" >&2; continue; }
         if [ -z "$(first "$f")" ]; then
             [ "$(tail -c +33 "$f" | LC_ALL=C tr -d '\000' | head -c 1 | wc -c)" -gt 0 ] || continue # killed before it wrote anything
             : > "$tmp/unread"; echo "zepto $cmd: $shown/${f##*/} is not played: its beginning is lost" >&2; continue

@@ -1,0 +1,127 @@
+# Loops over lists by index (selfgen/loops.zepto), second part: sums that fit into 64 bits only as long as a number is small, and signs of numbers
+# that no index names. Each function is called with numbers of every size; a line has the errors and a digest of all its results.
+let sizes = [
+    0, 1, 2, 3, 5, -1, -2, -3, -7, 1000, 1073741823, 1073741824, 1099511627776, 4611686018427387904, 9223372036854775807,
+    -4611686018427387904, -9223372036854775807, -6148914691236517205,
+]
+
+fn start_unknown(a: [int], x: int) -> int {  # start of c
+    let t = 0
+    let c = x
+    for i in range(len(a)) {
+        if c < 10 { t = t ^ (c * 3) ^ a[i] }
+        c += 1
+    }
+    return t
+}
+
+fn limit_unknown(a: [int], y: int) -> int {  # limit of c
+    let t = 0
+    let c = 0
+    for i in range(len(a)) {
+        if c < y { t = t ^ (c * 1073741823) ^ a[i] }
+        c += 1073741823
+    }
+    return t
+}
+
+fn start_far_below(a: [int], x: int) -> int {  # c is far below 0, its limit is small
+    let t = 0
+    let c = -1073741820
+    for i in range(12) {
+        if i + x < len(a) { t += a[i] }
+        if c < 10 { t = t ^ (c * x * 536870912) }
+        c += 1
+    }
+    return t
+}
+
+fn product_wraps(g: [[int]], x: int, y: int) -> int {  # x * y does not fit, but is 1 in 64 bits
+    let t = 0
+    for i in range(3) {
+        t += g[x * y][i]
+    }
+    return t
+}
+
+fn step_unknown(a: [int], y: int, z: int) -> int {  # by the rounds of i: step of c
+    let t = 0
+    let c = 0
+    for i in range(len(a)) {
+        t = t ^ (c * 1073741823) ^ a[i]
+        c += z
+    }
+    return t ^ y
+}
+
+fn room_unknown(a: [int], y: int) -> int {  # room is y: proven by its sign alone
+    let t = 0
+    for i in range(20) {
+        if i + y < len(a) { t += a[i] }
+    }
+    return t
+}
+
+fn room_is_product(a: [int], y: int, z: int) -> int {  # the same by a product
+    let t = 0
+    let c = -3
+    for i in range(20) {
+        if c >= 0 and c + y * z < len(a) { t += a[c] }
+        c += 1
+    }
+    return t
+}
+
+fn factor_from_below(a: [int], y: int) -> int {  # c starts below 0 and is a factor
+    let t = 0
+    let c = -3
+    let i = 0
+    while i < 9 {
+        if i + c * y < len(a) { t += a[i] }
+        c += 1
+        i += 1
+    }
+    return t
+}
+
+fn factor_falls(a: [int], y: int) -> int {  # c passes 0 going down
+    let t = 0
+    let c = 3
+    let i = 0
+    while i < 9 {
+        if i + c * y < len(a) and i + c < 12 { t += a[i] }
+        c -= 1
+        i += 1
+    }
+    return t
+}
+
+fn tried(name: str, f: fn(int, int) -> int) {
+    let digest = 7
+    let errors: {str: int} = {}
+    for x in sizes {
+        for y in sizes {
+            try {
+                digest = (digest * 31 + f(x, y) % 1000003) % 1000000007
+            } catch e {
+                let kind = " ".join(e.split()[:2])
+                errors[kind] = errors.get(kind, 0) + 1
+                digest = (digest * 31 + len(e)) % 1000000007
+            }
+        }
+    }
+    print(name, digest, errors)
+}
+
+fn main() {
+    let a = [i * 3 + 1 for i in range(12)]
+    tried("start_unknown", (x, y) => start_unknown(a, x))
+    tried("limit_unknown", (x, y) => limit_unknown(a, x))
+    tried("start_far_below", (x, y) => start_far_below(a, x))
+    tried("product_wraps", (x, y) => product_wraps([[1, 2, 3], [4, 5, 6]], x, y))
+    tried("step_unknown", (x, y) => step_unknown(a, x, y))
+    tried("room_unknown", (x, y) => room_unknown(a, x))
+    tried("room_is_product", (x, y) => room_is_product(a, x, y))
+    tried("factor_from_below", (x, y) => factor_from_below(a, x))
+    tried("factor_falls", (x, y) => factor_falls(a, x))
+}

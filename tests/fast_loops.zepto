@@ -1,0 +1,290 @@
+# Loops over lists by an index: the compiler gives them a second copy without checks (selfgen/loops.zepto), which runs only if
+# every index is inside its list in every round. Nothing here may show which copy ran: not the result, not what a loop
+# has done before it fails, not the error.
+struct Grid {
+    cells: [int]
+    w: int
+    h: int
+    name: str? = none
+    extra: [int]? = none
+    next: Grid? = none
+}
+
+let table = [5, 3, 8, 1]
+let limit = 4
+
+# tried is what f gives, or its error, and what it has left behind in the list.
+fn tried(name: str, xs: [int], f: fn([int]) -> int) {
+    let r = ""
+    try {
+        r = str(f(xs))
+    } catch e {
+        r = e
+    }
+    print(name, r, xs)
+}
+
+fn total(xs: [int], n: int) -> int {
+    let t = 0
+    for i in range(n) {
+        t += xs[i]
+    }
+    return t
+}
+
+fn shift(xs: [int], n: int, by: int) -> int {
+    for i in range(n) {
+        xs[i] = xs[i + by] + 1
+    }
+    return n
+}
+
+fn down(xs: [int], from: int) -> int {
+    let i = from
+    while i >= 0 {
+        xs[i] = i * 10
+        i -= 1
+    }
+    return i
+}
+
+fn until_zero(xs: [int], from: int) -> int {
+    let i = from
+    let t = 0
+    while i != 0 {
+        i -= 1
+        t += xs[i]
+        if t > 1000 { break }
+    }
+    return t
+}
+
+fn mirror(xs: [int]) -> int {
+    let i = 0
+    let j = len(xs) - 1
+    while i < j {
+        let x = xs[i]
+        xs[i] = xs[j]
+        xs[j] = x
+        i += 1
+        j -= 1
+    }
+    return i
+}
+
+fn steps(xs: [int], from: int, to: int, step: int) -> int {
+    let t = 0
+    for i in range(from, to, step) {
+        xs[i] += 1
+        t += i
+    }
+    return t
+}
+
+fn cell_sum(g: Grid, x0: int, y0: int, n: int) -> int {
+    let t = 0
+    for y in range(n) {
+        for x in range(n) {
+            t += g.cells[(y0 + y) * g.w + x0 + x]
+        }
+    }
+    return t
+}
+
+fn grows(g: Grid) -> int {
+    let t = 0
+    for i in range(g.h) {
+        t += g.cells[i]
+        if g.cells[i] == 0 { g.w += 1 }
+        if i < g.w { t += g.cells[g.w] }
+    }
+    return t
+}
+
+fn other_list(g: Grid, xs: [int], n: int) -> int {
+    let t = 0
+    for i in range(n) {
+        t += g.cells[i]
+        if i == 1 { g.cells = xs }
+    }
+    return t
+}
+
+fn same_list(a: [int], b: [int]) -> int {
+    for i in range(1, len(a)) {
+        a[i] = a[i] + b[i - 1]
+    }
+    return a[-1]
+}
+
+fn rows(g: [[int]], k: int, n: int) -> int {
+    let t = 0
+    for i in range(n) {
+        t += g[k][i]
+        if t == 3 { g[k] = [100, 200] }
+    }
+    return t
+}
+
+fn letters(s: str, n: int) -> int {
+    let t = 0
+    for i in range(n) {
+        if s[i] == "a" { t += 1 }
+    }
+    return t
+}
+
+fn globals(n: int) -> int {
+    let t = 0
+    for i in range(n) {
+        t += table[i]
+        if table[i] == 8 { limit += 1 }
+        if i >= limit { break }
+    }
+    return t
+}
+
+fn optional(xs: [int]?, n: int) -> int {
+    let ys = xs
+    let t = 0
+    for i in range(n) {
+        if ys != none { t += ys![i] }
+    }
+    return t
+}
+
+fn in_struct(g: Grid?, n: int) -> int {
+    let t = 0
+    for i in range(n) {
+        if i > 1 and g != none {
+            if g!.extra != none { t += g!.extra![i] }
+            if g!.next != none { t += g!.next!.cells[i] }
+            if g!.name != none and g!.name![i] == "z" { t += 1000 }
+        }
+    }
+    return t
+}
+
+fn sum_too_large(xs: [int], n: int) -> int {
+    let t = 0
+    for i in range(n) {
+        t += xs[i]
+    }
+    return t
+}
+
+fn index_too_large(xs: [int], a: int, b: int) -> int {
+    let t = 0
+    for i in range(3) {
+        t += xs[a * b + i]
+    }
+    return t
+}
+
+fn twice(xs: [int], a: int) -> int {
+    let t = 0
+    for i in range(3) {
+        t += xs[i + a - a]
+    }
+    return t
+}
+
+# Two counters are multiplied in a condition, and one of them is below 0: what it says about the index is not what it says for
+# numbers from 0 on.
+fn product_from_below(xs: [int]) -> int {
+    let j = 1
+    let c = 0
+    for i in range(-9, 0) {
+        if c + i * j < 1 { xs[c] = 7 }
+        j += 1
+        c += 5
+    }
+    return c
+}
+
+fn product_falls(xs: [int], x: int, y: int) -> int {
+    let t = 0
+    let c = 0
+    while c < 1000000 {
+        if c <= x * y { t += xs[c] }
+        x -= 1000
+        y -= 1000
+        c += 100000
+    }
+    return t
+}
+
+fn product_of_both(xs: [int], n: int) -> int {
+    let t = 0
+    let c = -3
+    for i in range(n) {
+        if i <= c * c { t += xs[i] }
+        c += 1
+    }
+    return t
+}
+
+fn fields(g: Grid) -> str {
+    return f"{g.cells} {g.w} {g.h}"
+}
+
+fn main() {
+    let v = [3, 1, 4, 1, 5, 9]
+    for n in [-1, 0, 1, 5, 6, 7] {
+        tried(f"total {n}", v.copy(), xs => total(xs, n))
+        tried(f"until_zero {n}", v.copy(), xs => until_zero(xs, n))
+        tried(f"down {n}", v.copy(), xs => down(xs, n))
+        tried(f"letters {n}", [], xs => letters("banana", n))
+        tried(f"optional {n}", v.copy(), xs => optional(xs, n) + optional(none, n))
+    }
+    for by in [-1, 0, 1, 2, 9223372036854775807] {
+        tried(f"shift {by}", v.copy(), xs => shift(xs, 5, by))
+    }
+    for xs in [[], [1], [1, 2], [1, 2, 3]] {
+        tried("mirror", xs, mirror)
+    }
+    for a, b, c in [(0, 6, 1), (0, 6, 5), (1, 7, 2), (0, 7, 2), (5, -1, -1), (5, -1, -2), (6, 0, -1), (-1, 3, 1), (3, 1, 1), (0, 6, 9223372036854775807)] {
+        tried(f"steps {a} {b} {c}", v.copy(), xs => steps(xs, a, b, c))
+    }
+    let g = Grid([i for i in range(12)], 4, 3)
+    for x, y, n in [(0, 0, 3), (1, 0, 3), (0, 1, 3), (0, 0, 0), (2, 2, 2), (-1, 0, 1), (4, 0, 2), (4611686018427387904, 0, 1), (0, 4611686018427387904, 1)] {
+        tried(f"cell_sum {x} {y} {n}", [], xs => cell_sum(g, x, y, n))
+    }
+    g.w = -4
+    tried("cell_sum, a width below 0", [], xs => cell_sum(g, 0, 0, 2))
+    g = Grid([1, 0, 2, 0, 3], 2, 5)
+    tried("grows", [], xs => grows(g))
+    print(fields(g))
+    for n in [2, 3, 5] {
+        g = Grid([1, 2, 3, 4, 5], 0, 0)
+        tried(f"other_list {n}", [10, 20, 30], xs => other_list(g, xs, n))
+        print(fields(g))
+    }
+    tried("same_list", v.copy(), xs => same_list(xs, xs))
+    tried("same_list, a shorter one", v.copy(), xs => same_list(xs, [1, 1, 1]))
+    for k in [0, 1, 2, -1] {
+        tried(f"rows {k}", [], xs => rows([[1, 2, 3], [4, 5, 6]], k, 3))
+        tried(f"rows {k}, the last alone", [], xs => rows([[1, 2, 3], [3, 5, 6]], k, 2))
+    }
+    for n in [3, 4, 5, 9] {
+        limit = 4
+        tried(f"globals {n}", [], xs => globals(n))
+        print(limit)
+    }
+    print(in_struct(none, 9), in_struct(Grid([], 0, 0), 9))
+    tried("in_struct", v.copy(), xs => in_struct(Grid([], 0, 0, name="azzz", extra=xs, next=Grid([1, 2, 3, 4], 0, 0)), 4))
+    tried("in_struct, one too far", v.copy(), xs => in_struct(Grid([], 0, 0, name="azzz", extra=xs, next=Grid([1, 2, 3, 4], 0, 0)), 5))
+    tried("sum_too_large", [9223372036854775807, 0, 1], xs => sum_too_large(xs, 3))
+    tried("sum_too_large, just not", [9223372036854775807, 0, 1], xs => sum_too_large(xs, 2))
+    for a, b in [(1, 3), (2, 2), (4294967296, 4294967296), (9223372036854775807, 1), (0, 9223372036854775807), (-1, 9223372036854775807)] {
+        tried(f"index_too_large {a} {b}", v.copy(), xs => index_too_large(xs, a, b))
+    }
+    tried("product_from_below", [0] * 10, product_from_below)
+    tried("product_falls", [1] * 10, xs => product_falls(xs, 2, 3))
+    for n in [6, 7] {
+        tried(f"product_of_both {n}", v.copy(), xs => product_of_both(xs, n))
+    }
+    for a in [0, 7, -9223372036854775807, 9223372036854775807] {
+        tried(f"twice {a}", v.copy(), xs => twice(xs, a))
+    }
+}

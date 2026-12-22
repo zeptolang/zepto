@@ -194,6 +194,7 @@ class Gen:
                         if y.how == 'break': break
                         if y.how != 'continue': raise
             return [f'{pad}for {i} in {l + ".copy()" if each else f"range({m})"} {{'] + body[0] + [f'{pad}}}'], go
+        if k < .98: return self.again(vs, loops, max(depth, 1), res, r.choice(own))
         a, b = inner(3), inner(2)
         def go(e):
             try: a[1](e)
@@ -201,6 +202,34 @@ class Gen:
                 if x.how != 'fail': raise
                 b[1](e)
         return [f'{pad}try {{'] + a[0] + [f'{pad}}} catch _ {{'] + b[0] + [f'{pad}}}'], go
+
+    def again(self, vs, loops, depth, res, v):
+        """a loop that tries once more after an error: the constructor gets the same variable again"""
+        r = self.r; pad = '    ' * depth; t = r.choice(list(self.structs)); n, i = self.name('s'), self.name('i'); m, k = r.randint(2, 4), r.randint(0, 99)
+        self.loops = loops + 1; near = vs + [('I', i)]
+        at = r.randrange(len(self.structs[t])); a = [(v, lambda e: e[v]) if j == at else self.value('L', [], 9) for j in range(len(self.structs[t]))]
+        some = lambda: self.block(near, loops + 1, depth + 2, res, r.randint(0, 2))
+        a0 = some(); self.gone.discard(v); self.hot = v; a1, c, a2 = some(), self.cond(near), some(); new = r.random() < .4  # a new list for the next round, if nothing failed
+        self.loops = loops
+        if r.random() < .5: self.gone.add(v)
+        def body(e):
+            a0[1](e); s = S(t, dict(zip(self.structs[t], [x[1](e) for x in a]))); self.all[t].append(s); a1[1](e)
+            if c[1](e): raise Leave('fail')
+            if new: e[v] = [k]
+        def go(e):
+            for x in range(m):
+                e[i] = x; self.tick()
+                try:
+                    try: body(e)
+                    except Leave as y:
+                        if y.how != 'fail': raise
+                        a2[1](e)
+                except Leave as y:
+                    if y.how == 'break': break
+                    if y.how != 'continue': raise
+        q = pad + '        '
+        return ([f'{pad}for {i} in range({m}) {{', f'{pad}    try {{'] + a0[0] + [f'{q}all{t}.append({t}({", ".join(x[0] for x in a)}))'] + a1[0]
+                + [f'{q}if {c[0]} {{ fail("again") }}'] + ([f'{q}{v} = [{k}]'] if new else []) + [f'{pad}    }} catch _ {{'] + a2[0] + [f'{pad}    }}', f'{pad}}}']), go
 
     def show(self, x):
         if not isinstance(x, S): return str(x)

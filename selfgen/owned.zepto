@@ -43,6 +43,7 @@ let OWN_B = 2
 let OWN_C = 3
 let OWN_ARG = 4
 let OWN_DATA = 16  # rt.h: struct List, the address of the elements
+let OWN_WORK = 1000000  # blocks that own_unread looks at in a program; behind that the answer is 2, which is always right
 
 struct OwnFact {
     kind: int
@@ -50,6 +51,7 @@ struct OwnFact {
     x: int  # QUIET, OWNED: a class; MOVED: the number of a parameter
     holds: bool = true
     for_: [int] = []  # the facts that relied on this one
+    waits: bool = true  # stands in `todo` or `later`
     again: bool = false
 }
 
@@ -57,6 +59,8 @@ struct OwnFn {
     f: Func
     ins: [Ins] = []
     ends: [int] = []  # of every block: the instruction behind its last one
+    from_: [int] = []  # of every block: the first and the last block of all loops around it and of those that overlap them
+    to: [int] = []
     up: [int] = []  # of every register: another one of its class, or itself
     head: [int] = []  # of every class: its last place in `at`, `slot`, `next`; -1 if there is none
     at: [int] = []  # the instruction
@@ -73,9 +77,11 @@ struct Owning {
     facts: [OwnFact] = []
     index: {int: int} = {}
     todo: [int] = []
+    later: [int] = []  # facts to look at once more: each one once, after all of `todo`, however many of those it relied on do not hold
     calls: {int: [(int, int)]} = {}  # who calls a function: function, instruction
     valued: {str} = set()  # functions that are called in another way than by their name
     counted: bool = false
+    work: int = 0
 }
 
 fn own_root(s: OwnFn, r: int) -> int {
@@ -109,6 +115,7 @@ fn own_fn(o: Owning, k: int) -> OwnFn {
         }
         s.ends.append(len(s.ins))
     }
+    own_loops(s)
     for n, i in enumerate(s.ins) {
         if i.dst != -1 { own_place(s, i.dst, n, OWN_DEF) }
         if i.a != -1 { own_place(s, i.a, n, OWN_A) }
@@ -119,6 +126,44 @@ fn own_fn(o: Owning, k: int) -> OwnFn {
     }
     o.fns[k] = s
     return s
+}
+
+# own_loops finds the loops: what a jump backwards spans.
+fn own_loops(s: OwnFn) {
+    let blocks = len(s.ends)
+    s.from_ = range(blocks)
+    s.to = range(blocks)
+    let far = [-1] * blocks  # of the start of a loop: its last block
+    for k in range(blocks) {
+        for t in own_next(s, k) {
+            if t <= k { far[t] = k }
+        }
+    }
+    let k = 0
+    while k < blocks {
+        let end = far[k]
+        let j = k
+        while j < end {
+            j += 1
+            end = max(end, far[j])
+        }
+        for q in range(k, j + 1) {
+            s.from_[q] = k
+            s.to[q] = j
+        }
+        k = j + 1
+    }
+}
+
+# own_block is the block of instruction n.
+fn own_block(s: OwnFn, n: int) -> int {
+    let lo = 0
+    let hi = len(s.ends) - 1
+    while lo < hi {
+        let mid = (lo + hi) // 2
+        if n < s.ends[mid] { hi = mid } else { lo = mid + 1 }
+    }
+    return lo
 }
 
 # own_number is the number of a fact; a new one is taken for true.
@@ -146,10 +191,14 @@ fn own_class(o: Owning, kind: int, k: int, r: int, by: int) -> bool {
 }
 
 fn own_solve(o: Owning) {
-    while len(o.todo) > 0 {
+    while len(o.todo) > 0 or len(o.later) > 0 {
+        if len(o.todo) == 0 {
+            o.todo = o.later
+            o.later = []
+        }
         let n = o.todo.pop()
         let f = o.facts[n]
-        if not f.holds { continue }
+        f.waits = false
         let yes = match f.kind {
             0 => own_quiet(o, f, n)
             1 => own_owned(o, f, n)
@@ -158,7 +207,14 @@ fn own_solve(o: Owning) {
         }
         if not yes {
             f.holds = false
-            o.todo.extend(f.for_)
+            for x in f.for_ {
+                let w = o.facts[x]
+                if w.holds and not w.waits {
+                    w.waits = true
+                    o.later.append(x)
+                }
+            }
+            f.for_ = []
         }
     }
 }
@@ -235,14 +291,14 @@ fn own_owned(o: Owning, f: OwnFact, by: int) -> bool {
     if len(takes) == 0 { return true }
     let i = s.ins[takes[0]]
     let given = if len(takes) == 1 and i.op == "call" and i.sym == "list_put" { i.args[1] } else { -1 }
-    let left = own_unread(s, classes, takes, given)
+    let left = own_unread(o, s, classes, takes, given)
     f.again = left == 1
     return left < 2
 }
 
 # own_unread is 0 if no register of the classes is read after one of the instructions `takes`, or in a `catch`; 1 if only
 # `given` is, the register whose list the only one of them takes; 2 otherwise.
-fn own_unread(s: OwnFn, classes: [int], takes: [int], given: int) -> int {
+fn own_unread(o: Owning, s: OwnFn, classes: [int], takes: [int], given: int) -> int {
     let bit: {int: int} = {}  # of every register of the classes
     let reads: {int: int} = {}  # what an instruction reads of them
     let writes: {int: int} = {}
@@ -275,15 +331,19 @@ fn own_unread(s: OwnFn, classes: [int], takes: [int], given: int) -> int {
     for n in takes {
         if slots[n] > 1 { return 2 }
     }
-    let places = sorted(set(list(reads.keys()) + list(writes.keys())), reverse=true)
+    let places = sorted(set(list(reads.keys()) + list(writes.keys()) + s.enters), reverse=true)
+    # Only the blocks from the first place to the last one count, with the loops around them: no way out of these comes back.
+    let first = s.from_[own_block(s, places[-1])]
+    let blocks = s.to[own_block(s, places[0])] + 1 - first
+    o.work += blocks
+    if o.work > OWN_WORK { return 2 }
     # what a block reads before it writes it, and what it writes
-    let blocks = len(s.ends)
     let gen = [0] * blocks
     let kill = [0] * blocks
     let at: [[int]] = [[] for _ in range(blocks)]  # the places in a block, the last one first
     let b = blocks - 1
     for n in places {
-        while b > 0 and n < s.ends[b - 1] { b -= 1 }
+        while b > 0 and n < s.ends[first + b - 1] { b -= 1 }
         let w = writes.get(n) ?? 0
         gen[b] = gen[b] & ~w | (reads.get(n) ?? 0)
         kill[b] |= w
@@ -294,7 +354,7 @@ fn own_unread(s: OwnFn, classes: [int], takes: [int], given: int) -> int {
     while again {
         again = false
         for k in range(blocks - 1, -1, -1) {
-            let x = gen[k] | own_out(s, live, k) & ~kill[k]
+            let x = gen[k] | own_out(s, live, first, k) & ~kill[k]
             if x != live[k] {
                 live[k] = x
                 again = true
@@ -303,9 +363,8 @@ fn own_unread(s: OwnFn, classes: [int], takes: [int], given: int) -> int {
     }
     let left = 0
     for n in takes + s.enters {
-        let k = 0
-        while n >= s.ends[k] { k += 1 }
-        let x = own_out(s, live, k)
+        let k = own_block(s, n) - first
+        let x = own_out(s, live, first, k)
         for q in at[k] {
             if q <= n { break }
             x = x & ~(writes.get(q) ?? 0) | (reads.get(q) ?? 0)
@@ -315,19 +374,20 @@ fn own_unread(s: OwnFn, classes: [int], takes: [int], given: int) -> int {
     if left == 0 { return 0 }
     if given == -1 or left != bit[given] { return 2 }
     # The constructor must not get the same list once more: is there a way back to it on which nothing is put into `given`?
+    # Any call may fail, so every `catch` can come next, also before something that is written right behind the constructor.
     let n = takes[0]
-    let home = 0
-    while n >= s.ends[home] { home += 1 }
-    if any([q > n and (writes.get(q) ?? 0) & left != 0 for q in at[home]]) { return 1 }
+    let home = own_block(s, n)
+    let ways: [int] = []
+    for q in s.enters { ways.extend(own_next(s, own_block(s, q))[:1]) }  # the `catch`, see try_stmt; the other way leads into the body
+    if not any([q > n and (writes.get(q) ?? 0) & left != 0 for q in at[home - first]]) { ways.extend(own_next(s, home)) }
     let seen = [false] * blocks
-    let ways = own_next(s, home)
     while len(ways) > 0 {
-        let k = ways.pop()
-        if k == home {
-            if not any([q < n and (writes.get(q) ?? 0) & left != 0 for q in at[home]]) { return 2 }
-        } elif not seen[k] {
+        let k = ways.pop() - first
+        if k == home - first {
+            if not any([q < n and (writes.get(q) ?? 0) & left != 0 for q in at[k]]) { return 2 }
+        } elif k >= 0 and k < blocks and not seen[k] {
             seen[k] = true
-            if kill[k] & left == 0 { ways.extend(own_next(s, k)) }
+            if kill[k] & left == 0 { ways.extend(own_next(s, first + k)) }
         }
     }
     return 1
@@ -339,10 +399,13 @@ fn own_next(s: OwnFn, k: int) -> [int] {
     return [x for x in [i.t, i.e] if x >= 0]
 }
 
-# own_out is what is read after block k.
-fn own_out(s: OwnFn, live: [int], k: int) -> int {
-    let i = s.ins[s.ends[k] - 1]
-    return (if i.t >= 0 { live[i.t] } else { 0 }) | (if i.e >= 0 { live[i.e] } else { 0 })
+# own_out is what is read after block first + k.
+fn own_out(s: OwnFn, live: [int], first: int, k: int) -> int {
+    let out = 0
+    for t in own_next(s, first + k) {
+        if t >= first and t - first < len(live) { out |= live[t - first] }
+    }
+    return out
 }
 
 fn own_moved(o: Owning, f: OwnFact, by: int) -> bool {

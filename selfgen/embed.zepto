@@ -91,7 +91,7 @@ fn find_embedded(g: NG) -> Embedded {
                 match callee {
                     Field(_, x, "apply", _) if is_partial(g, x) => copied.add(g.vty(args[0]).sdecl!.name)
                     Field(_, _, "copy", _) if call_form(g, e) == "copy" => {
-                        let t = g.vty(e)
+                        let t = g.tyof(e)  # not vty: `let q: P? = p.copy()` copies too
                         if t.k == KStruct { copied.add(t.sdecl!.name) }
                     }
                     Ident(_, "parse_json") if call_form(g, e) == "builtin" => structs_in(g.tyof(e), by_rt)
@@ -134,6 +134,11 @@ fn made_by_rt(g: NG, t: Type) -> int {
         }
     }
     return g.desc(t)
+}
+
+# word_by_word stops a program whose struct is copied word by word although lists lie in it: find_embedded should have seen it.
+fn word_by_word(g: NG, s: StructDecl) {
+    if s.name in g.embedded.words { fail(f"native: internal error: {s.name} is copied, and holds lists") }
 }
 
 # numbered says whether the values of an enum hold the number of the variant in their low 3 bits.

@@ -681,6 +681,7 @@ fn partial_call(g: NG, x: Expr, name: str, args: [Expr]) -> NVal {
     }
     if name == "apply" {
         let to = g.vty(argv[1]).sdecl!
+        word_by_word(g, to)
         if to.table { g.rt("table_before", none, [table_addr(g, to), a[1].r]) }
         for i, fd in enumerate(s.fields) {
             let j = field_index(to, fd.name)

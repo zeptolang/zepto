@@ -1215,8 +1215,43 @@ define available_externally hidden void @list_new_at(ptr writeonly %0, i64 %1, i
 14:                                               ; preds = %10, %4
   ret void
 }
-;;@list_pop
-declare hidden i64 @list_pop(ptr) nounwind
+;;@list_pop @failc @rt.5787dadd138d
+define available_externally hidden i64 @list_pop(ptr %0) #0 {
+  %2 = load i64, ptr %0, align 8
+  %3 = add i64 %2, -1
+  %4 = icmp slt i64 %3, 0
+  br i1 %4, label %5, label %6, !prof !{!"branch_weights", i32 1, i32 2000}
+
+5:                                                ; preds = %1
+  call void @failc(ptr nonnull @rt.5787dadd138d) nobuiltin nomerge noreturn nounwind
+  unreachable
+
+6:                                                ; preds = %1
+  %7 = getelementptr inbounds i8, ptr %0, i64 24
+  %8 = load i32, ptr %7, align 8
+  %9 = icmp eq i32 %8, 8
+  %10 = getelementptr inbounds i8, ptr %0, i64 16
+  %11 = load ptr, ptr %10, align 8
+  br i1 %9, label %12, label %15, !prof !{!"branch_weights", i32 2000, i32 1}
+
+12:                                               ; preds = %6
+  %13 = getelementptr inbounds i64, ptr %11, i64 %3
+  %14 = load i64, ptr %13, align 8
+  store i64 0, ptr %13, align 8
+  br label %19
+
+15:                                               ; preds = %6
+  %16 = getelementptr inbounds i8, ptr %11, i64 %3
+  %17 = load i8, ptr %16, align 1
+  %18 = zext i8 %17 to i64
+  store i8 0, ptr %16, align 1
+  br label %19
+
+19:                                               ; preds = %15, %12
+  %20 = phi i64 [ %14, %12 ], [ %18, %15 ]
+  store i64 %3, ptr %0, align 8
+  ret i64 %20
+}
 ;;@list_popAt
 declare hidden i64 @list_popAt(ptr, i64) nounwind
 ;;@list_popFront
@@ -2011,6 +2046,8 @@ declare hidden double @roundTo(double, i64) nounwind
 @rt.550af451d753 = private unnamed_addr constant [3 x i8] c"%d\00", align 1
 ;;@rt.55be21a98b62
 @rt.55be21a98b62 = private unnamed_addr constant [1 x i8] zeroinitializer, align 1
+;;@rt.5787dadd138d
+@rt.5787dadd138d = private unnamed_addr constant [23 x i8] c"pop from an empty list\00", align 1
 ;;@rt.5eb7c5a7b154
 @rt.5eb7c5a7b154 = private unnamed_addr constant [20 x i8] c"must be at least %s\00", align 1
 ;;@rt.63235355a14f

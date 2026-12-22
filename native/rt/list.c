@@ -107,18 +107,35 @@ void list_insert(List *l, i64 i, u64 x) {
 }
 
 u64 list_pop(List *l) {
-    if (l->len == 0) failc("pop from an empty list");
-    u64 x = list_get(l, l->len - 1);
-    list_set(l, l->len - 1, 0);
-    l->len--;
+    i64 n = l->len - 1;
+    if (__builtin_expect(n < 0, 0)) failc("pop from an empty list");
+    u64 x;
+    if (__builtin_expect(l->esz == 8, 1)) {
+        u64 *p = (u64 *)l->data + n;
+        x = *p, *p = 0;  // so that the list keeps nothing alive
+    } else {
+        u8 *p = (u8 *)l->data + n;
+        x = *p, *p = 0;
+    }
+    l->len = n;
     return x;
 }
 
 u64 list_popFront(List *l) {
-    if (l->len == 0) failc("pop from an empty list");
-    u64 x = list_get(l, 0);
-    list_set(l, 0, 0);
-    l->data = (u8 *)l->data + l->esz, l->len--, l->cap--;
+    i64 n = l->len - 1;
+    if (__builtin_expect(n < 0, 0)) failc("pop from an empty list");
+    u64 x;
+    if (__builtin_expect(l->esz == 8, 1)) {
+        u64 *p = LONE(l->data);
+        x = *p, *p = 0;
+        LONE(l->data) = p + 1;
+    } else {
+        u8 *p = LONE(l->data);
+        x = *p, *p = 0;
+        LONE(l->data) = p + 1;
+    }
+    LONE(l->len) = n;
+    LONE(l->cap)--;
     return x;
 }
 

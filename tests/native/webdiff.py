@@ -227,7 +227,8 @@ def request(r, routes):
     names = {p[0]: p for p in params}
     def part(m):
         p = names.get(m.group(1))
-        return value(r, p[1] if p else "str")
+        v = value(r, p[1] if p else "str")
+        return "a" if v == "%00" else v  # refused with 404 since 0.2.7, unlike the reference: tests/security/rules.py
     def qvalue(p):
         global HCOUNT
         if p[0] in ("v", "w") and r.random() < 0.95:

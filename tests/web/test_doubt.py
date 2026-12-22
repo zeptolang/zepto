@@ -35,6 +35,14 @@ route GET "/nap/{name}" (name: str) -> Events {
     sleep(0.3)
     send("late")
 }
+route POST "/after/{name}" (name: str) -> str { let h = hash_password("a password " + name)
+    Item.add(name=name)
+    return h[:1] }
+route POST "/before/{name}" (name: str) -> str { Item.add(name=name)  # undone and run again: the hash is not ready the first time
+    let h = hash_password("a password " + name)
+    return h[:1] }
+route POST "/login" () -> int { let h = hash_password("only read")
+    return len(Item) + len(h[:1]) }
 fn main() {
     serve(port=int(args()[0]), data=args()[1])
 }
@@ -113,6 +121,14 @@ def main():
                 c(add(f"works{len(kept)}") == 200, "the disk works again")
             c(all(t == [[500], [] if doubt else [500], [500]] for t in turns),  # the first waited while the data was read again
               f"{how}: a route that has read the change and waits in fetch", turns)
+            for path in ("/after/", "/before/"):
+                got = on_a_bad_disk(post(path + f"p{doubt}") + get("/health", True))
+                c(got == ([] if doubt else [500, 200]), f"{how}: a password is hashed and a row added, {path}", got)
+            flag.write_text("" if doubt else "1")
+            got = one_turn(s, post("/login"), post("/add/q"), post("/login"))
+            flag.unlink(missing_ok=True)
+            c(got == [[200], [] if doubt else [500], [200]], f"{how}: logins that wait for their hash while a change is lost", got)
+            c(add(f"works{len(kept)}") == 200, "the disk works again")
             flag.write_text("" if doubt else "1")
             got = [s.get("/items").status, s.post("/add/f").status, s.get("/items").status, s.post(f"/add/g{doubt}").status]
             flag.unlink(missing_ok=True)

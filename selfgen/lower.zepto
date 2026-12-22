@@ -72,6 +72,10 @@ fn lower(c: Checker, files: [Source], rts: {str: int}, testing: bool = false) ->
     }
     g.at(Pos(0, 0))
     g.finish()
+    if marks_globals(g) {
+        g.marks = true
+        g.reads = global_reads(g)
+    }
     for f in p.fns {
         g.function(g.fnames[fn_key(f)], f)
     }

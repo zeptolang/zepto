@@ -234,14 +234,14 @@ route GET "/polls/{id}/page" (poll: Poll = find_poll) -> Html {
 **Routes.** `route METHOD "/path/{name}" (parameters) -> STATUS Type { ... }`. The status is 200 if left out; a route without a result answers 204. The result becomes JSON (`Html` a page, `str` plain text). Parameters are filled from left to right, and each is read and checked only when those to its left are done:
 - a name that occurs in the path: that part of the path (404 if it should be an `int` but is not);
 - `body: SomeStruct`: the JSON body or an HTML form (give a checkbox the default `false`); `name: T = body` takes a single field of the body. Unknown fields are ignored;
-- `name: T = some_function`: the result of calling it. A parameter of the function is the `Request`, or the route parameter to the left or part of the path with its name (`own_poll` gets `me` and `id`). So PATCH above answers with the first that applies of 401, 404, 403, 400;
+- `name: T = some_function`: the result of calling it. A parameter of the function is the `Request`, or the route parameter to the left or part of the path with its name (`own_poll` gets `me` and `id`);
 - `req: Request`: the request itself: `req.header("X-Key") -> str?`, `req.bearer() -> str` (the token from `Authorization: Bearer`, or `""`), `req.text() -> str` (the raw body), `req.url`, `req.cookie(name) -> str?`;
 - `photo: Upload`: a file sent in a `multipart/form-data` form, with `photo.filename`, `photo.type` and `photo.data` (the bytes, in a `str`; save them with `write_file`, a table keeps only text);
 - everything else: a query parameter, optional if it has a default.
 
 Whole numbers in requests are limited to 2^53. A missing, mistyped or forbidden value is answered with 400, a body over 1 MB with 413 (`serve(..., max_body=...)`), an unknown path with 404. `fail(status, message)` answers with that status. All errors have the body `{"error": message}`. `serve` listens on 127.0.0.1, with `host="0.0.0.0"` on all addresses.
 
-**A route runs alone and completely.** Requests behave as if they ran one after the other, and when a route fails, all its changes to tables are undone. No locks or transactions are needed. The exception is `fetch(url, method="GET", body="", headers={}, timeout=10.0) -> Response`: while it waits, other requests run. Call it before the first change to a table (after one it is an error), and read rows again after it. A network error or timeout is a `fail`, an answer with any status is not. `every 3600 { ... }` runs a block every hour while `serve` runs, like a route.
+**A route runs alone and completely.** Requests behave as if they ran one after the other, and when a route fails, all its changes to tables are undone. No locks or transactions are needed. The exception is `fetch(url, method="GET", body="", headers={}, timeout=10.0, public=false) -> Response`: while it waits, other requests run. Call it before the first change to a table (after one it is an error), and read rows again after it. A network error or timeout is a `fail`, an answer with any status is not. For a URL that comes from a user say `public=true`: it refuses this computer and private networks. `every 3600 { ... }` runs a block every hour while `serve` runs, like a route.
 
 A `T?` field that is missing or `null` is `none`.
 
@@ -279,7 +279,7 @@ With `row` it runs for every stored row: `row` already holds what carries over, 
 ## Tests
 `test "name" { ... }` stands at the top level of any file. `zepto test .` runs all tests, `zepto test . vote` those with `vote` in the name. Each starts with empty tables and fresh globals.
 - `assert x` or `assert x, "message"`, in any code; a failed comparison shows both sides.
-- `call(method, path, body=none, token="", headers={})` runs a route and returns a `Response` (`status`, `body`, `type`, `headers`); `body` is sent as JSON, but a `str` as it is, as `text/plain` unless `headers` names another `Content-Type`. Routes cannot use it.
+- `call(method, path, body=none, token="", headers={})` runs a route and returns a `Response` (`status`, `body`, `type`, `headers`); `body` is sent as JSON, but a `str` as it is, as `text/plain` unless `headers` names another `Content-Type`.
 - In tests, `fetch` reaches no network: `fake_fetch(prefix, Response(...))` answers every URL starting with `prefix`.
 
 ```

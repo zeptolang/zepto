@@ -245,8 +245,11 @@ void flushOut(void) {
 }
 
 void (*rt_out_hook)(const u8 *p, i64 n);
+bool rt_seen;
+void rt_mark(void) { rt_seen = true; } // the program calls it where it may change a global variable (selfgen/web.zepto)
 
 void rt_out(const u8 *p, i64 n) {
+    rt_seen = true;
     if (rt_out_hook) {
         rt_out_hook(p, n);
         return;
@@ -308,7 +311,7 @@ Str *showFloat(f64 f);
 
 void rt_out_float(f64 f) { rt_out_str(showFloat(f)); }
 
-void rt_err_str(Str *s) { write_all(2, s->p, s->len); }
+void rt_err_str(Str *s) { rt_seen = true, write_all(2, s->p, s->len); }
 
 Str *showInt(i64 v) {
     if ((u64)v < 100) {

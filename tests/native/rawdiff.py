@@ -67,6 +67,8 @@ FLOATS = ["0", "0.5", "1.0", "1", "-0.0", "1e-3", "nan", "inf", "-inf", "1e400",
 STRS = ["a", "abc", "abcdef", "abcdefg", "", "%C3%A9t%C3%A9", "%FF", "%E2%82%AC%E2%82%AC", "a+b", "a%20b", "%00", "%zz", "x%2Fy", "low", "mid", "high", "HIGH",
         "2026-05-01", "2026-02-30", "2026-05-01T12:30", "2026-05-01T12:30:59Z", "2026-13-01", "javascript:alert(1)", "JAVASCRIPT%3Ax", "%26%23106%3Bavascript:1",
         "http://x.y/%3Cz%3E", "mailto:a@b", "tel:+1", "%3Cb%3E%26%22%27", "&lt;", "a;b", "fixed", "%F0%9F%98%80", "%ED%A0%80", "..", "/", "data:x", "sms:1;x"]
+# In a path "..", a leading "/", a backslash and %00 are refused with 404 since 0.2.7, unlike the reference: tests/security/rules.py
+PATHS = [s for s in STRS if s not in ("..", "/", "%00")]
 BOOLS = ["true", "false", "1", "0", "on", "True", "", "yes"]
 ASCII = "abcdefghijklmnopqrstuvwxyz0123456789"
 
@@ -139,7 +141,7 @@ def multipart(fields, files):
 def r1():
     c = rng.randint(0, 5)
     if c == 0: return "GET", "/i/%s/%s%s" % (pick(INTS), pick(INTS), q("k=" + pick(INTS), "f=" + pick(FLOATS), "on=" + pick(BOOLS))), None, ""
-    if c == 1: return "GET", "/s/%s%s" % (pick(STRS) or "x", q("lvl=" + pick(STRS), "d=" + pick(STRS), "t=" + pick(STRS), "opt=" + pick(STRS))), None, ""
+    if c == 1: return "GET", "/s/%s%s" % (pick(PATHS) or "x", q("lvl=" + pick(STRS), "d=" + pick(STRS), "t=" + pick(STRS), "opt=" + pick(STRS))), None, ""
     if c == 2: return "GET", "/f" + q("x=" + pick(FLOATS), "y=" + pick(FLOATS)), None, ""
     if c == 3: return pick(["GET", "POST", "DELETE", "PUT", "HEAD"]), "/m/" + pick(["fixed", "1", "0", "-1", "x", "%66ixed", "9007199254740992", ""]), None, ""
     return "GET", "/q" + q("a=" + pick(STRS), "b=" + pick(STRS), "a=" + pick(STRS)), None, ""

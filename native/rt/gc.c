@@ -654,6 +654,8 @@ static void build_slot_table(void) {
     sn++; \
 } while (0)
 
+// The word _w = *p comes from the words up to end. The texts of a split lie many to a block, and the list has them one after
+// the other: where a block of 1 KB or more without pointers is marked already, the next words that point into it are passed over.
 #define MARK_REGULAR_ARENA(_a, _off, PUSH_SMALL_) do { \
     u64 _pg = (_off) >> PAGE_SHIFT; \
     u8 _info = (_a)->pinfo[_pg]; \
@@ -662,7 +664,11 @@ static void build_slot_table(void) {
         u64 _i = ((_off) & (PAGE - 1)) >> _sh; \
         u64 _bit = 1ull << (_i & 63); \
         u64 *_mw = &(_a)->mark[_pg][_i >> 6]; \
-        if (*_mw & _bit) break; \
+        if (*_mw & _bit) { \
+            if (_info > 20 && (_info & 1)) \
+                while (p + 1 < end && (p[1] ^ _w) >> _sh == 0) p++; \
+            break; \
+        } \
         *_mw |= _bit; \
         if (!(_info & 1)) { \
             u64 _sz = 1ull << _sh; \
@@ -780,15 +786,16 @@ GC_NO_ASAN static void scan(u8 *from, u8 *to) {
     roots_read += (u64)(to - from);
     u64 lo = heap_lo, span = heap_hi - lo;
     if (span == 0) return;
+    u64 *p = (u64 *)((u64)from & ~7ull), *end = (u64 *)((u64)to & ~7ull);
     Item *st = stack;
     u64 sn = stack_n, sc = stack_cap;
     if (__builtin_expect(slot_span <= SLOT_N, 1)) {
         const u64 *sa = slot_a;
-        for (u64 *p = (u64 *)((u64)from & ~7ull); (u8 *)p + 8 <= to; p++) {
+        for (; p < end; p++) {
             MARK_WORD_FAST(*p, PUSH_RANGE);
         }
     } else {
-        for (u64 *p = (u64 *)((u64)from & ~7ull); (u8 *)p + 8 <= to; p++) {
+        for (; p < end; p++) {
             MARK_WORD_SLOW(*p, PUSH_RANGE);
         }
     }

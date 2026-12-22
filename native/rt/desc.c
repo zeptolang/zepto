@@ -361,10 +361,10 @@ static i64 texts_shared(const u64 *keys, const ColKey *a, i64 n, i64 col, i64 fr
 #define KEY_TEXT(i) ((const Str *)(col < 0 ? keys[i] : ((const u64 *)keys[a ? (u32)a[i].low : (u64)(i)])[col]))
     const Str *f = KEY_TEXT(0);
     i64 k = f->len;
-    for (i64 i = 1; i < n && k > 0; i++) {
+    for (i64 i = 1; i < n; i++) k = KEY_TEXT(i)->len < k ? KEY_TEXT(i)->len : k; // first: no text is compared further
+    for (i64 i = 1; i < n && k > from; i++) {
         const Str *s = KEY_TEXT(i);
         if (s == f) continue;
-        if (s->len < k) k = s->len;
         i64 j = from;
         while (j + 8 <= k && memcmp(s->p + j, f->p + j, 8) == 0) j += 8;
         while (j < k && s->p[j] == f->p[j]) j++;
@@ -1047,8 +1047,9 @@ static inline bool lt_gen(u64 a, u64 b, Desc *kd, i64 rev) {
     return c < 0;
 }
 
-static void msort_gen(KV64 *dst, KV64 *src, i64 n, Desc *kd, i64 rev) {
-    if (n <= 24) {
+// few: so many are sorted by insertion, which needs more comparisons but fewer copies than a merge
+static void msort_gen(KV64 *dst, KV64 *src, i64 n, Desc *kd, i64 rev, i64 few) {
+    if (n <= few) {
         if (dst != src) memcpy(dst, src, (size_t)n * sizeof(KV64));
         for (i64 i = 1; i < n; i++) {
             KV64 x = dst[i];
@@ -1059,8 +1060,8 @@ static void msort_gen(KV64 *dst, KV64 *src, i64 n, Desc *kd, i64 rev) {
         return;
     }
     i64 m = n >> 1;
-    msort_gen(src, dst, m, kd, rev);
-    msort_gen(src + m, dst + m, n - m, kd, rev);
+    msort_gen(src, dst, m, kd, rev, few);
+    msort_gen(src + m, dst + m, n - m, kd, rev, few);
     if (!lt_gen(src[m].k, src[m - 1].k, kd, rev)) {
         memcpy(dst, src, (size_t)n * sizeof(KV64));
         return;
@@ -1235,7 +1236,7 @@ static void cols_sort(const Cols *c, ColKey *a, ColKey *room, i64 n, ColPos p, i
             u64 at = (u32)a[i].low;
             kv[i] = tmp[i] = (KV64){c->keys[at], at};
         }
-        msort_gen(kv, tmp, n, c->kd, c->turn != 0);
+        msort_gen(kv, tmp, n, c->kd, c->turn != 0, 3); // to compare is dear here: the texts are the same for long
         for (i64 i = 0; i < n; i++) a[i] = (ColKey){kv[i].v, 0};
         return;
     }
@@ -1347,7 +1348,7 @@ void sortByKeys(List *l, List *keys, Desc *kd, i64 rev) {
         KV64 *a = buf, *tmp = buf + n;
         for (i64 i = 0; i < n; i++) a[i].k = list_get(keys, i), a[i].v = list_get(l, i);
         memcpy(tmp, a, (size_t)n * sizeof(KV64));
-        msort_gen(a, tmp, n, kd, rev);
+        msort_gen(a, tmp, n, kd, rev, 24);
         if (l->esz == 8) {
             u64 *ld = (u64 *)l->data;
             for (i64 i = 0; i < n; i++) ld[i] = a[i].v;

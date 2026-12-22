@@ -75,9 +75,8 @@ static i64 sys_truncate(i64 fd, i64 size) { // and goes to the end
     i64 r;
     do r = sys_call(46, 201, fd, size, 0, 0, 0, 0);
     while (r == -E_INTR);
-    if (r < 0) return r;
-    r = sys_call(62, 199, fd, size, 0, 0, 0, 0);
-    return r < 0 ? r : 0;
+    if (r >= 0) r = sys_call(62, 199, fd, size, 0, 0, 0, 0);
+    return rec_io(r < 0 ? r : 0);
 }
 
 static i64 write_whole(i64 fd, const u8 *p, i64 n) {

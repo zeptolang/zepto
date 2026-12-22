@@ -101,7 +101,7 @@ fn rp_run_secrets(x: RpRun, st: RpState) -> {str} {
     for t, id in x.saw {
         out.json("", JMap(st.rows.get(t, {}).get(id) ?? {}))
     }
-    return out.found | rp_secrets(x)
+    return out.all() | rp_secrets(x)
 }
 
 fn rp_show(p: RpProgram, r: RpReport, no: int, st: RpState) {
@@ -293,6 +293,10 @@ struct RpTest {
     fn all(self, secrets: RpSecrets) {
         for s in secrets.passwords { self.passwords.add(s) }
         for s in sorted(list(secrets.found)) { self.fake(s) }
+        for raw, of in secrets.holders.items() {  # the same JSON as Zepto writes it, with the made-up ones
+            let t = self.clean(rp_plain_text(of.0))
+            if raw not in self.plain { self.plain[raw] = if of.1 { rp_escape(t) } else { t } }
+        }
     }
 
     # The value of a column as Zepto writes it. Structs and enums are read from their JSON.

@@ -70,7 +70,11 @@ snapshot() {
     for n in $names; do
         # the log before its state: the service makes the state first and names it in the log then
         # dd, not cp, which may clone the file: then a record can have its length already and not yet all of its text.
-        dd if="$dir/$n.zrec" of="$tmp/rec/$n.zrec" bs=262144 2> /dev/null || { rm -f "$tmp/rec/$n.zrec"; continue; }
+        dd if="$dir/$n.zrec" of="$tmp/rec/$n.zrec" bs=262144 2> /dev/null || {
+            rm -f "$tmp/rec/$n.zrec"
+            [ ! -f "$dir/$n.zrec" ] || { : > "$tmp/unread"; echo "zepto $cmd: $dir/$n.zrec is not played: it cannot be read" >&2; }
+            continue # deleted meanwhile
+        }
         t=$dir/$n.tables
         [ ! -f "$t" ] || ln "$t" "$tmp/rec/" 2> /dev/null || ln -s "$(cd "$dir" && pwd)/$n.tables" "$tmp/rec/"
         [ -f "$dir/$n.zrec" ] || rm -f "$tmp/rec/$n".* # deleted while it was copied

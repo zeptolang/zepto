@@ -249,7 +249,9 @@ def forms():  # secrets in other forms than whole JSON: not printed, and not in 
     F = {"Content-Type": "application/x-www-form-urlencoded"}; M = {"Content-Type": "multipart/form-data; boundary=B"}; J = {"Content-Type": "application/json"}
     A = [(("GET", "/reset?token=ab%2Fcd%2Bq9"), ["ab/cd+q9", "ab%2Fcd%2Bq9"]), (("GET", "/reset/PATHTOK7"), ["PATHTOK7"]), (("POST", "/raw", b'{"token": "BROKEN77x", "x": }', J), ["BROKEN77x"]), (("POST", "/raw", b"token=FORMTOK77&note=a b", F), ["FORMTOK77"]),
          (("POST", "/raw", b'--B\r\nContent-Disposition: form-data; name="token"\r\n\r\nMULTITOK77\r\n--B--\r\n', M), ["MULTITOK77"]), (("POST", "/raw", b'{"a":1}\n{"token":"LINETOK77"}', J), ["LINETOK77"]), (("POST", "/otp", {"otp": 482913}), ["482913"]), (("GET", "/db?id=DBPW4711"), ["DBPW4711"]), (("GET", "/out?key=OUTKEY77"), ["OUTKEY77"]),
-         (("POST", "/raw", json.dumps({"p": json.dumps({"password": "Nested-77x"})}).encode(), J), ["Nested-77x"]), (("GET", "/pw/Path-Pw%2F77"), ["Path-Pw"])]
+         (("POST", "/raw", json.dumps({"p": json.dumps({"password": "Nested-77x"})}).encode(), J), ["Nested-77x"]), (("GET", "/pw/Path-Pw%2F77"), ["Path-Pw"]),
+         (("POST", "/raw", b"payload=" + urllib.parse.quote('{"password": "Zk\\/pw9+Qr", "token": "q\\u0026Tk7w"}').encode(), F), ["Zk", "Qr", "Tk7w"]), (("GET", "/reset/x", None, {"X-Data": '{"token": "Hd\\/Tok5"}'}), ["Hd", "Tok5"]),
+         (("POST", "/raw", b'--B\r\nContent-Disposition: form-data; name="j"\r\n\r\n{"token": "Mu\\/Tok5"}\r\n--B--\r\n', M), ["Mu\\", "Tok5"])]
     with s:
         for a, _ in A: assert s.ask(*a)[0] == 500, a
     for i, (a, words) in enumerate(A):
@@ -408,6 +410,59 @@ route GET "/old" (id: int) -> str { return f"{User.get(id)!.password} {[1][id + 
             t = f"{s.w}/{i}_{k}_test.zepto"; code, out = tool("replay", "--at", str(i * 5 + k), "--test", t, s.rec, s.main); assert code == 0, out
             has(out, "with the same error at the same place (tried)"); lacks(plain(out + open(t).read()), "ключ", "двер", "ab12", *pieces)
 
+def ends():  # a log that ends anywhere, as after a kill: the same program never seems to do something else there
+    s = Service("ends", """table N { v: str, at: int = now(), t: str = "" }
+route POST "/n" (v: str) -> int { return N.add(v=v, t=random_token(12)).id }
+route POST "/two" (v: str) -> str {
+    let a = N.add(v=v)
+    write_file("ends.txt", f"{a.id} {now()} {random_token(8)}")
+    let r = fetch(f"http://127.0.0.1:%d/x?v={v}", method="POST", body=random_token(6))
+    N.add(v=v + (env("ENDS_NAME") ?? "-") + r.body + read_file("ends.txt"))
+    return f"{len(N)} {now()}"
+}
+route GET "/live" () -> Events {
+    for i in range(3) {
+        N.add(v=f"live {i}", t=random_token(5))
+        send(f"{i} {len(N)} {now()} {random_token(4)}")
+        sleep(0.01)
+    }
+}
+every 0.05 { N.add(v="every") }
+""" % upstream + MAIN)
+    with s:
+        for i in range(3): s.ask("POST", f"/n?v=a{i}"); s.ask("POST", f"/two?v=b{i}"); s.ask("GET", "/live")
+    f = s.rec + "/000001.zrec"; b = open(f, "rb").read(); at = s.w + "/cut"; os.mkdir(at); shutil.copy(s.rec + ".key", at + ".key"); seen = [0, 0]
+    def play(n):
+        d = f"{at}/{n}"; os.mkdir(d); shutil.copy(s.rec + ".key", d + "/rec.key"); os.mkdir(d + "/rec"); open(d + "/rec/000001.zrec", "wb").write(b[:n])
+        out = {}
+        for mode in ("check", "strict"):
+            p = subprocess.run([s.w + "/app", "0", d + "/x"], env={"ZEPTO_REPLAY": d + "/rec/000001.zrec", "ZEPTO_REPLAY_DATA": d + "/" + mode, "ZEPTO_REPLAY_OUT": d + "/out", "ZEPTO_REPLAY_MODE": mode}, capture_output=True, text=True, timeout=60)
+            out[mode] = open(d + "/out").read() if os.path.exists(d + "/out") else p.stderr
+        shutil.rmtree(d); return n, out
+    with concurrent.futures.ThreadPoolExecutor(6) as ex:
+        for n, out in ex.map(play, range(40, len(b) + 1, 7)):
+            for mode, t in out.items():
+                bad = [l for l in t.split("\n") if '"same": 0' in l or '"missing"' in l or '"differs"' in l]; assert not bad, (n, len(b), mode, bad[:3])
+            seen['"request"' in out["check"]] += 1
+    assert seen[1] > 200, seen
+
+def bounded():  # the folder stays within ZEPTO_RECORD_MB, the log that is written included
+    s = Service("bounded", 'route POST "/n" (req: Request) -> int { return len(req.body) }\n' + MAIN, mb=8); most = 0
+    with s:
+        for i in range(700):
+            assert s.ask("POST", "/n", os.urandom(20000).hex().encode())[0] == 200
+            if i % 5 == 0: most = max(most, sum(e.stat().st_size for e in os.scandir(s.rec)))
+    assert 6 << 20 < most <= (8 << 20) + (300 << 10), most  # and one window of the file, or one request
+
+def unread():  # a log that this user may not read is told, and diff does not end with 0
+    s = Service("unread", 'route GET "/a" (n: int) -> int { return n }\n' + MAIN)
+    for k in range(2):
+        with s: s.ask("GET", f"/a?n={k}")
+    f = s.rec + "/000001.zrec"; os.chmod(f, 0)
+    try: code, out = tool("diff", s.main, s.main, s.rec)
+    finally: os.chmod(f, 0o600)
+    if os.getuid(): assert code == 3, out; has(out, "000001.zrec is not played: it cannot be read")
+
 def unlisted():  # a folder that can be written but not listed any more: the recording stops, the service does not
     s = Service("unlisted", 'route POST "/n" (req: Request) -> int { return len(req.body) }\n' + MAIN, mb=4)
     with s:
@@ -425,7 +480,7 @@ class Up(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 up = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Up); upstream = up.server_address[1]; threading.Thread(target=up.serve_forever, daemon=True).start()
 
-ALL = [rows, killed, tests, secrets, passwords, bodies, files, limit, folder, endless, later, everys, exported, itself, pauses, pruned, places, open_stream, kept, forms, holes, two, live, first_env, asked, chain, nested, shapes, letters, unlisted]
+ALL = [rows, killed, tests, secrets, passwords, bodies, files, limit, folder, endless, later, everys, exported, itself, pauses, pruned, places, open_stream, kept, forms, holes, two, live, first_env, asked, chain, nested, shapes, letters, ends, bounded, unread, unlisted]
 def one(f):
     for k in range(8):
         try: f(); return None

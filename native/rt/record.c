@@ -647,7 +647,7 @@ static __attribute__((noinline)) void prune_now(void) {
         else if (str_endswith(name, S(".tables"))) last = m.ino;
         total += size[i];
     }
-    for (i64 i = 0; i < l->len && total > w.limit; i++) {
+    for (i64 i = 0; i < l->len && total > w.limit - w.log_max; i++) { // room for the log that has just begun
         Str *name = (Str *)list_get(l, i);
         i64 no = number_of(name);
         if (!no || no == w.no || in_use(no)) continue;
@@ -942,7 +942,8 @@ static struct {
     i64 out;       // the report
     u8 *want;      // by run: the kind of event that it waits for
     i64 envs[256], nenvs;
-    i64 iofail;
+    struct { i64 e, call; } iofail[16]; // of the server's own calls of the data file, for the step that is played next
+    i64 niofail;
     i64 end;       // no event stands behind this one
     Str *dir, *data;
     i64 log, bases, base_size, base_lines;
@@ -1324,10 +1325,16 @@ static _Noreturn void cut(Str *why) {
 
 // Another program may ask for more than the recorded one: only behind the last event of the run it is the end, and only of
 // this run: it may have been a stream that was open to the last, while others came and went.
+static bool beyond(void) {
+    if (pl.finished[rec_run]) return false;
+    for (i64 i = pl.head[rec_run]; i; i = pl.ev[i].next) {
+        int k = pl.ev[i].kind;
+        if (!pl.ev[i].used && k != K_BYTES && k != K_ENV && k != K_IOFAIL && (k != K_TIME || pl.clock)) return false; // (those are not used up)
+    }
+    return true;
+}
 static void cut_loose(void) {
-    if (pl.finished[rec_run]) return;
-    for (i64 i = pl.head[rec_run]; i; i = pl.ev[i].next)
-        if (!pl.ev[i].used) return;
+    if (!beyond()) return;
     if (rec_run == 1) cut(0);
     Buf b = {0};
     buf_c(&b, "{");
@@ -1467,7 +1474,7 @@ void rec_wrote(const u8 *line, i64 n) {
     Ev *e = pl.loose ? next_of(K_WROTE) : take(K_WROTE);
     u64 was = 0;
     if (e) memcpy(&was, e->p, 7);
-    bool same = e && was == h << 8 >> 8;
+    bool same = e ? was == h << 8 >> 8 : pl.loose && beyond();
     if (rec_run > 1) {
         Buf b = {0};
         buf_c(&b, "{");
@@ -1923,7 +1930,8 @@ i64 rec_io(i64 r) {
     }
     if (rec_on != REC_PLAY || pl.loose) return r;
     if (!rec_run) {
-        if (pl.iofail) r = -pl.iofail, pl.iofail = 0;
+        for (i64 i = 0; i < pl.niofail; i++)
+            if (pl.iofail[i].call == io_calls) r = -pl.iofail[i].e;
         return r;
     }
     Ev *e = peek();
@@ -2021,7 +2029,7 @@ void rec_enter(i64 now) {
     if (rec_on) rec_run = now, io_calls = 0;
 }
 
-void rec_leave(void) { rec_run = 0; }
+void rec_leave(void) { rec_run = io_calls = 0; } // the calls of the server are counted from here: data_sync comes next
 
 void rec_done(i64 rec, Str *why, bool every) {
     if (rec_on == REC_WRITE && begin(K_DONE)) {
@@ -2102,7 +2110,7 @@ void rec_sent(Str *payload) {
     }
     if (rec_on != REC_PLAY) return;
     Ev *e = pl.loose ? next_of(K_SENT) : take(K_SENT);
-    bool same = e && word(e->p) == h;
+    bool same = e ? word(e->p) == h : pl.loose && beyond();
     if (e && !same && !pl.loose) play_differs(rec_run, S("the stream sends another text"));
     pl.sent_n++;
     Buf b = {0};
@@ -2157,7 +2165,7 @@ static bool same_as_base(Str *base_file, i64 size) {
 }
 
 void play_next(PlayStep *s) {
-    *s = (PlayStep){0};
+    *s = (PlayStep){0}, pl.niofail = 0;
     for (;;) {
         if (++pl.at >= pl.end) {
             pl.at = pl.end, pl.ended = true, s->kind = PLAY_END;
@@ -2193,7 +2201,9 @@ void play_next(PlayStep *s) {
         case K_ANSWER:
             if (known && !pl.loose && !pl.answered[e->run]) play_differs(e->run, S("there is no answer; when it was recorded there was one here"));
             continue;
-        case K_IOFAIL_SERVER: pl.iofail = (i64)rnum(&in); continue;
+        case K_IOFAIL_SERVER:
+            if (pl.niofail < 16) pl.iofail[pl.niofail].e = (i64)rnum(&in), pl.iofail[pl.niofail++].call = (i64)rnum(&in);
+            continue;
         case K_SYNC: s->kind = PLAY_SYNC; return;
         case K_LOST: s->kind = PLAY_SYNC, s->lost = true; return;
         case K_STOP: s->kind = PLAY_STOP; return;

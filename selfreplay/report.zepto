@@ -467,6 +467,12 @@ fn rp_unescape(s: str) -> str {
     try { return bytes(out) } catch _ { return s }
 }
 
+# rp_escape is the other way round.
+fn rp_escape(s: str) -> str {
+    let hex = "0123456789ABCDEF"
+    return "".join([if c < 128 and (chr(c).isalnum() or chr(c) in ["-", ".", "_", "~"]) { chr(c) } else { f"%{hex[c // 16]}{hex[c % 16]}" } for c in s.bytes()])
+}
+
 fn rp_hex(c: int) -> int {
     if c >= 48 and c <= 57 { return c - 48 }
     if c >= 65 and c <= 70 { return c - 55 }
@@ -555,6 +561,10 @@ fn rp_forms(s: str) -> [str] {
 struct RpSecrets {
     found: {str} = set()
     passwords: [str] = []  # as the recording has them
+    # JSON that a client has written in its own way, as a%2Fb or a\\/b, with a secret in it that is not found there as it is:
+    # the JSON, and whether it stood in a field of a form.
+    holders: {str: (str, bool)} = {}
+    plain: bool = false  # do not look for those
 
     fn add(self, name: str, v: str) {
         if rp_masked(name) and v not in self.passwords { self.passwords.append(v) }
@@ -589,13 +599,17 @@ struct RpSecrets {
             try {
                 let j: Json = parse_json(s)
                 self.json("", j)
+                if to_json(j) != s { self.holder(s, s, false) }
                 return
             } catch _ {}
         }
         for k, v in rp_pairs(s) {
             self.add(k.strip(), v)
             let u = rp_unescape(v)
-            if u[:1] in ["{", "["] { self.text(u) }
+            if u[:1] in ["{", "["] {
+                self.text(u)
+                if u != v { self.holder(v, u, true) }
+            }
         }
         # parts of JSON: "name": "value" or "name": 123; and name: "value"
         let words = s.split("\"")
@@ -624,6 +638,19 @@ struct RpSecrets {
             }
         }
     }
+
+    fn holder(self, raw: str, s: str, field: bool) {
+        if self.plain { return }
+        let inside = RpSecrets(plain=true)
+        inside.text(s)
+        let left = RpSecrets(plain=true)
+        let t = rp_safe(raw, inside.found)
+        left.text(if field { rp_unescape(t) } else { t })
+        if any([x in inside.found for x in left.found]) { self.holders[raw] = (s, field) }
+    }
+
+    # What must not be shown.
+    fn all(self) -> {str} { return self.found | set(self.holders.keys()) }
 
     fn url(self, s: str) {
         if "?" in s { self.text(s[s.find("?") + 1:]) }
@@ -654,6 +681,7 @@ struct RpSecrets {
         for k, v in rp_headers(head) {
             let n = k.lower()
             self.url(v)
+            if v[:1] in ["{", "["] { self.text(v) }
             if n == "cookie" or n == "set-cookie" {
                 for i, c in enumerate(v.split(";")) {
                     if "=" in c and (n == "cookie" or i == 0) { self.add("cookie", c[c.find("=") + 1:].strip()) }
@@ -673,7 +701,7 @@ struct RpSecrets {
 fn rp_secrets(x: RpRun) -> {str} {
     let out = rp_all_secrets(x)
     for l in x.lines { out.json("", rp_json(l)) }
-    return out.found
+    return out.all()
 }
 
 fn rp_all_secrets(x: RpRun) -> RpSecrets {

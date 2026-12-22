@@ -21,6 +21,7 @@ class Fn:
         self.params = list(range(self.np))
         self.ret = r.choice('iiif')
         self.blocks, self.cur, self.depth, self.tries, self.budget = [], None, 0, 0, r.randint(20, 120)
+        self.base = -1  # the register with the address of its words of memory
         self.words = 16
         self.once = []  # registers written once, in this block or one before it on every way here
         self.line = 1

@@ -53,5 +53,6 @@ def main (args : List String) : IO UInt32 := do
             | .error m => some s!"{step}: {(m.take 1500).toString}"
             | .ok _ => none
           for m in if said.isEmpty then [m] else said do IO.println s!"{path}: {f.name}: {m}"
+          (← IO.getStdout).flush  -- should the next one take too long
   IO.println s!"{n} functions, {bad} not accepted, {tries} with try"
   return if bad = 0 ∧ n > 0 then 0 else 1

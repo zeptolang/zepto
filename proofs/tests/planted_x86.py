@@ -66,6 +66,8 @@ MISTAKES = [
     ("copy-in-try", "tidy", " or (f.noregs and x86_can_fail(d.op))", ""),
     ("copy-reads", "tidy", "d.dst == t or x86_reads(d, t) > 0 or", "d.dst == t or"),
     ("sub-into-the-second", "amd64", "    } elif commutes {\n        x86_src(c, op, d, i.a)", "    } elif commutes or checked {\n        x86_src(c, op, d, i.a)"),
+    ("length-before-index", "amd64", "        x86_moves(c, dst, src, false)\n        if c.home[s.a] < 0 { x86_get(c, RDI, s.a) }\n        if s.b < 0 {\n            x86_mov_imm(b, RSI, s.imm)\n        } elif c.home[s.b] < 0 {\n            x86_get(c, RSI, s.b)\n        }\n",
+     "        if s.b < 0 {\n            x86_mov_imm(b, RSI, s.imm)\n        } elif c.home[s.b] < 0 {\n            x86_get(c, RSI, s.b)\n        }\n        x86_moves(c, dst, src, false)\n        if c.home[s.a] < 0 { x86_get(c, RDI, s.a) }\n"),  # x10-index-in-rsi.ir shows it
     ("jump-to-jump", "tidy", "x = b.ins[0].t\n", "x = b.ins[0].t + 0 * steps\n            steps += n\n            if x > 0 { x = x - 1 }\n"),
 ]
 

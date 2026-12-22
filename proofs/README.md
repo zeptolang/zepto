@@ -57,7 +57,8 @@ never put through `zcheck` is not proven, only likely.
 **When the compiler changes.** A new instruction of the IR: its meaning in `Ins.ops` (`IR.lean`), its row in `irgen.py`. A new machine
 instruction: a line in the decoder; `meaning` says if no test reaches it. A function that is right but refused: `COVERAGE.md` has the known cases; else
 the message shows the block and the two values; mostly the finder of claims (`Gen.lean`, `Check.lean`: not trusted, no proof to repair) lacks a hint, sometimes
-`Simp.lean` lacks a rule (one lemma in `SimpProof.lean`).
+`Simp.lean` lacks a rule (one lemma in `SimpProof.lean`). `zcheck gave no answer`: mostly a branch that leads somewhere else than the IR says; run
+it on one program after the other to see which.
 
 **CI (proposed, not set up):** a job of its own that runs `proofs/check.sh` only if `selfnative/`, `selfx86/`, `selfgen/`, `native/rt/` or
 `proofs/` change, on an ARM64 Mac, with the toolchain (690 MB) in the cache under its version. Without the cache the download takes longer

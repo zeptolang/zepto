@@ -24,6 +24,7 @@ fn hash_of(x: str) -> str {
 class Gen:
     def __init__(self, r): self.r = r; self.deep = self.loops = 0
     def var(self): return '@' + self.r.choice(self.vars)
+    def whole(self): return self.var() + ('[:40]' if self.loops else '')  # t += t in a loop in a loop would double it thirty times
     def lit(self): return '"' + ''.join(self.r.choice(['a', 'b', ' ', '0', 'xyz', 'é', '日', '😀', ';']) for _ in range(self.r.choice([0, 1, 1, 1, 2, 3, 6, 9]))) + '"'
     def part(self):
         r = self.r

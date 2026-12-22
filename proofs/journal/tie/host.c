@@ -93,6 +93,10 @@ bool rt_room_to_grow(void) { return true; }
 u64 store_held(void) { return 0; }
 Str *rt_size_text(u64 bytes) { return rt_sprintf("%d bytes", (i64)bytes); }
 Str *rt_limit_text(void) { return S("none"); }
+bool rt_limit_look(void) { return false; }
+bool rt_limit_is_off(void) { return true; }
+bool rt_is_no_memory(Str *msg) { return (void)msg, false; }
+void rt_reserve(bool on) { (void)on; }
 _Noreturn void rt_no_memory(void) { failc("out of memory"); }
 void (*rt_gc_more)(void);
 void rt_gc_scan(void *from, void *to) { (void)from, (void)to; }

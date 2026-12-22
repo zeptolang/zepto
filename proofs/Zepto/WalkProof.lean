@@ -1493,23 +1493,28 @@ theorem exit_sound (H : w.Ok c0) (ih : Sound w c0 go) (I : Inv w.cut y ρ ss ts)
     · simp at h
     rename_i u b hu
     dsimp only at h
-    -- only the target branches
-    have alone_ {es} (h : both (go { y with facts := (u, b) :: y.facts } c [] (.jmp t))
-        (go { y with facts := (u, !b) :: y.facts } c [] (.jmp f)) = .ok es) : Meet w c0 es c.moved (c.ops, c.x, ss) ([], .br e t f, ts) := by
+    -- what each way tells
+    have fact (k : Bool) (hk : k = if ts.val e ≠ 0 then b else !b) : Inv w.cut { y with facts := (u, k) :: y.facts } ρ ss ts := by
       obtain ⟨tt, htt, hn⟩ := Option.map_eq_some_iff.1 hu
       obtain ⟨v, h1, h2⟩ := normCond_eval tt (I.ofT htt)
       rw [hn] at h1 h2
+      have hk : decide (v ≠ 0) = k := by
+        by_cases ht : ts.val e ≠ 0
+        · rw [hk, ite_eq_left ht]; exact h2.1 ht
+        · rw [hk, ite_eq_right ht]; exact (not_eq_bool _ _).1 (fun h => ht (h2.2 h))
+      refine { I with facts := ?_ }
+      intro u' b' hm
+      simp only [List.mem_cons, Prod.mk.injEq] at hm
+      rcases hm with ⟨rfl, rfl⟩ | hm
+      · exact ⟨v, h1, hk⟩
+      · exact I.facts u' b' hm
+    -- only the target branches
+    have alone_ {es} (h : both (go { y with facts := (u, b) :: y.facts } c [] (.jmp t))
+        (go { y with facts := (u, !b) :: y.facts } c [] (.jmp f)) = .ok es) : Meet w c0 es c.moved (c.ops, c.x, ss) ([], .br e t f, ts) := by
       obtain ⟨l, l', hl, hl', rfl⟩ := both_ok h
-      have fact (k : Bool) (hk : decide (v ≠ 0) = k) : Inv w.cut { y with facts := (u, k) :: y.facts } ρ ss ts := by
-        refine { I with facts := ?_ }
-        intro u' b' hm
-        simp only [List.mem_cons, Prod.mk.injEq] at hm
-        rcases hm with ⟨rfl, rfl⟩ | hm
-        · exact ⟨v, h1, hk⟩
-        · exact I.facts u' b' hm
       by_cases ht : ts.val e ≠ 0
-      · exact (way hv (fact b (h2.1 ht)) (by rw [ite_eq_left ht]) hl).mono (fun x hx => List.mem_append_left _ hx)
-      · refine (way hv (fact (!b) ((not_eq_bool _ _).1 (fun h => ht (h2.2 h)))) (by rw [ite_eq_right ht]) hl').mono (fun x hx => List.mem_append_right _ hx)
+      · exact (way hv (fact b (by rw [ite_eq_left ht])) (by rw [ite_eq_left ht]) hl).mono (fun x hx => List.mem_append_left _ hx)
+      · exact (way hv (fact (!b) (by rw [ite_eq_right ht])) (by rw [ite_eq_right ht]) hl').mono (fun x hx => List.mem_append_right _ hx)
     split at h
     · rename_i hk'; exact way hv I (by rw [ite_eq_left ((I.condT hu hk').2 rfl)]) h
     split at h
@@ -1538,12 +1543,12 @@ theorem exit_sound (H : w.Ok c0) (ih : Sound w c0 go) (I : Inv w.cut y ρ ss ts)
         · have : (if ss.val e' ≠ 0 then t' else f') = (if b = b' then t' else f') := by
             by_cases hb : b = b' <;> simp_all
           rw [this] at hs hv
-          exact ((way (at_valid hv) I (by rw [ite_eq_left ht]) hl).stepS (step_ok hs) (fun _ => .inr (Nat.le_refl _))).mono
+          exact ((way (at_valid hv) (fact b (by rw [ite_eq_left ht])) (by rw [ite_eq_left ht]) hl).stepS (step_ok hs) (fun _ => .inr (Nat.le_refl _))).mono
             (fun x hx => List.mem_append_left _ hx)
         · have : (if ss.val e' ≠ 0 then t' else f') = (if b = b' then f' else t') := by
             by_cases hb : b = b' <;> simp_all
           rw [this] at hs hv
-          exact ((way (at_valid hv) I (by rw [ite_eq_right ht]) hl').stepS (step_ok hs) (fun _ => .inr (Nat.le_refl _))).mono
+          exact ((way (at_valid hv) (fact (!b) (by rw [ite_eq_right ht])) (by rw [ite_eq_right ht]) hl').stepS (step_ok hs) (fun _ => .inr (Nat.le_refl _))).mono
             (fun x hx => List.mem_append_right _ hx)
       · exact alone_ h
     · exact alone_ h

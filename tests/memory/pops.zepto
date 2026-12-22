@@ -1,0 +1,59 @@
+# A pop that finds no memory leaves the map as it was: no key is lost, and none comes back (run by pops.py).
+fn main() {
+    let m: {int: int} = {}
+    let names: {str: str} = {}
+    for i in range(300000) {
+        m[i] = i * 3
+    }
+    for i in range(20000) {
+        names[f"name {i}"] = f"{i}"
+    }
+    let hold: [str] = []
+    for size in [1000000, 100000, 10000, 1000] {
+        try {
+            while true {
+                hold.append(f"{len(hold)}" + "x" * size)
+            }
+        } catch e {}
+    }
+    let failed = 0
+    let gone = 0
+    for i in range(160000) {
+        try {
+            if m.pop(i) == i * 3 { gone += 1 }
+        } catch e {
+            failed += 1
+        }
+    }
+    for i in range(11000) {
+        try {
+            if names.pop(f"name {i}") == f"{i}" { gone += 1 }
+        } catch e {
+            failed += 1
+        }
+    }
+    hold = []
+    let wrong = 0
+    for i in range(160000, 300000) {
+        if m.get(i, -1) != i * 3 { wrong += 1 }
+    }
+    for i in range(11000, 20000) {
+        if names.get(f"name {i}", "") != f"{i}" { wrong += 1 }
+    }
+    let seen = 0
+    for k, v in m.items() {
+        if v != k * 3 {
+            wrong += 1
+        } else {
+            seen += 1
+        }
+    }
+    for k, v in names.items() {
+        if k != "name " + v {
+            wrong += 1
+        } else {
+            seen += 1
+        }
+    }
+    print(f"{failed > 0} {wrong} {seen + gone} {len(m) + len(names) + gone}")
+}

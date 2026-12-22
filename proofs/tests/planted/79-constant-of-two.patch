@@ -1,0 +1,11 @@
+--- a/selfnative/tidy.zepto
++++ b/selfnative/tidy.zepto
+@@ -643,7 +643,7 @@
+     let left = 3
+     for x in range(r.first, r.end + 1) {
+         for k, c in enumerate(f.blocks[x].ins) {
+-            if (c.op != "const" and c.op != "fconst") or defs[c.dst] != 1 or left == 0 { continue }
++            if (c.op != "const" and c.op != "fconst") or left == 0 { continue }
+             let n = 0
+             for y in range(r.first, r.end + 1) {
+                 for i in f.blocks[y].ins {

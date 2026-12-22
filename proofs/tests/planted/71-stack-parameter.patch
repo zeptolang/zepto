@@ -1,0 +1,11 @@
+--- a/selfnative/arm64.zepto
++++ b/selfnative/arm64.zepto
+@@ -344,7 +344,7 @@
+         let p = f.params[at]
+         let float = f.cls[p] == 1
+         let d = rd(c, p, if float { 29 } else { 8 })
+-        mem(c, if float { LDR_D } else { LDR_X }, d, 29, (if c.low > 0 { c.frame } else { 16 }) + k * 8, 8)
++        mem(c, if float { LDR_D } else { LDR_X }, d, 29, (if c.low > 0 { c.frame - 16 } else { 16 }) + k * 8, 8)
+         wd(c, p, d)
+     }
+     for bi, b in enumerate(f.blocks) {

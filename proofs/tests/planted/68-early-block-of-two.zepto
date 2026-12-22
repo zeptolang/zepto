@@ -1,0 +1,9 @@
+fn tell(n: int) -> int { return n + 1 }
+
+fn size(xs: [int]) -> int {
+    let n = 1
+    if len(xs) > 0 { n = tell(len(xs)) }
+    return n
+}
+
+fn main() { print(size([]), size([1])) }

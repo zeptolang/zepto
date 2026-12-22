@@ -53,16 +53,15 @@ def x86Start (f : Fn) : List (Nat × Nat) :=
 
 `place` says for every register of the source which location of the machine holds its value at the start: for the parameters the one of the
 calling convention (`start`). Other registers matter only where the source reads one before it sets it; it finds then what lies in that place.
-Then for every environment (one of `worlds`) and every state of the machine at the entry, if the marks are right and S does not read or write
-where nothing is: S does not end `wrong`, T ends with a result if and only if S does, with the same one, and it gives back the registers `kept`
-as it found them. So T does not read or write where nothing is either, nor does it run on where no instruction is (`fault` and `wrong` are
-results, too).
+Then for every environment and every state of the machine at the entry, if the marks are right and S does not read or write where nothing is:
+S does not end `wrong`, T ends with a result if and only if S does, with the same one, and it gives back the registers `kept` as it found them.
+So T does not read or write where nothing is either, nor does it run on where no instruction is (`fault` and `wrong` are results, too).
 
 A program that runs forever has no result, but the claim speaks of it, too: `E` may be a world that writes down all calls and ends the process
 at any one of them (`Env.watch` in `Env.lean` makes one of every other), and up to there T did what S did. -/
-def Runs (worlds : Env → Prop) (S T : Prog) (entry : Nat) (start : List (Nat × Nat)) (kept : List Nat) : Prop :=
+def Runs (S T : Prog) (entry : Nat) (start : List (Nat × Nat)) (kept : List Nat) : Prop :=
   ∃ place : Nat → Nat, (∀ l r, (l, r) ∈ start → place r = l) ∧
-    ∀ (E : Env) (m : State E), worlds E → m.tries = [] →
+    ∀ (E : Env) (m : State E), m.tries = [] →
       let s : State E := { m with loc := fun r => m.loc (place r) }
       HeadersOk S (begin_ S s) → ¬ EndsWith S (begin_ S s) .fault →
         ¬ EndsWith S (begin_ S s) .wrong ∧
@@ -71,45 +70,67 @@ def Runs (worlds : Env → Prop) (S T : Prog) (entry : Nat) (start : List (Nat �
 /-! ## What the collector finds
 
 It frees what it finds no address of, in the words of the stack or in the registers that calls keep. So whatever a program still needs must stand
-there at every call, as it is. The theorems say so about P, the instructions that the machine code was made of, and T: with lists for their calls
-(`Prog.show`) such that P's name everything that P still needs (`Shown`), T's nothing but words of the frame and those registers (`Rooted`), and
-P and T run the same in every environment. Environments look at the values that the lists name (`State.finds`): were one of them different at one
-call, one that ends the process there and shows it would tell the two apart. -/
+there at every call, as it is. The instructions S are the program: they name at each call all that they still need (`Shown`), T names locations
+of the machine where the collector looks (`Rooted`), and `Runs` is about S and T with these lists (`Prog.show`). An environment sees the values that
+the lists name (`State.finds`), and may do with the memory what it likes: free all that they do not lead to, or end the process at one call and show
+them. As both do the same in every environment, the values that S names stand in the places that T names, at every call. -/
 
-/-- Where a block goes on. The two blocks behind an `rt_try_enter` test its result, which is known there: 0, or the message, which is not null. -/
-def Block.next (b : Block) : List Nat :=
-  let known (v : W) (d : Nat) : List Nat := match b.exit with
-    | .br (.op2 (.cmp c) (.reg r) (.cst 0)) t e => if r = d ∧ (c = .eq ∨ c = .ne) then [if c.eval v 0 then t else e] else [t, e]
-    | x => x.next
-  match b.ops with
-  | [.set d (.cst v)] => known v d
-  | [.set d (.reg r)] => if r = excLoc then known 1 d else b.exit.next
-  | _ => b.exit.next
+/-- The number that register r holds behind these operations of a block, the last one first, if the text says it. `excLoc` stands for a message,
+which is not null: only the first block behind an `rt_try_enter` reads it. -/
+def numberIn (r : Nat) : List Op → Option W
+  | [] => if r = excLoc then some 1 else none
+  | .set d e :: ops => if d = r then match e with | .cst v => some v | .reg q => numberIn q ops | _ => none else numberIn r ops
+  | op :: ops => if op.dst? = some r then none else numberIn r ops
 
-/-- In the text of the program, `ops` being what is left of block b, register r may be read before it gets another value. -/
-inductive Wants (P : Prog) (r : Nat) : Block → List Op → Prop
-  | here {b op ops} : r ∈ op.uses → Wants P r b (op :: ops)
-  | over {b op ops} : op.dst? ≠ some r → Wants P r b ops → Wants P r b (op :: ops)
-  | exit {b} : r ∈ b.exit.uses → Wants P r b []
-  | into {b t} : t ∈ b.next → Wants P r P.blocks[t]! P.blocks[t]!.ops → Wants P r b []
+/-- Where a block goes on: if it tests such a number, only there where this leads. -/
+def Block.next (b : Block) : List Nat := match b.exit with
+  | .br (.op2 (.cmp c) (.reg r) (.cst 0)) t e => match numberIn r b.ops.reverse with
+    | some v => if c = .eq ∨ c = .ne then [if c.eval v 0 then t else e] else [t, e]
+    | none => [t, e]
+  | x => x.next
 
-/-- The calls of P name what is wanted behind them, and `P.wanted` what is wanted where errors arrive, except for the registers `apart`. -/
-structure Shown (P : Prog) (apart : Nat → Bool) : Prop where
-  calls : ∀ (i : Nat) before f args dst pos seen after, P.blocks[i]!.ops = before ++ .call f args dst pos seen :: after →
-    ∀ r, Wants P r P.blocks[i]! after → dst ≠ some r → apart r = false → r ∈ seen
-  catches : ∀ (i : Nat) a pos t h, P.blocks[i]!.exit = .enter a pos t h →
-    ∀ r, Wants P r P.blocks[h]! P.blocks[h]!.ops → apart r = false → r ∈ P.wanted[h]?.getD []
+/-- In the text of the program, `ops` being what is left of block b, the value that register r has now may still matter: something is done with it,
+or it goes into a value that matters, behind these operations or in a block that catches errors, where an error may lead at any time. Loads count as
+something done, also if nobody uses what they read. What this leaves out does not matter: `needs_all` in `Needs.lean`. -/
+inductive Needs (P : Prog) : Nat → Block → List Op → Prop
+  | here {r b op ops} : r ∈ op.uses → (∀ d e, op = .set d e → e.reads ≠ []) → Needs P r b (op :: ops)
+  | value {r b d e ops} : r ∈ e.regs → Needs P d b ops → Needs P r b (.set d e :: ops)
+  | caught {r b d e ops a pos t} {i h : Nat} : r ∈ e.regs → P.blocks[i]!.exit = .enter a pos t h → Needs P d P.blocks[h]! P.blocks[h]!.ops →
+      Needs P r b (.set d e :: ops)
+  | over {r b op ops} : op.dst? ≠ some r → Needs P r b ops → Needs P r b (op :: ops)
+  | exit {r b} : r ∈ b.exit.uses → Needs P r b []
+  | into {r b t} : t ∈ b.next → Needs P r P.blocks[t]! P.blocks[t]!.ops → Needs P r b []
 
-/-- What holds no address of something that the collector could free: floats, also those of the caller in registers that must be kept, and the
-message of an error, which is not there yet. -/
-def apart (float : Nat → Bool) (r : Nat) : Bool := if r < hidden then float r else r - hidden ≥ 32
+/-- Registers of a function that only get what stands in its instructions, a number or the address of a symbol or of a word of the frame, or copies
+of each other: nothing there can be freed. -/
+def Constants (P : Prog) (params : List Nat) (c : Nat → Bool) : Prop :=
+  ∀ r, c r = true → r < hidden ∧ r ∉ params ∧ ∀ (i : Nat), ∀ op ∈ P.blocks[i]!.ops, op.dst? = some r →
+    ∃ e, op = .set r e ∧ ((∃ v, e = .cst v) ∨ (∃ s o, e = .sym s o) ∨ ∃ q, e = .reg q ∧ c q = true)
 
-/-- The lists of T name words of the frame and the registers `regs`, those for errors also what `rt_try_enter` kept of these registers in the
-frame. -/
+/-- `map_at` finds its key and changes nothing (`Env.at_hit`: nothing is freed), or it does not return (`Env.at_miss`): behind it nothing is needed. -/
+def looksUp (f : Option String) (pos : Site) : Bool := f == some "map_at" && pos.words 2
+
+/-- The calls of P name what is needed behind them, and `P.wanted` what is needed where errors arrive, and always what the caller has in the
+registers `regs`. Left out are constants, floats (`float`; if the program keeps an address there, nobody finds it) and the place of the message of an
+error, which is not there yet. -/
+def Shown (P : Prog) (params : List Nat) (float : Nat → Bool) (regs : List Nat) : Prop :=
+  ∃ c, Constants P params c ∧
+    let must (r : Nat) (needed : Prop) : Prop := (needed ∧ float r = false ∧ c r = false ∧ r ≠ excLoc) ∨ r ∈ regs.map keptReg
+    (∀ (i : Nat) before f args dst pos seen after, P.blocks[i]!.ops = before ++ .call f args dst pos seen :: after →
+      looksUp f pos = false → ∀ r, must r (Needs P r P.blocks[i]! after ∧ dst ≠ some r) → r ∈ seen) ∧
+    ∀ (i : Nat) a pos t h, P.blocks[i]!.exit = .enter a pos t h →
+      ∀ r, must r (Needs P r P.blocks[h]! P.blocks[h]!.ops) → r ∈ P.wanted[h]?.getD []
+
+/-- The lists of T name words of the frame, but not those for the arguments of calls, which belong to the function that is called, and the
+registers `regs`. Those for errors name also what the `rt_try_enter` before which the block stands has kept of these registers in the frame. -/
 def Rooted (T : Prog) (regs : List Nat) : Bool :=
-  let ok (l : Nat) : Bool := regs.contains l || slotLoc 0 ≤ l && l < inLoc 0
-  T.blocks.all (fun b => b.ops.all fun | .call _ _ _ _ seen => seen.all ok | _ => true) &&
-  T.wanted.all (·.all fun l => ok l || snapLoc 0 0 ≤ l && regs.contains (l % 100))
+  let ok (l : Nat) : Bool := (regs.contains l || slotLoc 0 ≤ l && l < inLoc 0) && !T.killed.contains l
+  T.blocks.all fun b => b.ops.all (fun | .call _ _ _ _ seen => seen.all ok | _ => true) &&
+    match b.exit with
+    | .enter _ _ _ h => (T.wanted[h]?.getD []).all fun l => ok l || b.ops.any fun
+      | .set d (.reg r) => d == l && snapLoc 0 0 ≤ d && regs.contains r
+      | _ => false
+    | _ => true
 
 /-- The registers that calls keep and the collector looks at: x19-x28. For x86-64 `xKept`: rbx, r12-r15. -/
 def armRoots : List Nat := (List.range 10).map (· + 19)
@@ -127,12 +148,6 @@ def showOps : List Op → List (List Nat) → List Op
 /-- The program with these lists, and nothing else changed. -/
 def Prog.show (P : Prog) (l : Lists) : Prog :=
   { P with blocks := P.blocks.mapIdx fun i b => { b with ops := showOps b.ops (l.calls[i]?.getD []) }, wanted := l.wanted }
-
-/-- What the last step proves: of P, the instructions that the machine code was made of, and T, the code, both with lists for the collector. -/
-structure Machine (P T : Prog) (float : Nat → Bool) (entry : Nat) (start : List (Nat × Nat)) (regs : List Nat) : Prop where
-  runs : Runs (fun _ => True) P T entry start []
-  shown : Shown P (apart float)
-  rooted : Rooted T regs = true
 
 /-! ## What the theorems do not say
 

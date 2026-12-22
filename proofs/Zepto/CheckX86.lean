@@ -15,20 +15,20 @@ def Prog.reached (p : Prog) : HashSet Nat := Id.run do
   return seen
 
 /-- The claims for step 2. -/
-def tidyCuts (f : Fn) (w : Pair) : Except String Cuts := do
+def tidyCuts (f : Fn) (callers : List Nat) (w : Pair) : Except String Cuts := do
   let (S, T) := (w.S, w.T)
   if f.place2.size ≠ f.after.blocks.size || f.place2[0]? ≠ some (some 0) then throw "no places for the blocks"
   let mut at_ : Array (Option (Nat × Nat)) := Array.replicate T.blocks.size none
   for h : k in [0:f.place2.size] do if let some j := f.place2[k] then at_ := at_.set! j (some (k, 0))
   let alive := S.reached
   let hs := (List.range S.blocks.size).filterMap fun k => if alive.contains k then match S.blocks[k]!.exit with | .enter _ _ _ h => some h | _ => none else none
-  stepCuts f f.after f.tidy w at_ hs
+  stepCuts f f.after f.tidy callers w at_ hs
 
-/-- Step 2: the instructions after `optimize` and those that the code is made of mean the same. -/
-def checkTidy (f : Fn) : Except String Unit := do
+/-- Step 2: the instructions after `optimize`, with the lists l, and those that the code is made of mean the same. -/
+def checkTidy (f : Fn) (l : Lists) : Except String Lists := do
   let S ← f.after.prog true []
   let T ← f.tidy.prog true []
-  checkStep S T none (tidyCuts f)
+  checkStep S l T f.tidy.isFloat none (tidyCuts f (xKept.map keptReg))
 
 /-- Where the ways of the code of one instruction meet again: the place behind it in the source, the block, where its result is. -/
 def x86Inner (f : Fn) (S T : Prog) : List ((Nat × Nat) × Nat × Nat × Nat) := Id.run do
@@ -60,16 +60,13 @@ def x86Homes (f : Fn) (T S : Prog) : Homes :=
       if h < 0 then slotLoc (words - f.saved.length - (-h).toNat) else if f.tidy.float[r]! then 32 + h.toNat else h.toNat }
 
 /-- Step 3: the machine code means what the instructions that it was made of mean. -/
-def checkCode (f : Fn) : Except String Unit := do
+def checkCode (f : Fn) (l : Lists) : Except String Unit := do
   let (T, entryT, sites) ← x86Prog f
-  checkMachine f f.tidy T entryT sites xKept xKept (x86Start f) (x86Homes f T) true
+  checkMachine f f.tidy l T entryT sites xKept xKept (x86Start f) (x86Homes f T) true
 
 /-- All steps for x86-64. -/
 def checkX86 (f : Fn) : Except String Unit := do
   if !framesOk f then throw "a write beside the words of the frame"
-  if !rootsOk f then throw "a value where the collector does not look"
-  checkOpt f
-  checkTidy f
-  checkCode f
+  checkCode f (← checkTidy f (← checkOpt f xKept))
 
 end Zepto

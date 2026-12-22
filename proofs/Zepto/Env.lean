@@ -31,13 +31,6 @@ def Env.watch (E : Env) (stop : E.World → Option String → List W → Site �
     at_hit := fun w m k pos l => by simpa [plainCall] using E.at_hit w m k pos l
     set_hit := fun w m k v pos l => by simpa [plainCall] using E.set_hit w m k v pos l }
 
-/-- Someone who does not look at what the collector finds may watch the calls of S, too. -/
-theorem Env.Blind.watch {E : Env} (h : E.Blind) (stop : E.World → Option String → List W → Site → Bool) :
-    (E.watch fun w f args pos _ => stop w f args pos).Blind := by
-  intro w f args pos l
-  show (if _ then _ else E.call w f args pos l) = if _ then _ else E.call w f args pos []
-  rw [h w f args pos l]
-
 /-- A small world that fulfils all laws, so they do not contradict each other: a memory of words, where null cannot be read, the addresses
 8, 24, 40 ... are headers, which no store of the program changes, and every address but null is a map with one entry. -/
 def Env.small : Env :=
@@ -100,8 +93,6 @@ def Env.small : Env :=
     set_hit := by
       intro w m k v pos _ _ _ h
       exact ⟨0, congrArg (Outcome.ret 0) (ite_eq_left h)⟩ }
-
-example : Env.small.Blind := fun _ _ _ _ _ => rfl
 
 /-- And stores can be seen in it. -/
 example : ∃ (w : Env.small.World) (a v : W), Env.small.load (Env.small.store w 8 a v) 8 a ≠ Env.small.load w 8 a :=

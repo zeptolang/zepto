@@ -201,8 +201,8 @@ theorem pure_ends {P : Prog} (hk : P.killed = []) (s : State E) (r : Result E) :
 
 /-! ## With and without marks -/
 
-/-- Without a fault the operation without marks does the same, if it does not matter what the collector finds. -/
-theorem sameOp_step (hE : E.Blind) {Q : Prog} {o o' : Op} (h : sameOp o o' = true) {s : State E} (hf : s.fine o.reads = true) (r : List Op) (x : Exit) :
+/-- Without a fault the operation without marks does the same. -/
+theorem sameOp_step {Q : Prog} {o o' : Op} (h : sameOp o o' = true) {s : State E} (hf : s.fine o.reads = true) (r : List Op) (x : Exit) :
     step Q (o' :: r, x, s) = act Q (o :: r, x, s) := by
   unfold sameOp at h
   split at h
@@ -218,16 +218,11 @@ theorem sameOp_step (hE : E.Blind) {Q : Prog} {o o' : Op} (h : sameOp o o' = tru
   · simp only [Bool.and_eq_true, beq_iff_eq] at h
     obtain ⟨rfl, rfl⟩ := h
     rw [step_act (by exact hf)]; rfl
-  · simp only [Bool.and_eq_true, beq_iff_eq] at h
-    obtain ⟨⟨⟨rfl, rfl⟩, rfl⟩, rfl⟩ := h
-    rw [step_act (by exact hf)]
-    simp only [act]
-    rw [hE _ _ _ _ (s.finds Q _), ← hE _ _ _ _ (s.finds Q _)]
   · simp only [beq_iff_eq] at h; subst h
     exact step_act hf
 
 /-- What an operation does in two programs in which calls change no locations. -/
-theorem act_same (hE : E.Blind) {P Q : Prog} (hp : P.killed = []) (hq : Q.killed = []) {kept : List Nat} (he : excLoc ∉ kept) {o : Op}
+theorem act_same {P Q : Prog} (hp : P.killed = []) (hq : Q.killed = []) (hw : P.wanted = Q.wanted) {kept : List Nat} (he : excLoc ∉ kept) {o : Op}
     (ho : ∀ d, o.dst? = some d → d ∉ kept) (r r' : List Op) (x x' : Exit) (s : State E) :
     (∃ s', act P (o :: r, x, s) = .ok (r, x, s') ∧ act Q (o :: r', x', s) = .ok (r', x', s') ∧ kept.map s'.loc = kept.map s.loc) ∨
     (∃ j s', act P (o :: r, x, s) = .ok (at_ P j s') ∧ act Q (o :: r', x', s) = .ok (at_ Q j s') ∧ kept.map s'.loc = kept.map s.loc) ∨
@@ -250,7 +245,7 @@ theorem act_same (hE : E.Blind) {P Q : Prog} (hp : P.killed = []) (hq : Q.killed
       simp only [hp, hq, kill_nil]
       exact .inl ⟨h, _, rfl, rfl, hset (some excLoc) v (by intro x hx; cases hx; exact he)⟩
   have find (f : Option String) (args : List W) (pos : Site) (l : List Nat) :
-      E.call s.world f args pos (s.finds Q l) = E.call s.world f args pos (s.finds P l) := (hE ..).trans (hE ..).symm
+      E.call s.world f args pos (s.finds Q l) = E.call s.world f args pos (s.finds P l) := by simp only [State.finds, hw]
   cases o with
   | set d e => exact .inl ⟨_, rfl, rfl, hset (some d) _ ho⟩
   | any d => exact .inl ⟨_, rfl, rfl, hset (some d) _ ho⟩
@@ -285,10 +280,10 @@ structure Beside (kept : List Nat) (l : List W) (c c' : Conf E) : Prop where
   state : c'.2.2 = c.2.2
   kept : kept.map c.2.2.loc = l
 
-theorem bridge_run (hE : E.Blind) {P Q : Prog} {kept : List Nat} (h : bridge P Q kept = true) (l : List W) : ∀ n {c c' : Conf E}, Beside kept l c c' →
+theorem bridge_run {P Q : Prog} {kept : List Nat} (h : bridge P Q kept = true) (l : List W) : ∀ n {c c' : Conf E}, Beside kept l c c' →
     ¬ EndsWith P c .fault → run Q n c' = (run P n c).map (Result.with_ l) := by
   simp only [bridge, Bool.and_eq_true, List.all_eq_true, List.mem_range, List.isEmpty_iff, Bool.not_eq_true', beq_iff_eq] at h
-  obtain ⟨⟨⟨⟨hp, hq⟩, he⟩, hsize⟩, hb⟩ := h
+  obtain ⟨⟨⟨⟨⟨hp, hq⟩, he⟩, hw⟩, hsize⟩, hb⟩ := h
   have he : excLoc ∉ kept := by intro h; rw [← List.contains_iff_mem] at h; rw [he] at h; exact Bool.noConfusion h
   -- the blocks go together, those that do not exist, too
   have block {j : Nat} {s : State E} (hl : kept.map s.loc = l) : Beside kept l (at_ P j s) (at_ Q j s) := by
@@ -331,8 +326,8 @@ theorem bridge_run (hE : E.Blind) {P Q : Prog} {kept : List Nat} (h : bridge P Q
       | nil => simp [sameOps] at hops
       | cons o' r' =>
         simp only [sameOps, Bool.and_eq_true] at hops
-        have hQ := sameOp_step hE (Q := Q) hops.1 fine r' x'
-        rcases act_same hE hp hq he (hset o (by simp)) r r' x x' s' with ⟨t, h1, h2, h3⟩ | ⟨j, t, h1, h2, h3⟩ | ⟨q, h1, h2, h3⟩
+        have hQ := sameOp_step (Q := Q) hops.1 fine r' x'
+        rcases act_same hp hq hw he (hset o (by simp)) r r' x x' s' with ⟨t, h1, h2, h3⟩ | ⟨j, t, h1, h2, h3⟩ | ⟨q, h1, h2, h3⟩
         · exact ok (hP.trans h1) (hQ.trans h2) ⟨hops.2, fun o ho => hset o (List.mem_cons_of_mem _ ho), hx, rfl, h3.trans hl⟩
         · exact ok (hP.trans h1) (hQ.trans h2) (block (h3.trans hl))
         · exact err (hP.trans h1) (by rw [h3 l]; exact hQ.trans h2)
@@ -373,7 +368,7 @@ theorem bridge_run (hE : E.Blind) {P Q : Prog} {kept : List Nat} (h : bridge P Q
               | thrown v w => rw [hr] at hP hQ; exact err hP hQ
               | stop w => rw [hr] at hP hQ; exact err hP hQ
 
-theorem bridge_sound (hE : E.Blind) {P Q : Prog} {kept : List Nat} (h : bridge P Q kept = true) {s : State E} (hf : ¬ EndsWith P (begin_ P s) .fault) (r : Result E) :
+theorem bridge_sound {P Q : Prog} {kept : List Nat} (h : bridge P Q kept = true) {s : State E} (hf : ¬ EndsWith P (begin_ P s) .fault) (r : Result E) :
     EndsWith Q (begin_ Q s) r ↔ ∃ r', EndsWith P (begin_ P s) r' ∧ r = r'.with_ (kept.map s.loc) := by
   have hc : Beside kept (kept.map s.loc) (begin_ P s) (begin_ Q s) := by
     have h' := h
@@ -388,7 +383,7 @@ theorem bridge_sound (hE : E.Blind) {P Q : Prog} {kept : List Nat} (h : bridge P
       intro o ho d hd hm
       have := h2 o ho
       rw [hd] at this; simp at this; exact this hm
-  have e := fun n => bridge_run hE h _ n hc hf
+  have e := fun n => bridge_run h _ n hc hf
   constructor
   · rintro ⟨n, hn⟩
     rw [e n, Option.map_eq_some_iff] at hn
@@ -397,14 +392,155 @@ theorem bridge_sound (hE : E.Blind) {P Q : Prog} {kept : List Nat} (h : bridge P
   · rintro ⟨r', ⟨n, hn⟩, rfl⟩
     exact ⟨n, by rw [e n, hn]; rfl⟩
 
+/-! ## The lists for the collector -/
+
+theorem mem_need {op : Op} {ct l : Std.HashSet Nat} {r : Nat} : (r ∈ op.uses ∧ ∀ d e, op = .set d e → e.reads = [] → d ∈ l ∨ d ∈ ct) ∨ (r ∈ l ∧ op.dst? ≠ some r) →
+    r ∈ op.need ct l := by
+  have ins {l' : Std.HashSet Nat} {us : List Nat} (h : r ∈ us ∨ r ∈ l') : r ∈ l'.insertMany us := by
+    rw [Std.HashSet.mem_insertMany_list, List.contains_iff_mem]; exact h.symm
+  have er {d : Nat} (h : r ∈ l) (hd : ¬ d = r) : r ∈ l.erase d := by
+    rw [Std.HashSet.mem_erase]; exact ⟨by simpa using hd, h⟩
+  intro h
+  unfold Op.need
+  split
+  · rename_i d e
+    split
+    · rename_i hc
+      simp only [Bool.and_eq_true, List.isEmpty_iff, Bool.not_eq_true', Std.HashSet.contains_eq_false_iff_not_mem] at hc
+      rcases h with ⟨_, h⟩ | ⟨h, _⟩
+      · rcases h d e rfl hc.1.1 with h | h
+        · exact absurd h hc.1.2
+        · exact absurd h hc.2
+      · exact h
+    · rcases h with ⟨h, _⟩ | ⟨h, hd⟩
+      · exact ins (.inl h)
+      · exact ins (.inr (er h (by simpa [Op.dst?] using hd)))
+  · rcases h with ⟨h, _⟩ | ⟨h, hd⟩
+    · exact ins (.inl h)
+    · refine ins (.inr ?_)
+      split
+      · rename_i d hd'
+        exact er h (by rintro rfl; exact hd hd')
+      · exact h
+
+variable {ps : List Nat} {fl ap : Nat → Bool} {cl : List Nat} {needs : Array (Std.HashSet Nat)} {ct c : Std.HashSet Nat}
+
+/-- What is needed from a place on is in the set that `shownOps` gives, if that is so for the beginnings of the blocks. -/
+theorem shownOps_needs {P : Prog} (h : shownOk P ps fl cl needs ct c = true) {r : Nat} {b : Block} {ops : List Op} (hw : Needs P r b ops) :
+    ∀ ap, r ∈ (shownOps ap cl needs ct b ops).1 := by
+  have h' := h
+  simp only [shownOk, List.all_eq_true, List.mem_range, Bool.and_eq_true] at h'
+  -- at the beginning of a block
+  have block {r t : Nat} (hw : Needs P r P.blocks[t]! P.blocks[t]!.ops) (ih : ∀ ap, r ∈ (shownOps ap cl needs ct P.blocks[t]! P.blocks[t]!.ops).1) :
+      r ∈ needs[t]! := by
+    by_cases hj : t < P.blocks.size
+    · exact Std.HashSet.contains_iff_mem.1 ((h'.2 t hj).1.2 r (Std.HashSet.mem_toList.2 (ih _)))
+    · have : P.blocks[t]! = default := by rw [getElem!_neg]; exact hj
+      rw [this] at hw
+      cases hw with
+      | exit hu => simp [default, instInhabitedBlock.default, Exit.uses] at hu
+      | into hu _ => simp [default, instInhabitedBlock.default, Block.next, Exit.next] at hu
+  intro ap
+  induction hw generalizing ap with
+  | here hu he => exact mem_need (.inl ⟨hu, fun d e h1 h2 => absurd h2 (he d e h1)⟩)
+  | value hu _ ih => exact mem_need (.inl ⟨hu, fun d e h1 _ => by cases h1; exact .inl (ih ap)⟩)
+  | @caught r b d e ops a pos t i j hu hx hw ih =>
+    refine mem_need (.inl ⟨hu, fun d' e' h1 _ => ?_⟩)
+    cases h1
+    have hi : i < P.blocks.size := by
+      by_cases hi : i < P.blocks.size
+      · exact hi
+      · rw [getElem!_neg P.blocks i hi] at hx; simp [default, instInhabitedBlock.default] at hx
+    have h1 := (h'.2 i hi).2
+    rw [hx] at h1
+    simp only [Bool.and_eq_true, List.all_eq_true, Std.HashSet.mem_toList] at h1
+    exact .inr (Std.HashSet.contains_iff_mem.1 (h1.2 d (block hw ih)).1)
+  | over hd _ ih => exact mem_need (.inr ⟨ih ap, hd⟩)
+  | exit hu => simp only [shownOps, Block.need, Std.HashSet.mem_ofList, List.contains_iff_mem, List.mem_append]; exact .inl hu
+  | @into r b t ht hw ih =>
+    simp only [shownOps, Block.need, Std.HashSet.mem_ofList, List.contains_iff_mem, List.mem_append, List.mem_flatMap, Std.HashSet.mem_toList]
+    exact .inr ⟨t, ht, block hw ih⟩
+
+theorem shownOps_ok {b : Block} : ∀ {before after : List Op},
+    (shownOps ap cl needs ct b (before ++ after)).2 = true → (shownOps ap cl needs ct b after).2 = true := by
+  intro before
+  induction before with
+  | nil => intro _ h; exact h
+  | cons op r ih =>
+    intro after h
+    simp only [List.cons_append, shownOps, Bool.and_eq_true] at h
+    exact ih h.1
+
+theorem constantsOk_sound {P : Prog} (h : constantsOk P ps c = true) : Constants P ps c.contains := by
+  simp only [constantsOk, Bool.and_eq_true, List.all_eq_true, Array.all_eq_true, decide_eq_true_eq, Std.HashSet.mem_toList, Bool.not_eq_true'] at h
+  intro r hr
+  have hr' := Std.HashSet.contains_iff_mem.1 hr
+  refine ⟨(h.1 r hr').1, by simpa using (h.1 r hr').2, fun i op ho hd => ?_⟩
+  have hi : i < P.blocks.size := by
+    by_cases hi : i < P.blocks.size
+    · exact hi
+    · rw [getElem!_neg P.blocks i hi] at ho; simp [default, instInhabitedBlock.default] at ho
+  rw [getElem!_pos P.blocks i hi] at ho
+  have := h.2 i hi op ho
+  rw [hd] at this
+  simp only [hr, Bool.not_true, Bool.false_or] at this
+  split at this
+  · cases hd; exact ⟨_, rfl, .inl ⟨_, rfl⟩⟩
+  · cases hd; exact ⟨_, rfl, .inr (.inl ⟨_, _, rfl⟩)⟩
+  · cases hd; exact ⟨_, rfl, .inr (.inr ⟨_, rfl, this⟩)⟩
+  · cases this
+
+theorem shownOk_sound {P : Prog} {regs : List Nat} (h : shownOk P ps fl (regs.map keptReg) needs ct c = true) : Shown P ps fl regs := by
+  have h' := h
+  simp only [shownOk, List.all_eq_true, List.mem_range, Bool.and_eq_true] at h'
+  have size {i : Nat} (hn : P.blocks[i]! ≠ default) : i < P.blocks.size := by
+    by_cases hi : i < P.blocks.size
+    · exact hi
+    · exact absurd (by rw [getElem!_neg]; exact hi) hn
+  have apart {r : Nat} (h1 : fl r = false) (h2 : c.contains r = false) (h3 : r ≠ excLoc) : ¬ ((fl r || c.contains r || r == excLoc) = true) := by
+    simp [h1, h2, h3]
+  refine ⟨c.contains, constantsOk_sound h'.1, ?_, ?_⟩
+  · intro i before f args dst pos seen after ho hl r hw
+    have hi := size (i := i) (by intro e; rw [e] at ho; simp [default, instInhabitedBlock.default] at ho)
+    have := (h'.2 i hi).1.1
+    rw [ho] at this
+    have := (shownOps_ok this)
+    simp only [shownOps, hl, Bool.false_or, Bool.and_eq_true, List.all_eq_true, Bool.or_eq_true, beq_iff_eq, List.contains_iff_mem, Std.HashSet.mem_toList] at this
+    rcases hw with ⟨⟨hw, hd⟩, h1, h2, h3⟩ | hw
+    · rcases this.2.2 r (shownOps_needs h hw _) with (h4 | h4) | h4
+      · exact absurd h4 hd
+      · exact absurd (by simpa using h4) (apart h1 h2 h3)
+      · exact h4
+    · exact this.2.1 r hw
+  · intro i a pos t j hx r hw
+    have hi := size (i := i) (by intro e; rw [e] at hx; simp [default, instInhabitedBlock.default] at hx)
+    have h1 := (h'.2 i hi).2
+    rw [hx] at h1
+    simp only [Bool.and_eq_true, List.all_eq_true, Bool.or_eq_true, List.contains_iff_mem, Std.HashSet.mem_toList] at h1
+    rcases hw with ⟨hw, h2, h3, h4⟩ | hw
+    · have hj : j < P.blocks.size := by
+        refine size fun e => ?_
+        rw [e] at hw
+        cases hw with
+        | exit hu => simp [default, instInhabitedBlock.default, Exit.uses] at hu
+        | into hu _ => simp [default, instInhabitedBlock.default, Block.next, Exit.next] at hu
+      have h5 := Std.HashSet.contains_iff_mem.1 ((h'.2 j hj).1.2 r (Std.HashSet.mem_toList.2 (shownOps_needs h hw _)))
+      rcases (h1.2 r h5).2 with h6 | h6
+      · exact absurd (by simpa using h6) (apart h2 h3 h4)
+      · exact h6
+    · exact h1.1 r hw
+
 /-! ## A function -/
 
 /-- Started in the same state S and P end in the same way, and S never `wrong`. -/
 def Agree (S P : Prog) (s : State E) : Prop :=
   (∀ r, EndsWith S (begin_ S s) r ↔ EndsWith P (begin_ P s) r) ∧ ¬ EndsWith S (begin_ S s) .wrong
 
-theorem checkStep_sound {P : Prog} {cuts : Pair → Except String Cuts} (h : checkStep S P hs cuts = .ok ()) {s : State E} (ht : s.tries = [])
-    (hh : hs ≠ none → HeadersOk S (begin_ S s)) (hf : ¬ EndsWith S (begin_ S s) .fault) : Agree S P s := by
+@[simp] theorem show_size (P : Prog) (l : Lists) : (P.show l).blocks.size = P.blocks.size := by simp [Prog.show]
+
+theorem checkStep_sound {P : Prog} {l l' : Lists} {float : Nat → Bool} {cuts : Pair → Except String Cuts} (h : checkStep S l P float hs cuts = .ok l')
+    {s : State E} (ht : s.tries = []) (hh : hs ≠ none → HeadersOk (S.show l) (begin_ (S.show l) s))
+    (hf : ¬ EndsWith (S.show l) (begin_ (S.show l) s) .fault) : Agree (S.show l) (P.show l') s := by
   simp only [checkStep, bind, Except.bind] at h
   split at h
   · simp [throw, throwThe, MonadExceptOf.throw] at h
@@ -412,13 +548,23 @@ theorem checkStep_sound {P : Prog} {cuts : Pair → Except String Cuts} (h : che
   split at h
   · simp at h
   split at h
+  · simp at h
+  split at h
   · simp [throw, throwThe, MonadExceptOf.throw] at h
   rename_i hsame
-  obtain ⟨h1, h2⟩ := same_sound h (by simpa using hsame) ht hh hf
-  exact ⟨fun r => (h1 r).trans (pure_ends (by simpa using hk) s r), h2⟩
+  split at h
+  · simp at h
+  rename_i hacc
+  cases h
+  obtain ⟨h1, h2⟩ := same_sound hacc (by simpa using hsame) ht hh hf
+  have := fun r => pure_ends (P := P.show l') (show P.killed = [] by simpa using hk) s r
+  simp only [show (P.show l').pure.blocks.size = P.blocks.size by simp [Prog.pure]] at this
+  exact ⟨fun r => (h1 r).trans (this r), h2⟩
 
-theorem checkOpt_sound {f : Fn} (h : checkOpt f = .ok ()) : ∃ S P, f.before.prog true [] = .ok S ∧ f.after.prog true [] = .ok P ∧
-    ∀ (E : Env) (s : State E), s.tries = [] → HeadersOk S (begin_ S s) → ¬ EndsWith S (begin_ S s) .fault → Agree S P s := by
+theorem checkOpt_sound {f : Fn} {regs : List Nat} {l' : Lists} (h : checkOpt f regs = .ok l') : ∃ S P l, f.before.prog true [] = .ok S ∧
+    f.after.prog true [] = .ok P ∧ Shown (S.show l) f.params f.before.isFloat regs ∧
+    ∀ (E : Env) (s : State E), s.tries = [] → HeadersOk (S.show l) (begin_ (S.show l) s) → ¬ EndsWith (S.show l) (begin_ (S.show l) s) .fault →
+      Agree (S.show l) (P.show l') s := by
   simp only [checkOpt, bind, Except.bind] at h
   split at h
   · simp at h
@@ -428,10 +574,13 @@ theorem checkOpt_sound {f : Fn} (h : checkOpt f = .ok ()) : ∃ S P, f.before.pr
   rename_i P hP
   split at h
   · simp [throw, throwThe, MonadExceptOf.throw] at h
-  exact ⟨S, P, hS, hP, fun E s ht hh hf => checkStep_sound h ht (fun _ => hh) hf⟩
+  split at h
+  · simp [throw, throwThe, MonadExceptOf.throw] at h
+  rename_i hshown
+  exact ⟨S, P, _, hS, hP, shownOk_sound (by simpa using hshown), fun E s ht hh hf => checkStep_sound h ht (fun _ => hh) hf⟩
 
-theorem checkTidy_sound {f : Fn} (h : checkTidy f = .ok ()) : ∃ S P, f.after.prog true [] = .ok S ∧ f.tidy.prog true [] = .ok P ∧
-    ∀ (E : Env) (s : State E), s.tries = [] → ¬ EndsWith S (begin_ S s) .fault → Agree S P s := by
+theorem checkTidy_sound {f : Fn} {l l' : Lists} (h : checkTidy f l = .ok l') : ∃ S P, f.after.prog true [] = .ok S ∧ f.tidy.prog true [] = .ok P ∧
+    ∀ (E : Env) (s : State E), s.tries = [] → ¬ EndsWith (S.show l) (begin_ (S.show l) s) .fault → Agree (S.show l) (P.show l') s := by
   simp only [checkTidy, bind, Except.bind] at h
   split at h
   · simp at h
@@ -441,92 +590,14 @@ theorem checkTidy_sound {f : Fn} (h : checkTidy f = .ok ()) : ∃ S P, f.after.p
   rename_i P hP
   exact ⟨S, P, hS, hP, fun E s ht hf => checkStep_sound h ht (fun h => absurd rfl h) hf⟩
 
-/-! ## The lists for the collector -/
-
-/-- What is wanted from a place on is in the set that `shownOps` gives, if that is so for the beginnings of the blocks. -/
-theorem shownOps_wants {P : Prog} {ap : Nat → Bool} {live : Array (Std.HashSet Nat)} (h : shownOk P ap live = true) {r : Nat} {b : Block} {ops : List Op}
-    (hw : Wants P r b ops) : r ∈ (shownOps ap live b ops).1 := by
-  induction hw with
-  | here hu => simp only [shownOps, Std.HashSet.mem_insertMany_list, List.contains_iff_mem]; exact .inr hu
-  | @over b op ops hd _ ih =>
-    simp only [shownOps, Std.HashSet.mem_insertMany_list]
-    left
-    split
-    · rename_i d he
-      rw [Std.HashSet.mem_erase]
-      refine ⟨?_, ih⟩
-      simp only [beq_eq_false_iff_ne, ne_eq]
-      intro e; subst e; exact hd he
-    · exact ih
-  | exit hu => simp only [shownOps, Std.HashSet.mem_ofList, List.contains_iff_mem, List.mem_append]; exact .inl hu
-  | @into b t ht hw ih =>
-    simp only [shownOps, Std.HashSet.mem_ofList, List.contains_iff_mem, List.mem_append, List.mem_flatMap, Std.HashSet.mem_toList]
-    refine .inr ⟨t, ht, ?_⟩
-    by_cases hj : t < P.blocks.size
-    · simp only [shownOk, List.all_eq_true, List.mem_range, Bool.and_eq_true] at h
-      exact Std.HashSet.contains_iff_mem.1 ((h t hj).1.2 r (Std.HashSet.mem_toList.2 ih))
-    · have : P.blocks[t]! = default := by rw [getElem!_neg]; exact hj
-      rw [this] at hw
-      cases hw with
-      | exit hu => simp [default, instInhabitedBlock.default, Exit.uses] at hu
-      | into hu _ => simp [default, instInhabitedBlock.default, Block.next, Exit.next] at hu
-
-theorem shownOps_ok {ap : Nat → Bool} {live : Array (Std.HashSet Nat)} {b : Block} : ∀ {before after : List Op},
-    (shownOps ap live b (before ++ after)).2 = true → (shownOps ap live b after).2 = true := by
-  intro before
-  induction before with
-  | nil => intro _ h; exact h
-  | cons op r ih =>
-    intro after h
-    simp only [List.cons_append, shownOps, Bool.and_eq_true] at h
-    exact ih h.1
-
-theorem shownOk_sound {P : Prog} {ap : Nat → Bool} {live : Array (Std.HashSet Nat)} (h : shownOk P ap live = true) : Shown P ap := by
-  have h' := h
-  simp only [shownOk, List.all_eq_true, List.mem_range, Bool.and_eq_true] at h'
-  have size {i : Nat} (hn : P.blocks[i]! ≠ default) : i < P.blocks.size := by
-    by_cases hi : i < P.blocks.size
-    · exact hi
-    · exact absurd (by rw [getElem!_neg]; exact hi) hn
-  constructor
-  · intro i before f args dst pos seen after ho r hw hd ha
-    have hi := size (i := i) (by intro e; rw [e] at ho; simp [default, instInhabitedBlock.default] at ho)
-    have := (h' i hi).1.1
-    rw [ho] at this
-    have := shownOps_ok this
-    simp only [shownOps, Bool.and_eq_true, List.all_eq_true, Bool.or_eq_true, List.contains_iff_mem, Std.HashSet.mem_toList] at this
-    have hr := shownOps_wants h hw
-    rcases this.2 r (by
-      cases dst with
-      | none => exact hr
-      | some d => simp only [Op.dst?]; rw [Std.HashSet.mem_erase]; exact ⟨by simpa using fun e => hd (congrArg some e), hr⟩) with h1 | h1
-    · rw [ha] at h1; cases h1
-    · exact h1
-  · intro i a pos t j hx r hw ha
-    have hi := size (i := i) (by intro e; rw [e] at hx; simp [default, instInhabitedBlock.default] at hx)
-    have h1 := (h' i hi).2
-    rw [hx] at h1
-    simp only [List.all_eq_true, Bool.or_eq_true, List.contains_iff_mem, Std.HashSet.mem_toList] at h1
-    have hj : j < P.blocks.size := by
-      refine size fun e => ?_
-      rw [e] at hw
-      cases hw with
-      | exit hu => simp [default, instInhabitedBlock.default, Exit.uses] at hu
-      | into hu _ => simp [default, instInhabitedBlock.default, Block.next, Exit.next] at hu
-    have h2 := Std.HashSet.contains_iff_mem.1 ((h' j hj).1.2 r (Std.HashSet.mem_toList.2 (shownOps_wants h hw)))
-    rcases h1 r h2 with h1 | h1
-    · rw [ha] at h1; cases h1
-    · exact h1
-
 /-! ## The machine code -/
 
 /-- S and the instructions agree, so S and the machine code do. -/
-theorem checkMachine_sound {f : Fn} {code : Code} {T : Prog} {sites : List (Nat × Nat)} {kept regs : List Nat} {homes : Prog → Homes}
-    (h : checkMachine f code T entry sites kept regs start homes stays = .ok ()) (hs : ∀ l ∈ kept, (l, keptReg l) ∈ start) :
-    ∃ P Q l l', code.prog true [] = .ok P ∧ code.prog false (kept.map fun l => .reg (keptReg l)) = .ok Q ∧
-      Machine (Q.show l) (T.show l') code.isFloat entry start regs ∧
-      ∀ S, (∀ (E : Env) (s : State E), s.tries = [] → HeadersOk S (begin_ S s) → ¬ EndsWith S (begin_ S s) .fault → Agree S P s) →
-        Runs Env.Blind S (T.show l') entry start kept := by
+theorem checkMachine_sound {f : Fn} {code : Code} {l : Lists} {T : Prog} {sites : List (Nat × Nat)} {kept regs : List Nat} {homes : Prog → Homes}
+    (h : checkMachine f code l T entry sites kept regs start homes stays = .ok ()) (hs : ∀ l ∈ kept, (l, keptReg l) ∈ start) :
+    ∃ P l', code.prog true [] = .ok P ∧ Rooted (T.show l') regs = true ∧
+      ∀ S, (∀ (E : Env) (s : State E), s.tries = [] → HeadersOk S (begin_ S s) → ¬ EndsWith S (begin_ S s) .fault → Agree S (P.show l) s) →
+        Runs S (T.show l') entry start kept := by
   simp only [checkMachine, bind, Except.bind] at h
   split at h
   · simp at h
@@ -539,91 +610,75 @@ theorem checkMachine_sound {f : Fn} {code : Code} {T : Prog} {sites : List (Nat 
   rename_i hb
   split at h
   · simp [throw, throwThe, MonadExceptOf.throw] at h
-  rename_i hshown
-  split at h
-  · simp [throw, throwThe, MonadExceptOf.throw] at h
   rename_i hroot
   split at h
   · simp at h
   -- how the lists were found does not matter
-  revert hb hshown hroot h
+  revert hroot h
   generalize listsOfCode Q T _ _ _ _ _ = l'
-  generalize listsOf Q _ _ = l
-  intro hb hshown hroot h
+  intro hroot h
   obtain ⟨place, hp, hT⟩ := start_sound h
-  refine ⟨P, Q, l, l', hP, hQ', ⟨⟨place, hp, fun E m _ hm _ hf => ?_⟩, shownOk_sound (by simpa using hshown), by simpa using hroot⟩, fun S ha => ⟨place, hp, fun E m hE hm => ?_⟩⟩
-  · obtain ⟨h1, h2⟩ := hT E m hm hf
-    refine ⟨h2, fun r => (h1 r).symm.trans ⟨fun h => ⟨r, h, ?_⟩, ?_⟩⟩
-    · cases r <;> simp [Result.with_]
-    · rintro ⟨r', h, rfl⟩
-      have : r'.with_ (([] : List Nat).map m.loc) = r' := by cases r' <;> simp [Result.with_]
-      rw [this]; exact h
-  · intro s hh hf
-    obtain ⟨h1, h2⟩ := ha E s hm hh hf
-    have hfP : ¬ EndsWith P (begin_ P s) .fault := fun x => hf ((h1 _).2 x)
-    have hQ := bridge_sound hE (by simpa using hb) hfP
-    have hk : (kept.map keptReg).map s.loc = kept.map m.loc := by
-      rw [List.map_map]; exact List.map_congr_left fun l hl => congrArg m.loc (hp l (keptReg l) (hs l hl))
-    rw [hk] at hQ
-    have hfQ : ¬ EndsWith (Q.show l) (begin_ (Q.show l) s) .fault := by
-      intro x
-      obtain ⟨r', h3, h4⟩ := (hQ _).1 x
-      cases r' <;> simp [Result.with_] at h4
-      exact hfP h3
-    refine ⟨h2, fun r => ?_⟩
-    rw [← (hT E m hm hfQ).1 r, hQ r]
-    exact exists_congr fun r' => and_congr_left fun _ => (h1 r').symm
+  refine ⟨P, l', hP, by simpa using hroot, fun S ha => ⟨place, hp, fun E m hm => ?_⟩⟩
+  intro s hh hf
+  obtain ⟨h1, h2⟩ := ha E s hm hh hf
+  have hfP : ¬ EndsWith (P.show l) (begin_ (P.show l) s) .fault := fun x => hf ((h1 _).2 x)
+  have hQ := bridge_sound (by simpa using hb) hfP
+  have hk : (kept.map keptReg).map s.loc = kept.map m.loc := by
+    rw [List.map_map]; exact List.map_congr_left fun l hl => congrArg m.loc (hp l (keptReg l) (hs l hl))
+  rw [hk] at hQ
+  have hfQ : ¬ EndsWith (Q.show l) (begin_ (Q.show l) s) .fault := by
+    intro x
+    obtain ⟨r', h3, h4⟩ := (hQ _).1 x
+    cases r' <;> simp [Result.with_] at h4
+    exact hfP h3
+  refine ⟨h2, fun r => ?_⟩
+  rw [← (hT E m hm hfQ).1 r, hQ r]
+  exact exists_congr fun r' => and_congr_left fun _ => (h1 r').symm
 
 theorem mem_start {l : Nat} {kept : List Nat} (a : List (Nat × Nat)) (h : l ∈ kept) : (l, keptReg l) ∈ a ++ kept.map fun l => (l, keptReg l) :=
   List.mem_append_right _ (List.mem_map.2 ⟨l, h, rfl⟩)
 
 /-- **What `zcheck` says about a function.** If `checkFn f` is `ok`, then the machine code T of f for ARM64 does what the instructions S before
-`optimize` say, and at every call the collector finds what the instructions P after `optimize`, of which T was made, still need. (`framesOk` and
-`rootsOk` are tests for what this statement does not speak of.) -/
-theorem checkFn_sound {f : Fn} (h : checkFn f = .ok ()) : ∃ (S P T : Prog) (entry : Nat) (sites : List (Nat × Nat)) (l l' : Lists),
-    f.before.prog true [] = .ok S ∧ armProg f = .ok (T, entry, sites) ∧ Runs Env.Blind S (T.show l') entry (armStart f) keptLocs ∧
-    f.after.prog false (keptLocs.map fun l => .reg (keptReg l)) = .ok P ∧
-    Machine (P.show l) (T.show l') f.after.isFloat entry (armStart f) armRoots ∧ framesOk f = true ∧ rootsOk f = true := by
+`optimize` say, and at every call the collector finds what S still needs: S names it in its lists l, and T, in the lists l', the same values in
+places where the collector looks. (`framesOk` is a test for what this statement does not speak of.) -/
+theorem checkFn_sound {f : Fn} (h : checkFn f = .ok ()) : ∃ (S T : Prog) (entry : Nat) (sites : List (Nat × Nat)) (l l' : Lists),
+    f.before.prog true [] = .ok S ∧ armProg f = .ok (T, entry, sites) ∧
+    Runs (S.show l) (T.show l') entry (armStart f) keptLocs ∧
+    Shown (S.show l) f.params f.before.isFloat armRoots ∧ Rooted (T.show l') armRoots = true ∧ framesOk f = true := by
   simp only [checkFn, bind, Except.bind] at h
   split at h
   · simp [throw, throwThe, MonadExceptOf.throw] at h
   rename_i hframes
   split at h
-  · simp [throw, throwThe, MonadExceptOf.throw] at h
-  rename_i hroots
-  split at h
   · simp at h
-  rename_i hopt
-  obtain ⟨S, A, hS, hA, h1⟩ := checkOpt_sound hopt
+  rename_i l1 hopt
+  obtain ⟨S, A, l, hS, hA, hw, h1⟩ := checkOpt_sound hopt
   simp only [checkArm, bind, Except.bind] at h
   split at h
   · simp at h
   rename_i t hT
   obtain ⟨T, entry, sites⟩ := t
-  obtain ⟨A', P, l, l', hA', hP, h2, h3⟩ := checkMachine_sound h fun l => mem_start _
+  obtain ⟨A', l', hA', hr, h2⟩ := checkMachine_sound h fun l => mem_start _
   rw [hA] at hA'; cases hA'
-  exact ⟨S, P, T, entry, sites, l, l', hS, hT, h3 S h1, hP, h2, by simpa using hframes, by simpa using hroots⟩
+  exact ⟨S, T, entry, sites, l, l', hS, hT, h2 _ h1, hw, hr, by simpa using hframes⟩
 
 /-- **The same for x86-64.** Between the instructions before `optimize` and the machine code stand those after `optimize`, and those that
-`x86_tidy` and `x86_lower` make of them: here P. -/
-theorem checkX86_sound {f : Fn} (h : checkX86 f = .ok ()) : ∃ (S P T : Prog) (entry : Nat) (sites : List (Nat × Nat)) (l l' : Lists),
-    f.before.prog true [] = .ok S ∧ x86Prog f = .ok (T, entry, sites) ∧ Runs Env.Blind S (T.show l') entry (x86Start f) xKept ∧
-    f.tidy.prog false (xKept.map fun l => .reg (keptReg l)) = .ok P ∧
-    Machine (P.show l) (T.show l') f.tidy.isFloat entry (x86Start f) xKept ∧ framesOk f = true ∧ rootsOk f = true := by
+`x86_tidy` and `x86_lower` make of them. -/
+theorem checkX86_sound {f : Fn} (h : checkX86 f = .ok ()) : ∃ (S T : Prog) (entry : Nat) (sites : List (Nat × Nat)) (l l' : Lists),
+    f.before.prog true [] = .ok S ∧ x86Prog f = .ok (T, entry, sites) ∧
+    Runs (S.show l) (T.show l') entry (x86Start f) xKept ∧
+    Shown (S.show l) f.params f.before.isFloat xKept ∧ Rooted (T.show l') xKept = true ∧ framesOk f = true := by
   simp only [checkX86, bind, Except.bind] at h
   split at h
   · simp [throw, throwThe, MonadExceptOf.throw] at h
   rename_i hframes
   split at h
-  · simp [throw, throwThe, MonadExceptOf.throw] at h
-  rename_i hroots
+  · simp at h
+  rename_i l1 hopt
   split at h
   · simp at h
-  rename_i hopt
-  split at h
-  · simp at h
-  rename_i htidy
-  obtain ⟨S, A, hS, hA, h1⟩ := checkOpt_sound hopt
+  rename_i l2 htidy
+  obtain ⟨S, A, l, hS, hA, hw, h1⟩ := checkOpt_sound hopt
   obtain ⟨A', B, hA', hB, h2⟩ := checkTidy_sound htidy
   rw [hA] at hA'; cases hA'
   simp only [checkCode, bind, Except.bind] at h
@@ -631,9 +686,9 @@ theorem checkX86_sound {f : Fn} (h : checkX86 f = .ok ()) : ∃ (S P T : Prog) (
   · simp at h
   rename_i t hT
   obtain ⟨T, entry, sites⟩ := t
-  obtain ⟨B', P, l, l', hB', hP, h3, h4⟩ := checkMachine_sound h fun l => mem_start _
+  obtain ⟨B', l', hB', hr, h3⟩ := checkMachine_sound h fun l => mem_start _
   rw [hB] at hB'; cases hB'
-  refine ⟨S, P, T, entry, sites, l, l', hS, hT, h4 S ?_, hP, h3, by simpa using hframes, by simpa using hroots⟩
+  refine ⟨S, T, entry, sites, l, l', hS, hT, h3 _ ?_, hw, hr, by simpa using hframes⟩
   intro E s ht hh hf
   obtain ⟨h5, h6⟩ := h1 E s ht hh hf
   obtain ⟨h7, _⟩ := h2 E s ht fun x => hf ((h5 _).2 x)

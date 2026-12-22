@@ -3,8 +3,15 @@ open Zepto
 
 /-- The verdict on a function, and its steps: a dump for x86-64 has one more. -/
 def parts (f : Fn) : Except String Unit × List (String × (Unit → Except String Unit)) :=
-  if f.place2.isEmpty then (checkFn f, [("optimizer", fun _ => checkOpt f), ("machine code", fun _ => checkArm f)])
-  else (checkX86 f, [("optimizer", fun _ => checkOpt f), ("tidy", fun _ => checkTidy f), ("machine code", fun _ => checkCode f)])
+  -- a step gets the lists for the collector from the one before it, and is not looked at if that is refused
+  let after {α β} (a : Except String α) (g : α → Except String β) : Except String Unit := match a with | .ok l => (g l).map fun _ => () | .error _ => .ok ()
+  if f.place2.isEmpty then
+    let opt := checkOpt f armRoots
+    (checkFn f, [("optimizer", fun _ => opt.map fun _ => ()), ("machine code", fun _ => after opt (checkArm f))])
+  else
+    let opt := checkOpt f xKept
+    (checkX86 f, [("optimizer", fun _ => opt.map fun _ => ()), ("tidy", fun _ => after opt (checkTidy f)),
+      ("machine code", fun _ => after opt fun l => after (checkTidy f l) (checkCode f))])
 
 /-- For `tests/flips.py`: a change of one or two bits in the code of f that is accepted nevertheless, found in so many attempts; the random
 numbers begin with x. Places that the linker fills in are left alone. Gives the word (for x86-64 the byte) and its new value. -/

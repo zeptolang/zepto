@@ -64,30 +64,32 @@ def expect (k : W) (how : String) (v : Int) (out : Array Int) (h : Nat) : Bool :
 #guard expect 0 "thrown" 8 #[5] 10                    -- xs[-1] in line 8 fails outside of it
 #guard expect (2 ^ 62) "thrown" 6 #[] 3               -- 5 * 2^62 overflows in line 6
 
-/-! ## What the collector finds: the second half of the theorems -/
+/-! ## What the collector finds: the other half of the theorems -/
 
 /-- As `env`, but `f_tell` writes only whether the collector finds the list, and nothing fails. -/
 def collector : Env := Env.machine (fun s => if s == frameSym then 0x9000 else 0x5000) (fun _ _ => 0) fun w f _ _ l =>
   match f with | some "f_tell" => .ret 0 { w with out := w.out.push (if l.contains 0x1000 then 1 else 0) } | _ => .ret 0 w
-/-- What the instructions and the machine code, with the lists of `checkMachine`, write for `work([5, 6, 7], 2)`, and whether the lists of the machine
-code are `Rooted`. -/
+/-- What the IR before `optimize` and the machine code write for `work([5, 6, 7], 2)`, both with the lists that the checker makes, and whether those of
+the machine code are `Rooted`. `code`: the instructions of which the machine code was made. -/
 def found (f : Fn) (code : Code) (machine : Except String (Prog × Nat × List (Nat × Nat))) (start : List (Nat × Nat)) (kept regs : List Nat)
-    (homes : Prog → Prog → Homes) (lists : Bool := true) : Option (Array Int × Array Int × Bool) := do
+    (homes : Prog → Prog → Homes) (steps : Except String Lists) (lists : Bool := true) : Option (Array Int × Array Int × Bool) := do
+  let S ← (f.before.prog true []).toOption
   let P ← (code.prog false (kept.map fun l => .reg (keptReg l))).toOption
   let (T, entry, sites) ← machine.toOption
-  let l := listsOf P (Zepto.apart code.isFloat) (liveIn P)
-  let l' := listsOfCode P T l f.at_ sites (homes T P).of (homes T P).snap
-  let (l, l') := if lists then (l, l') else ({}, {})
+  let (needs, caught) := needsOf S
+  let c := constantsOf S f.params
+  let l := listsOf S (fun r => f.before.isFloat r || c.contains r || r == excLoc) needs caught (regs.map keptReg)
+  let l' := listsOfCode P T (← steps.toOption) f.at_ sites (homes T P).of (homes T P).snap
   let given := HashMap.ofList ((start.map (·.1)).zip [0x1000, 2])
   let m : State collector := ⟨fun l => given.getD l (BitVec.ofNat 64 (7000 + l)), world, [], 0⟩
   let place := HashMap.ofList (start.map fun (l, r) => (r, l))
   let out : Option (Result collector) → Option (Array Int) := fun | some (.ret _ _ w) => some (Mem.out w) | _ => none
-  let (P, T) := (P.show l, T.show l')
-  return (← out (run P 1000 (begin_ P { m with loc := fun r => m.loc (place.getD r 0) })), ← out (run T 1000 (at_ T entry m)), Rooted T regs)
-def foundArm (lists : Bool := true) := found arm arm.after (armProg arm) (armStart arm) keptLocs armRoots (fun _ _ => armHomes arm) lists
-def foundX86 := found x86 x86.tidy (x86Prog x86) (x86Start x86) xKept xKept (x86Homes x86)
+  let (S, T) := (S.show l, T.show (if lists then l' else {}))
+  return (← out (run S 1000 (begin_ S { m with loc := fun r => m.loc (place.getD r 0) })), ← out (run T 1000 (at_ T entry m)), Rooted T regs)
+def foundArm (lists : Bool := true) := found arm arm.after (armProg arm) (armStart arm) keptLocs armRoots (fun _ _ => armHomes arm) (checkOpt arm armRoots) lists
+def foundX86 := found x86 x86.tidy (x86Prog x86) (x86Start x86) xKept xKept (x86Homes x86) (do checkTidy x86 (← checkOpt x86 xKept))
 #guard foundArm == some (#[1], #[1], true) && foundX86 == some (#[1], #[1], true)
-#guard foundArm (lists := false) == some (#[0], #[0], true)
+#guard foundArm (lists := false) == some (#[1], #[0], true)
 
 /-- A home among the registers of floats for a value that is none. -/
 def refused (f : Fn) (m : String) : Bool := match checkFn f with | .error e => e == m | .ok _ => false

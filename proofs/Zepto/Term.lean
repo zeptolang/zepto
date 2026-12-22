@@ -166,9 +166,6 @@ structure Env where
   set_hit : ∀ w m k v pos l, pos.words 3 = true → canRead w (.key m k) = true → find w m k ≠ 0 →
     ∃ x, call w (some "map_set") [m, k, v] pos l = .ret x (store w 8 (find w m k) v)
 
-/-- An environment whose functions do what they do whatever the collector finds. -/
-def Env.Blind (E : Env) : Prop := ∀ w f args pos l, E.call w f args pos l = E.call w f args pos []
-
 def b2w (b : Bool) : W := if b then 1 else 0
 
 def Cond.eval (c : Cond) (a b : W) : Bool :=

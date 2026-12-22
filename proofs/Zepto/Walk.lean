@@ -269,7 +269,14 @@ def Pair.mayRead (w : Pair) (y : Sym) (c : Src) (l : List (Access Term)) : Bool 
     | .header a => w.heads.any fun h => (h.from_ c.x c.ops).any fun (b, _) => y.ofS b == some a
     | _ => false
 
-abbrev Ends := Except String (List (Nat × Sym))
+/-- Why it does not go on, and where, if it is an event. -/
+structure Stop where
+  msg : String
+  here : Option (Sym × Src × List Op × Exit) := none
+
+abbrev Ends := Except Stop (List (Nat × Sym))
+
+@[simp] def stop (msg : String) : Ends := .error { msg }
 
 def both (a b : Ends) : Ends := match a, b with
   | .ok l, .ok l' => .ok (l ++ l')
@@ -286,18 +293,18 @@ def both (a b : Ends) : Ends := match a, b with
     | none => match alone w y c with
       | some (y', c') => go y' c' (op :: r) tx
       | none => match c.ops with
-        | [] => .error s!"block {c.i} of the source ends, the target goes on with {repr op}"
+        | [] => stop s!"block {c.i} of the source ends, the target goes on with {repr op}"
         | sop :: sr => match sameEvent w y sop op with
-          | .error e => .error e
+          | .error e => .error { msg := e, here := some (y, c, op :: r, tx) }
           | .ok none => .ok (y.thrown w.T.killed)
           | .ok (some y') => both (.ok (if op.throws then y.thrown w.T.killed else [])) (go y' ⟨true, c.i, c.p + 1, sr, c.x⟩ r tx)
   | [], .jmp j => match w.cut j with
     | none => go y c w.T.blocks[j]!.ops w.T.blocks[j]!.exit
     | some q => if c.moved ∧ q = (c.i, c.p) then .ok [(j, y)] else match alone w y c with
       | some (y', c') => go y' c' [] (.jmp j)
-      | none => .error s!"the target goes to its block {j}, the source stands at {c.i}:{c.p}"
+      | none => stop s!"the target goes to its block {j}, the source stands at {c.i}:{c.p}"
   | [], .br e t f => match (y.ofT e).map normCond with
-    | none => .error s!"branch on an unknown value {repr e}"
+    | none => stop s!"branch on an unknown value {repr e}"
     | some (u, b) =>
       -- only the target branches: on both ways the source is where it was
       let split (_ : Unit) := both (go { y with facts := (u, b) :: y.facts } c [] (.jmp t)) (go { y with facts := (u, !b) :: y.facts } c [] (.jmp f))
@@ -308,7 +315,7 @@ def both (a b : Ends) : Ends := match a, b with
       | some (y', c') => go y' c' [] (.br e t f)
       | none => match c.ops, c.x with
         | [], .br e' t' f' => match (y.ofS e').map normCond with
-          | none => .error "branch of the source on an unknown value"
+          | none => stop "branch of the source on an unknown value"
           | some (u', b') =>
             if u = u' then both (go y (.at_ w.S (if b = b' then t' else f')) [] (.jmp t)) (go y (.at_ w.S (if b = b' then f' else t')) [] (.jmp f))
             else split ()
@@ -317,27 +324,27 @@ def both (a b : Ends) : Ends := match a, b with
     | some (y', c') => go y' c' [] x
     | none => match c.ops, c.x, x with
       | [], .ret k' vs', .ret k vs =>
-        if !y.tries.isEmpty then .error "a return inside a try"
+        if !y.tries.isEmpty then stop "a return inside a try"
         else if k' = k ∧ (vs.mapM y.ofT).isSome ∧ vs'.mapM y.ofS = vs.mapM y.ofT then .ok []
-        else .error s!"result differs: {repr k'} {repr (vs'.mapM y.ofS)} / {repr k} {repr (vs.mapM y.ofT)}"
+        else stop s!"result differs: {repr k'} {repr (vs'.mapM y.ofS)} / {repr k} {repr (vs.mapM y.ofT)}"
       | [], .trap, .trap => .ok []
       | [], .enter a' pos' t' h', .enter a pos t h => match y.ofT a with
         | some (.sym s o) =>
           if s = frameSym ∧ y.ofS a' = some (.sym s o) ∧ pos' = pos ∧ w.cut h = some (h', 0) ∧
               y.tries.all (fun (b, g) => !sameOffset o b && w.cut g != w.cut h) then
             go { y with t := eraseAll y.t w.T.killed, ew := y.ew + 1, eh := y.ew + 1, tries := (o, h) :: y.tries, touched := [] } (.at_ w.S t') [] (.jmp t)
-          else .error s!"rt_try_enter differs: {repr (y.ofS a')} {repr pos'} / {repr (y.ofT a)} {repr pos}, or it is active"
-        | _ => .error "rt_try_enter: not a frame of the function"
-      | _, sx, x => .error s!"the target ends with {repr x}, the source stands at {c.i}:{c.p} before {repr sx}"
+          else stop s!"rt_try_enter differs: {repr (y.ofS a')} {repr pos'} / {repr (y.ofT a)} {repr pos}, or it is active"
+        | _ => stop "rt_try_enter: not a frame of the function"
+      | _, sx, x => stop s!"the target ends with {repr x}, the source stands at {c.i}:{c.p} before {repr sx}"
 
 /-- `walk` gives the cut points at which both programs arrive, with what is known there, or an error. -/
 def walk (w : Pair) : Nat → Sym → Src → List Op → Exit → Ends
-  | 0, _, _, _, _ => .error "too long"
+  | 0, _, _, _, _ => stop "too long"
   | n + 1, y, c, tops, tx =>
     if w.mayRead y c (nextReads tops tx) then walkOne w (walk w n) y c tops tx
     else match alone w y c with
       | some (y', c') => walk w n y' c' tops tx
-      | none => .error s!"the target reads what the source, at {c.i}:{c.p}, does not: {repr ((nextReads tops tx).map (·.mapM y.ofT))}"
+      | none => stop s!"the target reads what the source, at {c.i}:{c.p}, does not: {repr ((nextReads tops tx).map (·.mapM y.ofT))}"
 
 /-- What holds whenever the target enters a block: where the source stands, and values of locations in both programs as terms over the
 registers of the source and the present memory, the active tries, and that the message of an error is not null (a block that catches). -/
@@ -376,7 +383,7 @@ def fuel : Nat := 1000000
 def Cut.src (S : Prog) (c : Cut) : Src := ⟨false, c.at_.1, c.at_.2, S.blocks[c.at_.1]!.ops.drop c.at_.2, S.blocks[c.at_.1]!.exit⟩
 
 def checkCut (w : Pair) (cs : Cuts) (j : Nat) (c : Cut) : Except String Unit := do
-  let es ← walk w fuel c.start (c.src w.S) w.T.blocks[j]!.ops w.T.blocks[j]!.exit
+  let es ← (walk w fuel c.start (c.src w.S) w.T.blocks[j]!.ops w.T.blocks[j]!.exit).mapError (·.msg)
   if es.all (fun (j', y) => match cs[j']? with | some (some c') => c'.holds y | _ => false) then pure () else
     let wrong := es.filterMap fun (j', y) => match cs[j']? with
       | some (some c') => if c'.holds y then none else

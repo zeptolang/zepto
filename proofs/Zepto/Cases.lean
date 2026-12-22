@@ -339,27 +339,61 @@ def checkedIn (l : List Nat) : Prog := { prog [([check 1 "badIndex"], .trap), ([
 #guard good (checkedIn [0]) (checkedIn [0]) [at_ 2 [0, 1], at_ 1 [0] (catches := true)]
 #guard bad (checkedIn [0]) (checkedIn [1]) [at_ 2 [0, 1], at_ 1 [0] (catches := true)]
 
--- `Shown`: every register that is needed behind a call is named there, if it is not apart: one that the block still reads, one of the exit, one of a
--- block that follows, one that is read in the next round of a loop, one of a block that catches
-def names (P : Prog) (ap : Nat → Bool := fun _ => false) : Bool := shownOk P ap (liveIn P)
+-- `Shown`: every register that is needed behind a call is named there: one that the block still reads, one of the exit, one of a block that follows,
+-- one that is read in the next round of a loop, one of a block that catches
+def names (P : Prog) (params : List Nat := []) (float : Nat → Bool := fun _ => false) (callers : List Nat := []) : Bool :=
+  let (needs, caught) := needsOf P
+  shownOk P params float callers needs caught (constantsOf P params)
 def use (r : Nat) : Op := .store 8 (n 64) (.reg r)
-def before (l : List Nat) (x : Exit) : List Op × Exit := ([collect l, use 3, .set 4 (n 1), use 4], x)
+def before (l : List Nat) (x : Exit) : List Op × Exit := ([collect l, use 3, look 8 4, use 4], x)
 #guard names (prog [before [3, 5] (ret [r 5])]) && !names (prog [before [5] (ret [r 5])]) && !names (prog [before [3] (ret [r 5])])
 #guard names (prog [([collect [6, 7], collect [6]], ret [r 6])]) && !names (prog [([collect [7], collect [6]], ret [r 6])]) && !names (prog [([collect [6], collect [7]], ret [r 6])])
-#guard names (prog [before [5] (ret [r 5])]) (· == 3) && !names (prog [before [5] (ret [r 5])]) (· == 5)
+#guard names (prog [before [5] (ret [r 5])]) (float := (· == 3)) && !names (prog [before [5] (ret [r 5])]) (float := (· == 5))
 #guard names (prog [([], ret [r 6]), before [3, 6] (.jmp 0)]) && !names (prog [([], ret [r 6]), before [3] (.jmp 0)])
 #guard names (prog [([use 7, collect [7, 1]], .br (r 1) 0 1), ([], ret [])]) && !names (prog [([use 7, collect [1]], .br (r 1) 0 1), ([], ret [])])
-#guard names (caughtBy [0]) && !names (caughtBy [1]) && names (caughtBy [1]) (· == 0)
--- a result is no value that the call must find; what the claims about the beginnings of the blocks leave out is no way round the test
-#guard names (prog [([call "log" [r 0] (some 4)], ret [r 4])])
-#guard !shownOk (prog [([], ret [r 6]), ([collect []], .jmp 0)]) (fun _ => false) (Array.replicate 2 {})
-#guard apart (· == 5) 5 && !apart (· == 5) 6 && !apart (fun _ => true) (keptReg 19) && apart (fun _ => false) (keptReg 40) && apart (fun _ => false) excLoc
+#guard names (caughtBy [0]) && !names (caughtBy [1]) && names (caughtBy [1]) (float := (· == 0))
+-- one that goes into another value which is needed, also over two steps; not one whose value nothing needs; but always the address of a load
+def into (l : List Nat) (e : Term) (x : Exit) := prog [([collect l, .set 4 e, .set 5 (r 4)], x)]
+#guard names (into [0] (.op2 .add (r 0) (n 8)) (ret [r 5])) && !names (into [] (.op2 .add (r 0) (n 8)) (ret [r 5])) && names (into [] (.op2 .add (r 0) (n 8)) (ret []))
+#guard names (into [0] (.load 0 8 (r 0)) (ret [])) && !names (into [] (.load 0 8 (r 0)) (ret []))
+-- one that goes into a value which only a block needs that catches errors
+def saves (l : List Nat) : Prog := { prog [([collect l, .set 4 (r 0), log (n 1), leave_ 0], ret []), ([], ret [r 4]), ([], enter_ 0 0 1)] with wanted := #[[], [4], []] }
+#guard names (saves [0]) && !names (saves [])
+-- not what a branch leaves out whose question the text answers
+def answered (l : List Nat) (o : List Op) (c : Cond) := prog [([], ret [r 6]), ([], ret []), ([collect l], .jmp 3), (o, .br (is c (r 8) (n 0)) 0 1), ([], .jmp 2)]
+#guard names (answered [] [.set 7 (n 0), .set 8 (r 7)] .ne) && !names (answered [] [.set 7 (n 0), .set 8 (r 7)] .eq) && names (answered [6] [.set 7 (n 0), .set 8 (r 7)] .eq)
+#guard !names (answered [] [.set 8 (n 0), log (n 1) (some 8)] .ne) && !names (answered [] [.set 7 (n 0), .set 8 (r 7), .set 8 (mem 8)] .ne)
+#guard !names (answered [] [.set 7 (n 0), .set 8 (r 7)] .le) && names (answered [] [.set 8 (r excLoc)] .eq) && !names (answered [] [.set 8 (r excLoc)] .ne)
+-- not a constant, or a copy of one: but nothing that also gets something else, or that the caller gives
+def constants (o : List Op) : Prog := prog [(o ++ [collect [], use 7], ret [])]
+#guard names (constants [.set 7 (n 5)]) && names (constants [.set 7 (.sym "d" 0)]) && names (constants [.set 6 (n 5), .set 7 (r 6)])
+#guard !names (constants [.set 7 (n 5)]) (params := [7]) && !names (constants [.set 7 (r 6)]) && !names (constants [.set 7 (n 5), .set 7 (mem 8)])
+#guard !names (constants [.set 7 (n 5), .any 7]) && !names (constants [.set 7 (n 5), log (n 1) (some 7)]) && !names (constants [.set 7 (.op2 .add (n 5) (n 6))])
+#guard !names (constants [.set 6 (mem 8), .set 7 (r 6)])
+#guard constantsOk (constants [.set 7 (n 5)]) [] (HashSet.ofList [7]) && !constantsOk (constants [.set 7 (n 5)]) [] (HashSet.ofList [7, keptReg 19])
+-- always what the caller has in the registers where the collector looks, at a call and where errors arrive
+#guard names (prog [([collect [keptReg 19]], ret [])]) (callers := [keptReg 19]) && !names (prog [([collect []], ret [])]) (callers := [keptReg 19])
+def caughtBy' (l l' : List Nat) : Prog := { prog [([collect l], ret []), ([], ret []), ([], enter_ 0 0 1)] with wanted := #[[], l', []] }
+#guard names (caughtBy' [keptReg 19] [keptReg 19]) (callers := [keptReg 19]) && !names (caughtBy' [keptReg 19] []) (callers := [keptReg 19])
+-- a result is no value that the call must find; behind `map_at` nothing is needed, for keys and values of one word
+#guard names (prog [([call "log" [r 0] (some 4)], ret [r 4])]) && names (prog [([call "map_at" [n 0x3000, r 0] (some 4)], ret [r 5])])
+#guard !names (prog [([fcall "map_at" [n 0x3000, r 0] (some 4)], ret [r 5])]) && !names (prog [([call "log" [n 0x3000, r 0] (some 4)], ret [r 5])])
+-- the claims about the beginnings of the blocks are no way round the test
+#guard !shownOk (prog [([], ret [r 6]), ([collect []], .jmp 0)]) [] (fun _ => false) [] (Array.replicate 2 {}) {} {}
+#guard !shownOk (saves []) [] (fun _ => false) [] #[{}, HashSet.ofList [4], HashSet.ofList [4]] {} {}
+-- where a new program keeps the message of an error is no place to look before there is one
+#guard names { caughtBy' [] [] with blocks := #[⟨[collect [], leave_ 0], ret []⟩, ⟨[.set 5 (r excLoc)], ret [r 5]⟩, ⟨[], enter_ 0 0 1⟩] }
 
--- `Rooted`: the lists of the machine code name words of the frame and registers that calls keep
-def roots (l w : List Nat) : Bool := Rooted { prog [([collect l], ret [])] with wanted := #[w] } armRoots
+-- `Rooted`: the lists of the machine code name words of the frame and registers that calls keep; where errors arrive, too, what the `rt_try_enter`
+-- before which the block stands has kept of these registers
+def roots (l w : List Nat) (sets : List Op := [.set (snapLoc 2 19) (r 19)]) (killed : List Nat := []) : Bool :=
+  Rooted { prog [([collect l], ret []), ([], ret []), (sets, enter_ 0 0 1)] killed with wanted := #[[], w, []] } armRoots
 #guard roots [19, 28, slotLoc 0, slotLoc 500] [20, slotLoc 3, snapLoc 2 19]
-#guard !roots [0] [] && !roots [29] [] && !roots [40] [] && !roots [inLoc 0] [] && !roots [snapLoc 0 19] [] && !roots [excLoc] []
-#guard !roots [] [0] && !roots [] [inLoc 0] && !roots [] [snapLoc 2 40] && !roots [] [excLoc]
+#guard !roots [0] [] && !roots [29] [] && !roots [40] [] && !roots [inLoc 0] [] && !roots [snapLoc 2 19] [] && !roots [excLoc] []
+#guard !roots [] [0] && !roots [] [inLoc 0] && !roots [] [snapLoc 3 19] && !roots [] [excLoc]
+#guard !roots [] [snapLoc 2 19] [.set (snapLoc 2 19) (r 40)] && !roots [] [snapLoc 2 19] [.any (snapLoc 2 19)] && !roots [] [5] [.set 5 (r 19)]
+-- not the words for the arguments of calls, which belong to the function that is called
+#guard !roots [slotLoc 0] [] (killed := [slotLoc 0]) && !roots [] [slotLoc 0] (killed := [slotLoc 0]) && roots [slotLoc 1] [slotLoc 1] (killed := [slotLoc 0])
 
 /-! ## The claims at the start -/
 
@@ -388,10 +422,19 @@ def finds := prog [([call "map_find" [n 0x3000, r 0] (some 4), fcall "fma" [r 4,
 -- with other kinds of arguments they are other functions
 #guard bad (prog [([fcall "map_find" [n 0x3000, r 0] (some 4)], ret [r 4])]) (prog [([.set 4 (.find 0 (n 0x3000) (r 0))], ret [r 4])]) [at_ 0 [0]] (pure := true)
 #guard bad (prog [([call "fma" [r 0, r 1, r 2] (some 5)], ret [r 5])]) (prog [([.set 5 (.op3 .fmadd (r 0) (r 1) (r 2))], ret [r 5])]) [at_ 0 [0, 1, 2]] (pure := true)
-def step (S T : Prog) (rel := same [0, 1, 2]) : Bool := (checkStep S T none fun w => .ok #[some { at_ := (w.S.blocks.size - 1, 0), rel }]).toBool
+def step (S T : Prog) (rel := same [0, 1, 2]) : Bool := (checkStep S {} T (fun _ => false) none fun w => .ok #[some { at_ := (w.S.blocks.size - 1, 0), rel }]).toBool
 #guard step finds finds
 #guard !step finds { finds with killed := [1] }
 #guard !step (prog [([], ret [r 0])]) (prog [([], ret [r 3])]) && !step (prog [([], ret [r 0])]) (prog [([], ret [r 3])]) [(3, r 0)]
+
+-- the lists of the target name the same values as those of the source, in registers that have them there
+def finds' (T : List Op) (float : Nat → Bool := fun _ => false) : Option (List (List Nat)) :=
+  match checkStep (prog [([collect [], use 3], ret [])]) { calls := #[[[3]]] } (prog [(T, ret [])]) float none fun w => .ok #[some { at_ := (w.S.blocks.size - 1, 0), rel := same [3] }] with
+  | .ok l => l.calls[0]?
+  | .error _ => none
+#guard finds' [collect [], use 3] == some [[3]] && finds' [.set 7 (r 3), collect [], use 7] == some [[7]]
+#guard finds' [.set 7 (.op2 .add (r 3) (n 8)), collect [], .store 8 (n 64) (.op2 .sub (r 7) (n 8))] == none
+#guard finds' [.set 7 (r 3), collect [], use 7] (· == 7) == none
 
 /-! ## The two readings of the instructions: `bridge` -/
 
@@ -412,6 +455,8 @@ def differ (P Q : Prog) (kept : List Nat := [50]) : Bool :=
 #guard differ (plain [.set 3 (.op1 .known (r 1))] (ret [r 3])) (plain [.set 4 (r 1)] (ret [r 3, r 50]))
 #guard differ (plain [] (.ret (some true) [r 3])) (plain [] (ret [r 3, r 50])) || !bridge (plain [] (.ret (some true) [r 3])) (plain [] (ret [r 3, r 50])) [50]
 #guard differ (plain [log (r 0)] (ret [])) (plain [] (ret [r 50]))
+#guard !bridge (plain [collect [1]] (ret [])) (plain [collect [2]] (ret [r 50])) [50] && bridge (plain [collect [1]] (ret [])) (plain [collect [1]] (ret [r 50])) [50]
+#guard !bridge { plain [collect [1]] (ret []) with wanted := #[[1]] } { plain [collect [1]] (ret [r 50]) with wanted := #[[2]] } [50]
 #guard bridge (plain [log (r 0) (some 4)] (ret [r 4])) (plain [log (r 0) (some 4)] (ret [r 4, r 50])) [50]
 #guard differ (plain [log (r 0)] (ret [])) (plain [call "bad" [r 0]] (ret [r 50]))
 #guard differ (plain [log (r 0)] (ret [])) (plain [log (r 1)] (ret [r 50]))
@@ -449,21 +494,5 @@ def framed (n : Nat) (k imm : Int) (enter : Bool) : Fn := words n [k] [if enter 
 #guard framesOk (words 44 [0, 22] [tryAt 0, storeAt 1 0]) && !framesOk (words 44 [0, 21] [tryAt 0, storeAt 1 0])
 #guard framesOk (words 4 [0] [storeBy 0]) && !framesOk (words 44 [0, 22] [tryAt 0, storeBy 1])
 #guard framesOk (words 44 [0, 22] [tryAt 0, pass 1]) && !framesOk (words 44 [0, 21] [tryAt 0, pass 1])
-
-/-! ## Values where the collector does not look (`rootsOk`, a test) -/
-
-def cast (before after : Nat) (tidy := after) : Fn :=
-  let i : Ins := { op := "bitsf", dst := some 1, a := some 0, b := none, c := none, imm := 0, cond := .eq, size := 0, hdr := false, pos := (1, 0), sym := "", t := 0, e := 0, args := [] }
-  let code (k : Nat) : Code := { blocks := #[Array.replicate k i ++ #[{ i with op := "mov" }, { i with op := "ret" }]], float := #[true, true] }
-  { before := code before, after := code after, tidy := code tidy }
-#guard rootsOk (cast 1 1) && rootsOk (cast 1 2) && !rootsOk (cast 0 1) && !rootsOk (cast 0 0 1)
--- the class of a register: of one that the program has, and of a new one
-def reclass (float : Array Bool) : Fn := { cast 0 0 with after := { (cast 0 0).after with float } }
-#guard rootsOk (reclass #[true, true]) && !rootsOk (reclass #[true, false]) && !rootsOk (reclass #[false, true])
-def newReg (op : String) (float : Array Bool) : Fn :=
-  let f := cast 0 0
-  { f with after := { blocks := f.after.blocks.map (·.map fun i => if i.op == "mov" then { i with op, dst := some 3, a := some 2 } else i), float } }
-#guard rootsOk (newReg "mov" #[true, true, true, true]) && !rootsOk (newReg "mov" #[true, true, false, true])
-#guard (match checkFn (cast 0 1) with | .error m => m == "a value where the collector does not look" | .ok _ => false)
 
 end Zepto.Cases

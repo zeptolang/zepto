@@ -1734,6 +1734,8 @@ theorem checkCut_meet (h : Checked w cs) (hh : w.heads ≠ none → HeadersOk w.
   split at h'
   · simp at h'
   rename_i es hw
+  replace hw : walk w fuel k.start (k.src w.S) w.T.blocks[j]!.ops w.T.blocks[j]!.exit = .ok es := by
+    revert hw; cases walk w fuel k.start (k.src w.S) w.T.blocks[j]!.ops w.T.blocks[j]!.exit <;> simp [Except.mapError]
   split at h'
   · rename_i hes
     rcases walk_sound H fuel hw (h.cut ▸ ht.start) (.inl ⟨rfl, rfl, hr⟩) with hf | hf | ⟨j', y, i, p, ρ, ss', ts', a, b, h1, h2, h3, h4, h5, h6, h7, h8⟩

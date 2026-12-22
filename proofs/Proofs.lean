@@ -1,4 +1,5 @@
 import Zepto.CheckProof
+import Zepto.Needs
 import Zepto.Env
 import Zepto.CasesX86
 import Zepto.Example
@@ -7,3 +8,4 @@ open Zepto
 
 #print axioms checkFn_sound
 #print axioms checkX86_sound
+#print axioms needs_all

@@ -660,6 +660,9 @@ def files(soft, hard):
 def main():
     opts = dict(a.lstrip("-").partition("=")[::2] for a in sys.argv[2:])
     binary = os.path.abspath(sys.argv[1] if opts.get("binary") is not None else build(os.path.abspath(sys.argv[1])))
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)  # some cases need thousands of clients
+    if soft < 10000:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (min(10000, hard) if hard != resource.RLIM_INFINITY else 10000, hard))
     global SLOW
     SLOW, bad = int(opts.get("slow") or SLOW), 0
     for case in CASES + [slow_download] * ("slow" in opts):

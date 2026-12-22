@@ -57,4 +57,7 @@ route POST "/size" (n: int) -> str { return "x" * n }
 route GET "/big" -> str { return "x" * 200000 }
 route GET "/huge" -> str { return "x" * 30000001 }
 
-fn main() { serve(port=int(args()[0]), data=args()[1]) }
+fn main() {
+    if len(args()) > 2 { serve(port=int(args()[0]), data=args()[1], max_body=int(args()[2])) }
+    serve(port=int(args()[0]), data=args()[1])
+}

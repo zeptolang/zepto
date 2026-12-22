@@ -423,23 +423,48 @@ def whole(k, seconds=2):
     return out
 
 
-def crowd(s, unfinished):
-    """Sixty clients stop in the middle of a large request; the service has 64 MB, so 8 for all of these together."""
-    ks = [connect(s) for _ in range(60)]
+REFUSED = b'{"error": "too many large requests at the moment"}'
+
+
+def raw(n):
+    return HEAD + b"Connection: close\r\nContent-Length: %d\r\n\r\n" % n
+
+
+def statuses(s, sizes, apart=False):
+    """what POST /raw answers to bodies of these sizes, one after the other; apart: the body comes after the head"""
+    got = {}
+    for n in sizes:
+        k = connect(s)
+        push(k, raw(n) + b"x" * n * (not apart))
+        if apart:
+            time.sleep(0.05)
+            push(k, b"x" * n)
+        got[n] = answer(k, 10)
+        k.close()
+    return got
+
+
+def not_200(got):
+    return {n: a for n, a in got.items() if a != "200"}
+
+
+def crowd(s, unfinished, clients=60, least=4, most=16):
+    """Clients that stop in the middle of a request; the service has 64 MB, so 8 for all of these together."""
+    ks = [connect(s) for _ in range(clients)]
     s.parallel([lambda k=k: push(k, unfinished, 5) for k in ks])
+    time.sleep(0.3)
     said = s.parallel([lambda k=k: whole(k) for k in ks])
-    small, large = request("POST", "/raw", (), b"x" * 10000), request("POST", "/raw", (), b"x" * 900000)
     wrong = []
     kept = said.count(b"")
-    if not 4 <= kept <= 16 or any(a[9:12] != b"503" or not a.endswith(b'{"error": "too many large requests at the moment"}') for a in said if a):
+    if not least <= kept <= most or any(a[9:12] != b"503" or not a.endswith(REFUSED) for a in said if a):
         wrong.append(f"{kept} are kept; answers: {set(a[-60:] for a in said)}")
-    if (a := ask(s.port, small, 10)[1])[-5:] != b"10000":
-        wrong.append(f"a small request: {a[-200:]}")
+    if bad := not_200(statuses(s, [1000, 10000])):
+        wrong.append(f"small requests: {bad}")
     for k in ks:
         k.close()
     time.sleep(0.3)
-    if (a := ask(s.port, large, 10)[1])[-6:] != b"900000":
-        wrong.append(f"a large request afterwards: {a[-200:]}")
+    if bad := not_200(statuses(s, [900000])):
+        wrong.append(f"a large request afterwards: {bad}")
     return None, "; ".join(wrong)
 
 
@@ -453,6 +478,133 @@ def many_unfinished_chunks(s):
 
 def many_unfinished_heads(s):
     return crowd(s, HEAD + b"".join(b"A%d: %s\r\n" % (i, b"x" * 7000) for i in range(100)))
+
+
+def many_unfinished_starts(s):
+    """600 clients, each with the first 60 KB of a chunked body in one piece: what a single read takes in counts too"""
+    return crowd(s, CHUNKED + b"ffff\r\n" + b"x" * 60000, 600, 30, 100)
+
+
+def many_unfinished_small(s):
+    """900 clients with 16 KB of a head: small requests have a limit together as well"""
+    return crowd(s, HEAD + b"X: " + b"a" * 16000, 900, 200, 520)
+
+
+def many_unfinished_promises(s):
+    """200 clients that send a head and nothing of the 250,000 bytes it speaks of take no room from others"""
+    ks = [connect(s) for _ in range(200)]
+    for k in ks:
+        push(k, HEAD + b"Content-Length: 250000\r\n\r\n")
+    time.sleep(0.3)
+    sizes = [1000, 13000, 20000, 100000, 900000]
+    bad = not_200(statuses(s, sizes)), not_200(statuses(s, sizes, True))
+    for k in ks:
+        k.close()
+    return None, f"refused, in one piece and apart: {bad}" if any(bad) else ""
+
+
+def filled(s):
+    """clients that hold all the room for large requests"""
+    ks = [connect(s) for _ in range(24)]
+    for k in ks:
+        push(k, HEAD + b"Content-Length: 900000\r\n\r\n" + b"x" * 400000)
+    time.sleep(0.3)
+    return ks
+
+
+def many_unfinished_and_others(s):
+    """While large requests have no room: all sizes up to 16 KB pass; a 503 can be read by a client that goes on sending,
+    and comes after the answers to earlier requests of its connection."""
+    ks, wrong = filled(s), []
+    sizes = [100, 4000, 8000, 12000, 12500, 14000, 16000]
+    if bad := not_200(statuses(s, sizes)) or not_200(statuses(s, sizes, True)):
+        wrong.append(f"small ones: {bad}")
+    lost = 0
+    for _ in range(10):
+        k = connect(s)
+        push(k, HEAD + b"Content-Length: 900000\r\n\r\n" + b"x" * 100000)
+        went_on = 0
+        for _ in range(3):
+            time.sleep(0.03)
+            went_on += push(k, b"x" * 1000)
+        lost += went_on < 3000 or not whole(k, 1).endswith(REFUSED)
+        k.close()
+    if lost:
+        wrong.append(f"{lost} of 10 clients that go on sending are cut off or cannot read the 503")
+    k = connect(s)
+    push(k, request("POST", "/note", (), b"abc").replace(b"Connection: close\r\n", b"") + HEAD + b"Content-Length: 900000\r\n\r\n" + b"x" * 200000)
+    got = whole(k, 1)
+    if not (got.startswith(b"HTTP/1.1 200") and got.count(b"HTTP/1.1 ") == 2 and got.endswith(REFUSED)):
+        wrong.append(f"behind another request: {got}")
+    for k in ks + [k]:
+        k.close()
+    return None, "; ".join(wrong)
+
+
+def many_unfinished_behind(s):
+    """400 clients whose route waits send 64 KB of what comes next: read only up to the limit, and all answered in the end"""
+    asked, all_in = [], threading.Event()
+    with socket.socket() as slow:  # the address that the routes ask; it answers when all have sent
+        slow.bind(("127.0.0.1", 0))
+        slow.listen(1000)
+        slow.settimeout(1)
+
+        def take():
+            while not all_in.is_set() or asked:
+                try:
+                    asked.append(slow.accept()[0])
+                except socket.timeout:
+                    pass
+                while all_in.is_set() and asked:
+                    with asked.pop() as a:
+                        a.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        taker = threading.Thread(target=take, daemon=True)
+        taker.start()
+        ks = [connect(s) for _ in range(400)]
+        for k in ks:
+            push(k, b"GET /late?n=10&port=%d HTTP/1.1\r\nHost: x\r\n\r\n" % slow.getsockname()[1])
+        time.sleep(0.5)
+        more = b"GET /health HTTP/1.1\r\nHost: x\r\nX: " + b"a" * 15900 + b"\r\n\r\n"
+        before = memory(s.proc.pid)
+        s.parallel([lambda k=k: push(k, more * 4, 3) for k in ks])
+        time.sleep(0.5)
+        grown = memory(s.proc.pid) - before
+        waiting = len(asked)
+        all_in.set()
+        got = s.parallel([lambda k=k: whole(k, 4).count(b"HTTP/1.1 200") for k in ks])
+        taker.join(5)
+    for k in ks:
+        k.close()
+    wrong = [f"{waiting} routes wait, {grown:.0f} MB more"] * (grown > 16) + [f"answers for each client: {set(got)}"] * (set(got) != {5})
+    return None, "; ".join(wrong)
+
+
+def many_unfinished_idle(s):
+    """2,200 clients that have their answer and send nothing take no room from others"""
+    ks = [connect(s) for _ in range(2200)]
+    for k in ks:
+        push(k, b"GET /health HTTP/1.1\r\nHost: x\r\nX: %s\r\n\r\n" % (b"a" * 3000))
+    if bad := [a for a in (answer(k) for k in ks) if a != "200"]:
+        return None, f"{len(bad)} without an answer"
+    bad = not_200(statuses(s, [20000, 900000]))
+    for k in ks:
+        k.close()
+    return None, f"refused: {bad}" if bad else ""
+
+
+def many_unfinished_over_the_eighth(s):
+    """max_body is 20 MB: one such request passes, eight at once do not end the service"""
+    wrong = []
+    if bad := not_200(statuses(s, [19_900_000])):
+        wrong.append(f"alone: {bad}")
+    ks = [connect(s) for _ in range(8)]
+    s.parallel([lambda k=k: push(k, raw(19_900_000) + b"x" * 19_900_000) for k in ks])
+    got = [answer(k, 10) for k in ks]
+    if s.proc.poll() is not None or not set(got) <= {"200", "500", "503", "none"}:
+        wrong.append(f"eight: {got}")
+    for k in ks:
+        k.close()
+    return None, "; ".join(wrong)
 
 
 def slow_download(s):
@@ -496,6 +648,8 @@ CASES = [tiny_after_long_line, tiny_chunked_after_long_head, one_byte_chunks, ch
          bytes_after_the_last_request, body_behind_unread_answer, request_behind_long_body, half_closed_pipeline,
          long_body_while_fetch_waits, gone_before_accept, long_body_ends_early,
          next_body_behind_held_answer, body_behind_events, many_unfinished_bodies, many_unfinished_chunks, many_unfinished_heads,
+         many_unfinished_starts, many_unfinished_small, many_unfinished_promises, many_unfinished_and_others, many_unfinished_behind,
+         many_unfinished_idle, many_unfinished_over_the_eighth,
          more_than_files, soft_limit_of_files]
 
 
@@ -512,7 +666,8 @@ def main():
         if opts.get("only") and case.__name__ not in opts["only"].split(","):
             continue
         limits = {more_than_files: "ulimit -n 64; ", soft_limit_of_files: "ulimit -S -n 64; "}.get(case, "export ZEPTO_MEMORY=64M; " * case.__name__.startswith("many_unfinished"))
-        s = guard(Server(["sh", "-c", limits + 'exec "$0" "$@"', binary]).start())
+        more = " 20000000" * (case is many_unfinished_over_the_eighth)
+        s = guard(Server(["sh", "-c", limits + 'exec "$0" "$@"' + more, binary]).start())
         try:
             peak, stop = [0], threading.Event()
 

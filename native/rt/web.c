@@ -813,7 +813,7 @@ typedef struct Conn {
     Coro *active; // active/suspended route coroutine for this connection, or 0
     RespQ *qhead, *qtail; // per-connection FIFO response queue for data_sync
     i64 queued; // bytes in it
-    i64 kept;   // what it adds to unfinished
+    i64 kept, *kept_in; // count_in: the memory of what it has sent, and where that is counted
 } Conn;
 
 typedef struct WaitSlot {
@@ -968,6 +968,7 @@ static void poll_conn(Conn *c, bool read, bool write, bool add) {
 }
 
 static void count_in(Conn *c);
+static void work(Conn *c);
 
 static void conn_close_ptr(Conn *c) {
     if (!c || c->closed) return;
@@ -1867,23 +1868,30 @@ typedef struct Body {
 } Body;
 
 // What the clients have sent of requests that have not come whole is kept in memory, and nobody has to log in for that. All
-// of it together may take an eighth of the memory of the program (limit.h): whoever wants to add to more than that gets
-// a 503. Requests that need up to 16 KB are not counted and always come through, and one request of the size that the
-// program allows is always possible.
+// of it together may take an eighth of the memory of the program (limit.h), counted as the buffers it lies in: whoever goes
+// past that gets a 503. The last quarter of it is for requests of up to 16 KB, so that large ones do not keep the small
+// ones out; one that comes in one piece passes always. One request of the size that the program allows is always possible.
 enum { SMALL_REQUEST = 16 << 10 };
 static i64 unfinished;
+static i64 behind; // what has come while the route of the request before it waits: past an eighth the reading pauses
 
 static void count_in(Conn *c) {
-    i64 n = c->in.cap + (c->body ? c->body->b.cap : 0);
-    if (n <= SMALL_REQUEST) n = 0;
-    unfinished += n - c->kept, c->kept = n;
+    if (c->kept_in) *c->kept_in -= c->kept;
+    c->kept = (c->in.n > c->at ? c->in.cap : 0) + (c->body ? c->body->b.cap : 0);
+    c->kept_in = c->active ? &behind : &unfinished;
+    *c->kept_in += c->kept;
 }
 
-static bool crowded(void) {
-    i64 one = 2 * (max_body + MAX_HEADER); // twice, because a buffer that grows doubles
-    if (unfinished <= one || unfinished <= (i64)(rt_limit / 8)) return false;
-    rt_limit_look();
-    return unfinished > (i64)(rt_limit / 8);
+static i64 eighth(void) { return rt_limit_look(), (i64)(rt_limit / 8); }
+
+static bool small(Conn *c) { // as far as its size is known
+    return c->in.n - c->at + c->body_need + (c->body ? c->body->b.n : 0) <= SMALL_REQUEST;
+}
+
+static bool crowded(Conn *c) {
+    i64 all = eighth(), large = all - all / 4, one = (i64)(2 * ((u64)max_body + MAX_HEADER)); // twice, because a buffer that grows doubles
+    if (large < one) large = one;
+    return unfinished > (small(c) ? large + all / 4 : large);
 }
 
 // The end of the trailer that begins at p: 0 if more has to come, -1 if it is none. As in net/http it ends with
@@ -2273,6 +2281,18 @@ static void too_many(Conn *c) { // more than all unfinished requests together ma
         c->waitclose = true;
         respond_flags(c, false, false, false, a, true);
     }
+}
+
+// Before and after more of a request is read: true if there is no room for it.
+static bool no_room(Conn *c) {
+    count_in(c);
+    if (!c->reading || c->drain) return false;
+    Buf *b = c->body ? &c->body->b : &c->in;
+    i64 more = b->cap >= 1 << 20 && b->cap - b->n < 1 << 16 ? 2 * b->cap : 0; // it grows with the next read
+    if (!crowded(c) && (!more || rt_room((u64)more))) return false;
+    too_many(c);
+    work(c);
+    return true;
 }
 
 // Entry point for every route and every-block coroutine on its own stack.
@@ -2815,7 +2835,8 @@ static bool serve_one(Conn *c) {
                 i64 target = r && clen > max_body ? max_body + 1 : clen;
                 c->body_need = target - (n - end);
                 i64 need_cap = c->in.n + c->body_need;
-                if (need_cap > c->in.cap && need_cap <= (256 << 10)) {
+                // at once, but not on the word of many clients that have sent nothing of it yet
+                if (need_cap > c->in.cap && need_cap <= (256 << 10) && unfinished + need_cap <= eighth() / 4) {
                     i64 want_cap = need_cap + 4096;
                     if (want_cap > (256 << 10)) want_cap = 256 << 10;
                     in_reserve(c, want_cap);
@@ -3098,7 +3119,6 @@ static void work(Conn *c) {
     else
         while (!full(c) && !c->closed && !c->closing && !c->stop_read && !c->drain && !c->active && serve_one(c)) {}
     if (c->closed) return;
-    count_in(c);
     if (c->at > 0 && (c->at == c->in.n || c->at > (1 << 16))) { // compact or drop what was used
         i64 rest = c->in.n - c->at;
         if (c->in.cap <= (256 << 10)) {
@@ -3113,8 +3133,8 @@ static void work(Conn *c) {
             if (rest) buf_add(&nb, c->in.p + c->at, rest);
             c->in = nb, c->at = 0;
         }
-        count_in(c);
     }
+    count_in(c);
     // net/http: ReadHeaderTimeout 10 s and ReadTimeout 1 min from the start of a request (the first one
     // at the accept, later ones when 4 bytes of them have come), IdleTimeout 2 min in between
     bool need_t0 = !c->t0 && c->in.n - c->at >= 4;
@@ -3131,6 +3151,12 @@ static void work(Conn *c) {
     }
 }
 
+static bool enough_behind(Conn *c) {
+    count_in(c);
+    i64 have = c->in.n - c->at;
+    return have >= 65536 || (have && behind > eighth());
+}
+
 static void on_read_active(Conn *c, bool err_hup) {
     Coro *co = c->active;
     if (!co) return;
@@ -3142,7 +3168,7 @@ static void on_read_active(Conn *c, bool err_hup) {
         }
         u8 tmp[4096];
         for (;;) {
-            if (c->in.n - c->at >= 65536) { // the rest is read after the stream; a client that goes away is noticed by writing
+            if (enough_behind(c)) { // the rest is read after the stream; a client that goes away is noticed by writing
                 poll_conn(c, false, c->poll_w, false);
                 return;
             }
@@ -3158,6 +3184,7 @@ static void on_read_active(Conn *c, bool err_hup) {
             buf_add(&c->in, tmp, r);
             if (r < (i64)sizeof tmp) break;
         }
+        count_in(c);
         return;
     }
     // Non-Events route waiting: freeze pipelining, detect disconnect cleanly.
@@ -3167,12 +3194,11 @@ static void on_read_active(Conn *c, bool err_hup) {
     }
     u8 tmp[4096];
     for (;;) {
-        i64 have = c->in.n - c->at;
-        if (have >= 65536) {
+        if (enough_behind(c)) {
             poll_conn(c, false, c->poll_w, false);
             return;
         }
-        i64 want = 65536 - have;
+        i64 want = 65536 - (c->in.n - c->at);
         if (want > (i64)sizeof tmp) want = (i64)sizeof tmp;
         i64 r = sys_read(c->fd, tmp, want);
         if (r == -EINTR_) continue;
@@ -3189,6 +3215,7 @@ static void on_read_active(Conn *c, bool err_hup) {
         buf_add(&c->in, tmp, r);
         if (r < want) break;
     }
+    count_in(c);
 }
 
 static void on_read(Conn *c) {
@@ -3204,12 +3231,7 @@ static void on_read(Conn *c) {
             if (c->poll_w) poll_conn(c, false, true, false); // what still comes would wake the loop until the client reads
             break;
         }
-        count_in(c);
-        if (c->kept && c->reading && !c->drain && crowded()) {
-            too_many(c);
-            work(c);
-            break;
-        }
+        if (!small(c) && no_room(c)) break; // a small one that is here as a whole passes always
         i64 want;
         if (c->drain && !c->chd) {
             if (c->drain < 4096) want = 4096;
@@ -3282,7 +3304,9 @@ static void on_read(Conn *c) {
         if (full(c)) break;
         if (r < want || total_read >= MAX_HEADER + (4 << 20)) break;
     }
-    if (!c->closed && !c->active && !c->qhead && !c->pending_work && c->eof && c->out.n == 0 && !c->linger) conn_close_ptr(c);
+    if (c->closed || c->active) return;
+    no_room(c);
+    if (!c->closed && !c->qhead && !c->pending_work && c->eof && c->out.n == 0 && !c->linger) conn_close_ptr(c);
 }
 
 static void finish_coro(Coro *co, bool run_next) {

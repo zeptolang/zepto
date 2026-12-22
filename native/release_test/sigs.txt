@@ -254,6 +254,12 @@ ord	i64	ptr	nounwind
 overflow	void		noreturn nounwind
 parse_float	ptr	ptr	nounwind
 parse_int	ptr	ptr	nounwind
+parts_apart	void	ptr,ptr,i64,ptr,ptr,ptr	nounwind
+parts_back	i64	ptr,i64,i64	nounwind
+parts_drop	void	ptr	nounwind
+parts_keep	ptr	ptr	nofree norecurse nosync nounwind willreturn memory(argmem: readwrite)
+parts_of	ptr	ptr,i64,ptr	nounwind
+parts_roots	void	ptr	nounwind
 pw_again	void	ptr	nofree norecurse nosync nounwind willreturn memory(argmem: write)
 pw_begin_check	ptr	ptr,ptr	nounwind
 pw_begin_hash	ptr	ptr	nounwind
@@ -403,7 +409,6 @@ st_spell	ptr	ptr,ptr	nounwind
 st_text	ptr	ptr	nounwind
 st_unify	ptr	ptr,ptr	nounwind
 st_unseen	ptr		nounwind
-store_alike	i1	ptr,i64,i64	nounwind
 store_alloc	ptr	i64	nounwind
 store_block	ptr	ptr,i64	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 store_clone	i1	ptr,i64,ptr	nounwind
@@ -411,7 +416,6 @@ store_free	void	ptr	nounwind
 store_held	i64		nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)
 store_mark	i1	ptr,i64,ptr,ptr	nofree norecurse nosync nounwind willreturn memory(read, argmem: readwrite, inaccessiblemem: none)
 store_pack	i1	ptr,i64,ptr	nounwind
-store_put_back	i64	ptr,i64,i64	nounwind
 store_release	void		nounwind
 store_retire	void	ptr	nounwind
 store_room	i64	ptr	nounwind
@@ -521,6 +525,7 @@ tx_commit	i64		nounwind
 tx_undo	void		nounwind
 unix_time_	i64	ptr	nounwind
 valid_utf8_str	i1	ptr	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
+value_changes	i1	ptr	nounwind
 value_copy	i64	ptr,i64	nounwind
 walk_next	ptr	ptr	nofree norecurse nosync nounwind willreturn memory(read, argmem: readwrite, inaccessiblemem: none)
 web_answer	ptr	i64,ptr,ptr,ptr	nounwind

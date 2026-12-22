@@ -941,7 +941,7 @@ struct NG {
         if lt.k == KStr and op == "+" {
             let parts = [v.r for v in self.operands(self.plus_parts(le) + self.plus_parts(re))]
             if len(parts) == 2 { return NVal(self.rt("strCat", t, parts), t) }
-            return NVal(concat(self, parts), t)  # one new text, not one per +
+            return NVal(of_parts(self, "strCatN", parts), t)  # one new text, not one per +
         }
         let a = self.operands([le, re])
         let l = a[0].r

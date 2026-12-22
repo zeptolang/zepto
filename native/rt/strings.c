@@ -700,17 +700,15 @@ List *strChars(Str *s) {
 
 // --- s + x ---
 
-// Building a string with s += x in a loop is linear: a string that has been extended twice gets a buffer of twice its
-// size, and one that still ends where the used part of its buffer ends is extended in place. Only bytes that no string
-// refers to yet are written. A result that nobody extends has exactly its size and takes no buffer from the others: only a
-// hint stays, its address and length. The hints keep nothing alive (the collector does not see an address in ~p), and one
-// that is out of date does no harm: it only makes the next buffer come one step earlier.
+// Building a string with s += x in a loop is linear: a result with a first part of 256 bytes or more gets a buffer of twice
+// its size, and a string that still ends where the used part of its buffer ends is extended in place. Only bytes that no
+// string refers to yet are written. There are 8 buffers, and the one that was not used for the longest time goes first: a
+// text stays linear while fewer than 8 others are extended between two of its own steps. Only + comes here. An f-string
+// is a plain copy of its parts (strConcatN) and takes no buffer from a text that grows.
 #define NCAT 8
 static u8 *cat_p[NCAT];
 static i64 cat_len[NCAT], cat_cap[NCAT];
-static u64 cat_used[NCAT], cat_clock; // the buffer that was not used for the longest time goes first
-static u64 hint_p[NCAT];
-static i64 hint_len[NCAT], hint_next;
+static u64 cat_used[NCAT], cat_clock;
 
 // The memory of a request (gc.c) is given back: buffers in it are forgotten.
 void rt_cat_forget(u8 *lo, u8 *hi) {
@@ -718,61 +716,52 @@ void rt_cat_forget(u8 *lo, u8 *hi) {
         if (cat_p[i] >= lo && cat_p[i] < hi) cat_p[i] = 0, cat_len[i] = cat_cap[i] = 0, cat_used[i] = 0;
 }
 
-static i64 cat_find(Str *a) { // the buffer that ends with a, or -1
-    for (i64 i = 0; i < NCAT; i++)
-        if (cat_p[i] == a->p && cat_len[i] == a->len && cat_p[i]) return i;
-    return -1;
-}
-static bool cat_hinted(Str *a) {
-    for (i64 i = 0; i < NCAT; i++)
-        if (hint_p[i] == ~(u64)a->p && hint_len[i] == a->len) return true;
-    return false;
-}
-static Str *cat_hint(Str *s) {
-    hint_p[hint_next] = ~(u64)s->p, hint_len[hint_next] = s->len;
-    hint_next = (hint_next + 1) % NCAT;
-    return s;
+static Str *cat_grow(Str **parts, i64 n, i64 len) { // the first part is long, len is the length of all
+    Str *a = parts[0];
+    i64 al = a->len, i = -1, old = 0;
+    for (i64 j = 0; j < NCAT; j++) {
+        if (cat_p[j] == a->p && cat_len[j] == al) {
+            i = j;
+            break;
+        }
+        if (cat_used[j] < cat_used[old]) old = j;
+    }
+    if (i < 0 || len > cat_cap[i]) { // as Go's append: a bigger buffer
+        if (i < 0) i = old;
+        u8 *p = rt_alloc((u64)(2 * len), ATOMIC);
+        memcpy(p, a->p, (size_t)al);
+        cat_p[i] = p, cat_cap[i] = 2 * len;
+    }
+    u8 *q = cat_p[i] + al;
+    for (i64 k = 1; k < n; k++) {
+        copy_bytes(q, parts[k]->p, parts[k]->len);
+        q += parts[k]->len;
+    }
+    cat_len[i] = len;
+    cat_used[i] = ++cat_clock;
+    return view_alloc(cat_p[i], len);
 }
 
+// a + b
 Str *strCat(Str *a, Str *b) {
     i64 al = a->len, bl = b->len;
     if (bl == 0) return a;
     if (al == 0) return b;
-    i64 n = al + bl, i = -1;
-    if (al < 256 || ((i = cat_find(a)) < 0 && !cat_hinted(a))) {
+    if (al < 256) {
         u8 *p;
-        Str *r = str_buf(n, &p);
+        Str *r = str_buf(al + bl, &p);
         copy_bytes(p, a->p, al);
         copy_bytes(p + al, b->p, bl);
-        return al < 256 ? r : cat_hint(r);
+        return r;
     }
-    if (i < 0 || n > cat_cap[i]) { // as Go's append: a bigger buffer
-        if (i < 0) {
-            i = 0;
-            for (i64 j = 1; j < NCAT; j++)
-                if (cat_used[j] < cat_used[i]) i = j;
-        }
-        u8 *p = rt_alloc((u64)(2 * n), ATOMIC);
-        memcpy(p, a->p, (size_t)al);
-        cat_p[i] = p, cat_cap[i] = 2 * n;
-    }
-    copy_bytes(cat_p[i] + al, b->p, bl);
-    cat_len[i] = n;
-    cat_used[i] = ++cat_clock;
-    return view_alloc(cat_p[i], n);
+    Str *parts[2] = {a, b};
+    return cat_grow(parts, 2, al + bl);
 }
 
-// strConcatN joins the parts of an f-string or of a + b + c. What grows a long text in a loop, s = s + a + b, goes
-// through strCat's buffers.
+// strConcatN joins the parts of an f-string.
 Str *strConcatN(Str **parts, i64 n) {
     i64 len = 0;
     for (i64 i = 0; i < n; i++) len += parts[i]->len;
-    bool large = n > 0 && parts[0]->len >= 256;
-    if (large && (cat_find(parts[0]) >= 0 || cat_hinted(parts[0]))) {
-        Str *r = parts[0];
-        for (i64 i = 1; i < n; i++) r = strCat(r, parts[i]);
-        return r;
-    }
     u8 *b;
     Str *s = str_buf(len, &b);
     for (i64 i = 0; i < n; i++) {
@@ -780,7 +769,16 @@ Str *strConcatN(Str **parts, i64 n) {
         copy_bytes(b, parts[i]->p, k);
         b += k;
     }
-    return large ? cat_hint(s) : s;
+    return s;
+}
+
+// strCatN is a + b + c + ...: one new text instead of one per +.
+Str *strCatN(Str **parts, i64 n) {
+    while (n > 1 && parts[0]->len == 0) parts++, n--;
+    if (parts[0]->len < 256) return strConcatN(parts, n);
+    i64 len = 0;
+    for (i64 i = 0; i < n; i++) len += parts[i]->len;
+    return len == parts[0]->len ? parts[0] : cat_grow(parts, n, len);
 }
 
 // strings.Repeat's checks: the length of count copies of a string of len bytes.

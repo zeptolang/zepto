@@ -337,11 +337,16 @@ fn gen_fstr(g: NG, html: bool, parts: [FmtPart]) -> NVal {
     return NVal(concat(g, out), ty_str)
 }
 
-# concat joins strings into one.
+# concat joins strings into one, the parts of an f-string.
 fn concat(g: NG, out: [int]) -> int {
     if len(out) == 0 { return g.str("") }
     if len(out) == 1 { return out[0] }
     if len(out) == 2 { return g.rt("rt_cat", ty_str, [out[0], out[1]]) }
+    return of_parts(g, "strConcatN", out)
+}
+
+# of_parts calls a function of the runtime that takes a list of strings on the stack and their number.
+fn of_parts(g: NG, name: str, out: [int]) -> int {
     let fat = g.f.frame_words
     g.f.frame_words += len(out)
     let i = Ins("frame", new_reg(g.f, 0), imm=fat)
@@ -349,7 +354,7 @@ fn concat(g: NG, out: [int]) -> int {
     for n, p in enumerate(out) {
         g.store(i.dst, 8 * n, p)
     }
-    return g.rt("strConcatN", ty_str, [i.dst, g.konst(len(out))])
+    return g.rt(name, ty_str, [i.dst, g.konst(len(out))])
 }
 
 # is_call_of: e is a call of the built-in function with this name (and not of something the program calls so).

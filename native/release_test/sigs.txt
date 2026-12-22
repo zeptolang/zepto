@@ -373,6 +373,7 @@ st_unseen	ptr		nounwind
 strAt	ptr	ptr,i64	nounwind
 strBack	ptr	ptr,i64	nounwind
 strCat	ptr	ptr,ptr	nounwind
+strCatN	ptr	ptr,i64	nounwind
 strChars	ptr	ptr	nounwind
 strCmp	i64	ptr,ptr	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 strConcatN	ptr	ptr,i64	nounwind

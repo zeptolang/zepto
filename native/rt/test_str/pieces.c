@@ -1,5 +1,5 @@
 // The functions of strings.c and str.c that make many strings at once or put the bytes of a string behind its header,
-// against plain models: split, splitlines, characters, slices, strConcatN and s + x in a loop, comparisons.
+// against plain models: split, splitlines, characters, slices, strConcatN, strCatN and s + x in a loop, comparisons.
 //   clang -std=gnu11 -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Inative/rt \
 //       native/rt/test_str/pieces.c native/rt/strings.c native/rt/str.c -o build/pieces && build/pieces [CASES] [SEED]
 // and once more with -DSB_COPY=3000: the pieces of texts longer than that stay slices (else only those of over 64 MB).
@@ -15,6 +15,7 @@
 i64 strEq(Str *a, Str *b);
 i64 strCmp(Str *a, Str *b);
 Str *strConcatN(Str **parts, i64 n);
+Str *strCatN(Str **parts, i64 n);
 void rt_cat_forget(u8 *lo, u8 *hi);
 
 typedef struct { u8 *p; u64 n; int kind; } Block;
@@ -110,16 +111,17 @@ static void growth(void) {
     enum { ROUNDS = 3000, LINE = 300 };
     static u8 want[ROUNDS * (LINE + 8) * 2];
     static const char *names[] = {"out += line", "out = out + line + x", "out += f\"{line}{x}\"", "t = line + x; t += x; out += t",
-        "seven texts from one line, then out +=", "two texts grow in turn", "f\"{line}{x}\" kept, nothing grows"};
-    for (int k = 0; k < 7; k++) {
-        Str *out = lit(want, 0), *two = out;
+        "seven texts from one line, then out +=", "two texts grow in turn", "f\"{line}{x}\" kept, nothing grows",
+        "ten f-strings, then out +=", "eight texts grow in turn beside an f-string"};
+    for (int k = 0; k < 9; k++) {
+        Str *out = lit(want, 0), *two = out, *more[7] = {out, out, out, out, out, out, out};
         i64 n = 0, sum = 0, before = made;
         for (i64 i = 0; i < ROUNDS; i++) {
             u8 b[LINE];
             memset(b, 'a' + (int)(i % 26), LINE);
             Str *line = lit(b, LINE), *x = lit((const u8 *)";1", 2), *t = line, *two_parts[2] = {line, x}, *three[3] = {out, line, x};
             if (k == 0) out = strCat(out, line);
-            if (k == 1) out = strConcatN(three, 3), t = strCat(line, x);
+            if (k == 1) out = strCatN(three, 3), t = strCat(line, x);
             if (k == 2) out = strCat(out, t = strConcatN(two_parts, 2));
             if (k == 3) t = strCat(strCat(line, x), x), out = strCat(out, t);
             if (k == 4) {
@@ -128,15 +130,40 @@ static void growth(void) {
             }
             if (k == 5) out = strCat(out, line), two = strCat(two, t = strCat(line, x));
             if (k == 6) t = strConcatN(two_parts, 2);
+            if (k == 7) {
+                for (int j = 0; j < 10; j++) t = strConcatN(two_parts, 2);
+                out = strCat(out, t);
+            }
+            if (k == 8) {
+                for (int j = 0; j < 7; j++) more[j] = strCat(more[j], x);
+                out = strCat(out, t = strConcatN(two_parts, 2));
+            }
             if (k == 6) sum += t->len;
             else memcpy(want + n, t->p, (size_t)t->len), n += t->len;
             if (k == 5) sum += LINE, n -= 2; // out has the lines, two the lines with x
         }
-        i64 made_here = made - before, need = (k == 4 ? 14 : 1) * (n + sum) + ROUNDS * (LINE + 100);
+        i64 made_here = made - before, need = (k == 4 ? 14 : k == 7 ? 10 : k == 8 ? 2 : 1) * (n + sum) + ROUNDS * (LINE + 100);
         check(k == 6 || is(out, want, n), names[k]);
         if (k == 5) check(two->len == ROUNDS * (LINE + 2), names[k]);
         if (made_here > (k == 6 ? 2 : 12) * need) printf("%s: %lld bytes allocated for %lld\n", names[k], (long long)made_here, (long long)need), bad++;
         cases++;
+        drop();
+    }
+}
+
+// A buffer is extended in place, but not after its memory was given back: then the same address can be another text.
+static void given_back(void) {
+    static u8 b[900];
+    memset(b, 'g', sizeof b);
+    for (int k = 0; k < 4; k++) {
+        Str *x = lit((const u8 *)"xy", 2), *g = strCat(lit(b, 300), x), *more = strCat(g, x);
+        check(more->p == g->p, "a text that grows stays in its buffer");
+        u8 *p = (u8 *)more->p;
+        if (k == 0) rt_cat_forget(p, p + 1);
+        if (k == 1) rt_cat_forget(p - 64, p + 4096);
+        if (k == 2) rt_cat_forget(p - 64, p);
+        if (k == 3) rt_cat_forget(p + 1, p + 4096);
+        check((strCat(more, x)->p == p) == (k >= 2), "a buffer whose memory was given back");
         drop();
     }
 }
@@ -233,6 +260,7 @@ int main(int argc, char **argv) {
             len += v - u;
         }
         check(is(strConcatN(parts, np), want, len), "strConcatN");
+        check(is(strCatN(parts, np), want, len) && is(strCatN(parts, np), want, len), "strCatN");
         Str *g = lit(text, 0), *old = g;
         i64 gl = 0, ol = 0;
         for (i64 j = 0; j < 60; j++) {
@@ -243,13 +271,14 @@ int main(int argc, char **argv) {
             gl += v - u;
             want[gl++] = t[2]->p[0];
             if (rnd(3) == 0) old = g, ol = g->len;
-            g = rnd(4) ? strConcatN(t, 3) : strCat(strCat(g, t[1]), t[2]);
+            g = rnd(4) ? strCatN(t, 3) : rnd(3) ? strCat(strCat(g, t[1]), t[2]) : strConcatN(t, 3);
             if (rnd(9) == 0) strCat(old, t[2]); // a second text grows from an older one: the first must not change
             check(is(g, want, gl) && is(old, want, ol), "a text that grows");
         }
         drop();
     }
     growth();
+    given_back();
     printf("%lld cases, %lld wrong\n%s\n", (long long)cases, (long long)bad, bad ? "PIECES FAILED" : "PIECES OK");
     return bad != 0;
 }

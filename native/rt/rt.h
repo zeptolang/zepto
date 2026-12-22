@@ -64,6 +64,7 @@ void *rt_alloc(u64 size, int kind);
 // that keeps something beyond the request (a cache, a buffer, a row of a table) allocates it with
 // rt_arena_on switched off, or copies it out.
 extern bool rt_arena_on;
+extern bool rt_seen; // the route that runs has done something that no undo takes back: printed, written a file, changed a global variable, waited
 extern i64 rt_arena_cur;
 bool rt_in_arena(const void *p);
 i64 rt_arena_begin(void);

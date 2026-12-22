@@ -5,6 +5,7 @@
 // the route sorted, then Date, Content-Length or chunks of 2,048 bytes, Connection.
 #include "desc.h"
 #include "fetch.h"
+#include "password.h"
 #include "rt.h"
 #include "strings.h"
 #include "sys.h"
@@ -882,6 +883,10 @@ struct Coro {
     i64 until_ns;
     i64 sync_seq;
     bool sync_lost;
+    PwRun run, *pw_run; // what the runs of the route have hashed (password.h)
+    bool left;          // the run has been thrown away for a hash
+    bool seen;          // rt_seen
+    Coro *hash_next;    // in the queue of those that wait for a hash
     WaitSlot slots[WAIT_MAX];
 };
 
@@ -893,7 +898,8 @@ typedef struct LoopSaved {
     u64 stack_limit;
     u8 *stack_lo, *stack_hi;
     i64 arena;
-    bool arena_on, in_route;
+    bool arena_on, in_route, seen;
+    PwRun *pw_run;
 } LoopSaved;
 
 bool rt_in_route; // runtime/web.go's inRoutes: true while a route runs (checked by files.c)
@@ -1085,7 +1091,7 @@ static void err_log(Str *s) {
     else rt_write_all(2, s->p, s->len);
 }
 
-static Answer *attempt(Coro *co, Route *r, Req *q) {
+static Answer *attempt_once(Coro *co, Route *r, Req *q) {
     volatile Answer *a = 0;
     TryFrame f;
     TryFrame *saved = rt_route_frame;
@@ -1112,6 +1118,7 @@ static Answer *attempt(Coro *co, Route *r, Req *q) {
     rt_route_frame = saved;
     rt_trace_stop = saved_stop;
     if (rt_tx_undo) rt_tx_undo();
+    if (co->left) return 0;
     if (co->stream_ended) {
         if (!co->stream_begun && co->stream_500) return json_error(500, S("internal error"));
         return co->in_call ? web_answer(200, S("text/event-stream"), buf_done(&co->call_stream), 0) : 0;
@@ -1139,7 +1146,69 @@ static Answer *attempt(Coro *co, Route *r, Req *q) {
     return err;
 }
 
+// --- passwords are hashed beside other requests (password.h) ---
+
+// More than this many do not wait: at 30 ms each the last one would have to for 8 s.
+enum { HASH_MAX = 256, HASH_SLICE = 1000000, HASH_ROUNDS = 2048 }; // a slice is 1 ms, and the clock is read after so many rounds
+static Coro *hash_first, *hash_last;
+static i64 hashing;
+
+static void coro_enter(Coro *co);
+static void coro_yield(Coro *co);
+static void finish_coro(Coro *co, bool run_next);
+
+static bool web_may_leave(void) { return coro_cur && !rt_seen; }
+
+static _Noreturn void web_leave(void) {
+    Coro *co = coro_cur;
+    co->left = true;
+    TryFrame *f = rt_route_frame;
+    rt_fail_status = rt_fail_has = rt_caught_status = rt_caught_has = 0;
+    rt_try_top = f->prev;
+#ifdef RT_ASAN
+    __asan_handle_no_return();
+#endif
+    rt_unwind(f, S("hashing"));
+}
+
+// Runs the route, again and again while a password has to be hashed first.
+static Answer *attempt(Coro *co, Route *r, Req *q) {
+    if (!co->in_call) pw_run = &co->run;
+    for (;;) {
+        rt_seen = false, pw_again(&co->run);
+        Answer *a = attempt_once(co, r, q);
+        if (!co->left) return a;
+        co->left = false;
+        if (hashing >= HASH_MAX) return json_error(503, S("too many passwords wait to be checked at the moment"));
+        hashing++, co->hash_next = 0;
+        if (hash_first) hash_last->hash_next = co;
+        else hash_first = co;
+        hash_last = co;
+        do coro_yield(co);
+        while (co->run.job && !co->cancel_now); // a client that goes away wakes it too, but the route runs to its end
+        if (co->cancel_now) return 0;           // the service stops
+        q->inside = false, q->node = 0, q->fnames = q->files = 0, q->req = 0; // the route may have changed what it was given
+    }
+}
+
+// One millisecond of the hash that has waited longest. Between two slices the loop serves everybody else.
+static void hash_slice(void) {
+    i64 end = hash_first ? rt_now() + HASH_SLICE : 0;
+    while (hash_first) {
+        Coro *co = hash_first;
+        if (pw_step(co->run.job, HASH_ROUNDS)) {
+            hash_first = co->hash_next, hashing--;
+            pw_finish(&co->run);
+            coro_enter(co);
+            if (co->done) finish_coro(co, true);
+        }
+        if (rt_now() >= end) break;
+    }
+}
+
 static void coro_enter(Coro *co) {
+    loop_saved.seen = rt_seen;
+    loop_saved.pw_run = pw_run;
     loop_saved.try_top = rt_try_top;
     loop_saved.route_frame = rt_route_frame;
     loop_saved.route_trace = rt_route_trace;
@@ -1169,6 +1238,8 @@ static void coro_enter(Coro *co) {
     rt_arena_cur = co->arena;
     rt_arena_on = co->arena_on;
     rt_in_route = co->in_route;
+    rt_seen = co->seen;
+    pw_run = co->pw_run;
 
     coro_cur = co;
     i64 ov = rt_stack_overflows;
@@ -1202,6 +1273,8 @@ static void coro_enter(Coro *co) {
     rt_arena_cur = loop_saved.arena;
     rt_arena_on = loop_saved.arena_on;
     rt_in_route = loop_saved.in_route;
+    rt_seen = loop_saved.seen;
+    pw_run = loop_saved.pw_run;
 }
 
 static void coro_yield(Coro *co) {
@@ -1222,6 +1295,8 @@ static void coro_yield(Coro *co) {
     co->arena = rt_arena_cur;
     co->arena_on = rt_arena_on;
     co->in_route = rt_in_route;
+    co->seen = rt_seen;
+    co->pw_run = pw_run;
 
     void *to_sp = main_gc_stack.saved_sp;
     main_gc_stack.saved_sp = 0;
@@ -1319,6 +1394,7 @@ static i64 web_wait(FdWait *w, i64 n, i64 ms) {
         rt_wait_why = co->cancel_why ? co->cancel_why : S("the service stops");
         return -1;
     }
+    rt_seen = true; // others see what fetch has asked, and this route what they change now
     i64 ufd[WAIT_MAX], uwant[WAIT_MAX], nu = 0;
     for (i64 i = 0; i < n; i++) {
         w[i].ready = 0;
@@ -1491,6 +1567,7 @@ static bool stream_write_chunk(Coro *co, const u8 *p, i64 n) {
 }
 
 static void stream_step(Coro *co, const char *what, Str *payload, i64 sleep_ns) {
+    rt_seen = true;
     if (co->in_call) {
         if (rt_tables_changing && rt_tables_changing() > 0)
             failf("`%c` cannot run in the middle of a change to a row: compute the value first", what);
@@ -3378,6 +3455,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
     i64 (*saved_fetch_changed)(void) = rt_fetch_changed;
     rt_wait_loop = web_wait;
     rt_fetch_changed = web_fetch_changed;
+    pw_may_leave = web_may_leave, pw_leave = web_leave;
     i64 stop_at_ns = 0;
     for (;;) {
         i64 now_ns = rt_now();
@@ -3405,7 +3483,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             }
         }
         // Compute earliest wakeup deadline across coroutines, every timers, lingering closes, SIGTERM, and queued answers
-        i64 wait_ns = 1000000000LL;
+        i64 wait_ns = hash_first ? 0 : 1000000000LL;
         i64 ms_now = now_ms_();
         if (listen_again && listen_fd >= 0) {
             if (ms_now >= listen_again) listen_again = 0, listen_poll(true);
@@ -3562,6 +3640,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
                 }
             }
         }
+        hash_slice();
         // Sync journal writes and flush ready queued answers (and handle data_sync == -1)
         sync_and_flush();
         // Check idle/read/linger timeouts (disabled while a route coroutine or queued answer is pending)
@@ -3581,6 +3660,8 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
     while (pool_n > 0) sys_munmap(stack_pool[--pool_n].base, CORO_STACK_SIZE);
     rt_wait_loop = saved_wait_loop;
     rt_fetch_changed = saved_fetch_changed;
+    pw_may_leave = 0, pw_leave = 0;
+    hash_first = hash_last = 0, hashing = 0;
     rt_gc_stack_del(&main_gc_stack);
     if (rt_data_close) rt_data_close();
 }

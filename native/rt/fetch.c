@@ -1704,6 +1704,7 @@ static Response *fake_answer(Str *url) {
 Response *fetch_(Str *url, Str *method, Str *body, void *headers, f64 timeout, i64 public) {
     if (rt_fetch_changed && rt_fetch_changed()) failc("fetch must come before the first change to a table: call fetch first, then change rows");
     if (!(timeout > 0)) failc("fetch: the timeout must be more than 0 seconds");
+    rt_seen = true; // the other side sees it, even if its answer comes before this route has to wait
     if (!in_test) return fetch_now(url, method, body, headers, timeout, public);
     Address *a = address_parse(url); // a test needs no fake answer to see that an address is refused
     NetAddr to;

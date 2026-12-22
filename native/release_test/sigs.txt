@@ -224,6 +224,7 @@ net_connected	i64	i64	nounwind
 net_local	ptr	i64	nounwind
 net_parse_ip	i64	ptr,i64,ptr	nounwind
 net_pending	i1	i64	nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)
+net_refused	ptr	ptr,i1	nounwind
 net_remote	ptr	i64	nounwind
 net_send	i64	i64,ptr,i64	nounwind
 net_show	ptr	ptr,i64	nounwind
@@ -238,11 +239,15 @@ ord	i64	ptr	nounwind
 overflow	void		noreturn nounwind
 parse_float	ptr	ptr	nounwind
 parse_int	ptr	ptr	nounwind
+pw_again	void	ptr	nofree norecurse nosync nounwind willreturn memory(argmem: write)
 pw_begin_check	ptr	ptr,ptr	nounwind
 pw_begin_hash	ptr	ptr	nounwind
 pw_check	i64	ptr	nofree norecurse nosync nounwind willreturn memory(argmem: read)
+pw_finish	void	ptr	nounwind
 pw_hash	ptr	ptr	nounwind
+pw_keep_token	void	ptr	nounwind
 pw_step	i64	ptr,i64	nofree norecurse nosync nounwind memory(readwrite, inaccessiblemem: none)
+pw_token	ptr	i64	nofree norecurse nosync nounwind willreturn memory(readwrite, inaccessiblemem: none)
 quote	ptr	ptr	nounwind
 quote_url_	ptr	ptr	nounwind
 random_bytes	void	ptr,i64	nounwind
@@ -295,6 +300,7 @@ rt_hash	i64	ptr,i64	nounwind
 rt_http_date	ptr		nounwind
 rt_in_arena	i1	ptr	nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)
 rt_is_time	i64	ptr,i64	nofree norecurse nosync nounwind willreturn memory(read, argmem: readwrite, inaccessiblemem: none)
+rt_mark	void		nofree norecurse nosync nounwind willreturn memory(write, argmem: none, inaccessiblemem: none)
 rt_none	void		noreturn nounwind
 rt_none_check	i64	i64	nounwind
 rt_now	i64		nounwind

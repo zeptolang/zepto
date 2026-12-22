@@ -115,6 +115,7 @@ Str *read_file(Str *path) {
 static void write_to(Str *path, Str *text, i64 flags) {
     const char *p = cpath(path);
     if (!p) path_fail(path, E_INVAL);
+    rt_seen = true;
     i64 fd = sys_open(p, flags, 0644);
     if (fd < 0) path_fail(path, -fd);
     const u8 *q = text->p;
@@ -242,6 +243,7 @@ static i64 mkdir_all(Str *path, i64 perm, Str **bad) {
 }
 
 void make_dirs(Str *path, i64 mode) {
+    rt_seen = true;
     Str *bad = path;
     i64 e = mkdir_all(path, mode, &bad);
     if (e) path_fail(bad, e);
@@ -253,6 +255,7 @@ void make_dir(Str *path) { make_dirs(path, 0755); }
 void remove_file(Str *path) {
     const char *p = cpath(path);
     if (!p) path_fail(path, E_INVAL);
+    rt_seen = true;
     i64 e = sys_unlink(p);
     if (e == 0) return;
     i64 e1 = sys_rmdir(p);
@@ -264,6 +267,7 @@ void remove_file(Str *path) {
 void make_executable(Str *path) {
     const char *p = cpath(path);
     if (!p) path_fail(path, E_INVAL);
+    rt_seen = true;
     i64 r = sys_chmod(p, 0755);
     if (r < 0) path_fail(path, -r);
 }

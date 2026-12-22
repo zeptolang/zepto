@@ -1003,11 +1003,14 @@ u64 map_setdefault(Map *m, u64 k, u64 d) {
 
 // --- removing ---
 
-static void squeeze(Map *m) { // the same entries without the removed ones
-    i64 cap = m->count + m->count / 2 + 1, n = 0;
+// squeeze removes the entry gone and gives up the places of all the removed ones. If there is no memory for it, nothing has changed.
+static void squeeze(Map *m, i64 gone) {
+    i64 count = m->count - 1, cap = count + count / 2 + 1, size = index_size(count), n = 0;
     u64 *es = m->es;
     if (cap < m->cap / 4) es = rt_alloc(cap * 8 << m->pair, m->kkind && (!m->pair || m->vkind));
     else cap = m->cap;
+    u32 *idx = size == 0 ? 0 : size == m->isize ? m->idx : rt_alloc(size * 4, ATOMIC);
+    m->dead[gone >> 6] |= (u64)1 << (gone & 63);
     EACH(m, i) {
         u64 *e = entry(m, i);
         es[n << m->pair] = e[0];
@@ -1015,8 +1018,10 @@ static void squeeze(Map *m) { // the same entries without the removed ones
         n++;
     }
     if (es == m->es) memset(es + (n << m->pair), 0, (m->n - n) * 8 << m->pair);
-    m->es = es, m->n = n, m->cap = cap, m->dead = 0;
-    reindex(m);
+    if (idx && idx == m->idx) memset(idx, 0, size * 4);
+    m->es = es, m->count = m->n = n, m->cap = cap, m->dead = 0, m->last = NONE;
+    m->idx = idx, m->isize = size;
+    fill_index(m);
 }
 
 NOINLINE i64 find_slot_str(Map *m, u64 k, u64 *slot) {
@@ -1049,11 +1054,7 @@ NOINLINE i64 find_slot_other(Map *m, u64 k, u64 *slot) {
     return find_slot(m, k, hash_key(m, k, how), how, slot);
 }
 
-NOINLINE void cut_slow_dead(Map *m, i64 i) {
-    if (!m->dead) m->dead = rt_alloc((m->cap + 63) / 64 * 8, ATOMIC);
-    m->dead[i >> 6] |= (u64)1 << (i & 63);
-    if (m->n > 16 && m->count < m->n / 2) squeeze(m); // when rt.go does it
-}
+NOINLINE void need_dead(Map *m) { m->dead = rt_alloc((m->cap + 63) / 64 * 8, ATOMIC); }
 
 // cut removes the entry of k and puts its value in *v; it returns false if there is none.
 static bool cut(Map *m, u64 k, u64 *v) {
@@ -1066,15 +1067,20 @@ static bool cut(Map *m, u64 k, u64 *v) {
     if (UNLIKELY(i < 0)) return false;
     u64 *e = entry(m, i);
     *v = e[m->pair];
+    if (i != m->n - 1) { // whatever needs memory comes before anything changes
+        if (UNLIKELY(!m->dead)) need_dead(m);
+        if (m->n > 16 && m->count - 1 < m->n / 2) { // when rt.go does it
+            squeeze(m, i);
+            return true;
+        }
+        m->dead[i >> 6] |= (u64)1 << (i & 63);
+    } else {
+        m->n--;
+    }
     e[0] = e[m->pair] = 0;
     if (m->isize) m->idx[slot] = 1;
     else m->used &= ~(i64)((u64)0xff << 8 * i);
     m->count--, m->last = NONE;
-    if (i == m->n - 1) {
-        m->n--;
-    } else {
-        cut_slow_dead(m, i);
-    }
     return true;
 }
 
@@ -1168,6 +1174,7 @@ Map *map_copy(Map *m) {
 // For values in tables (pack.c): map_pack writes the map as one block of map_packed(m) bytes: this struct, the entries
 // that are not removed, the index. Its pointers are right for a block at out. Nothing is allocated.
 u64 map_packed(Map *m) {
+    if (m->count == 0) return sizeof(Map);
     return sizeof(Map) + (m->count * 8 << m->pair) + (m->dead ? index_size(m->count) : m->isize) * 4;
 }
 
@@ -1175,6 +1182,10 @@ void map_pack(Map *m, u8 *out) {
     Map *r = (Map *)out;
     *r = *m;
     r->n = r->cap = m->count, r->dead = 0, r->last = NONE;
+    if (r->n == 0) { // no index stays from the entries there were: pack.c does not look for one
+        r->es = 0, r->idx = 0, r->isize = r->used = 0;
+        return;
+    }
     r->es = (u64 *)(r + 1);
     if (m->dead) {
         i64 n = 0;

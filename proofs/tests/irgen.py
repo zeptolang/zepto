@@ -159,7 +159,7 @@ class Fn:
         else: at = dict(imm=r.randint(0, 127) if byte else 8 * r.randint(0, 15))
         base = self.base
         if 'imm' in at and r.random() < .4:  # an address with a number in its low bits, which the offset takes out again: the values of enums
-            k = r.randint(1, 7); base = self.reg('i'); self.ins('add', base, self.base, imm=k); at['imm'] -= k
+            k = r.randint(1, 7); base = self.reg('i'); self.ins(r.choice(['add', 'or']), base, self.base, imm=k); at['imm'] = (at['imm'] % 8 if byte else at['imm']) - k  # `or` is the same here, but no pass puts it into the offset
         if clean >= 0 and not byte: v = clean  # memory is read as ints too, which would show the sign of a NaN
         if clean < 0 and r.random() < .5 or float and clean < 0: self.ins('load', v, base, size=size, **at)
         else: self.ins('store', a=base, c=v, size=size, **at)

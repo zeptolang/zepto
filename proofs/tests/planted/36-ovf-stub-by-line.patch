@@ -1,19 +1,11 @@
 --- a/selfnative/arm64.zepto
 +++ b/selfnative/arm64.zepto
-@@ -310,13 +310,13 @@
-         reach(c, overflow_at, len(c.w), f)
-         call_sym(c, "rt_stack_overflow")
-     }
--    let stubs: {(int, int): int} = {}  # one call of overflow for every place, so that the error names it
-+    let stubs: {int: int} = {}  # one call of overflow for every place, so that the error names it
+@@ -364,7 +364,7 @@
      for o in c.ovf {
          let ow, line, file = o
--        let at = stubs.get((line, file), -1)
-+        let at = stubs.get(line, -1)
+         let bare = ow < c.enter
+-        let key = (line, file * 2 + (if bare { 1 } else { 0 }))
++        let key = (line, if bare { 1 } else { 0 })
+         let at = stubs.get(key, -1)
          if at < 0 {
              at = len(c.w)
--            stubs[(line, file)] = at
-+            stubs[line] = at
-             call_sym(c, "overflow")
-             where_at(c, line, file)
-         }

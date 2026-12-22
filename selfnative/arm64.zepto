@@ -1,12 +1,13 @@
 # Code generation for ARM64, as native/arm64.go does it, the same for Linux and macOS.
-# x0-x7 and d0-d7 carry arguments and results, and x1-x7 and d1-d7 also hold values that no call
-# touches; x8, x9, x16, x17 and d29-d31 are scratch for single instructions; x10-x15 and d16-d28 hold
-# values that no call interrupts; x19-x28 and d8-d15 hold values that live across calls. x18 is never touched.
+# x0-x7 and d0-d7 carry arguments and results, and they, x10-x15 and d16-d28 hold values that no call interrupts;
+# x8, x9, x16, x17 and d29-d31 are scratch for single instructions; x19-x28 and d8-d15 hold values that live
+# across calls. x18 is never touched.
 
-let arm64_pools = Pools(
+let arm64_pools = Pools(  # the last is given out first
     [[28, 27, 26, 25, 24, 23, 22, 21, 20, 19], [15, 14, 13, 12, 11, 10, 9, 8]],
-    [[15, 14, 13, 12, 11, 10], [28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16]],
-    [[7, 6, 5, 4, 3, 2, 1], [7, 6, 5, 4, 3, 2, 1]])
+    [[0, 1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14, 15], [0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28]],
+    [[], []])
+let a64_args = [0, 1, 2, 3, 4, 5, 6, 7]
 
 let SP = 31
 
@@ -53,6 +54,12 @@ struct Code {
     ovf: [(int, int, int)] = []  # (word, line, file)
     bounds: [BoundStub] = []
     lines: [LineAt] = []
+    low: int = 0  # bytes from sp to the first word of the arguments and homes: 16 if the frame record lies below them
+    save_at: int = 0  # bytes from sp to the registers that the function keeps
+    enter: int = 0  # the word where the frame is made; what stands before it runs without one
+    bare: bool = false  # what is written now runs without a frame
+    x17: int = 0  # the constant that x17 held at word x17_at, if that is not -1
+    x17_at: int = -1
 }
 
 let a64cond = [0, 1, 11, 13, 12, 10, 3, 2]  # eq ne lt le gt ge ult uge
@@ -95,6 +102,42 @@ fn fmov(c: Code, rd: int, rn: int) {
     if rd != rn { emit(c, x_fmov(rd, rn)) }
 }
 
+# a64_moves copies the registers src to dst as if all at once; what it takes them from may be among what it overwrites.
+fn a64_moves(c: Code, dst: [int], src: [int], float: bool) {
+    let n = len(dst)
+    let left = 0
+    for k in range(n) {
+        if dst[k] != src[k] { left += 1 }
+    }
+    while left > 0 {
+        let before = left
+        let stuck = -1
+        for k in range(n) {
+            let d = dst[k]
+            if d == src[k] { continue }  # done
+            let free = true
+            for j in range(n) {
+                if src[j] == d and dst[j] != d { free = false }
+            }
+            if free {
+                emit(c, if float { x_fmov(d, src[k]) } else { x_mov(d, src[k]) })
+                src[k] = d
+                left -= 1
+            } else {
+                stuck = k
+            }
+        }
+        if left == before {  # only rings are left: the value of one place waits in a scratch register
+            let d = dst[stuck]
+            let spare = if float { 31 } else { 8 }
+            emit(c, if float { x_fmov(spare, d) } else { x_mov(spare, d) })
+            for j in range(n) {
+                if src[j] == d { src[j] = spare }
+            }
+        }
+    }
+}
+
 # add_imm is rd = rn + v for any v (rn and rd may be sp).
 fn add_imm(c: Code, rd: int, rn: int, v: int) {
     let op = ADD_I
@@ -128,7 +171,7 @@ fn mem(c: Code, op: int, rt: int, base: int, off: int, size: int) {
 }
 
 fn slot(c: Code, h: int) -> int {
-    return (c.out + ~h) * 8
+    return c.low + (c.out + ~h) * 8
 }
 
 # ru returns the machine register that holds r, loading it into the scratch register s if r lives in the frame.
@@ -213,10 +256,16 @@ struct Compiled {
     lines: [LineAt]
 }
 
+fn a64_allocate(f: Func) -> Alloc {
+    let pools = Pools(arm64_pools.saved, arm64_pools.scratch, arm64_pools.args)
+    wishes(f, pools, a64_args, 0, false)
+    return allocate(f, pools)
+}
+
 fn compile_arm64(f: Func) -> Compiled {
     let c = Code()
     c.cls = f.cls
-    let al = allocate(f, arm64_pools)
+    let al = a64_allocate(f)
     c.home = al.home
     c.nslots = al.nslots
     for r in arm64_pools.saved[0] {
@@ -236,91 +285,95 @@ fn compile_arm64(f: Func) -> Compiled {
         }
     }
     c.frame = ((c.out + c.nslots + f.frame_words + len(c.saved) + 1) & ~1) * 8
-    let save_at = (c.out + c.nslots + f.frame_words) * 8
-    # Prologue.
-    emit(c, STP_FP_LR)
-    emit(c, x_imm12(ADD_I, 29, SP, 0, false))  # mov x29, sp
-    # A function that calls something checks the stack: below rt_stack_limit it calls rt_stack_overflow.
-    let overflow_at = -1
-    if calls or c.frame >= 4096 {
-        rel(c, REL_PAGE, "rt_stack_limit", 0)
-        emit(c, x_adrp(16))
-        rel(c, REL_LO12S, "rt_stack_limit", 0)
-        emit(c, x_mem(LDR_X, 16, 16, 0))
-        emit(c, CMP_SP_X16)
-        overflow_at = len(c.w)
-        emit(c, 0x54000003)  # b.lo
+    let on_stack = stack_args(f.cls, f.params)
+    c.block_at = [0] * len(f.blocks)
+    let incoming: [int] = []  # of every parameter its register, or -1
+    let n = [0, 0]
+    for p in f.params {
+        let cl = f.cls[p]
+        incoming.append(if n[cl] < 8 { n[cl] } else { -1 })
+        n[cl] += 1
     }
-    if c.frame > 0 { add_imm(c, SP, SP, -c.frame) }
-    for i, r in enumerate(c.saved) {
-        if r < 32 {
-            mem(c, STR_X, r, SP, save_at + i * 8, 8)
-        } else {
-            mem(c, STR_D, r - 32, SP, save_at + i * 8, 8)
+    let overflow_at = -1
+    let come = [(p, incoming[k]) for k, p in enumerate(f.params) if incoming[k] >= 0]  # which value stands where
+    let done: {int: bool} = {}  # the blocks that are written
+    if not calls and c.frame == 0 and len(on_stack) == 0 {
+        c.bare = true  # it needs no frame at all
+    } else {
+        let e = if len(on_stack) == 0 { early(c, f, come) } else { none }
+        if e != none {
+            come = e.come
+            done = e.done
         }
+        c.enter = len(c.w)
+        # A function that calls something checks the stack: below rt_stack_limit it calls rt_stack_overflow.
+        if calls or c.frame >= 4096 {
+            rel(c, REL_PAGE, "rt_stack_limit", 0)
+            emit(c, x_adrp(16))
+            rel(c, REL_LO12S, "rt_stack_limit", 0)
+            emit(c, x_mem(LDR_X, 16, 16, 0))
+            emit(c, CMP_SP_X16)
+            overflow_at = len(c.w)
+            emit(c, 0x54000003)  # b.lo
+        }
+        if c.out == 0 and c.frame <= 488 {  # sp moves once, the frame record lies at the bottom
+            c.low = 16
+            c.frame += 16
+            emit(c, x_pair(STP_PRE, 29, 30, SP, -(c.frame // 8)))
+            emit(c, x_imm12(ADD_I, 29, SP, 0, false))  # mov x29, sp
+        } else {  # the arguments of calls must lie at the bottom
+            emit(c, STP_FP_LR)
+            emit(c, x_imm12(ADD_I, 29, SP, 0, false))
+            if c.frame > 0 { add_imm(c, SP, SP, -c.frame) }
+        }
+        c.save_at = c.low + (c.out + c.nslots + f.frame_words) * 8
+        saves(c, STR_X, STR_D, STP_X, STP_D)
     }
     # Parameters: the first 8 of each class come in x0-x7 and d0-d7, the others on the stack of the
-    # caller, 8 bytes each, from the caller's sp (here x29 + 16) up.
-    let on_stack: {int: int} = {}
-    for k, at in enumerate(stack_args(f.cls, f.params)) {
-        on_stack[at] = k
-    }
-    let ni = 0
-    let nf = 0
-    for at, p in enumerate(f.params) {
-        let h = c.home[p]
-        if at in on_stack {
-            let off = 16 + on_stack[at] * 8
-            if f.cls[p] == 1 and h >= 0 {
-                mem(c, LDR_D, h, 29, off, 8)
-            } elif f.cls[p] == 1 {
-                mem(c, LDR_D, 29, 29, off, 8)  # d29: a scratch register
-                wd(c, p, 29)
-            } elif h >= 0 {
-                mem(c, LDR_X, h, 29, off, 8)
-            } else {
-                mem(c, LDR_X, 8, 29, off, 8)
-                wd(c, p, 8)
-            }
-            continue
-        }
-        if f.cls[p] == 1 {
-            if h >= 0 {
-                fmov(c, h, nf)
-            } else {
-                wd(c, p, nf)
-            }
-            nf += 1
+    # caller, 8 bytes each, from the caller's sp up.
+    let dst: [[int]] = [[], []]
+    let src: [[int]] = [[], []]
+    for v in come {
+        let p, r = v
+        if c.home[p] >= 0 {
+            dst[f.cls[p]].append(c.home[p])
+            src[f.cls[p]].append(r)
         } else {
-            if h >= 0 {
-                mov(c, h, ni)
-            } else {
-                wd(c, p, ni)
-            }
-            ni += 1
+            wd(c, p, r)
         }
     }
-    c.block_at = [0] * len(f.blocks)
+    a64_moves(c, dst[0], src[0], false)
+    a64_moves(c, dst[1], src[1], true)
+    for k, at in enumerate(on_stack) {
+        let p = f.params[at]
+        let float = f.cls[p] == 1
+        let d = rd(c, p, if float { 29 } else { 8 })
+        mem(c, if float { LDR_D } else { LDR_X }, d, 29, (if c.low > 0 { c.frame } else { 16 }) + k * 8, 8)
+        wd(c, p, d)
+    }
     for bi, b in enumerate(f.blocks) {
-        c.block_at[b.id] = len(c.w)
-        let next = if bi + 1 < len(f.blocks) { f.blocks[bi + 1].id } else { -1 }
-        for ins in b.ins {
-            gen_ins(c, ins, next, save_at)
-        }
-        if len(b.ins) == 0 or not is_term(b.ins[-1].op) { fail(f"native: block b{b.id} of {f.name} has no end") }
+        if b.id in done { continue }
+        let k = bi + 1
+        while k < len(f.blocks) and f.blocks[k].id in done { k += 1 }
+        write_block(c, f, b, if k < len(f.blocks) { f.blocks[k].id } else { -1 })
     }
+    if c.bare { c.enter = len(c.w) }
     # Out-of-line failures.
     if overflow_at >= 0 {
         reach(c, overflow_at, len(c.w), f)
+        make_record(c)
         call_sym(c, "rt_stack_overflow")
     }
     let stubs: {(int, int): int} = {}  # one call of overflow for every place, so that the error names it
     for o in c.ovf {
         let ow, line, file = o
-        let at = stubs.get((line, file), -1)
+        let bare = ow < c.enter
+        let key = (line, file * 2 + (if bare { 1 } else { 0 }))
+        let at = stubs.get(key, -1)
         if at < 0 {
             at = len(c.w)
-            stubs[(line, file)] = at
+            stubs[key] = at
+            if bare { make_record(c) }
             call_sym(c, "overflow")
             where_at(c, line, file)
         }
@@ -328,26 +381,197 @@ fn compile_arm64(f: Func) -> Compiled {
     }
     for s in c.bounds {
         reach(c, s.at, len(c.w), f)
-        mov(c, 0, s.a)  # first: the index may live in x1
+        if s.at < c.enter { make_record(c) }
         if s.b >= 0 {
-            mov(c, 1, s.b)
+            a64_moves(c, [0, 1], [s.a, s.b], false)
         } else {
+            mov(c, 0, s.a)
             mov_imm(c, 1, s.imm)
         }
         call_sym(c, "badIndex")
         where_at(c, s.line, s.file)
     }
+    land(c, f, c.block_at)
+    return Compiled(c.w, c.rels, c.lines)
+}
+
+# land leads the jumps written so far to the words where their blocks begin.
+fn land(c: Code, f: Func, begin: [int]) {
     for j in c.jumps {
         let at, to = j
         if to < 0 { fail("native: jump to a block that is not in " + f.name) }
         let top = c.w[at] >> 24
         if top >= 0x14 and top <= 0x17 {  # b
-            c.w[at] = c.w[at] | ((c.block_at[to] - at) & 0x3ffffff)
+            c.w[at] = c.w[at] | ((begin[to] - at) & 0x3ffffff)
         } else {
-            reach(c, at, c.block_at[to], f)
+            reach(c, at, begin[to], f)
         }
     }
-    return Compiled(c.w, c.rels, c.lines)
+    c.jumps.clear()
+}
+
+fn write_block(c: Code, f: Func, b: IrBlock, next: int) {
+    c.block_at[b.id] = len(c.w)
+    c.x17_at = -1  # others jump here
+    if len(b.ins) == 0 or not is_term(b.ins[-1].op) { fail(f"native: block b{b.id} of {f.name} has no end") }
+    for ins in b.ins {
+        gen_ins(c, ins, next)
+    }
+}
+
+# make_record: what fails without a frame makes a record of one, so that the trace of the error names the function that called this one.
+fn make_record(c: Code) {
+    emit(c, STP_FP_LR)
+    emit(c, x_imm12(ADD_I, 29, SP, 0, false))
+}
+
+# saves stores or loads the registers that the function must keep, two at a time where that is possible.
+fn saves(c: Code, x: int, d: int, xx: int, dd: int) {
+    let at = c.save_at
+    let i = 0
+    while i < len(c.saved) {
+        let r = c.saved[i]
+        let float = r >= 32
+        if i + 1 < len(c.saved) and (c.saved[i + 1] >= 32) == float and at <= 504 {
+            emit(c, x_pair(if float { dd } else { xx }, r & 31, c.saved[i + 1] & 31, SP, at // 8))
+            i += 2
+            at += 16
+        } else {
+            mem(c, if float { d } else { x }, r & 31, SP, at, 8)
+            i += 1
+            at += 8
+        }
+    }
+}
+
+struct Early {
+    done: {int: bool}  # the blocks that are written and that nobody else needs
+    come: [(int, int)]  # the values that these need, and their registers
+}
+
+# early writes the beginning of a function that often ends there, `if n < 2 { return n }` or `if map is empty`, before the frame is made: blocks
+# that call nothing and end in a branch, of which one way soon returns. The parameters are where they came in, and every other
+# value has a register that nobody uses then. At the end, all that the rest of the function needs moves to its home.
+fn early(c: Code, f: Func, params: [(int, int)]) -> Early? {
+    if not bare_block(f.blocks[0]) or f.blocks[0].ins[-1].op == "ret" { return none }
+    let from = [0] * len(f.blocks)
+    for b in f.blocks {
+        let last = b.ins[-1]
+        if last.t != -1 { from[last.t] += 1 }
+        if last.e != -1 { from[last.e] += 1 }
+    }
+    if from[0] > 0 { return none }
+    let have: {int: bool} = {}  # the values that are computed when block x begins
+    for v in params {
+        have[v[0]] = true
+    }
+    let computed = (ids: [int]) => {  # all that these blocks read, one behind the other
+        let own: {int: bool} = {}
+        for id in ids {
+            for i in f.blocks[id].ins {
+                for r in ins_uses(i) {
+                    if not (r in have) and not (r in own) { return false }
+                }
+                if i.dst >= 0 { own[i.dst] = true }
+            }
+        }
+        return true
+    }
+    let way = (x: int, id: int) => {  # the blocks from here to a return that is near, behind block x
+        let b = f.blocks[id]
+        let w: [int] = []
+        if not bare_block(b) { return w }
+        if b.ins[-1].op == "ret" {
+            w = [id]
+        } elif b.ins[-1].op == "jmp" and bare_block(f.blocks[b.ins[-1].t]) and f.blocks[b.ins[-1].t].ins[-1].op == "ret" {
+            w = [id, b.ins[-1].t]
+        }
+        return if computed([x] + w) { w } else { [] }
+    }
+    let parts: [int] = []
+    let on: {int: bool} = {}  # those of them that lead to the rest
+    let x = 0
+    while len(parts) < 12 and (x == 0 or from[x] == 1) and bare_block(f.blocks[x]) and f.blocks[x].ins[-1].op != "jmp" and f.blocks[x].ins[-1].op != "ret" {
+        let last = f.blocks[x].ins[-1]
+        let w = way(x, last.t)
+        let other = last.e
+        if len(w) == 0 {
+            w = way(x, last.e)
+            other = last.t
+        }
+        if len(w) == 0 or other in w or other in parts or other < x { break }
+        parts.append(x)
+        on[x] = true
+        for i in f.blocks[x].ins {
+            if i.dst >= 0 { have[i.dst] = true }
+        }
+        for id in w {
+            if not (id in parts) { parts.append(id) }
+        }
+        x = other
+    }
+    if len(parts) == 0 or x in parts { return none }
+    let done: {int: bool} = {}
+    for k, id in enumerate(parts) {
+        if k == 0 or from[id] == 1 { done[id] = true }
+    }
+    for b in f.blocks {  # the rest must begin with x
+        if b.id in done { continue }
+        if b.id != x { return none }
+        break
+    }
+    # the registers
+    let home = [NOWHERE] * len(f.cls)
+    let free = [[10, 11, 12, 13, 14, 15], [16, 17, 18, 19, 20, 21, 22, 23]]
+    let here: [int] = []
+    for v in params {
+        let p, r = v
+        home[p] = r
+        here.append(p)
+    }
+    for id in parts {
+        for i in f.blocks[id].ins {
+            if i.dst < 0 { continue }
+            if home[i.dst] == NOWHERE {
+                if len(free[f.cls[i.dst]]) == 0 { return none }
+                home[i.dst] = free[f.cls[i.dst]].pop()
+            }
+            if id in on and not (i.dst in here) { here.append(i.dst) }  # the others end with a return
+        }
+    }
+    let needed = [false] * len(f.cls)
+    for b in f.blocks {
+        if b.id in done { continue }
+        for i in b.ins {
+            for r in ins_uses(i) {
+                needed[r] = true
+            }
+        }
+    }
+    let homes = c.home
+    c.home = home
+    c.bare = true
+    let begin = [-1] * len(f.blocks)
+    for k, id in enumerate(parts) {
+        begin[id] = len(c.w)
+        write_block(c, f, f.blocks[id], if k + 1 < len(parts) { parts[k + 1] } else { x })
+    }
+    begin[x] = len(c.w)
+    land(c, f, begin)
+    c.home = homes
+    c.bare = false
+    return Early(done, [(r, home[r]) for r in here if needed[r]])
+}
+
+let NOWHERE = 1 << 30
+
+# bare_block: a short block that needs no frame.
+fn bare_block(b: IrBlock) -> bool {
+    if len(b.ins) > 12 { return false }
+    for i in b.ins {
+        if i.op == "call" or i.op == "callr" or i.op == "frame" or i.op == "dead" { return false }
+    }
+    return true
 }
 
 # Points the b.cond, cbz or cbnz at w[at] to w[to].
@@ -360,16 +584,12 @@ fn reach(c: Code, at: int, to: int, f: Func) {
     c.w[at] = c.w[at] | ((d & 0x7ffff) << 5)
 }
 
-fn epilogue(c: Code, save_at: int) {
-    for i, r in enumerate(c.saved) {
-        if r < 32 {
-            mem(c, LDR_X, r, SP, save_at + i * 8, 8)
-        } else {
-            mem(c, LDR_D, r - 32, SP, save_at + i * 8, 8)
-        }
+fn epilogue(c: Code) {
+    if not c.bare {
+        saves(c, LDR_X, LDR_D, LDP_X, LDP_D)
+        if c.low == 0 and c.frame > 0 { add_imm(c, SP, SP, c.frame) }
+        emit(c, x_pair(LDP_POST, 29, 30, SP, if c.low > 0 { c.frame // 8 } else { 2 }))
     }
-    if c.frame > 0 { add_imm(c, SP, SP, c.frame) }
-    emit(c, LDP_FP_LR)
     emit(c, RET)
 }
 
@@ -384,14 +604,23 @@ fn note_ovf(c: Code, i: Ins) {
     c.ovf.append((len(c.w), i.line, i.file))
 }
 
-# operand_b is the register of operand B, or x17 loaded with the immediate.
+# operand_b is the register of operand B, or x17 loaded with the immediate, if it does not hold it still.
 fn operand_b(c: Code, i: Ins) -> int {
     if i.b != -1 { return ru(c, i.b, 17) }
+    let n = len(c.w)
+    let same = c.x17_at >= 0 and c.x17 == i.imm and n - c.x17_at < 32
+    for k in range(if same { c.x17_at } else { n }, n) {
+        let w = c.w[k]  # nothing since then wrote to x17 (the lowest bits), and nothing was called
+        if w & 31 == 17 or w >> 26 == 37 or w >> 10 == 0x358FC0 { same = false }
+    }
+    if same { return 17 }
     mov_imm(c, 17, i.imm)
+    c.x17 = i.imm
+    c.x17_at = len(c.w)
     return 17
 }
 
-fn gen_ins(c: Code, i: Ins, next: int, save_at: int) {
+fn gen_ins(c: Code, i: Ins, next: int) {
     let op = i.op
     if op == "nop" {
         return
@@ -469,17 +698,13 @@ fn gen_ins(c: Code, i: Ins, next: int, save_at: int) {
     } elif op == "mulv" {
         let a = ru(c, i.a, 16)
         let b = operand_b(c, i)
-        emit(c, x_rrr(MUL_R, 8, a, b))
-        emit(c, x_rrr(SMULH_R, 9, a, b))
-        emit(c, CMP_X9_X8_ASR63)
+        let d = rd(c, i.dst, 8)
+        emit(c, x_rrr(SMULH_R, 9, a, b))  # first: d may be a or b
+        emit(c, x_rrr(MUL_R, d, a, b))
+        emit(c, CMP_X9_ASR63 | (d << 16))
         note_ovf(c, i)
         emit(c, 0x54000001)  # b.ne
-        let h = c.home[i.dst]
-        if h >= 0 {
-            mov(c, h, 8)
-        } else {
-            wd(c, i.dst, 8)
-        }
+        wd(c, i.dst, d)
     } elif op == "min" or op == "max" {
         let a = ru(c, i.a, 16)
         let b = ru(c, i.b, 17)
@@ -632,45 +857,62 @@ fn gen_ins(c: Code, i: Ins, next: int, save_at: int) {
         c.bounds.append(BoundStub(len(c.w), a, b, i.imm, i.line, i.file))
         emit(c, 0x54000002)  # b.hs
     } elif op == "call" or op == "callr" {
-        # Arguments past the eighth of a class go to the bottom of the frame; their sources are never
-        # argument registers, so the order of the moves is free.
-        let on_stack: {int: int} = {}
-        for k, at in enumerate(stack_args(c.cls, i.args)) {
-            on_stack[at] = k
+        # The registers of arguments hold values too, so what is not in its place moves there all at once; before that,
+        # arguments past the eighth of a class go to the bottom of the frame, and behind it come those from the frame.
+        if op == "callr" { mov(c, 16, ru(c, i.a, 16)) }
+        let on_stack: [int] = if len(i.args) > 8 { stack_args(c.cls, i.args) } else { [] }
+        for k, at in enumerate(on_stack) {
+            let r = i.args[at]
+            if c.cls[r] == 1 {
+                mem(c, STR_D, ru(c, r, 29), SP, k * 8, 8)
+            } else {
+                mem(c, STR_X, ru(c, r, 8), SP, k * 8, 8)
+            }
         }
+        let di: [int] = []
+        let si: [int] = []
+        let df: [int] = []
+        let sf: [int] = []
+        let from_frame = false
         let ni = 0
         let nf = 0
-        for at, r in enumerate(i.args) {
+        for r in i.args {
             let h = c.home[r]
-            if at in on_stack {
-                if c.cls[r] == 1 {
-                    mem(c, STR_D, ru(c, r, 29), SP, on_stack[at] * 8, 8)
-                } else {
-                    mem(c, STR_X, ru(c, r, 8), SP, on_stack[at] * 8, 8)
-                }
-                continue
-            }
             if c.cls[r] == 1 {
-                if h >= 0 {
-                    fmov(c, nf, h)
-                } else {
-                    mem(c, LDR_D, nf, SP, slot(c, h), 8)
+                if nf < 8 and h >= 0 {
+                    df.append(nf)
+                    sf.append(h)
                 }
                 nf += 1
             } else {
-                if h >= 0 {
-                    mov(c, ni, h)
-                } else {
-                    mem(c, LDR_X, ni, SP, slot(c, h), 8)
+                if ni < 8 and h >= 0 {
+                    di.append(ni)
+                    si.append(h)
                 }
                 ni += 1
+            }
+            if h < 0 { from_frame = true }
+        }
+        if len(di) > 0 { a64_moves(c, di, si, false) }
+        if len(df) > 0 { a64_moves(c, df, sf, true) }
+        if from_frame {
+            ni = 0
+            nf = 0
+            for r in i.args {
+                let h = c.home[r]
+                if c.cls[r] == 1 {
+                    if nf < 8 and h < 0 { mem(c, LDR_D, nf, SP, slot(c, h), 8) }
+                    nf += 1
+                } else {
+                    if ni < 8 and h < 0 { mem(c, LDR_X, ni, SP, slot(c, h), 8) }
+                    ni += 1
+                }
             }
         }
         if op == "call" {
             call_sym(c, i.sym)
         } else {
-            let t = ru(c, i.a, 16)
-            emit(c, x_blr(t))
+            emit(c, x_blr(16))
         }
         where_at(c, i.line, i.file)
         if i.dst != -1 {
@@ -689,7 +931,7 @@ fn gen_ins(c: Code, i: Ins, next: int, save_at: int) {
         }
     } elif op == "frame" {
         let d = rd(c, i.dst, 8)
-        add_imm(c, d, SP, (c.out + c.nslots + i.imm) * 8)
+        add_imm(c, d, SP, c.low + (c.out + c.nslots + i.imm) * 8)
         wd(c, i.dst, d)
     } elif op == "jmp" {
         if i.t != next { jump_to(c, B, i.t) }
@@ -701,7 +943,7 @@ fn gen_ins(c: Code, i: Ins, next: int, save_at: int) {
                 mov(c, 0, ru(c, i.a, 0))
             }
         }
-        epilogue(c, save_at)
+        epilogue(c)
     } elif op == "dead" {
         emit(c, BRK_1)
     } else {

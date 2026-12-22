@@ -1,0 +1,19 @@
+fn first(a: int, b: int) -> int {
+    let r = 0
+    if a > b {
+        let t = a ^ b
+        r = t * t
+    } else { r = 1 }
+    return r + (a ^ b)
+}
+
+fn second(a: int, b: int) -> int {
+    let r = 0
+    if a > b { r = 1 } else {
+        let t = a ^ b
+        r = t * t
+    }
+    return r + (a ^ b)
+}
+
+fn main() { print(first(5, 2), first(2, 5), second(5, 2), second(2, 5)) }

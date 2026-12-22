@@ -1,9 +1,10 @@
 import Zepto.X86
-/-! What the main theorems of `CheckProof.lean` say, `checkFn_sound` and `checkX86_sound`: `Runs`, `Shown` and `Rooted`. What they do not say stands at the
-end. To know what they claim, read this file and what it speaks of: `Term.lean` (values, operations, `Env`: the world outside and what is assumed of it), `Core.lean` (programs and their runs),
-`IR.lean` (`Code.prog`: what the instructions of the compiler mean), `Arm.lean` and `X86.lean` (`armProg`, `x86Prog`: what the machine code
-means). The rest, checker and proofs, need not be read: Lean has checked it. -/
+/-! What the main theorems of `CheckProof.lean` say, `checkFn_sound` and `checkX86_sound`: `Runs`, `Shown`, `Rooted` and `framesOk`. What they do not
+say stands at the end. To know what they claim, read this file and what it speaks of: `Term.lean` (values, operations, `Env`: the world outside and
+what is assumed of it), `Core.lean` (programs and their runs), `IR.lean` (`Code.prog`: what the instructions of the
+compiler mean), `Arm.lean` and `X86.lean` (`armProg`, `x86Prog`: what the machine code means). The rest, checker and proofs, need not be read: Lean has checked it. -/
 namespace Zepto
+open Std (HashMap)
 
 variable {E : Env}
 
@@ -13,10 +14,22 @@ def begin_ (P : Prog) (s : State E) : Conf E := at_ P (P.blocks.size - 1) s
 /-- The program ends with r. -/
 def EndsWith (P : Prog) (c : Conf E) (r : Result E) : Prop := ∃ n, run P n c = some r
 
-/-- The places that a run comes to. -/
-inductive Reach (P : Prog) (c0 : Conf E) : Conf E → Prop
-  | start : Reach P c0 c0
-  | step {c c'} : Reach P c0 c → step P c = .ok c' → Reach P c0 c'
+/-- In which block the program is after a step that it makes in block i: an error leads to the block that catches it. -/
+def goes (P : Prog) (i : Nat) : Conf E → Nat
+  | (.guard c _ _ _ :: _, _, s) => if s.val c = 0 then i else (s.tries.map (·.2)).headD i
+  | (.call f args _ pos seen :: _, _, s) => match E.call s.world f (args.map s.val) pos (s.finds P seen) with
+    | .thrown _ _ => (s.tries.map (·.2)).headD i
+    | _ => i
+  | (_ :: _, _, _) => i
+  | ([], .jmp t, _) => t
+  | ([], .br c t e, s) => if s.val c ≠ 0 then t else e
+  | ([], .enter _ _ t _, _) => t
+  | ([], _, _) => i
+
+/-- The places that a run comes to, each with the number of its block. -/
+inductive Reach (P : Prog) (c0 : Conf E) : Nat → Conf E → Prop
+  | start : Reach P c0 (P.blocks.size - 1) c0
+  | step {i c c'} : Reach P c0 i c → step P c = .ok c' → Reach P c0 (goes P i c) c'
 
 /-- The number that register r holds behind these operations of a block, the last one first, if the text says it. `excLoc` stands for a message,
 which is not null: only the first block behind an `rt_try_enter` reads it. -/
@@ -45,8 +58,7 @@ inductive Ahead (P : Prog) : Term → Block → List Op → Prop
 string or a map already. Such a register is one that the program still needs (`Ahead.needs` in `Needs.lean`), so the collector finds what it holds, and
 cannot make this false by freeing what it does not find. -/
 def HeadersOk (P : Prog) (c0 : Conf E) : Prop :=
-  ∀ a c, Reach P c0 c → ∀ (i : Nat) before, P.blocks[i]!.ops = before ++ c.1 → P.blocks[i]!.exit = c.2.1 → Ahead P a P.blocks[i]! c.1 →
-    E.canRead c.2.2.world (.header (c.2.2.val a)) = true
+  ∀ a i c, Reach P c0 i c → Ahead P a P.blocks[i]! c.1 → E.canRead c.2.2.world (.header (c.2.2.val a)) = true
 
 /-- The result with the registers that a function gives back besides. -/
 def Result.with_ (l : List W) : Result E → Result E
@@ -116,8 +128,8 @@ def looksUp (f : Option String) (pos : Site) : Bool := f == some "map_at" && pos
 
 /-- The calls of P name what is needed behind them, and `P.wanted` what is needed where errors arrive, and with it what the caller has in the
 registers `regs`: it needs that when the function comes back, also after a call that `looksUp` (then nothing was freed) or a check. If an error
-leaves the function, the caller finds what it needs in words of its own frame: `Rooted`. Left out are constants, floats (`float`; if the program keeps an address there, nobody finds it) and the place of the message of an
-error, which is not there yet. -/
+leaves the function, the caller finds what it needs in words of its own frame: `Rooted`. Left out are constants, floats (`float`; if the program keeps
+an address there, nobody finds it) and the place of the message of an error, which is not there yet. -/
 def Shown (P : Prog) (params : List Nat) (float : Nat → Bool) (regs : List Nat) : Prop :=
   ∃ c, Constants P params c ∧
     let must (r : Nat) (needed : Prop) : Prop := (needed ∧ float r = false ∧ c r = false ∧ r ≠ excLoc) ∨ r ∈ regs.map keptReg
@@ -155,6 +167,27 @@ def showOps : List Op → List (List Nat) → List Op
 def Prog.show (P : Prog) (l : Lists) : Prog :=
   { P with blocks := P.blocks.mapIdx fun i b => { b with ops := showOps b.ops (l.calls[i]?.getD []) }, wanted := l.wanted }
 
+/-- Words of a frame that `rt_try_enter` writes (`TryFrame`, native/rt/core.c). -/
+def tryWords : Nat := 22
+
+/-- **A test of the text of f that both theorems repeat, no claim about its runs.** In the meaning of this proof the places of registers in the frame are no memory, so no store
+can hit them, and neither is what `rt_try_enter` keeps. On the machine they stand beside the words that `frame` gives the address of: what is
+written there directly, or by `rt_try_enter`, must stay within these words, and nothing else may use those of a try, no other try either.
+(What other functions of the runtime do with such an address is not looked at.) -/
+def framesOk (f : Fn) : Bool :=
+  let at_ : HashMap Nat Int := f.before.blocks.foldl (init := {}) fun m b => b.foldl (init := m) fun m i =>
+    match i.op, i.dst with | "frame", some d => m.insert d i.imm | _, _ => m
+  let within (k n : Int) : Bool := 0 ≤ k && k + n ≤ 8 * f.frameWords
+  let ofTry (i : Ins) : Bool := i.op == "call" && (i.sym == "rt_try_enter" || i.sym == "rt_try_leave")
+  let all := f.before.blocks.toList.flatMap (·.toList)
+  let tries := (all.filterMap fun i => if ofTry i then i.args.head?.bind (at_[·]?) else none).eraseDups  -- the words where one begins
+  let free (k n : Int) : Bool := tries.all fun t => k + n ≤ 8 * t || 8 * (t + tryWords) ≤ k
+  tries.all (fun t => within (8 * t) (8 * tryWords) && tries.all fun u => t == u || t + tryWords ≤ u || u + tryWords ≤ t) &&
+  all.all fun i => match i.op, i.a.bind (at_[·]?) with
+    | "load", some k | "store", some k => if i.b.isSome then tries.isEmpty else within (8 * k + i.imm) i.size && free (8 * k + i.imm) i.size
+    | "call", _ => ofTry i || i.args.all fun a => (at_[a]?).all fun k => free (8 * k) 8
+    | _, _ => true
+
 /-! ## What the theorems do not say
 
 About what S stands for:
@@ -162,8 +195,8 @@ About what S stands for:
   that it has is tested (`tests/meaning.py`), not proven.
 * `HeadersOk` and "S does not read or write where nothing is" are hypotheses of `Runs`. Nobody proves them for a program. If they fail somewhere in a
   run, T has done what S did up to the last call before (`Env.watch`), and nothing is said from there on. That the collector does not make them
-  fail by freeing what no list names is an argument with two halves that Lean has checked, `needs_all` and `Ahead.needs`, and one that it has not: that
-  S comes to memory only through what it needs.
+  fail by freeing what no list names is an argument with two halves that Lean has checked, `needs_all` and `Ahead.needs`, both about the block in which
+  the run is, and one that it has not: that S comes to memory only through what it needs.
 * A register that S reads before it sets it holds whatever lies in its place: T may then give anything back, as S does.
 * If S itself keeps an address only in another form (as a sum that leads out of the object), or in a register that it calls a float, then no
   collector finds it, and `Shown` does not say so.
@@ -177,7 +210,7 @@ About one function:
 * The stack pointer, the frame pointer and the return address are right at the end because the readers know the words that end a function, and
   read no others as a return. No theorem names them.
 * The words that `frame` gives addresses of, and what `rt_try_enter` keeps, are memory; the places of registers in the frame are not. That no
-  store and no function of the runtime writes from the ones into the others is only tested, for direct uses of such an address: `framesOk` (`Check.lean`)
+  store and no function of the runtime writes from the ones into the others is only tested, for direct uses of such an address: `framesOk`
   looks whether each try has its words within the frame, none that another uses, and whether loads and stores by a number stay inside. If S
   writes beside its words in another way, the machine may do something else than T, also with the registers `kept`.
 * The check of the stack at the start of a function is read and left out, as if there were always enough. A signal may end a function anywhere: it ends
@@ -193,6 +226,8 @@ About the world:
 * In the laws of `Env` stand the assumptions on the runtime. Two are simpler than the world: the store of a program never changes a length or data
   pointer (one that does has no meaning here), and `a + b` is `b + a` also for the bits of a NaN. `E` is a world in which nobody else changes
   memory between two calls: one thread.
+* `map_find`, `map_getOr` and `map_at` write one word of the map all the same: a hint where the last key was (`m->last` in `map.c`), which `map_set` compares
+  with its key before it uses it. The laws say that memory stays as it is: that the hint makes no difference is an assumption.
 * What a call leaves in the register of its result is the value of that call. For the functions in `low8`, a list in the dump, `x86Prog` takes
   only the lowest 8 bits; that no other function leaves some bits open is an assumption, for ARM64 of all.
 * The collector: that it looks where `Rooted` says, and keeps what an address inside of an object leads to, is an assumption on `gc.c`. So is that

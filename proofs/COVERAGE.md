@@ -74,5 +74,5 @@ None of the functions that we have (see below) is refused. These would be, and n
 
 ## Bugs found
 
-None in the optimizer, the register allocator and the generators so far (22 Dec 2026): @TOTAL@ functions for ARM64 and x86-64, see
+None in the optimizer, the register allocator and the generators so far (22 Dec 2026): 194,000 functions for ARM64 and x86-64, see
 `wt/handoff/lean.md`.

@@ -12,6 +12,7 @@ import concurrent.futures, importlib.util, os, shutil, subprocess, sys, tempfile
 here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.abspath(os.path.join(here, "..", ".."))
 ZCHECK = os.environ.get("ZCHECK", os.path.join(root, "proofs", ".lake", "build", "bin", "zcheck"))
+LIMIT = 900  # seconds for one run of it, some tens of programs; it takes a few, but code with a wrong jump can have millions of ways through it
 
 
 def load(name, path):
@@ -74,7 +75,8 @@ def main():
     def batch(ids):
         dumps = {d: items[i] for i in ids for d in [dump(i)] if d}
         if not dumps: return 0, 0, 0, []
-        r = subprocess.run([ZCHECK, *dumps], capture_output=True, text=True)
+        try: r = subprocess.run([ZCHECK, *dumps], capture_output=True, text=True, timeout=LIMIT)
+        except subprocess.TimeoutExpired: return 0, 1, 0, [f"zcheck gave no answer within {LIMIT} s: {' '.join(dumps)[:300]}"]
         lines, out = r.stdout.splitlines(), []
         if r.returncode not in (0, 1) or not lines: return 0, 1, 0, [f"zcheck ended with {r.returncode}: {r.stderr[-300:]}"]
         for l in lines[:-1]:

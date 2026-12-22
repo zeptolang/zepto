@@ -9,15 +9,29 @@ open Std
 def fnOf (dump : String) : Fn := match parseDump dump with | .ok fs => fs[0]! | .error _ => default
 def arm := fnOf (include_str "../tests/example/arm64.dump")
 def x86 := fnOf (include_str "../tests/example/amd64.dump")
+/-- `once` of `once.zepto`: a list that is needed only in a try, and a call there that collects and then fails. -/
+def onceArm := fnOf (include_str "../tests/example/once-arm64.dump")
+def onceX86 := fnOf (include_str "../tests/example/once-amd64.dump")
 
-#guard (checkFn arm).toBool && (checkX86 x86).toBool
+#guard (checkFn arm).toBool && (checkX86 x86).toBool && (checkFn onceArm).toBool && (checkX86 onceX86).toBool
 
-/-- `tell(n)` writes n and gives n + 1; a wrong index fails with its line; the first `tell` in a world where 6 was written fails, too. -/
-def env : Env := Env.machine (fun s => if s == frameSym then 0x9000 else 0x5000) (fun _ _ => 0)
-  fun w f args { line, .. } _ => match f, args with
+/-- What the other functions do: the memory, which function, its arguments, the line, and what the collector finds. -/
+abbrev Others := Mem → Option String → List W → Site → List W → Outcome Mem
+def envOf (others : Others) : Env := Env.machine (fun s => if s == frameSym then 0x9000 else 0x5000) (fun _ _ => 0) others
+
+/-- `tell(n)` writes n and gives n + 1, but fails for 6; a wrong index fails with its line. -/
+def telling : Others := fun w f args { line, .. } _ => match f, args with
   | some "f_tell", [v] => if v == 6 then .thrown 99 w else .ret (v + 1) { w with out := w.out.push v.toInt }
   | some "badIndex", _ | some "overflow", _ => .thrown (BitVec.ofNat 64 line) w
   | _, _ => .ret 0 w
+
+/-- `fill` makes a list; `work` collects, that is, frees each list whose address is not found, writes how many are left, and fails with a message. -/
+def freeing : Others := fun w f _ _ l => match f with
+  | some "f_fill" => .ret 0x3000 { w with heads := w.heads.insert 0x3000 2 }
+  | some "f_work" =>
+    let heads := w.heads.filter fun a _ => l.contains a.toBitVec
+    .thrown 0x7000 ({ w with heads, out := w.out.push heads.size }.store 8 0x7000 9)
+  | _ => .ret 0 w
 
 /-- The list 5, 6, 7 at 0x1000: its length, and at 16 the address of its elements. -/
 def world : Mem :=
@@ -25,73 +39,74 @@ def world : Mem :=
   let m : Mem := words.foldl (fun m (a, v) => Mem.store m 8 a v) {}
   { m with heads := HashMap.ofList [(0x1000, 3), (0x1010, 0x2000)] }
 
-/-- `run`, and how many marked loads there were; it stops if at some place on the way a marked load may follow at an address that is no
-header, as `HeadersOk` forbids. `hs`: the marked loads that may follow the blocks of P, all of them (`headsOf`). A place is looked for in the text by
-what follows it, as there. -/
-def watch (P : Prog) (hs : Heads) : Nat → Nat → Conf env → Option (Result env) × Nat
-  | 0, k, _ => (none, k)
-  | n + 1, k, c =>
-    let here (b : Block) : Bool := b.exit == c.2.1 && c.1.isSuffixOf b.ops
-    if !P.blocks.all fun b => !here b || (hs.from_ b c.1).all fun (a, _) => env.canRead c.2.2.world (.header (c.2.2.val a)) then (none, k) else
+/-- `run` from block i on, and how many marked loads there were; it stops if at some place on the way a marked load may follow at an address that is no
+header, as `HeadersOk` forbids. `hs`: the marked loads that may follow the blocks of P, all of them (`headsOf`). -/
+def watch {o : Others} (P : Prog) (hs : Heads) : Nat → Nat → Nat → Conf (envOf o) → Option (Result (envOf o)) × Nat
+  | 0, _, k, _ => (none, k)
+  | n + 1, i, k, c =>
+    if !(hs.from_ P.blocks[i]! c.1).all fun (a, _) => (envOf o).canRead c.2.2.world (.header (c.2.2.val a)) then (none, k) else
     let k := k + (nextReads c.1 c.2.1).countP fun a => match a with | .header _ => true | _ => false
-    match step P c with | .error r => (some r, k) | .ok c' => watch P hs n k c'
+    match step P c with | .error r => (some r, k) | .ok c' => watch P hs n (goes P i c) k c'
 
 /-- How it ended, the first of the values given back (or the message), what was written, and the number of headers read. -/
-def show_ : Option (Result env) × Nat → String × Int × Array Int × Nat
+def show_ {o : Others} : Option (Result (envOf o)) × Nat → String × Int × Array Int × Nat
   | (some (.ret _ vs w), k) => ("ret", (vs.headD 0).toInt, Mem.out w, k)
   | (some (.thrown v w), k) => ("thrown", v.toInt, Mem.out w, k)
   | (_, k) => ("?", 0, #[], k)
 
-/-- `work([5, 6, 7], k)`: the IR before `optimize`, and the machine code, begun in the places that `Runs` speaks of. -/
-def runs (f : Fn) (code : Except String (Prog × Nat × List (Nat × Nat))) (start : List (Nat × Nat)) (kept : List Nat) (k : W) :
-    Option (List (String × Int × Array Int × Nat)) := do
-  let S ← (f.before.prog true []).toOption
-  let (T, entry, _) ← code.toOption
-  let given := HashMap.ofList ((start.map (·.1)).zip [0x1000, k])
-  let m : State env := ⟨fun l => given.getD l (BitVec.ofNat 64 (7000 + l)), world, [], 0⟩
-  let place := HashMap.ofList (start.map fun (l, r) => (r, l))
-  let s : State env := { m with loc := fun r => m.loc (place.getD r 0) }
-  let end_ := watch T #[] 1000 0 (at_ T entry m)
-  if let (some (.ret _ vs _), _) := end_ then guard (vs.drop 1 == kept.map m.loc)
-  return [show_ (watch S (headsOf S) 1000 0 (begin_ S s)), show_ end_]
+/-- What the theorems speak of, for one function and processor: S and T with the lists for the collector that the checker makes, and the start. -/
+structure Both where
+  S : Prog
+  T : Prog
+  entry : Nat
+  start : List (Nat × Nat)
+  kept : List Nat
 
-/-- For k: the result of both, and how many headers the first reads. -/
-def expect (k : W) (how : String) (v : Int) (out : Array Int) (h : Nat) : Bool :=
-  let want := some [(how, v, out, h), (how, v, out, 0)]
-  runs arm (armProg arm) (armStart arm) keptLocs k == want && runs x86 (x86Prog x86) (x86Start x86) xKept k == want
-
-#guard expect 2 "ret" (36 + 8 + 6) #[7] 11            -- tell(7) gives 8
-#guard expect 1 "ret" (18 - 1000 + 5) #[] 11          -- tell(6) fails, the error is caught
-#guard expect 3 "ret" (54 - 1000 + 7) #[] 10          -- xs[3] fails inside the try
-#guard expect 0 "thrown" 8 #[5] 10                    -- xs[-1] in line 8 fails outside of it
-#guard expect (2 ^ 62) "thrown" 6 #[] 3               -- 5 * 2^62 overflows in line 6
-
-/-! ## What the collector finds: the other half of the theorems -/
-
-/-- As `env`, but `f_tell` writes only whether the collector finds the list, and nothing fails. -/
-def collector : Env := Env.machine (fun s => if s == frameSym then 0x9000 else 0x5000) (fun _ _ => 0) fun w f _ _ l =>
-  match f with | some "f_tell" => .ret 0 { w with out := w.out.push (if l.contains 0x1000 then 1 else 0) } | _ => .ret 0 w
-/-- What the IR before `optimize` and the machine code write for `work([5, 6, 7], 2)`, both with the lists that the checker makes, and whether those of
-the machine code are `Rooted`. `code`: the instructions of which the machine code was made. -/
-def found (f : Fn) (code : Code) (machine : Except String (Prog × Nat × List (Nat × Nat))) (start : List (Nat × Nat)) (kept regs : List Nat)
-    (homes : Prog → Prog → Homes) (steps : Except String Lists) (lists : Bool := true) : Option (Array Int × Array Int × Bool) := do
+/-- `code`: the instructions of which the machine code was made; `steps`: the lists behind the steps before it. -/
+def both (f : Fn) (code : Code) (machine : Except String (Prog × Nat × List (Nat × Nat))) (start : List (Nat × Nat)) (kept regs : List Nat)
+    (homes : Prog → Prog → Homes) (steps : Except String Lists) : Option Both := do
   let S ← (f.before.prog true []).toOption
   let P ← (code.prog false (kept.map fun l => .reg (keptReg l))).toOption
   let (T, entry, sites) ← machine.toOption
   let (needs, caught) := needsOf S
   let c := constantsOf S f.params
   let l := listsOf S (fun r => f.before.isFloat r || c.contains r || r == excLoc) needs caught (regs.map keptReg)
-  let l' := listsOfCode P T (← steps.toOption) f.at_ sites (homes T P).of (homes T P).snap
-  let given := HashMap.ofList ((start.map (·.1)).zip [0x1000, 2])
-  let m : State collector := ⟨fun l => given.getD l (BitVec.ofNat 64 (7000 + l)), world, [], 0⟩
-  let place := HashMap.ofList (start.map fun (l, r) => (r, l))
-  let out : Option (Result collector) → Option (Array Int) := fun | some (.ret _ _ w) => some (Mem.out w) | _ => none
-  let (S, T) := (S.show l, T.show (if lists then l' else {}))
-  return (← out (run S 1000 (begin_ S { m with loc := fun r => m.loc (place.getD r 0) })), ← out (run T 1000 (at_ T entry m)), Rooted T regs)
-def foundArm (lists : Bool := true) := found arm arm.after (armProg arm) (armStart arm) keptLocs armRoots (fun _ _ => armHomes arm) (checkOpt arm armRoots) lists
-def foundX86 := found x86 x86.tidy (x86Prog x86) (x86Start x86) xKept xKept (x86Homes x86) (do checkTidy x86 (← checkOpt x86 xKept))
-#guard foundArm == some (#[1], #[1], true) && foundX86 == some (#[1], #[1], true)
-#guard foundArm (lists := false) == some (#[1], #[0], true)
+  let T := T.show (listsOfCode P T (← steps.toOption) f.at_ sites (homes T P).of (homes T P).snap)
+  guard (Rooted T regs)
+  return { S := S.show l, T, entry, start, kept }
+def onArm (f : Fn) := both f f.after (armProg f) (armStart f) keptLocs armRoots (fun _ _ => armHomes f) (checkOpt f armRoots)
+def onX86 (f : Fn) := both f f.tidy (x86Prog f) (x86Start f) xKept xKept (x86Homes f) (do checkTidy f (← checkOpt f xKept))
+
+/-- A call with these arguments: S and T, begun in the places that `Runs` speaks of. -/
+def runs (o : Others) (args : List W) (b : Both) : Option (List (String × Int × Array Int × Nat)) := do
+  let given := HashMap.ofList ((b.start.map (·.1)).zip args)
+  let m : State (envOf o) := ⟨fun l => given.getD l (BitVec.ofNat 64 (7000 + l)), world, [], 0⟩
+  let place := HashMap.ofList (b.start.map fun (l, r) => (r, l))
+  let s : State (envOf o) := { m with loc := fun r => m.loc (place.getD r 0) }
+  let end_ := watch b.T #[] 1000 b.entry 0 (at_ b.T b.entry m)
+  if let (some (.ret _ vs _), _) := end_ then guard (vs.drop 1 == b.kept.map m.loc)
+  return [show_ (watch b.S (headsOf b.S) 1000 (b.S.blocks.size - 1) 0 (begin_ b.S s)), show_ end_]
+
+/-- The result of S and T on both processors, and how many headers S reads. -/
+def expect (o : Others) (arm x86 : Fn) (args : List W) (how : String) (v : Int) (out : Array Int) (h : Nat) : Bool :=
+  let want := some [(how, v, out, h), (how, v, out, 0)]
+  (onArm arm).bind (runs o args) == want && (onX86 x86).bind (runs o args) == want
+
+/-! `work([5, 6, 7], k)` -/
+#guard expect telling arm x86 [0x1000, 2] "ret" (36 + 8 + 6) #[7] 11           -- tell(7) gives 8
+#guard expect telling arm x86 [0x1000, 1] "ret" (18 - 1000 + 5) #[] 11         -- tell(6) fails, the error is caught
+#guard expect telling arm x86 [0x1000, 3] "ret" (54 - 1000 + 7) #[] 10         -- xs[3] fails inside the try
+#guard expect telling arm x86 [0x1000, 0] "thrown" 8 #[5] 10                   -- xs[-1] in line 8 fails outside of it
+#guard expect telling arm x86 [0x1000, 2 ^ 62] "thrown" 6 #[] 3                -- 5 * 2^62 overflows in line 6
+
+/-! ## What the collector finds: the other half of the theorems -/
+
+/-- `tell` writes only whether the collector finds the list. -/
+def looking : Others := fun w f _ _ l => match f with | some "f_tell" => .ret 0 { w with out := w.out.push (if l.contains 0x1000 then 1 else 0) } | _ => .ret 0 w
+#guard expect looking arm x86 [0x1000, 2] "ret" (36 + 0 + 6) #[1] 11
+#guard ((onArm arm).bind fun b => runs looking [0x1000, 2] { b with T := b.T.show {} }) == some [("ret", 42, #[1], 11), ("ret", 42, #[0], 0)]
+-- the list that `once` made is freed in its try, nothing asks for it afterwards, and the assumptions of the theorem still hold in the block that catches.
+#guard expect freeing onceArm onceX86 [3] "ret" 9 #[0] 1
 
 /-- A home among the registers of floats for a value that is none. -/
 def refused (f : Fn) (m : String) : Bool := match checkFn f with | .error e => e == m | .ok _ => false

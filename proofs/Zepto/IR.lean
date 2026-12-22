@@ -151,6 +151,7 @@ def Ins.ops (marks : Bool) (float : Nat → Bool) (i : Ins) : Except String (Lis
   let imm : Term := .cst (BitVec.ofInt 64 i.imm)
   let b : Term := match i.b with | some b => r b | none => imm
   let overflow (o : Op2) (a b : Term) : Op := .guard (.op2 o a b) "overflow" [] { line := i.pos.1, file := i.pos.2 }
+  if i.b.isSome && i.imm != 0 then throw "a number beside the register that takes its place"
   let sym : Except String Term := if i.sym = frameSym then .error "the address of the frame by its name" else .ok (.sym i.sym i.imm)
   match i.op with
   | "nop" => return []

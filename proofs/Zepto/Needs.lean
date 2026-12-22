@@ -81,7 +81,8 @@ theorem needs_step (hE : ∀ w f args pos l, E.call w f args pos l = E.call w f 
     (he : ∀ (i : Nat), ∀ op ∈ P.blocks[i]!.ops, op.dst? ≠ some excLoc) {i : Nat} {ops : List Op} {x : Exit} {s s' : State E}
     (F : Fits P i (ops, x, s)) (A : Alike P i ops s s') :
     (∃ q, step P (ops, x, s) = .error q ∧ step P (ops, x, s') = .error q) ∨
-    ∃ j ops' x' t t', step P (ops, x, s) = .ok (ops', x', t) ∧ step P (ops, x, s') = .ok (ops', x', t') ∧ Fits P j (ops', x', t) ∧ Alike P j ops' t t' := by
+    ∃ j ops' x' t t', step P (ops, x, s) = .ok (ops', x', t) ∧ step P (ops, x, s') = .ok (ops', x', t') ∧ goes P i (ops, x, s) = j ∧
+      Fits P j (ops', x', t) ∧ Alike P j ops' t t' := by
   obtain ⟨⟨before, hb, hnum⟩, hx, hm, htr⟩ := F
   simp only at hb hnum hx hm htr
   -- the beginning of a block
@@ -95,14 +96,15 @@ theorem needs_step (hE : ∀ w f args pos l, E.call w f args pos l = E.call w f 
     · cases h
   -- an error
   have thr (v : W) (hv : v ≠ 0) (w : E.World) : (∃ q, throw_ P v w s = .error q ∧ throw_ P v w s' = .error q) ∨
-      ∃ j t t', throw_ P v w s = .ok (at_ P j t) ∧ throw_ P v w s' = .ok (at_ P j t') ∧ Fits P j (at_ P j t) ∧ Alike P j (at_ P j t).1 t t' := by
+      ∃ j t t', throw_ P v w s = .ok (at_ P j t) ∧ throw_ P v w s' = .ok (at_ P j t') ∧ (s.tries.map (·.2)).headD i = j ∧
+        Fits P j (at_ P j t) ∧ Alike P j (at_ P j t).1 t t' := by
     unfold throw_
     rw [A.tries]
     cases ht : s.tries with
     | nil => exact .inl ⟨_, rfl, rfl⟩
     | cons a l =>
       obtain ⟨a, h⟩ := a
-      refine .inr ⟨h, _, _, rfl, rfl, enter (by simpa only [setLoc, ite_true] using hv) (fun b g hg => htr b g (by rw [ht]; exact List.mem_cons_of_mem _ hg)) ?_⟩
+      refine .inr ⟨h, _, _, rfl, rfl, rfl, enter (by simpa only [setLoc, ite_true] using hv) (fun b g hg => htr b g (by rw [ht]; exact List.mem_cons_of_mem _ hg)) ?_⟩
       have loc {r : Nat} (hr : r = excLoc ∨ s'.loc r = s.loc r) : setLoc (s'.kill w P.killed) excLoc v r = setLoc (s.kill w P.killed) excLoc v r := by
         simp only [hk, kill_nil, setLoc]
         split
@@ -179,7 +181,7 @@ theorem needs_step (hE : ∀ w f args pos l, E.call w f args pos l = E.call w f 
     rw [go s hf, go s' (reads.trans hf)]
     cases op with
     | set d e =>
-      refine .inr ⟨i, _, _, _, _, rfl, rfl, on ?_ ?_ ?_ (fun _ h => h) A.world A.tries A.clock⟩
+      refine .inr ⟨i, _, _, _, _, rfl, rfl, rfl, on ?_ ?_ ?_ (fun _ h => h) A.world A.tries A.clock⟩
       · intro d' hd' hn
         cases hd'
         simp only [setLoc, ite_true]
@@ -195,7 +197,7 @@ theorem needs_step (hE : ∀ w f args pos l, E.call w f args pos l = E.call w f 
         simp [setLoc, this]
       · intro d' e' h; cases h; simp [setLoc]
     | any d =>
-      refine .inr ⟨i, _, _, _, _, rfl, rfl, on ?_ ?_ (by simp) (fun _ h => h) A.world A.tries (by simp only [A.clock])⟩
+      refine .inr ⟨i, _, _, _, _, rfl, rfl, rfl, on ?_ ?_ (by simp) (fun _ h => h) A.world A.tries (by simp only [A.clock])⟩
       · intro d' hd' _; cases hd'; simp only [setLoc, ite_true, A.clock, A.world]
       · intro r hr
         have : r ≠ d := by rintro rfl; exact hr rfl
@@ -205,22 +207,24 @@ theorem needs_step (hE : ∀ w f args pos l, E.call w f args pos l = E.call w f 
       simp only [Op.uses, List.mem_append] at h
       simp only [act, val_same A.world fun r hr => h r (.inl hr), val_same A.world fun r hr => h r (.inr hr), A.world]
       split
-      · exact .inr ⟨i, _, _, _, _, rfl, rfl, on (by simp [Op.dst?]) (fun _ _ => ⟨rfl, rfl⟩) (by simp) (fun _ h => h) rfl A.tries A.clock⟩
+      · exact .inr ⟨i, _, _, _, _, rfl, rfl, rfl, on (by simp [Op.dst?]) (fun _ _ => ⟨rfl, rfl⟩) (by simp) (fun _ h => h) rfl A.tries A.clock⟩
       · exact .inl ⟨_, rfl, rfl⟩
     | guard c sym args pos =>
       have h := fun r hr => uses (r := r) hr (by simp)
       simp only [Op.uses, List.mem_append] at h
       simp only [act, val_same A.world fun r hr => h r (.inl hr), (vals_same A.world fun r hr => h r (.inr hr)).1, A.world]
       split
-      · exact .inr ⟨i, _, _, _, _, rfl, rfl, on (by simp [Op.dst?]) (fun _ _ => ⟨rfl, rfl⟩) (by simp) (fun _ h => h) A.world A.tries A.clock⟩
-      · rw [hE _ _ _ _ (s.finds P []), hE _ _ _ _ (s'.finds P [])]
+      · rename_i h0
+        exact .inr ⟨i, _, _, _, _, rfl, rfl, by simp only [goes, h0, ite_true], on (by simp [Op.dst?]) (fun _ _ => ⟨rfl, rfl⟩) (by simp) (fun _ h => h) A.world A.tries A.clock⟩
+      · rename_i h0
+        rw [hE _ _ _ _ (s.finds P []), hE _ _ _ _ (s'.finds P [])]
         cases hr : E.call s.world (some sym) (args.map s.val) pos [] with
         | ret v w => exact .inl ⟨_, rfl, rfl⟩
         | stop w => exact .inl ⟨_, rfl, rfl⟩
         | thrown v w =>
-          rcases thr v (E.thrown_ne _ _ _ _ _ _ _ hr) w with h | ⟨j, t, t', h1, h2, h3, h4⟩
+          rcases thr v (E.thrown_ne _ _ _ _ _ _ _ hr) w with h | ⟨j, t, t', h1, h2, hj, h3, h4⟩
           · exact .inl h
-          · exact .inr ⟨j, _, _, t, t', h1, h2, h3, h4⟩
+          · exact .inr ⟨j, _, _, t, t', h1, h2, by simp only [goes, h0, ite_false, hj], h3, h4⟩
     | call f args dst_ pos seen =>
       have h := fun r hr => uses (r := r) hr (by simp)
       simp only [act, (vals_same A.world h).1, A.world]
@@ -228,15 +232,15 @@ theorem needs_step (hE : ∀ w f args pos l, E.call w f args pos l = E.call w f 
       cases hr : E.call s.world f (args.map s.val) pos [] with
       | stop w => exact .inl ⟨_, rfl, rfl⟩
       | thrown v w =>
-        rcases thr v (E.thrown_ne _ _ _ _ _ _ _ hr) w with h | ⟨j, t, t', h1, h2, h3, h4⟩
+        rcases thr v (E.thrown_ne _ _ _ _ _ _ _ hr) w with h | ⟨j, t, t', h1, h2, hj, h3, h4⟩
         · exact .inl h
-        · exact .inr ⟨j, _, _, t, t', h1, h2, h3, h4⟩
+        · exact .inr ⟨j, _, _, t, t', h1, h2, by simp only [goes, hE _ _ _ _ (s.finds P seen), hr, hj], h3, h4⟩
       | ret v w =>
         simp only [A.tries]
         cases ht : triesAfter f (args.map s.val) s.tries with
         | none => exact .inl ⟨_, rfl, rfl⟩
         | some tries =>
-          refine .inr ⟨i, _, _, _, _, rfl, rfl, on ?_ ?_ (by simp) (triesAfter_sub ht) rfl rfl (by simp only [A.clock])⟩
+          refine .inr ⟨i, _, _, _, _, rfl, rfl, by simp only [goes, hE _ _ _ _ (s.finds P seen), hr], on ?_ ?_ (by simp) (triesAfter_sub ht) rfl rfl (by simp only [A.clock])⟩
           · intro d hd _
             simp only [Op.dst?] at hd; subst hd
             simp [setDst, setLoc]
@@ -263,11 +267,11 @@ theorem needs_step (hE : ∀ w f args pos l, E.call w f args pos l = E.call w f 
     | nowhere => exact .inl ⟨_, rfl, rfl⟩
     | trap => simp only [act, A.world]; exact .inl ⟨_, rfl, rfl⟩
     | ret k vs => simp only [act, (vals_same A.world fun r hr => uses hr).1, A.world, A.tries]; exact .inl ⟨_, rfl, rfl⟩
-    | jmp t => exact .inr ⟨t, _, _, s, s', rfl, rfl, next (by simp [Block.next, ← hx, Exit.next])⟩
+    | jmp t => exact .inr ⟨t, _, _, s, s', rfl, rfl, rfl, next (by simp [Block.next, ← hx, Exit.next])⟩
     | br c t e =>
       have : s'.val c = s.val c := val_same A.world fun r hr => uses hr
       simp only [act, this]
-      refine .inr ⟨_, _, _, s, s', rfl, rfl, next ?_⟩
+      refine .inr ⟨_, _, _, s, s', rfl, rfl, rfl, next ?_⟩
       have both : (if s.val c ≠ 0 then t else e) ∈ [t, e] := by split <;> simp
       simp only [Block.next, ← hx]
       split
@@ -302,7 +306,7 @@ theorem needs_step (hE : ∀ w f args pos l, E.call w f args pos l = E.call w f 
         | thrown v w => exact .inl ⟨_, rfl, rfl⟩
         | ret v w =>
           have hn : P.blocks[i]!.next = [t, h] := by simp [Block.next, ← hx, Exit.next]
-          refine .inr ⟨t, _, _, _, _, rfl, rfl, enter (by simpa only [hk, kill_nil] using hm) ?_ ⟨rfl, rfl, by simp only [A.clock], ?_, ?_⟩⟩
+          refine .inr ⟨t, _, _, _, _, rfl, rfl, rfl, enter (by simpa only [hk, kill_nil] using hm) ?_ ⟨rfl, rfl, by simp only [A.clock], ?_, ?_⟩⟩
           · intro b g hg
             rcases List.mem_cons.1 hg with hg | hg
             · cases hg; exact ⟨i, a, pos, t, hx.symm⟩
@@ -338,31 +342,30 @@ that a block needs that catches errors, then it ends in the same way. (An enviro
 does: it is left out here. No instruction may write into `excLoc`, and none does: `Code.prog`.) -/
 theorem needs_all (hE : ∀ w f args pos l, E.call w f args pos l = E.call w f args pos []) (hk : P.killed = [])
     (he : ∀ (i : Nat), ∀ op ∈ P.blocks[i]!.ops, op.dst? ≠ some excLoc) {s0 : State E} (h0 : s0.loc excLoc ≠ 0) (h1 : s0.tries = [])
-    {ops : List Op} {x : Exit} {s : State E} (h : Reach P (begin_ P s0) (ops, x, s)) :
-    ∃ (i : Nat) (before : List Op), P.blocks[i]!.ops = before ++ ops ∧ P.blocks[i]!.exit = x ∧ ∀ loc : Nat → W,
+    {i : Nat} {ops : List Op} {x : Exit} {s : State E} (h : Reach P (begin_ P s0) i (ops, x, s)) :
+    ∃ before : List Op, P.blocks[i]!.ops = before ++ ops ∧ P.blocks[i]!.exit = x ∧ ∀ loc : Nat → W,
       (∀ r, Needs P r P.blocks[i]! ops → loc r = s.loc r) →
       (∀ a h, (a, h) ∈ s.tries → ∀ r, r ≠ excLoc → Needs P r P.blocks[h]! P.blocks[h]!.ops → loc r = s.loc r) →
         ∀ r, EndsWith P (ops, x, { s with loc }) r ↔ EndsWith P (ops, x, s) r := by
-  have fits : ∀ {c : Conf E}, Reach P (begin_ P s0) c → ∃ i, Fits P i c := by
-    intro c hc
+  have fits : ∀ {i} {c : Conf E}, Reach P (begin_ P s0) i c → Fits P i c := by
+    intro i c hc
     induction hc with
     | start =>
-      refine ⟨P.blocks.size - 1, ⟨⟨[], rfl, ?_⟩, rfl, h0, ?_⟩⟩
+      refine ⟨⟨[], rfl, ?_⟩, rfl, h0, ?_⟩
       · intro r v h
         simp only [List.reverse_nil, numberIn] at h
         split at h
         · rename_i hr; cases h; subst hr; exact .inr ⟨rfl, h0⟩
         · cases h
       · intro a h hm; simp [begin_, at_, h1] at hm
-    | @step c c' _ hs ih =>
-      obtain ⟨i, F⟩ := ih
+    | @step i c c' _ hs F =>
       obtain ⟨ops, x, s⟩ := c
-      rcases needs_step hE hk he F ⟨rfl, rfl, rfl, fun _ _ => rfl, fun _ _ _ _ _ _ => rfl⟩ with ⟨q, h2, _⟩ | ⟨j, _, _, _, _, h2, _, h3, _⟩
+      rcases needs_step hE hk he F ⟨rfl, rfl, rfl, fun _ _ => rfl, fun _ _ _ _ _ _ => rfl⟩ with ⟨q, h2, _⟩ | ⟨j, _, _, _, _, h2, _, h4, h3, _⟩
       · rw [hs] at h2; cases h2
-      · rw [hs] at h2; cases h2; exact ⟨j, h3⟩
-  obtain ⟨i, F⟩ := fits h
+      · rw [hs] at h2; cases h2; rw [h4]; exact h3
+  have F := fits h
   obtain ⟨before, hb, _⟩ := F.text
-  refine ⟨i, before, hb, F.exit.symm, fun loc hl hc r => exists_congr fun n => ?_⟩
+  refine ⟨before, hb, F.exit.symm, fun loc hl hc r => exists_congr fun n => ?_⟩
   suffices ∀ n i ops x (s s' : State E), Fits P i (ops, x, s) → Alike P i ops s s' → run P n (ops, x, s') = run P n (ops, x, s) by
     rw [this n i ops x s { s with loc } F ⟨rfl, rfl, rfl, hl, hc⟩]
   intro n
@@ -371,7 +374,7 @@ theorem needs_all (hE : ∀ w f args pos l, E.call w f args pos l = E.call w f a
   | succ n ih =>
     intro i ops x s s' F A
     simp only [run]
-    rcases needs_step hE hk he F A with ⟨q, h2, h3⟩ | ⟨j, _, _, _, _, h2, h3, h4, h5⟩
+    rcases needs_step hE hk he F A with ⟨q, h2, h3⟩ | ⟨j, _, _, _, _, h2, h3, _, h4, h5⟩
     · rw [h2, h3]
     · rw [h2, h3]; exact ih _ _ _ _ _ h4 h5
 

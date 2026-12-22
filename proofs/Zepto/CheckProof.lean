@@ -64,8 +64,9 @@ theorem same_sound (h : accept S T cs entry [] hs pure stays = .ok u)
     { world := rfl, facts := by simp [hc.1], catches := by simp [h3], tries := by rw [h2, ht]; trivial
       rel := by intro l t hm; have := hc.2 _ hm; simp only at this; subst this; rfl }
   have e : c.conf S s = begin_ S s := by simp only [Cut.conf, h1, List.drop_zero]; rfl
-  have h7 := fun r => checked_sound (c0 := begin_ S s) hch hh hc' ht (e ▸ .start) (e ▸ hf) r
-  have h8 := checked_ends (c0 := begin_ S s) hch hh hc' ht (e ▸ .start)
+  have hr : Reach S (begin_ S s) c.at_.1 (c.conf S s) := by rw [e, h1]; exact .start
+  have h7 := fun r => checked_sound (c0 := begin_ S s) hch hh hc' ht hr (e ▸ hf) r
+  have h8 := checked_ends (c0 := begin_ S s) hch hh hc' ht hr
   exact ⟨fun r => e ▸ h7 r, e ▸ h8⟩
 
 /-- Started where the code of a function begins: the claims there only say in which place of the machine a register of the source is. -/
@@ -110,8 +111,9 @@ theorem start_sound (h : accept S T cs entry start none pure stays = .ok u) : �
           show m.loc l = m.loc (c.place r)
           rw [hr] }
     have e : c.conf S s = begin_ S s := by simp only [Cut.conf, h1, List.drop_zero]; rfl
-    exact ⟨fun r => e ▸ checked_sound (c0 := begin_ S s) hch (fun h => absurd rfl h) hc ht (e ▸ .start) (e ▸ hf) r,
-      e ▸ checked_ends (c0 := begin_ S s) hch (fun h => absurd rfl h) hc ht (e ▸ .start)⟩
+    have hr : Reach S (begin_ S s) c.at_.1 (c.conf S s) := by rw [e, h1]; exact .start
+    exact ⟨fun r => e ▸ checked_sound (c0 := begin_ S s) hch (fun h => absurd rfl h) hc ht hr (e ▸ hf) r,
+      e ▸ checked_ends (c0 := begin_ S s) hch (fun h => absurd rfl h) hc ht hr⟩
 
 /-! ## Calls that only compute -/
 

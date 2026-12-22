@@ -467,6 +467,16 @@ theorem guard_fails {P : Prog} {c : Term} {sym : String} {args : List Term} {pos
   revert this
   cases E.call s.world (some sym) (args.map s.val) pos (s.finds P []) <;> simp [Outcome.returns]
 
+theorem guard_goes {P : Prog} {c : Term} {sym : String} {args : List Term} {pos : Site} {ops : List Op} {x : Exit} {s : State E} {c' : Conf E} {i : Nat}
+    (h : s.val c ≠ 0) (hn : noret sym = true) (hf : s.fine (Op.call (some sym) args none pos []).reads = true)
+    (hs : step P ([.call (some sym) args none pos []], .trap, s) = .ok c') :
+    goes P i (.guard c sym args pos :: ops, x, s) = goes P i ([.call (some sym) args none pos []], .trap, s) := by
+  have hr := E.noret_call sym s.world (args.map s.val) pos (s.finds P []) hn
+  rw [step_act hf] at hs
+  simp only [goes, h, ite_false, act] at hs ⊢
+  revert hr hs
+  cases E.call s.world (some sym) (args.map s.val) pos (s.finds P []) <;> simp [Outcome.returns]
+
 /-! ## The source goes on alone -/
 
 /-- `map_find` and `fma` are what `Op.pure` makes of them. -/
@@ -494,6 +504,12 @@ theorem step_pure {S : Prog} (hk : S.killed = []) (op : Op) (r : List Op) (x : E
       simp [step, nextReads, Op.reads, mapReads, Term.reads, act, E.fma_call _ _ _ _ _ _ hp, triesAfter, hk, kill_nil, setDst, State.val, Term.val, Env.e3]
     · exact ⟨rfl, rfl⟩
   · exact ⟨rfl, rfl⟩
+
+theorem pure_guard {op : Op} {c : Term} {sym : String} {args : List Term} {pos : Site} (h : op.pure = .guard c sym args pos) : op = .guard c sym args pos := by
+  unfold Op.pure at h; split at h
+  · split at h <;> simp at h
+  · split at h <;> simp at h
+  · exact h
 
 theorem pure_none (f : Option String) (args : List Term) (pos : Site) (seen : List Nat) : (Op.call f args none pos seen).pure = .call f args none pos seen := by
   unfold Op.pure; split <;> simp_all
@@ -613,24 +629,58 @@ structure Pair.Ok (w : Pair) (c0 : Conf E) : Prop where
 
 /-- c stands in the program, and the run came there; or c stands nowhere, before a call that does not return. -/
 def Src.Valid (S : Prog) (c0 : Conf E) (c : Src) (ss : State E) : Prop :=
-  (c.ops = S.blocks[c.i]!.ops.drop c.p ∧ c.x = S.blocks[c.i]!.exit ∧ Reach S c0 (c.ops, c.x, ss)) ∨
+  (c.ops = S.blocks[c.i]!.ops.drop c.p ∧ c.x = S.blocks[c.i]!.exit ∧ Reach S c0 c.i (c.ops, c.x, ss)) ∨
   (c.moved = false ∧ c.x = .trap ∧ ∃ sym args pos, noret sym = true ∧ c.ops = [.call (some sym) args none pos []] ∧
-    ss.fine (Op.call (some sym) args none pos []).reads = true ∧ ∀ c', step S (c.ops, c.x, ss) = .ok c' → Reach S c0 c')
+    ss.fine (Op.call (some sym) args none pos []).reads = true ∧ ∀ c', step S (c.ops, c.x, ss) = .ok c' → Reach S c0 (goes S c.i (c.ops, c.x, ss)) c')
 
 /-- Where the source goes from there, the run comes. -/
-theorem Src.Valid.step {S : Prog} {c0 c' : Conf E} {c : Src} (h : c.Valid S c0 ss) (hs : step S (c.ops, c.x, ss) = .ok c') : Reach S c0 c' := by
+theorem Src.Valid.step {S : Prog} {c0 c' : Conf E} {c : Src} (h : c.Valid S c0 ss) (hs : step S (c.ops, c.x, ss) = .ok c') :
+    Reach S c0 (goes S c.i (c.ops, c.x, ss)) c' := by
   rcases h with ⟨_, _, h⟩ | ⟨_, _, _, _, _, _, _, _, h⟩
   · exact h.step hs
   · exact h _ hs
 
 variable {w : Pair} {c0 : Conf E} {c : Src}
 
-theorem at_valid {S : Prog} {i : Nat} (h : Reach S c0 (at_ S i ss)) : (Src.at_ S i).Valid S c0 ss := .inl ⟨rfl, rfl, h⟩
+theorem at_valid {S : Prog} {i : Nat} (h : Reach S c0 i (at_ S i ss)) : (Src.at_ S i).Valid S c0 ss := .inl ⟨rfl, rfl, h⟩
+
+/-- An operation behind which the program goes on in the text: the block stays the same. -/
+theorem goes_on {S : Prog} {ss' : State E} {op : Op} (h : ∀ r x, step S (op :: r, x, ss) = .ok (r, x, ss')) (i : Nat) (r : List Op) (x : Exit) :
+    goes S i (op :: r, x, ss) = i := by
+  have no {v w} (hs : ∀ r x, step S (op :: r, x, ss) = throw_ S v w ss) : False := by
+    unfold throw_ at hs
+    split at hs
+    · have := (h [] .trap).symm.trans (hs [] .trap); simp at this
+    · rename_i a j _ _
+      have := (h (op :: S.blocks[j]!.ops) .trap).symm.trans (hs _ _)
+      simp only [at_, Except.ok.injEq, Prod.mk.injEq] at this
+      have := congrArg List.length this.1; simp at this
+  have hf : ss.fine op.reads = true := by
+    by_cases hf : ss.fine op.reads = true
+    · exact hf
+    · have := (h [] .trap).symm.trans (step_fault (by exact hf)); simp at this
+  cases op with
+  | guard c sym args pos =>
+    simp only [goes]
+    split
+    · rfl
+    · rename_i h0
+      exfalso
+      cases hr : E.call ss.world (some sym) (args.map ss.val) pos (ss.finds S []) with
+      | thrown v w => exact no (v := v) (w := w) fun r x => by rw [step_act (by exact hf)]; simp only [act, h0, ite_false, hr]
+      | _ => have := (h [] .trap).symm.trans (step_act (by exact hf)); simp only [act, h0, ite_false, hr] at this; cases this
+  | call f args dst pos seen =>
+    simp only [goes]
+    split
+    · rename_i v w hr; exact (no (v := v) (w := w) fun r x => by rw [step_act (by exact hf)]; simp only [act, hr]).elim
+    · rfl
+  | _ => rfl
 
 theorem next_valid {S : Prog} {ss' : State E} {op : Op} {r : List Op} (h : c.Valid S c0 ss) (ho : c.ops = op :: r)
-    (hs : step S (op :: r, c.x, ss) = .ok (r, c.x, ss'))
+    (hs : ∀ r x, step S (op :: r, x, ss) = .ok (r, x, ss'))
     (hn : ∀ sym args pos seen, op ≠ .call (some sym) args none pos seen ∨ noret sym = false) : (⟨true, c.i, c.p + 1, r, c.x⟩ : Src).Valid S c0 ss' := by
-  have hr := h.step (by rw [ho]; exact hs)
+  have hr := h.step (by rw [ho]; exact hs _ _)
+  rw [ho, goes_on hs] at hr
   rcases h with ⟨h1, h2, h3⟩ | ⟨_, _, sym, args, pos, h3, h4, _⟩
   · left
     refine ⟨?_, h2, hr⟩
@@ -647,7 +697,7 @@ theorem Src.Valid.header {S : Prog} (h : c.Valid S c0 ss) (H : HeadersOk S c0) {
     E.canRead ss.world (.header (ss.val b)) = true := by
   rcases h with ⟨ho, hx, h⟩ | ⟨_, hx, sym, args, pos, _, ho, hf, _⟩
   · rw [hx] at ha
-    exact H b _ h c.i (S.blocks[c.i]!.ops.take c.p) (by rw [ho]; exact (List.take_append_drop ..).symm) hx.symm ha
+    exact H b _ _ h ha
   · rw [ho, hx] at ha
     cases ha with
     | here h => exact (List.all_eq_true.1 hf) _ h
@@ -771,8 +821,8 @@ theorem alone_sound (H : w.Ok c0) (I : Inv cut y ρ ss ts) {c' : Src} {y' : Sym}
       simp only [Option.some.injEq, Prod.mk.injEq] at h
       obtain ⟨rfl, rfl⟩ := h
       obtain ⟨ss', h1, h2⟩ := sMove_go H.killed I hf' hm
-      have h1' : step w.S (op :: r, x, ss) = .ok (r, x, ss') := (hs r x).symm.trans (h1 r x)
-      refine ⟨1, ss', step_ok h1', fun _ => Nat.le_refl _, h2, next_valid hv rfl h1' ?_⟩
+      have h1' (r x) : step w.S (op :: r, x, ss) = .ok (r, x, ss') := (hs r x).symm.trans (h1 r x)
+      refine ⟨1, ss', step_ok (h1' r x), fun _ => Nat.le_refl _, h2, next_valid hv rfl h1' ?_⟩
       intro sym args pos seen
       left; intro he; subst he
       have : op' = .call (some sym) args none pos seen := by rw [hop, pure_none]; simp
@@ -783,7 +833,15 @@ theorem alone_sound (H : w.Ok c0) (I : Inv cut y ρ ss ts) {c' : Src} {y' : Sym}
       obtain ⟨c, rfl, hc, hn⟩ := sMove_fails I hm
       obtain ⟨h1, h2⟩ := guard_fails (P := w.S) (ops := r) (x := x) hc hn hf'
       have h3 := (hs r x).symm.trans h1
-      exact ⟨0, ss, step_same h3, by simp, I, .inr ⟨rfl, rfl, sym, args, pos, hn, rfl, h2, fun c' h => hv.step (h3.trans h)⟩⟩
+      refine ⟨0, ss, step_same h3, by simp, I, .inr ⟨rfl, rfl, sym, args, pos, hn, rfl, h2, fun c' h => ?_⟩⟩
+      have he : op = .guard c sym args pos := by
+        revert hop; split
+        · exact fun e => (pure_guard e.symm)
+        · exact fun e => e.symm
+      subst he
+      have := hv.step (h3.trans h)
+      rwa [show goes w.S i (Op.guard c sym args pos :: r, x, ss) = goes w.S i ([Op.call (some sym) args none pos []], .trap, ss) from
+        guard_goes hc hn h2 (by exact h)] at this
   · rename_i ho
     simp only at ho; subst ho
     split at h
@@ -801,13 +859,17 @@ theorem alone_sound (H : w.Ok c0) (I : Inv cut y ρ ss ts) {c' : Src} {y' : Sym}
         split at h
         · rename_i hk; simp only [Option.some.injEq, Prod.mk.injEq] at h
           obtain ⟨rfl, rfl⟩ := h
-          rw [ite_eq_left ((I.condS hu hk).2 rfl)] at hb
-          exact ⟨1, ss, step_ok hb, fun _ => Nat.le_refl _, I, at_valid (hv.step hb)⟩
+          have h0 := (I.condS hu hk).2 rfl
+          rw [ite_eq_left h0] at hb
+          have := hv.step hb; simp only [goes, ite_eq_left h0] at this
+          exact ⟨1, ss, step_ok hb, fun _ => Nat.le_refl _, I, at_valid this⟩
         · split at h
           · rename_i hk; simp only [Option.some.injEq, Prod.mk.injEq] at h
             obtain ⟨rfl, rfl⟩ := h
-            rw [ite_eq_right (fun h => by have := (I.condS hu hk).1 h; cases b <;> simp at this)] at hb
-            exact ⟨1, ss, step_ok hb, fun _ => Nat.le_refl _, I, at_valid (hv.step hb)⟩
+            have h0 : ¬ ss.val e ≠ 0 := fun h => by have := (I.condS hu hk).1 h; cases b <;> simp at this
+            rw [ite_eq_right h0] at hb
+            have := hv.step hb; simp only [goes, ite_eq_right h0] at this
+            exact ⟨1, ss, step_ok hb, fun _ => Nat.le_refl _, I, at_valid this⟩
           · simp at h
       · simp at h
     · simp at h
@@ -915,24 +977,24 @@ def Event (S T : Prog) (cut : Nat → Option (Nat × Nat)) (y : Sym) (o : Option
   (∀ r x, step S (sop :: r, x, ss) = .error .fault) ∨
   (∃ q, q ≠ .wrong ∧ (∀ r x, step S (sop :: r, x, ss) = .error q) ∧ ∀ r x, step T (op :: r, x, ts) = .error q) ∨
   (∃ i j y' ρ' ss' ts', (j, y') ∈ y.thrown T.killed ∧ op.throws = true ∧ cut j = some (i, 0) ∧
-    (∀ r x, step S (sop :: r, x, ss) = .ok (at_ S i ss')) ∧ (∀ r x, step T (op :: r, x, ts) = .ok (at_ T j ts')) ∧ Inv cut y' ρ' ss' ts') ∨
+    (∀ r x, step S (sop :: r, x, ss) = .ok (at_ S i ss') ∧ ∀ k, goes S k (sop :: r, x, ss) = i) ∧ (∀ r x, step T (op :: r, x, ts) = .ok (at_ T j ts')) ∧ Inv cut y' ρ' ss' ts') ∨
   (∃ y' ρ' ss' ts', o = some y' ∧ (∀ sym args pos seen, sop ≠ .call (some sym) args none pos seen ∨ noret sym = false) ∧
     (∀ r x, step S (sop :: r, x, ss) = .ok (r, x, ss')) ∧ (∀ r x, step T (op :: r, x, ts) = .ok (r, x, ts')) ∧ Inv cut y' ρ' ss' ts')
 
 theorem thrown_sound {S T : Prog} (hk : S.killed = []) (I : Inv cut y ρ ss ts) {v : W} {w : E.World} (hv : v ≠ 0) {o : Option Sym}
     {sop op : Op} (h1 : ∀ r x, step S (sop :: r, x, ss) = throw_ S v w ss) (h2 : ∀ r x, step T (op :: r, x, ts) = throw_ T v w ts)
-    (ht : op.throws = true) : Event S T cut y o sop op ss ts := by
+    (hg : ∀ r x k, goes S k (sop :: r, x, ss) = (ss.tries.map (·.2)).headD k) (ht : op.throws = true) : Event S T cut y o sop op ss ts := by
   have htr := I.tries
   unfold throw_ at h1 h2
-  revert h1 h2
+  revert h2 h1 hg
   generalize hs : ss.tries = ls at htr
   generalize ht' : ts.tries = lt at htr
   generalize hy : y.tries = ly at htr
   match ly, ls, lt, htr with
-  | [], [], [], _ => intro h1 h2; exact .inr (.inl ⟨_, by simp, h1, h2⟩)
+  | [], [], [], _ => intro h1 h2 _; exact .inr (.inl ⟨_, by simp, h1, h2⟩)
   | (o', h) :: r, (a, hs') :: rs, (b, ht'') :: rt, ⟨_, _, hj, hc, hr⟩ =>
     subst hj
-    intro h1 h2
+    intro h1 h2 hg
     have hI : Inv cut { y with
         s := putDst y.s (some excLoc) (.res y.nr), t := putDst (eraseAll y.t T.killed) (some excLoc) (.res y.nr), ew := y.ew + 1, eh := y.ew + 1
         nr := y.nr + 1, facts := (.op2 (.cmp .eq) (.res y.nr) (.cst 0), false) :: y.facts, tries := r, touched := [] }
@@ -947,7 +1009,7 @@ theorem thrown_sound {S T : Prog} (hk : S.killed = []) (I : Inv cut y ρ ss ts) 
       · exact I.facts_mono w [v] u b hm
     refine .inr (.inr (.inl ⟨hs', ht'', _, _, _, _, ?_, ht, hc, ?_, h2, hI⟩))
     · simp only [Sym.thrown, hy, List.mem_singleton]; rfl
-    · intro r x; rw [h1 r x, hk, kill_nil]; rfl
+    · intro r x; exact ⟨by rw [h1 r x, hk, kill_nil]; rfl, hg r x⟩
 
 theorem leave_go (a : Int) : ∀ {ly : List (Int × Nat)} {ls lt : List (W × Nat)} {tr : List (Int × Nat)}, TriesOk E cut ly ls lt →
     Sym.leave.go a ly = some tr → ∃ trs trt, leave (E.symAddr frameSym + BitVec.ofInt 64 a) ls = some trs ∧
@@ -1155,9 +1217,10 @@ theorem sameEvent_sound {w : Pair} (hk : w.S.killed = []) (I : Inv w.cut y ρ ss
           have hs := I.sames ha ha'
           cases hr : E.call ss.world (some sym) (args.map ss.val) pos (ss.finds w.S []) with
           | thrown v wd =>
-            refine thrown_sound hk I (E.thrown_ne _ _ _ _ _ _ _ hr) (w := wd) (fun r x => ?_) (fun r x => ?_) rfl
+            refine thrown_sound hk I (E.thrown_ne _ _ _ _ _ _ _ hr) (w := wd) (fun r x => ?_) (fun r x => ?_) (fun r x k => ?_) rfl
             · rw [aS]; simp only [act, h0, ite_false, hr]
             · rw [aT]; simp only [act, h0', ite_false, hs, I.world, hfi, hr]
+            · simp only [goes, h0, ite_false]
           | stop wd =>
             exact .inr (.inl ⟨.stopped wd, by simp, fun r x => by rw [aS]; simp only [act, h0, ite_false, hr],
               fun r x => by rw [aT]; simp only [act, h0', ite_false, hs, I.world, hfi, hr]⟩)
@@ -1180,9 +1243,10 @@ theorem sameEvent_sound {w : Pair} (hk : w.S.killed = []) (I : Inv w.cut y ρ ss
       cases hr : E.call ss.world f (args.map ss.val) pos (ss.finds w.S seen) with
       | thrown v wd =>
         rw [hr] at hsame; dsimp only at hsame
-        refine thrown_sound hk I (E.thrown_ne _ _ _ _ _ _ _ hr) (w := wd) (fun r x => ?_) (fun r x => ?_) rfl
+        refine thrown_sound hk I (E.thrown_ne _ _ _ _ _ _ _ hr) (w := wd) (fun r x => ?_) (fun r x => ?_) (fun r x k => ?_) rfl
         · rw [aS]; simp [act, hr]
         · rw [aT]; simp [act, hs, I.world, hfi, hsame]
+        · simp only [goes, hr]
       | stop wd =>
         rw [hr] at hsame; dsimp only at hsame
         exact .inr (.inl ⟨.stopped wd, by simp, fun r x => by rw [aS]; simp [act, hr], fun r x => by rw [aT]; simp [act, hs, I.world, hfi, hsame]⟩)
@@ -1220,7 +1284,7 @@ def Meet (w : Pair) (c0 : Conf E) (es : List (Nat × Sym)) (m : Bool) (cs ct : C
   Finishes w.S cs .fault ∨ (∃ r, r ≠ .wrong ∧ Finishes w.S cs r ∧ Finishes w.T ct r) ∨
   (∃ j y i p ρ ss ts a b, (j, y) ∈ es ∧ w.cut j = some (i, p) ∧ Inv w.cut y ρ ss ts ∧
     Steps w.S a cs (w.S.blocks[i]!.ops.drop p, w.S.blocks[i]!.exit, ss) ∧ (m = true ∨ a ≥ 1) ∧ Steps w.T b ct (at_ w.T j ts) ∧ b ≥ 1 ∧
-    Reach w.S c0 (w.S.blocks[i]!.ops.drop p, w.S.blocks[i]!.exit, ss))
+    Reach w.S c0 i (w.S.blocks[i]!.ops.drop p, w.S.blocks[i]!.exit, ss))
 
 theorem Meet.stepS {es m m' a} {cs cs' ct : Conf E} (h : Steps w.S a cs cs') (hm : m' = true → m = true ∨ a ≥ 1)
     (M : Meet w c0 es m' cs' ct) : Meet w c0 es m cs ct := by
@@ -1364,8 +1428,9 @@ theorem op_sound (H : w.Ok c0) (ih : Sound w c0 go) (I : Inv w.cut y ρ ss ts) (
     rcases sameEvent_sound H.killed I hf hft he with h1 | ⟨q, h0, h1, h2⟩ | ⟨i, j, y', ρ', ss', ts', h1, _, h3, h4, h5, h6⟩ | ⟨y', ρ', ss', ts', h1, _⟩
     · rw [ho]; exact .inl (step_end (h1 _ _))
     · rw [ho]; exact .inr (.inl ⟨q, h0, step_end (h1 _ _), step_end (h2 _ _)⟩)
-    · have hr := hv.step (by rw [ho]; exact h4 _ _)
-      rw [ho]; exact .inr (.inr ⟨j, y', i, 0, ρ', ss', ts', 1, 1, h1, h3, h6, step_ok (h4 _ _), .inr (Nat.le_refl _), step_ok (h5 _ _), Nat.le_refl _, hr⟩)
+    · have hr := hv.step (by rw [ho]; exact (h4 _ _).1)
+      rw [ho, (h4 _ _).2] at hr
+      rw [ho]; exact .inr (.inr ⟨j, y', i, 0, ρ', ss', ts', 1, 1, h1, h3, h6, step_ok (h4 _ _).1, .inr (Nat.le_refl _), step_ok (h5 _ _), Nat.le_refl _, hr⟩)
     · simp at h1
   · rename_i ys he
     obtain ⟨l, l', hl, hw, rfl⟩ := both_ok h
@@ -1373,11 +1438,12 @@ theorem op_sound (H : w.Ok c0) (ih : Sound w c0 go) (I : Inv w.cut y ρ ss ts) (
     rcases sameEvent_sound H.killed I hf hft he with h1 | ⟨q, h0, h1, h2⟩ | ⟨i, j, y', ρ', ss', ts', h1, h2, h3, h4, h5, h6⟩ | ⟨y', ρ', ss', ts', h1, hn, h2, h3, h4⟩
     · rw [ho]; exact .inl (step_end (h1 _ _))
     · rw [ho]; exact .inr (.inl ⟨q, h0, step_end (h1 _ _), step_end (h2 _ _)⟩)
-    · have hr := hv.step (by rw [ho]; exact h4 _ _)
+    · have hr := hv.step (by rw [ho]; exact (h4 _ _).1)
+      rw [ho, (h4 _ _).2] at hr
       rw [h2] at hl; simp only [ite_true] at hl; subst hl
-      rw [ho]; exact .inr (.inr ⟨j, y', i, 0, ρ', ss', ts', 1, 1, List.mem_append_left _ h1, h3, h6, step_ok (h4 _ _), .inr (Nat.le_refl _), step_ok (h5 _ _), Nat.le_refl _, hr⟩)
+      rw [ho]; exact .inr (.inr ⟨j, y', i, 0, ρ', ss', ts', 1, 1, List.mem_append_left _ h1, h3, h6, step_ok (h4 _ _).1, .inr (Nat.le_refl _), step_ok (h5 _ _), Nat.le_refl _, hr⟩)
     · simp only [Option.some.injEq] at h1; subst h1
-      have M := ih hw h4 (next_valid hv ho (h2 _ _) hn)
+      have M := ih hw h4 (next_valid hv ho h2 hn)
       have M' := (M.stepS (step_ok (h2 sr c.x)) (m := c.moved) (fun _ => .inr (Nat.le_refl _))).stepT (step_ok (h3 r tx))
       rw [ho]; exact M'.mono (fun x hx => List.mem_append_right _ hx)
 
@@ -1466,16 +1532,18 @@ theorem exit_sound (H : w.Ok c0) (ih : Sound w c0 go) (I : Inv w.cut y ρ ss ts)
         · exact .inl (step_end hs)
         rw [hx] at hs
         have hs : step w.S (c.ops, c.x, ss) = .ok (at_ w.S (if ss.val e' ≠ 0 then t' else f') ss) := by rw [hx]; exact hs
+        have hv := hv.step hs
+        rw [ho, hx] at hv; simp only [goes] at hv
         by_cases ht : ts.val e ≠ 0
         · have : (if ss.val e' ≠ 0 then t' else f') = (if b = b' then t' else f') := by
             by_cases hb : b = b' <;> simp_all
-          rw [this] at hs
-          exact ((way (at_valid (hv.step hs)) I (by rw [ite_eq_left ht]) hl).stepS (step_ok hs) (fun _ => .inr (Nat.le_refl _))).mono
+          rw [this] at hs hv
+          exact ((way (at_valid hv) I (by rw [ite_eq_left ht]) hl).stepS (step_ok hs) (fun _ => .inr (Nat.le_refl _))).mono
             (fun x hx => List.mem_append_left _ hx)
         · have : (if ss.val e' ≠ 0 then t' else f') = (if b = b' then f' else t') := by
             by_cases hb : b = b' <;> simp_all
-          rw [this] at hs
-          exact ((way (at_valid (hv.step hs)) I (by rw [ite_eq_right ht]) hl').stepS (step_ok hs) (fun _ => .inr (Nat.le_refl _))).mono
+          rw [this] at hs hv
+          exact ((way (at_valid hv) I (by rw [ite_eq_right ht]) hl').stepS (step_ok hs) (fun _ => .inr (Nat.le_refl _))).mono
             (fun x hx => List.mem_append_right _ hx)
       · exact alone_ h
     · exact alone_ h
@@ -1558,7 +1626,9 @@ theorem exit_sound (H : w.Ok c0) (ih : Sound w c0 go) (I : Inv w.cut y ρ ss ts)
             simp only [kill_nil, H.killed, Bool.false_eq_true, ite_false] at h''
             have I' := I.entered wd w.T.killed (ss.clock + ([] : List Nat).length) (ts.clock + w.T.killed.length) (tr := (o, h') :: y.tries)
               (trs := (ss.val a', hh) :: ss.tries) (trt := (ss.val a', h') :: ts.tries) ⟨e2.symm, rfl, rfl, hcut, I.tries⟩
-            refine ((ih h I' (at_valid (hv.step h''))).stepT (step_same ?_)).stepS (step_ok h'') (fun _ => .inr (Nat.le_refl _))
+            have hv := hv.step h''
+            rw [ho, hx] at hv
+            refine ((ih h I' (at_valid hv)).stepT (step_same ?_)).stepS (step_ok h'') (fun _ => .inr (Nat.le_refl _))
             rw [aT, aJ]; rfl
         · simp at h
       · simp at h
@@ -1728,11 +1798,11 @@ structure Checked (w : Pair) (cs : Cuts) : Prop where
 variable {cs : Cuts} {j : Nat} {k : Cut}
 
 theorem checkCut_meet (h : Checked w cs) (hh : w.heads ≠ none → HeadersOk w.S c0) (hc : cs[j]? = some (some k)) (ht : k.True cs.pos ss ts)
-    (hr : Reach w.S c0 (k.conf w.S ss)) :
+    (hr : Reach w.S c0 k.at_.1 (k.conf w.S ss)) :
     Finishes w.S (k.conf w.S ss) .fault ∨
     (∃ r, r ≠ .wrong ∧ Finishes w.S (k.conf w.S ss) r ∧ Finishes w.T (at_ w.T j ts) r) ∨
     (∃ j' k' ss' ts' a b, cs[j']? = some (some k') ∧ k'.True cs.pos ss' ts' ∧ a ≥ 1 ∧ b ≥ 1 ∧
-      Steps w.S a (k.conf w.S ss) (k'.conf w.S ss') ∧ Steps w.T b (at_ w.T j ts) (at_ w.T j' ts') ∧ Reach w.S c0 (k'.conf w.S ss')) := by
+      Steps w.S a (k.conf w.S ss) (k'.conf w.S ss') ∧ Steps w.T b (at_ w.T j ts) (at_ w.T j' ts') ∧ Reach w.S c0 k'.at_.1 (k'.conf w.S ss')) := by
   have H : w.Ok c0 := ⟨h.killed, fun hs e => ⟨h.heads hs e, hh (by rw [e]; simp)⟩⟩
   obtain ⟨u, h'⟩ := h.cuts j k hc
   unfold checkCut at h'
@@ -1767,7 +1837,7 @@ theorem checkCut_meet (h : Checked w cs) (hh : w.heads ≠ none → HeadersOk w.
 read or write where nothing is, it ends with a result if and only if the target ends with it: the same values and the same world, the same
 error, the same crash. -/
 theorem checked_sound (h : Checked w cs) (hh : w.heads ≠ none → HeadersOk w.S c0) (hc : cs[j]? = some (some k)) (ht : k.True cs.pos ss ts)
-    (hr : Reach w.S c0 (k.conf w.S ss)) (hf : ¬ EndsWith w.S (k.conf w.S ss) .fault) (r : Result E) :
+    (hr : Reach w.S c0 k.at_.1 (k.conf w.S ss)) (hf : ¬ EndsWith w.S (k.conf w.S ss) .fault) (r : Result E) :
     EndsWith w.S (k.conf w.S ss) r ↔ EndsWith w.T (at_ w.T j ts) r := by
   constructor
   · rintro ⟨n, hn⟩
@@ -1789,7 +1859,7 @@ theorem checked_sound (h : Checked w cs) (hh : w.heads ≠ none → HeadersOk w.
 
 /-- It never ends `wrong`: no place behind the end, no return inside a try, no try that is left without being active or entered twice. -/
 theorem checked_ends (h : Checked w cs) (hh : w.heads ≠ none → HeadersOk w.S c0) (hc : cs[j]? = some (some k)) (ht : k.True cs.pos ss ts)
-    (hr : Reach w.S c0 (k.conf w.S ss)) : ¬ EndsWith w.S (k.conf w.S ss) .wrong := by
+    (hr : Reach w.S c0 k.at_.1 (k.conf w.S ss)) : ¬ EndsWith w.S (k.conf w.S ss) .wrong := by
   rintro ⟨n, hn⟩
   induction n using Nat.strongRecOn generalizing j k ss ts with
   | ind n ih =>

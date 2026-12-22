@@ -30,10 +30,10 @@ def places():
         n, want = open(f).read().count('Ins("store"'), known.get(os.path.basename(f), 0)
         if n != want: out.append(f"{f}: {n} places write memory, {want} were looked at: does one of them write a length or a data pointer?")
         for off in re.findall(r"\.store\(\w+, (list_len_off|list_data_off)", open(f).read()): out.append(f"{f}: a store to {off}")
-    words = int(re.search(r"def tryWords : Nat := (\d+)", read("proofs/Zepto/Check.lean")).group(1))  # framesOk
+    words = int(re.search(r"def tryWords : Nat := (\d+)", read("proofs/Zepto/Statement.lean")).group(1))  # framesOk
     asm = read("native/rt/sys_arm64.h"); asm = asm[asm.index('ASM_FN("rt_try_enter")'):asm.index('ASM_FN("rt_unwind")')]
     size = max(int(k) + (16 if op == "stp" else 8) for op, k in re.findall(r"(stp|str) [^\[]*\[x0, #(\d+)\]", asm))
-    if size != 8 * words: out.append(f"native/rt/sys_arm64.h: rt_try_enter writes {size} bytes, tryWords in Zepto/Check.lean says {8 * words}")
+    if size != 8 * words: out.append(f"native/rt/sys_arm64.h: rt_try_enter writes {size} bytes, tryWords in Zepto/Statement.lean says {8 * words}")
     if not re.search(r"frame_words \+= " + str(words) + r"\b", read("selfgen/gen.zepto")): out.append(f"selfgen/gen.zepto: a try has not {words} words in the frame")
     text = read("proofs/COVERAGE.md")
     names = re.findall(r"`(\w+\.(?:c|h|zepto)):(\w+)`", text)  # `file:name`, and in the first table `file` `name`, `name`

@@ -467,8 +467,12 @@ static void msort_gen_u64(u64 *dst, u64 *src, i64 n, Desc *d, i64 rev) {
     }
     i64 i = 0, j = m, k = 0;
     while (i < m && j < n) {
-        if (lt_gen_u64(src[j], src[i], d, rev)) dst[k++] = src[j++];
-        else dst[k++] = src[i++];
+        if (lt_gen_u64(src[j], src[i], d, rev)) {
+            __asm__ volatile(""); // a jump, not a select: behind it the next two are loaded and compared before this answer is certain
+            dst[k++] = src[j++];
+        } else {
+            dst[k++] = src[i++];
+        }
     }
     if (i < m) memcpy(dst + k, src + i, (size_t)(m - i) * 8);
     else if (j < n) memcpy(dst + k, src + j, (size_t)(n - j) * 8);

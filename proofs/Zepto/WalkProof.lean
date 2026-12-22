@@ -1,5 +1,6 @@
 import Zepto.SimpProof
 import Zepto.Walk
+import Zepto.Statement
 /-! What `walk` accepts is right: from places that match, both programs come to the same end, or to places that match again. -/
 namespace Zepto
 open Std (HashMap)
@@ -473,10 +474,6 @@ theorem sMove_fails (I : Inv cut y ρ ss ts) {op : Op} {sym : String} {args : Li
       split at h <;> (try split at h) <;> (try split at h) <;> simp at h
 
 /-! ## Steps of a program -/
-
-abbrev Conf (E : Env) := List Op × Exit × State E
-
-def at_ (P : Prog) (j : Nat) (s : State E) : Conf E := (P.blocks[j]!.ops, P.blocks[j]!.exit, s)
 
 /-- From c the program is in c' after a steps. -/
 def Steps (P : Prog) (a : Nat) (c c' : Conf E) : Prop := ∀ k, run P (k + a) c.1 c.2.1 c.2.2 = run P k c'.1 c'.2.1 c'.2.2
@@ -1307,9 +1304,6 @@ theorem run_mono {P : Prog} : ∀ {n : Nat} {ops : List Op} {x : Exit} {s : Stat
       | ret vs => simpa [run] using h
       | trap => simpa [run] using h
       | enter a pos t h' => simp only [run] at h ⊢; split at h <;> simp_all
-
-/-- The program ends with r. -/
-def EndsWith (P : Prog) (c : Conf E) (r : Result E) : Prop := ∃ n, run P n c.1 c.2.1 c.2.2 = some r
 
 theorem run_det {P : Prog} {c : Conf E} {n m : Nat} {r r' : Result E} (h : run P n c.1 c.2.1 c.2.2 = some r)
     (h' : run P m c.1 c.2.1 c.2.2 = some r') : r = r' := by

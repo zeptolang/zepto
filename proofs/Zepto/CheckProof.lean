@@ -40,9 +40,6 @@ theorem accept_ok {S T : Prog} {cs : Cuts} {entry : Nat} {start : List (Nat × N
           refine ⟨c, ?_, badCut_none hb (by simpa using hk), by simpa using he⟩
           rw [Option.join_eq_some_iff] at hc; exact hc
 
-/-- The beginning of a program whose last block is the entry. -/
-def begin_ (P : Prog) (s : State E) : Conf E := at_ P (P.blocks.size - 1) s
-
 /-- Started with the same registers. -/
 theorem same_sound {S T : Prog} {cs : Cuts} {entry : Nat} {stay : Nat × Nat → Bool} {u : Unit} (h : accept S T cs entry [] stay = .ok u)
     (hs : ((cs[entry]?).join.any fun c => c.facts.isEmpty && c.rel.all fun (l, t) => t == .reg l) = true) (s : State E) (ht : s.tries = [])
@@ -127,25 +124,6 @@ theorem start_sound {S T : Prog} {cs : Cuts} {entry : Nat} {start : List (Nat ×
     exact this
 
 /-! ## bridge -/
-
-/-- The places that a run comes to. -/
-inductive Reach (P : Prog) (c0 : Conf E) : Conf E → Prop
-  | start : Reach P c0 c0
-  | go {op ops x s s'} : Reach P c0 (op :: ops, x, s) → stepOp P op s = .go s' → Reach P c0 (ops, x, s')
-  | catch_ {op ops x s s' h} : Reach P c0 (op :: ops, x, s) → stepOp P op s = .catch_ h s' → Reach P c0 (at_ P h s')
-  | jmp {t s} : Reach P c0 ([], .jmp t, s) → Reach P c0 (at_ P t s)
-  | br {e t f s} : Reach P c0 ([], .br e t f, s) → Reach P c0 (at_ P (if s.val e ≠ 0 then t else f) s)
-  | enter {a pos t h s v w} : Reach P c0 ([], .enter a pos t h, s) → E.call s.world (some "rt_try_enter") [s.val a] pos = .ret v w →
-      Reach P c0 (at_ P t ⟨killLocs w P.killed s.loc, w, (s.val a, h) :: s.tries⟩)
-
-/-- An assumption on the instructions: every load that they mark as one of a header word reads the header of a list or string. -/
-def HeadersOk (P : Prog) (c0 : Conf E) : Prop :=
-  ∀ d e a ops x s, Reach P c0 (.set d (.hdr e a) :: ops, x, s) → E.hdr s.world (s.val a) = E.load s.world 8 (s.val a)
-
-/-- The result with the registers that a function gives back besides. -/
-def Result.with_ (l : List W) : Result E → Result E
-  | .ret vs w => .ret (vs ++ l) w
-  | r => r
 
 def Next.map_ : Next E → (Result E → Result E) → Next E
   | .done r, f => .done (f r)
@@ -384,15 +362,6 @@ theorem checkTidy_sound {f : Fn} (h : checkTidy f = .ok ()) : ∃ S P, f.after.p
   · simp [throw, throwThe, MonadExceptOf.throw] at h
   rename_i hsame
   exact ⟨S, P, hS, hP, fun E s hs => same_sound h (by simpa using hsame) s hs⟩
-
-/-- The machine code T, entered at its block `entry`, does what S does. For every environment and every state of the machine at the entry there
-is a state of S with the same memory, in which the parameters hold what the calling convention put into their places (`start`), and from
-there on: S never ends `wrong`, and T ends with r if and only if S does, and besides it gives back the registers `kept` as it found them.
-`HeadersOk` is the assumption on the instructions, `I`. -/
-def Runs (I S T : Prog) (entry : Nat) (start : List (Nat × Nat)) (kept : List Nat) : Prop :=
-  ∀ (E : Env) (m : State E), m.tries = [] →
-    ∃ s : State E, s.world = m.world ∧ s.tries = [] ∧ (∀ l r, (l, r) ∈ start → s.loc r = m.loc l) ∧ ¬ EndsWith S (begin_ S s) .wrong ∧
-      (HeadersOk I (begin_ I s) → ∀ r, EndsWith T (at_ T entry m) r ↔ ∃ r', EndsWith S (begin_ S s) r' ∧ r = r'.with_ (kept.map m.loc))
 
 /-- S and P agree, P and Q are two readings of the same instructions, and T is accepted as the code of Q. -/
 theorem code_sound {S P Q T : Prog} {cs : Cuts} {entry : Nat} {start : List (Nat × Nat)} {stay : Nat × Nat → Bool} {kept : List Nat}

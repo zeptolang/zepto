@@ -1,5 +1,5 @@
 import Zepto.Gen
-import Zepto.Arm
+import Zepto.Statement
 /-! What `zcheck` does with one function. -/
 namespace Zepto
 open Std (HashMap HashSet)
@@ -126,11 +126,6 @@ def checkOpt (f : Fn) : Except String Unit := do
   let cs ← optCuts f S T
   if !((cs[T.blocks.size - 1]?).join.any fun c => c.facts.isEmpty && c.rel.all fun (l, t) => t == .reg l) then throw "the claims at the start"
   accept S T cs (T.blocks.size - 1) []
-
-/-- Where the calling convention puts the parameters, and the registers that the function must leave as they were: location of the machine,
-register of the source. -/
-def armStart (f : Fn) : List (Nat × Nat) :=
-  (argLocs inLoc (f.params.map fun p => f.after.float[p]!)).zip f.params ++ keptLocs.map fun l => (l, keptReg l)
 
 /-- Where the code keeps the values: the registers that calls keep, and where the prologue saves them; the homes of the registers of the IR;
 the parameters and the kept registers at the start; and the places behind an instruction whose code takes several ways: block and

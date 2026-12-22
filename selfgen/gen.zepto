@@ -959,9 +959,7 @@ struct NG {
             let texts: [Expr] = []
             self.plus_parts(le, texts)
             self.plus_parts(re, texts)
-            let parts = [v.r for v in self.operands(texts)]
-            if len(parts) == 2 { return NVal(self.rt("strCat", t, parts), t) }
-            return NVal(of_parts(self, "strCatN", parts), t)  # one new text, not one per +
+            return NVal(sum_of(self, texts), t)  # one new text, not one per +
         }
         let a = self.operands([le, re])
         let l = a[0].r
@@ -1034,7 +1032,14 @@ struct NG {
                     let lit = if is_char(self, xs[0]) and is_char(self, xs[1]) { none } else { with_literal(self, xs, ops) }
                     if lit != none {
                         let x = self.expr(lit.0).r
-                        if ops[0] == "==" { is_literal(self, x, lit.1, th, el) } else { is_literal(self, x, lit.1, el, th) }
+                        if ops[0] == "==" { is_literal(self, x, lit.1, false, th, el) } else { is_literal(self, x, lit.1, false, el, th) }
+                        return
+                    }
+                }
+                Call(_, Field(_, _, name, _), _, _) => {
+                    let pre = if name == "startswith" { literal_prefix(self, name, self.argv(cond)) } else { none }
+                    if pre != none {
+                        is_literal(self, self.expr(pre.0).r, pre.1, true, th, el)
                         return
                     }
                 }

@@ -1,6 +1,7 @@
 // Start-up, system calls, errors, output, and the int and float helpers of runtime/rt.go.
 #include "desc.h"
 #include "fetch.h"
+#include "copy.h"
 #include "limit.h"
 #include "record.h"
 #include "rt.h"
@@ -298,10 +299,118 @@ static i64 fmt_int(u8 *end, i64 v) { // writes backwards from end, returns the l
     return end - p;
 }
 
+static const u64 powers10[20] = {
+    1ull, 10ull, 100ull, 1000ull, 10000ull, 100000ull, 1000000ull, 10000000ull, 100000000ull, 1000000000ull, 10000000000ull,
+    100000000000ull, 1000000000000ull, 10000000000000ull, 100000000000000ull, 1000000000000000ull, 10000000000000000ull,
+    100000000000000000ull, 1000000000000000000ull, 10000000000000000000ull};
+static i64 int_len(i64 v) { // of its text
+    u64 u = (v < 0 ? 0 - (u64)v : (u64)v) | 1; // 0 has one digit too; no power of ten above 1 is odd
+    i64 t = (64 - __builtin_clzll(u)) * 1233 >> 12;
+    return t + (u >= powers10[t]) + (v < 0);
+}
+
+// The digits of v < 10^8 as one word, the first one in the lowest byte: 4 + 4 digits, then 2 + 2, then 1 + 1, side by side.
+static u64 digits8(u64 v) {
+    u64 high = v / 10000, x = high | (v - high * 10000) << 32;
+    u64 q = (x * 10486 >> 20) & 0x0000007F0000007Full;
+    x = q | (x - q * 100) << 16;
+    q = (x * 103 >> 10) & 0x000F000F000F000Full;
+    return q | (x - q * 10) << 8;
+}
+
+// The length of the text of v >= 100 or v < 0, and in *w this text if it has at most eight digits and no sign, else 0.
+static i64 long_int_text(i64 v, u64 *w) {
+    if ((u64)v >= 100000000) return *w = 0, int_len(v);
+    u64 d = digits8((u64)v);
+    i64 zeros = __builtin_ctzll(d | 1ull << 63) & ~7;
+    *w = (d | 0x3030303030303030ull) >> zeros;
+    return 8 - (zeros >> 3);
+}
+static i64 put_int(u8 *q, i64 v) { // returns the length
+    i64 k = int_len(v);
+    fmt_int(q + k, v);
+    return k;
+}
+
 void rt_out_int(i64 v) {
     u8 b[24];
     i64 n = fmt_int(b + 24, v);
     rt_out(b + 24 - n, n);
+}
+
+// The length of the text of v, and in *w this text, its first byte lowest, if it is short, else 0.
+static i64 int_text(i64 v, u64 *w) {
+    if ((u64)v < 10) return *w = '0' + (u64)v, 1;
+    if ((u64)v >= 100) return long_int_text(v, w);
+    u64 t = (u64)v * 103 >> 10;
+    *w = (t | ((u64)v - 10 * t) << 8) + 0x3030;
+    return 2;
+}
+static i64 word_len(u64 w) { return 8 - (__builtin_clzll(w) >> 3); }
+// Writes the k bytes of w; up to `end` more may be written, what follows comes later.
+static void put_word(u8 *q, const u8 *end, u64 w, i64 k) {
+    if (end - q >= 8) {
+        __builtin_memcpy(q, &w, 8);
+        return;
+    }
+    if (k >= 4) {
+        u32 a = (u32)w, b = (u32)(w >> (8 * k - 32));
+        __builtin_memcpy(q, &a, 4);
+        __builtin_memcpy(q + k - 4, &b, 4);
+        return;
+    }
+    if (k & 2) {
+        u16 a = (u16)w;
+        __builtin_memcpy(q, &a, 2);
+        w >>= 16, q += 2;
+    }
+    if (k & 1) *q = (u8)w;
+}
+
+// The parts of a text: a[i] is a whole number if bit i of ints is set, else a Str *. parts_len gives the length of all and
+// keeps the digits of the first WORDS parts for put_parts.
+#define WORDS 12
+static i64 parts_len(const i64 *a, i64 n, u64 ints, u64 *w) {
+    i64 len = 0;
+    for (i64 i = 0; i < n; i++, ints >>= 1) {
+        u64 more;
+        if (ints & 1) len += int_text(a[i], i < WORDS ? &w[i] : &more);
+        else len += ((Str *)a[i])->len;
+    }
+    return len;
+}
+static void put_parts(u8 *q, const u8 *end, const i64 *a, i64 n, u64 ints, const u64 *w) {
+    for (i64 i = 0; i < n; i++, ints >>= 1) {
+        i64 k;
+        if (!(ints & 1)) {
+            Str *s = (Str *)a[i];
+            k = s->len;
+            copy_bytes(q, s->p, k);
+        } else if (i < WORDS && w[i]) {
+            k = word_len(w[i]);
+            put_word(q, end, w[i], k);
+        } else {
+            k = put_int(q, a[i]);
+        }
+        q += k;
+    }
+}
+
+// print: all its parts at once, with what stands between and behind them, straight into the buffer.
+void rt_out_parts(const i64 *a, i64 n, i64 ints) {
+    u64 w[WORDS];
+    i64 len = parts_len(a, n, (u64)ints, w);
+    if (rt_out_hook || len >= (i64)sizeof out_buf) {
+        for (i64 i = 0; i < n; i++) {
+            if ((u64)ints >> i & 1) rt_out_int(a[i]);
+            else rt_out_str((Str *)a[i]);
+        }
+        return;
+    }
+    rt_seen = true;
+    if (out_n + len > (i64)sizeof out_buf) flushOut();
+    put_parts(out_buf + out_n, out_buf + sizeof out_buf, a, n, (u64)ints, w);
+    out_n += len;
 }
 
 void rt_out_bool(i64 v) {

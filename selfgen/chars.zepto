@@ -233,17 +233,17 @@ fn with_literal(g: NG, xs: [Expr], ops: [str]) -> (Expr, str)? {
     return none
 }
 
-# is_literal goes to `yes` if the text x is v, a literal of at most 8 bytes, and to `no` if not: only a text of the same
-# length is looked at.
-fn is_literal(g: NG, x: int, v: str, yes: int, no: int) {
+# is_literal goes to `yes` if the text x is v, a literal of at most 8 bytes, or begins with it (prefix), and to `no` if
+# not: a text of another length (or a shorter one) is not looked at.
+fn is_literal(g: NG, x: int, v: str, prefix: bool, yes: int, no: int) {
     let n = len(v)
     let bs = v.bytes()
     if n == 0 {
-        g.brc(0, g.hdr(x, 0), no_reg, 0, yes, no)
+        if prefix { g.jmp(yes) } else { g.brc(0, g.hdr(x, 0), no_reg, 0, yes, no) }
         return
     }
     let same = g.new_block()
-    g.brc(0, g.hdr(x, 0), no_reg, n, same, no)
+    g.brc(if prefix { 5 } else { 0 }, g.hdr(x, 0), no_reg, n, same, no)
     g.enter(same)
     if n == 1 {
         let b = Ins("load", new_reg(g.f, 0), g.hdr(x, 8), imm=0, size=1)
@@ -263,19 +263,32 @@ fn literal_eq(g: NG, x: int, v: str, op: str) -> int {
         g.emit(i)
         return i.dst
     }
+    return literal_value(g, x, v, false, if op == "==" { 1 } else { 0 })
+}
+
+# literal_value is is_literal as a value: if_so, or 1 - if_so.
+fn literal_value(g: NG, x: int, v: str, prefix: bool, if_so: int) -> int {
     let res = new_reg(g.f, 0)
     let yes = g.new_block()
     let no = g.new_block()
     let dn = g.new_block()
-    is_literal(g, x, v, yes, no)
+    is_literal(g, x, v, prefix, yes, no)
     g.enter(yes)
-    g.mov(res, g.konst(if op == "==" { 1 } else { 0 }))
+    g.mov(res, g.konst(if_so))
     g.jmp(dn)
     g.enter(no)
-    g.mov(res, g.konst(if op == "==" { 0 } else { 1 }))
+    g.mov(res, g.konst(1 - if_so))
     g.jmp(dn)
     g.enter(dn)
     return res
+}
+
+# literal_prefix is the text and the literal of x.startswith("..."), if that has at most 8 bytes.
+fn literal_prefix(g: NG, name: str, argv: [Expr]) -> (Expr, str)? {
+    if name != "startswith" or len(argv) != 2 or g.vty(argv[0]).k != KStr or g.ends_in(argv[0]) { return none }
+    let v = str_lit_val(g, argv[1])
+    if v == none or len(v!) > 8 { return none }
+    return (argv[0], v!)
 }
 
 # char_eq is x == c or x != c for a text x and a character c of more than an index, or no_reg.

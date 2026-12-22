@@ -130,6 +130,9 @@ void list_push(List *l, u64 w) {
     ((u64 *)l->data)[l->len++] = w;
 }
 
+bool rt_same_bytes(const u8 *a, const u8 *b, i64 n) { return memcmp(a, b, (size_t)n) == 0; }
+i64 strEq(Str *a, Str *b) { return a->len == b->len && rt_same_bytes(a->p, b->p, a->len); }
+
 void *rt_box(u64 w) {
     u64 *p = rawalloc(8);
     *p = w;

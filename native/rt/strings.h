@@ -22,6 +22,8 @@ Str *strRepeat(Str *s, i64 n);
 i64 strHasLower(Str *s, Str *sub);
 i64 strHas(Str *s, Str *sub);
 i64 strEq(Str *a, Str *b);
+i64 strIs2(Str *s, i64 n, i64 both);
+i64 strIs4(Str *s, i64 n, i64 both);
 Str *str_next_line(Str *s, i64 *at);     // the line at byte *at (as str_splitlines cuts them), 0 at the end
 i64 strRuneLen(Str *s, i64 i);       // bytes of the character at byte i (1 for an invalid byte, 0 at the end)
 Str *strSub(Str *s, i64 i, i64 n);   // bytes [i, i+n), unchecked, sharing s

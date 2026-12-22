@@ -335,7 +335,7 @@ fn ptest(g: NG, q: Pattern, v0: NVal, fail_b: int) {
         if k == none { g.jmp(fail_b) } else { g.brc(0, v.r, no_reg, k!, ok, fail_b) }
         g.enter(ok)
     } elif q.kind == "lit" and prune(q.t!).k == KStr and len(str_lit_val(g, q.lit!)!) <= 8 {
-        is_literal(g, v.r, str_lit_val(g, q.lit!)!, ok, fail_b)
+        is_literal(g, v.r, str_lit_val(g, q.lit!)!, false, ok, fail_b)
         g.enter(ok)
     } elif q.kind == "lit" {
         let lit = g.expr(q.lit!)

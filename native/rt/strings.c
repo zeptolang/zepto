@@ -4,6 +4,7 @@
 // A slice of a string shares its bytes: it is a new header pointing into the old ones.
 #include "rt.h"
 #include "strings.h"
+#include "copy.h"
 #include "simd.h"
 #include "unicase.h"
 #include "uni.h"
@@ -71,38 +72,6 @@ static inline Str *two_byte(const u8 *p) {
         h->len = 2;
     }
     return h;
-}
-
-static inline void copy_bytes(u8 *d, const u8 *s, i64 n) {
-    if (n <= 8) {
-        if (n >= 4) {
-            u32 a, b;
-            __builtin_memcpy(&a, s, 4);
-            __builtin_memcpy(&b, s + n - 4, 4);
-            __builtin_memcpy(d, &a, 4);
-            __builtin_memcpy(d + n - 4, &b, 4);
-        } else if (n > 0) {
-            d[0] = s[0];
-            d[n >> 1] = s[n >> 1];
-            d[n - 1] = s[n - 1];
-        }
-        return;
-    }
-    if (n <= 32) {
-        u64 a, b;
-        __builtin_memcpy(&a, s, 8);
-        __builtin_memcpy(&b, s + n - 8, 8);
-        __builtin_memcpy(d, &a, 8);
-        __builtin_memcpy(d + n - 8, &b, 8);
-        if (n > 16) {
-            __builtin_memcpy(&a, s + 8, 8);
-            __builtin_memcpy(&b, s + n - 16, 8);
-            __builtin_memcpy(d + 8, &a, 8);
-            __builtin_memcpy(d + n - 16, &b, 8);
-        }
-        return;
-    }
-    memcpy(d, s, (size_t)n);
 }
 
 // A slice of n bytes. (A copy of the short ones, behind their headers, was not faster and took 12% more memory where a

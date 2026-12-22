@@ -2486,6 +2486,8 @@ define available_externally hidden void @rt_out_float(double %0) #0 {
 }
 ;;@rt_out_int
 declare hidden void @rt_out_int(i64) nounwind
+;;@rt_out_parts
+declare hidden void @rt_out_parts(ptr readonly, i64, i64) nounwind
 ;;@rt_out_str @rt_out
 define available_externally hidden void @rt_out_str(ptr readonly %0) #0 {
   %2 = getelementptr inbounds i8, ptr %0, i64 8
@@ -3110,6 +3112,38 @@ declare hidden i64 @strHas(ptr readonly, ptr readonly) nofree nounwind
 declare hidden i64 @strHasChar(ptr readonly, i64) nounwind
 ;;@strHasLower
 declare hidden i64 @strHasLower(ptr, ptr readonly) nounwind
+;;@strIs2
+define available_externally hidden i64 @strIs2(ptr readonly %0, i64 %1, i64 %2) nofree norecurse nosync  willreturn #0 {
+  %4 = getelementptr inbounds i8, ptr %0, i64 8
+  %5 = load ptr, ptr %4, align 8
+  %6 = load i16, ptr %5, align 1
+  %7 = getelementptr inbounds i8, ptr %5, i64 %1
+  %8 = getelementptr inbounds i8, ptr %7, i64 -2
+  %9 = load i16, ptr %8, align 1
+  %10 = zext i16 %9 to i64
+  %11 = shl nuw nsw i64 %10, 16
+  %12 = zext i16 %6 to i64
+  %13 = or disjoint i64 %11, %12
+  %14 = icmp eq i64 %13, %2
+  %15 = zext i1 %14 to i64
+  ret i64 %15
+}
+;;@strIs4
+define available_externally hidden i64 @strIs4(ptr readonly %0, i64 %1, i64 %2) nofree norecurse nosync  willreturn #0 {
+  %4 = getelementptr inbounds i8, ptr %0, i64 8
+  %5 = load ptr, ptr %4, align 8
+  %6 = load i32, ptr %5, align 1
+  %7 = getelementptr inbounds i8, ptr %5, i64 %1
+  %8 = getelementptr inbounds i8, ptr %7, i64 -4
+  %9 = load i32, ptr %8, align 1
+  %10 = zext i32 %9 to i64
+  %11 = shl nuw i64 %10, 32
+  %12 = zext i32 %6 to i64
+  %13 = or disjoint i64 %11, %12
+  %14 = icmp eq i64 %13, %2
+  %15 = zext i1 %14 to i64
+  ret i64 %15
+}
 ;;@strIsChar @char_str_long @strEq
 define available_externally hidden i64 @strIsChar(ptr %0, i64 %1) #0 {
   %3 = icmp ult i64 %1, 256

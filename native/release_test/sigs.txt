@@ -415,6 +415,7 @@ rt_out	void	ptr,i64	nounwind
 rt_out_bool	void	i64	nounwind
 rt_out_float	void	double	nounwind
 rt_out_int	void	i64	nounwind
+rt_out_parts	void	ptr,i64,i64	nounwind
 rt_out_str	void	ptr	nounwind
 rt_pad	ptr	ptr,ptr,i64,i64	nounwind
 rt_parse_float	i64	ptr,i64,ptr	nofree norecurse nosync nounwind memory(argmem: readwrite)

@@ -144,14 +144,31 @@ class Gen:
             near += [x + b'a', x[:-1], x[1:]]
             for k in range(len(x)): near.append(x[:k] + bytes([x[k] ^ 1 << r.randrange(8)]) + x[k + 1:])
         return text, near
+    def sums(self):
+        """f-strings and sums with whole numbers beside a join of the text of every part, and startswith beside a slice"""
+        r = self.r; text = 'fn sums(a: int, b: int, s: str, x: float, t: bool) -> int {\n    let bad = 0\n    let g = whole("0123456789") * (a % 40)\n    let old = ""\n'
+        ps = [('a', 'str(a)'), ('b', 'str(b)'), ('a // 1000', 'str(a // 1000)'), ('b % 100', 'str(b % 100)'), ('-(b % 7)', 'str(-(b % 7))'), ('s', 's'), ('x', 'str(x)'), ('t', 'str(t)'), ('s[:3]', 's[:3]'), ('g', 'g')]
+        for _ in range(25):
+            f, plus, all = '', [], []
+            for _ in range(r.randint(1, 9)):
+                if r.random() < 0.4:
+                    w = ''.join(r.choice('ab <>,é日0') for _ in range(r.randint(1, 12)))
+                    f += w; plus.append(f'"{w}"'); all.append(f'"{w}"')
+                else:
+                    e, v = r.choice(ps); f += f'{{{e}}}'; plus.append(v); all.append(f'whole({v})')
+            j = f'"".join([{", ".join(all)}])'
+            text += f'    if f"{f}" != {j} {{ bad += 1 }}\n    if {" + ".join(plus)} != {j} {{ bad += 1 }}\n    old = g\n    g += f"{f}"\n    if g != whole(old) + {j.replace("(g)", "(old)")} {{ bad += 1 }}\n    if len(g) > 2000 {{ g = "" }}\n'
+        for _ in range(12):
+            w = ''.join(r.choice('ab') for _ in range(r.randint(0, 9))); text += f'    if s.startswith("{w}") != (s[:{len(w)}] == whole("{w}")) {{ bad += 1 }}\n'
+        return text + '    return bad\n}\n'
 for f in range(files):
     g = Gen(random.Random(f'{seed}/{f}')); N = 12
-    more, near = g.literals(); text = HEAD + ''.join(g.function(j) for j in range(N)) + more + 'fn main() {\n    let count = 0\n    let bad = 0\n'
+    more, near = g.literals(); text = HEAD + ''.join(g.function(j) for j in range(N)) + more + g.sums() + 'fn main() {\n    let count = 0\n    let bad = 0\n'
     r = g.r; one = [bytes([b]) for b in b'ab zZ09_+-()\n\t~@[`/:\x7f\x00'] * 3 + [x.encode() for x in 'éßЖ日€😀\x80\u07ff\u0800\uffff\U00010000\U0010ffff\u00a0'] + [b'\xff', b'\x80', b'\xc2', b'\xe3\x81', b'\xf0\x9f\x98', b'\xed\xa0\x80', b'\xc0\x80', b'\xf4\x90\x80\x80']
     ts = [b'a', b'\xc3\xa9', b'\xff'] + [b''.join(r.choice(one) for _ in range(r.choice([1, 2, 3, 5, 9, 20]))) for _ in range(20)]
     text += '    let texts = [' + ', '.join(f'bytes({list(t)})' for t in ts) + ']\n    for t in texts {\n'
     for j in range(N):
         text += f'        {{\n            let a: [str] = []\n            let b: [str] = []\n            try {{ f{j}(t, a) }} catch e {{ a.append(f"error {{e}}") }}\n            try {{ g{j}(t, b) }} catch e {{ b.append(f"error {{e}}") }}\n'.replace('        {\n', '        if true {\n', 1)
         text += f'            count += len(a)\n            if a != b and bad < 3 {{\n                bad += 1\n                let k = 0\n                while k < len(a) and k < len(b) and a[k] == b[k] {{ k += 1 }}\n                print("WRONG f{j}", t.bytes(), "step", k, [show(q) for q in a[k:k + 1]], [show(q) for q in b[k:k + 1]])\n            }}\n        }}\n'
-    text += '    }\n    for t in [' + ', '.join(f'bytes({list(t)})' for t in near) + '] {\n        count += 1\n        if lf(t) != lg(t) {\n            bad += 1\n            print("WRONG literal", t.bytes(), lf(t), lg(t))\n        }\n    }\n    if bad == 0 { print("same", count) }\n}\n'
+    text += '    }\n    for t in [' + ', '.join(f'bytes({list(t)})' for t in near) + '] {\n        count += 1\n        if lf(t) != lg(t) {\n            bad += 1\n            print("WRONG literal", t.bytes(), lf(t), lg(t))\n        }\n    }\n    for i in range(400) {\n        let v = i * 7919 % 1000003 * (10 ** (i % 13))\n        let w = sums(if i % 3 == 0 { -v } else { v }, i * i - 5000, ["", "abba", "é日ab", "aabbaabba", "b", "baaaaaaaaaaaaaaaab", "ab"][i % 7], float(i) / 8.0, i % 2 == 0)\n        count += 1\n        if w > 0 {\n            bad += 1\n            print("WRONG sums", i, w)\n        }\n    }\n    if bad == 0 { print("same", count) }\n}\n'
     open(f'{out}/char{seed}-{f}.zepto', 'w').write(text)

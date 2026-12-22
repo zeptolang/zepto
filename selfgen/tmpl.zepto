@@ -250,6 +250,8 @@ fn template(g: NG, e: Expr, name: str, argv: [Expr], t: Type) -> NVal {
     }
     let c = char_call(g, name, argv)
     if c != no_reg { return NVal(c, t) }
+    let pre = literal_prefix(g, name, argv)
+    if pre != none { return NVal(literal_value(g, g.expr(pre.0).r, pre.1, true, 1), t) }
     return template_with(g, e, name, argv, g.operands(argv), t)
 }
 

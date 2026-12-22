@@ -239,7 +239,7 @@ fn expr_data(g: NG, e: Expr, t: Type) -> NVal {
         }
         FStr(fp, html, parts) => {
             if html { return html_str(g, fp, parts) }
-            return gen_fstr(g, html, parts)
+            return gen_fstr(g, parts)
         }
         Comp(_, kind, key, val, clauses) => {
             let res = if kind == "l" { g.new_list(t.elem(), 0) } else { new_map(g, t) }
@@ -275,86 +275,6 @@ fn comp_level(g: NG, kind: str, key: Expr?, val: Expr, clauses: [CompClause], i:
         g.jmp(skip)
         g.enter(skip)
     })
-}
-
-# fstr translates an f-string: each field is evaluated and formatted before the next, then joined.
-fn gen_fstr(g: NG, html: bool, parts: [FmtPart]) -> NVal {
-    let out: [int] = []
-    for q in parts {
-        if q.x == none {
-            out.append(g.str(q.lit))
-            continue
-        }
-        let xs: [Expr] = [q.x!]
-        let fs = fmt_spec(g, q)
-        if fs != none {
-            if fs.width != none { xs.append(fs.width!) }
-            if fs.prec != none { xs.append(fs.prec!) }
-        }
-        let a = g.operands(xs)
-        let at = 0
-        let v = a[at]
-        at += 1
-        if fs == none {
-            out.append(to_str(g, v))
-            continue
-        }
-        let w = no_reg
-        let p = no_reg
-        if fs.width != none {
-            w = a[at].r
-            at += 1
-        } else {
-            w = g.konst(0)
-        }
-        if fs.prec != none {
-            p = a[at].r
-            at += 1
-        } else {
-            p = g.konst(-1)
-        }
-        let vk = prune(v.t).k
-        let fname = if vk == KInt {
-            "fmtInt"
-        } elif vk == KBig {
-            "fmtBig"
-        } elif vk == KFloat {
-            "fmtFloat"
-        } elif vk == KStr {
-            "fmtStr"
-        } else {
-            ""
-        }
-        if fname == "" {
-            fname = "fmtStr"
-            v = NVal(to_str(g, v), ty_str)
-        }
-        let flags = fs.align | fs.sign << 8 | fs.typ << 16 | fs.comma << 24
-        if fs.alt { flags = flags | 1 << 32 }
-        if fs.zero { flags = flags | 1 << 33 }
-        out.append(g.rt(fname, ty_str, [v.r, g.str(fs.fill), g.konst(flags), w, p]))
-    }
-    return NVal(concat(g, out), ty_str)
-}
-
-# concat joins strings into one, the parts of an f-string.
-fn concat(g: NG, out: [int]) -> int {
-    if len(out) == 0 { return g.str("") }
-    if len(out) == 1 { return out[0] }
-    if len(out) == 2 { return g.rt("rt_cat", ty_str, [out[0], out[1]]) }
-    return of_parts(g, "strConcatN", out)
-}
-
-# of_parts calls a function of the runtime that takes a list of strings on the stack and their number.
-fn of_parts(g: NG, name: str, out: [int]) -> int {
-    let fat = g.f.frame_words
-    g.f.frame_words += len(out)
-    let i = Ins("frame", new_reg(g.f, 0), imm=fat)
-    g.emit(i)
-    for n, p in enumerate(out) {
-        g.store(i.dst, 8 * n, p)
-    }
-    return g.rt(name, ty_str, [i.dst, g.konst(len(out))])
 }
 
 # is_call_of: e is a call of the built-in function with this name (and not of something the program calls so).

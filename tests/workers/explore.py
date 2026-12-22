@@ -5,6 +5,8 @@ A thread is a list of steps; `x` below is a dict of its own variables, F a funct
   ('fence',)            sequentially consistent fence
   ('swap', VAR, LOC, F) x[VAR] = the last value, and stores F(x) at once behind it (an atomic addition or exchange; only for places that
                         nothing else stores to)
+  ('cas', VAR, LOC, F, G)  compare and exchange: if the last value is F(x), stores G(x) behind it. Otherwise it is only a load, which may
+                        give any older value too, as long as that is not F(x). x[VAR] = the value found
   ('write', LOC, F)     plain memory            ('read', VAR, LOC)    plain memory: a data race is an error
   ('do', F)             changes x               ('sys', F)            F(x, world): a system call; the world is one for all
   ('send', CH)          a byte                  ('recv', CH)          waits for bytes and takes them; x['eof'] if the other side has died.
@@ -29,9 +31,9 @@ import sys
 class Bad(Exception): pass
 
 class Model:
-    def __init__(self, name, threads, mem, world=(), mortal=(), final=None):
-        """mem: {place: first value}; plain places too. mortal: threads that may be killed at any step. final(world, vars) after the end."""
-        self.name, self.mortal, self.final = name, mortal, final
+    def __init__(self, name, threads, mem, world=(), mortal=(), final=None, waits=()):
+        """mem: {place: first value}; plain places too. mortal: threads that may be killed at any step. waits: threads that may wait forever at the end. final(world, vars) after the end."""
+        self.name, self.mortal, self.final, self.waits = name, mortal, final, waits
         self.names = list(threads); self.code = []; self.labels = []
         for t in threads.values():
             self.labels.append({s[1]: i for i, s in enumerate(t) if s[0] == 'at'}); self.code.append(t)
@@ -50,7 +52,7 @@ class Model:
             try: nexts = list(self.steps(s))
             except Bad as e: return self.report(seen, s, str(e))
             if not nexts:
-                stuck = [self.names[t] for t, (pc, _, _) in enumerate(s[1]) if pc >= 0 and self.code[t][pc][0] != 'end']
+                stuck = [self.names[t] for t, (pc, _, _) in enumerate(s[1]) if pc >= 0 and self.code[t][pc][0] != 'end' and self.names[t] not in self.waits]
                 if stuck: return self.report(seen, s, 'nobody can go on, waiting: ' + ', '.join(stuck))
                 ends += 1
                 if self.final:
@@ -119,10 +121,16 @@ class Model:
         elif k == 'store':
             p = place(op[1]); v = op[2](x)
             for i in range(view[p] + 1, len(mem[p]) + 1): yield self.put(s, t, p, i, v, x, f'= {v}' + ('' if i == len(mem[p]) else ' (ordered before others)'), op)
-        elif k == 'swap':
-            p = place(op[2]); v, known = mem[p][-1]; y = {**x, op[1]: v}; nv = tuple(map(max, view, known)); nv = nv[:p] + (len(mem[p]) - 1,) + nv[p + 1:]
+        elif k in ('swap', 'cas'):
+            p = place(op[2])
+            if k == 'cas':
+                for i in range(view[p], len(mem[p])):
+                    v, known = mem[p][i]
+                    if v != op[3](x): nv = list(map(max, view, known)); nv[p] = max(nv[p], i); yield out(x={**x, op[1]: v}, view=tuple(nv), note=f'finds {v}')
+                if mem[p][-1][0] != op[3](x): return
+            v, known = mem[p][-1]; y = {**x, op[1]: v}; nv = tuple(map(max, view, known)); nv = nv[:p] + (len(mem[p]) - 1,) + nv[p + 1:]
             s2 = (mem, threads[:t] + ((pc, vs, nv),) + threads[t + 1:], fence, world, chans)
-            yield self.put(s2, t, p, len(mem[p]), op[3](y), y, f'= {v} -> {op[3](y)}', op)
+            new = op[-1](y); yield self.put(s2, t, p, len(mem[p]), new, y, f'= {v} -> {new}', op)
         elif k == 'read':
             p = place(op[2])
             if view[p] != len(mem[p]) - 1: raise Bad(f'data race: {self.names[t]} reads {self.places[p]} and does not know the last write')

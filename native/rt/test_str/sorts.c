@@ -1,5 +1,5 @@
-// sortList, sorted and sortByKeys of desc.c and list.c for texts, pairs with a text and pairs of ints, against a plain
-// stable sort. Every block and every text has exactly its size, so the sanitizers see a byte read too far. Run by pieces.sh.
+// sortList, sorted and sortByKeys of desc.c and list.c for texts, floats, pairs and tuples of up to ten ints, bools, floats and
+// texts, against a plain stable sort. Every block and every text has exactly its size, so the sanitizers see a byte read too far. Run by pieces.sh.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -40,18 +40,28 @@ static Str *text(i64 pre, int alpha, i64 tail) { // pre equal bytes, then up to 
     s->len = n, s->p = p;
     return s;
 }
-static int mode; // 0 texts, 1 (int, text), 2 (int, int)
+static Desc *now; // what is sorted
 static int cmp_text(const Str *a, const Str *b) {
     for (i64 i = 0; i < a->len && i < b->len; i++)
         if (a->p[i] != b->p[i]) return a->p[i] < b->p[i] ? -1 : 1;
     return a->len < b->len ? -1 : a->len > b->len;
 }
+static f64 real(u64 b) { f64 x; memcpy(&x, &b, 8); return x; }
+static int cmp_one(i64 kind, u64 x, u64 y) {
+    if (kind == K_STR) return cmp_text((Str *)x, (Str *)y);
+    if (kind == K_FLOAT) { // NaN is below everything and equal to itself
+        f64 a = real(x), b = real(y);
+        return a != a || b != b ? (b != b) - (a != a) : a < b ? -1 : a > b;
+    }
+    return (i64)x < (i64)y ? -1 : (i64)x > (i64)y;
+}
 static int cmp(u64 x, u64 y) {
-    if (mode == 0) return cmp_text((Str *)x, (Str *)y);
-    i64 *a = (i64 *)x, *b = (i64 *)y;
-    if (a[0] != b[0]) return a[0] < b[0] ? -1 : 1;
-    if (mode == 1) return cmp_text((Str *)a[1], (Str *)b[1]);
-    return a[1] < b[1] ? -1 : a[1] > b[1];
+    if (now->kind != K_TUPLE) return cmp_one(now->kind, x, y);
+    for (i64 i = 0; i < now->n; i++) {
+        int c = cmp_one(now->args[i]->kind, ((u64 *)x)[i], ((u64 *)y)[i]);
+        if (c) return c;
+    }
+    return 0;
 }
 static void model(u64 *k, u64 *v, u64 *tk, u64 *tv, i64 n, int rev) { // merge sort, stable
     if (n < 2) return;
@@ -65,43 +75,66 @@ static void model(u64 *k, u64 *v, u64 *tk, u64 *tv, i64 n, int rev) { // merge s
     memcpy(k, tk, (size_t)n * 8), memcpy(v, tv, (size_t)n * 8);
 }
 
+static u64 one(i64 kind, u64 i, Str *same, i64 pre, int alpha, i64 tail) {
+    if (kind == K_BOOL) return rnd(2);
+    if (kind == K_STR) {
+        if (rnd(4) || same->len == 0) return (u64)text(pre, alpha, tail);
+        Str *s = rt_alloc(sizeof(Str), 0);
+        u8 *p = rt_alloc((u64)same->len, 1);
+        memcpy(p, same->p, (u64)same->len);
+        p[same->len - 1] += (u8)rnd(2);
+        s->len = same->len, s->p = rnd(2) ? p : same->p;
+        return (u64)s;
+    }
+    if (kind == K_FLOAT) {
+        static const u64 odd[] = {0, 0x8000000000000000, 0x7ff0000000000000, 0xfff0000000000000, 0x7ff8000000000000, 0xfff8000000000001, 1, 0x8000000000000001};
+        f64 x = (f64)(i64)i / 8;
+        if (rnd(6) == 0) return odd[rnd(8)];
+        memcpy(&i, &x, 8);
+    }
+    return i;
+}
+
 int main(int argc, char **argv) {
     i64 lists = argc > 1 ? atoll(argv[1]) : 4000, bad = 0, items = 0;
     rs = (argc > 2 ? strtoull(argv[2], 0, 10) : 1) * 2654435761u + 1;
-    static Desc ti = {.kind = K_INT}, ts = {.kind = K_STR};
+    static Desc ti = {.kind = K_INT}, ts = {.kind = K_STR}, tf = {.kind = K_FLOAT}, tb = {.kind = K_BOOL};
     static Desc tis = {.kind = K_TUPLE, .n = 2, .args = {&ti, &ts}}, tii = {.kind = K_TUPLE, .n = 2, .args = {&ti, &ti}};
-    Desc *ds[] = {&ts, &tis, &tii};
+    Desc *kinds[] = {&ti, &ts, &tf, &tb}, *any = calloc(1, sizeof(Desc) + 10 * sizeof(Desc *));
+    Desc *ds[] = {&ts, &tis, &tii, &tf, any, any, any};
     for (i64 r = 0; r < lists; r++) {
         static const i64 sizes[] = {0, 1, 2, 3, 24, 25, 48, 49, 64, 65, 200, 255, 256, 511, 512, 900, 3000};
         static const i64 pres[] = {0, 0, 1, 7, 8, 9, 40}, tails[] = {1, 7, 8, 9, 20};
         static const int alphas[] = {1, 2, 26, 256};
         i64 n = sizes[rnd(r % 20 ? 14 : 17)], pre = pres[rnd(7)], tail = tails[rnd(5)];
         int alpha = alphas[rnd(4)], rev = (int)rnd(2);
-        mode = (int)rnd(3);
+        int mode = (int)rnd(7);
+        now = ds[mode];
+        any->kind = K_TUPLE, any->n = 1 + (i64)rnd(rnd(8) ? 4 : 10);
+        for (i64 i = 0; i < any->n; i++) any->args[i] = kinds[rnd(4)];
+        Str *same = text(pre, alpha, 40); // some texts of the tuples are this one, or differ only at its end
         i64 span = rnd(3) ? 3 : 1000000;
-        List *keys = list_new(n, 8, 0), *vals = list_new(n, 8, 0);
+        List *keys = list_new(n, 8, 0), *vals = list_new(n, 8, 0), *own = list_new(n, 8, 0);
         u64 *k = (u64 *)keys->data, *v = (u64 *)vals->data;
         u64 *mk = malloc((size_t)(n + 1) * 32), *mv = mk + n, *t = mv + n;
         for (i64 i = 0; i < n; i++) {
-            if (mode == 0) k[i] = (u64)text(pre, alpha, tail);
+#define INT() (u64)(rnd(40) == 0 ? (rnd(2) ? INT64_MIN : INT64_MAX) : (i64)rnd((u64)span) - span / 2)
+#define ONE(d) one((d)->kind, INT(), same, pre, alpha, tail)
+            if (now->kind != K_TUPLE) k[i] = ONE(now);
             else {
-                i64 *p = rt_alloc(16, 0);
-                p[0] = rnd(40) == 0 ? (rnd(2) ? INT64_MIN : INT64_MAX) : (i64)rnd((u64)span) - span / 2;
-                p[1] = mode == 1 ? (i64)text(pre, alpha, tail) : (i64)rnd((u64)span) - span / 2;
+                u64 *p = rt_alloc((u64)now->n * 8, 0);
+                for (i64 q = 0; q < now->n; q++) p[q] = ONE(now->args[q]);
                 k[i] = (u64)p;
             }
-            v[i] = (u64)i, mk[i] = k[i], mv[i] = v[i];
+            v[i] = (u64)i, mk[i] = k[i], mv[i] = v[i], ((u64 *)own->data)[i] = k[i];
         }
         model(mk, mv, t, t + n, n, rev);
-        List of = *keys; // the sort takes the list of the keys with it
-        of.data = rt_alloc((u64)n * 8, 0), memcpy(of.data, keys->data, (size_t)n * 8);
-        sortByKeys(vals, keys, ds[mode], rev);
-        *keys = of;
+        sortByKeys(vals, keys, now, rev);
         for (i64 i = 0; i < n; i++)
             if (((u64 *)vals->data)[i] != mv[i]) { printf("sortByKeys: list %lld, n %lld, mode %d, rev %d, place %lld\n", (long long)r, (long long)n, mode, rev, (long long)i); bad++; break; }
-        sortList(keys, ds[mode], rev); // stable too: the same pointers in the same order
+        sortList(own, now, rev); // stable too: the same pointers in the same order; sortByKeys has freed the other list
         for (i64 i = 0; i < n; i++)
-            if (((u64 *)keys->data)[i] != mk[i]) { printf("sortList: list %lld, n %lld, mode %d, rev %d, place %lld\n", (long long)r, (long long)n, mode, rev, (long long)i); bad++; break; }
+            if (((u64 *)own->data)[i] != mk[i]) { printf("sortList: list %lld, n %lld, mode %d, rev %d, place %lld\n", (long long)r, (long long)n, mode, rev, (long long)i); bad++; break; }
         items += n;
         free(mk);
         for (i64 i = 0; i < nbl; i++) free(bl[i]);

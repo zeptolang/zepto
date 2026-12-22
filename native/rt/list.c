@@ -316,13 +316,6 @@ static inline i64 cmp_f64(f64 a, f64 b) { // NaN < everything, NaN == NaN, -0.0 
     return a != a ? (b != b ? 0 : -1) : 1;
 }
 
-// cmp_f64(a, b) < 0 without making the -1, 0 or 1 first, which LLVM does not see through
-static inline bool less_f64(f64 a, f64 b) { return a < b || (a != a && b == b); }
-
-static inline bool lt_f64(u64 a, u64 b, i64 rev) {
-    return rev ? less_f64(bits_float(b), bits_float(a)) : less_f64(bits_float(a), bits_float(b));
-}
-
 static inline bool lt_gen_u64(u64 a, u64 b, Desc *d, i64 rev) {
     return (rev ? rt_cmp(d, b, a) : rt_cmp(d, a, b)) < 0;
 }
@@ -448,33 +441,6 @@ static void sort_int_list(i64 *a, i64 n, i64 rev) {
     }
 }
 
-static void msort_f64(u64 *dst, u64 *src, i64 n, i64 rev) {
-    if (n <= 24) {
-        if (dst != src) memcpy(dst, src, (size_t)n * 8);
-        for (i64 i = 1; i < n; i++) {
-            u64 x = dst[i];
-            i64 j = i;
-            for (; j > 0 && lt_f64(x, dst[j - 1], rev); j--) dst[j] = dst[j - 1];
-            dst[j] = x;
-        }
-        return;
-    }
-    i64 m = n >> 1;
-    msort_f64(src, dst, m, rev);
-    msort_f64(src + m, dst + m, n - m, rev);
-    if (!lt_f64(src[m], src[m - 1], rev)) {
-        memcpy(dst, src, (size_t)n * 8);
-        return;
-    }
-    i64 i = 0, j = m, k = 0;
-    while (i < m && j < n) {
-        if (lt_f64(src[j], src[i], rev)) dst[k++] = src[j++];
-        else dst[k++] = src[i++];
-    }
-    if (i < m) memcpy(dst + k, src + i, (size_t)(m - i) * 8);
-    else if (j < n) memcpy(dst + k, src + j, (size_t)(n - j) * 8);
-}
-
 static void msort_gen_u64(u64 *dst, u64 *src, i64 n, Desc *d, i64 rev) {
     if (n <= 24) {
         if (dst != src) memcpy(dst, src, (size_t)n * 8);
@@ -520,24 +486,12 @@ void sortList(List *l, Desc *d, i64 rev) {
         return;
     }
     u64 *a = (u64 *)l->data;
-    if (d->kind == K_FLOAT) {
-        if (n <= 24) {
-            msort_f64(a, a, n, rev);
-            return;
-        }
-        SCRATCH(room, (u64)n * 8);
-        u64 *tmp = room.p;
-        memcpy(tmp, a, (size_t)n * 8);
-        msort_f64(a, tmp, n, rev);
-        return;
-    }
     if (n <= 24) {
         msort_gen_u64(a, a, n, d, rev);
         return;
     }
-    bool pair = d->kind == K_TUPLE && d->n == 2 && d->args[0]->kind == K_INT;
-    if (d->kind == K_STR || (pair && (d->args[1]->kind == K_INT || d->args[1]->kind == K_STR))) {
-        sortByKeys(l, l, d, rev); // these have sorts of their own there; the elements are their keys
+    if (d->kind == K_STR || d->kind == K_FLOAT || d->kind == K_TUPLE) {
+        sortByKeys(l, l, d, rev); // the elements are their own keys
         return;
     }
     SCRATCH(room, (u64)n * 8);

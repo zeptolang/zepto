@@ -1,0 +1,17 @@
+struct Part { name: str = "" }
+
+table Box { part: Part = Part(), parts: [Part] = [] }
+
+route PATCH "/part" (body: partial Part) -> str {
+    let b = Box.get(1)!
+    body.apply(b.part)
+    body.apply(b.parts[0])
+    let p = b.part
+    body.apply(p)
+    b.part = p
+    return p.name
+}
+
+fn main() {
+    serve(port=8080, data="data")
+}

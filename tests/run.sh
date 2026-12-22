@@ -139,7 +139,7 @@ fi
 if part tools; then
 
 try 40 bash tools.sh "$zepto"
-mark "spec, context, explore, diff, mcp, test --hostile and --mutate"
+mark "spec, context, explore, mcp, test --hostile and --mutate"
 
 fi
 

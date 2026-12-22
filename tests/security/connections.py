@@ -683,7 +683,8 @@ def many_unfinished_after_a_change(s):
 
 
 def many_unfinished_all_together(s):
-    """whole requests whose routes wait, 64 KB behind each, and small ones that do not end: all at once they do not end the service"""
+    """Whole requests whose routes wait, 64 KB behind each, and small ones that do not end: all at once they do not end the service.
+    Of the small ones 512 fit in their eighth, so 88 would be refused: the rest of them because the memory is full."""
     with answering(None) as slow:
         port, ks, small = slow.getsockname()[1], [connect(s) for _ in range(300)], []
         for k in ks:
@@ -697,7 +698,7 @@ def many_unfinished_all_together(s):
         bad = not_200(statuses(s, [1000, 15000]))
         for k in ks + small:
             k.close()
-    return None, "; ".join([f"in one piece: {bad}"] * bool(bad) + [f"only {refused} of 600 small ones are refused"] * (refused < 60))
+    return None, "; ".join([f"in one piece: {bad}"] * bool(bad) + [f"only {refused} of 600 small ones are refused"] * (refused < 110))
 
 
 def many_unfinished_and_full_tables(s):

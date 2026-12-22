@@ -62,35 +62,40 @@ class Server:
         self.out.seek(0), self.err.seek(0)
         return self.out.read(), self.err.read(), self.p.returncode
 
+RESET = b"(reset)"
+
 def exchange(port, parts, slow=0.0, cut=False):
-    """Sends the parts (bytes), closes the writing side and reads the answer to the end."""
+    """Sends the parts (bytes), closes the writing side and reads the answer to the end. RESET stands behind what came before a reset."""
     s = connect(port, 15)
+    out = end = b""
     try:
-        for part in parts:
-            if slow:
-                for i in range(len(part)):
-                    s.sendall(part[i:i + 1])
-                    time.sleep(slow)
-            else:
-                s.sendall(part)
-        if cut:
-            s.close()
-            time.sleep(0.2)  # the server runs the route after the client has gone: before the next request
-            return b"(cut)"
-        s.shutdown(socket.SHUT_WR)
-        out = b""
-        while True:
-            b = s.recv(1 << 16)
-            if not b: break
-            out += b
-        return out
+        try:
+            for part in parts:
+                if slow:
+                    for i in range(len(part)):
+                        s.sendall(part[i:i + 1])
+                        time.sleep(slow)
+                else:
+                    s.sendall(part)
+            if cut:
+                s.close()
+                time.sleep(0.2)  # the server runs the route after the client has gone: before the next request
+                return b"(cut)"
+            s.shutdown(socket.SHUT_WR)
+        except (ConnectionResetError, BrokenPipeError):
+            end = RESET  # what the server has sent before is still there to be read
+        except OSError as e:  # shutdown of a connection that was reset meanwhile
+            if e.errno != errno.ENOTCONN: raise
+            end = RESET
+        while b := s.recv(1 << 16): out += b
+        return out + end
     except (ConnectionResetError, BrokenPipeError):
-        return b"(reset)"
-    except OSError as e:  # shutdown of a connection that was reset meanwhile
-        if e.errno != errno.ENOTCONN: raise
-        return b"(reset)"
+        return out + RESET
     except socket.timeout:
         return b"(timeout)"
+    except OSError as e:
+        if e.errno != errno.ENOTCONN: raise
+        return out + RESET
     finally:
         s.close()
 
@@ -359,7 +364,7 @@ def one(zepto, svc, t, n, seed):
         if k < 0.15: raw = broken(r, raw)
         cases.append(([raw], 0.001 if r.random() < 0.0005 else 0.0, r.random() < 0.003))
     servers = [Server(t + "/ref", t + "/rw"), Server(t + "/nat", t + "/nw")]
-    diffs, shown = 0, 0
+    diffs, shown, resets = 0, 0, 0
     if ONLY is not None:
         parts, slow, cut = cases[ONLY]
         print("request %d: %r ... %r (%d bytes), slow %s, cut %s" % (ONLY, b"".join(parts)[:300], b"".join(parts)[-300:], len(b"".join(parts)), slow, cut))
@@ -381,6 +386,13 @@ def one(zepto, svc, t, n, seed):
                 for s in servers:
                     s.p.kill()
                 return diffs + 1
+            # 0.2.6 resets a connection that it closes while bytes of the client are unread, native does not: the answers must be the
+            # same. If the reset has taken a part of the answer from the client, both are asked again until it is whole.
+            for again in range(20):
+                if got[0] == got[1] or not got[0].endswith(RESET) or got[1].endswith(RESET): break
+                resets += again == 0
+                if got[0] == got[1] + RESET and got[1]: got[0] = got[1]
+                else: got = [norm(exchange(s.port, parts, slow, cut)) for s in servers]
             if got[0] != got[1]:
                 diffs += 1
                 if shown < 8:
@@ -441,7 +453,7 @@ def one(zepto, svc, t, n, seed):
     global HCOUNT
     extra = ", %d random values for pages" % HCOUNT if HCOUNT else ""
     HCOUNT = 0
-    print("%s: %d requests (%d random, seed %d%s) and 1,000 connections at once: %d differ" % (svc, len(cases), n, seed, extra, diffs))
+    print("%s: %d requests (%d random, seed %d%s) and 1,000 connections at once: %d differ%s" % (svc, len(cases), n, seed, extra, diffs, ", %d with a reset by 0.2.6" % resets if resets else ""))
     return diffs
 
 if __name__ == "__main__": main()

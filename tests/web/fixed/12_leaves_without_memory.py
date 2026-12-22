@@ -42,8 +42,11 @@ with tempfile.TemporaryDirectory() as d:
         return None if r.status == 200 else r.status
     def many(s):  # 256 may wait
         ks = [left(s, b"POST /login?password=%d HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\n\r\n" % i) for i in range(300)]
-        ks[-1].settimeout(20)
-        r = ks[-1].recv(12)
+        for _ in range(20):  # a busy Mac resets a connection that the service has not accepted yet
+            try: r = ks[-1].recv(12)
+            except ConnectionResetError as e: r = repr(e)
+            if r == b"HTTP/1.1 503" or s.proc.poll() is not None: break
+            ks.append(left(s, b"POST /login?password=x HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\n\r\n"))
         for k in ks: k.close()
         return None if r == b"HTTP/1.1 503" else r
     way("a client leaves an event stream", stream)

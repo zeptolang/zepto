@@ -1,0 +1,7 @@
+fn next_page(x: int) -> int { return x + 4096 }
+
+fn last_page(x: int) -> int { return x - 4096 }
+
+fn main() {
+    print(next_page(1), last_page(10000), next_page(-4096))
+}

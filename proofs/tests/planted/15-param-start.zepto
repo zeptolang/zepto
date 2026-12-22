@@ -1,0 +1,18 @@
+# parameters are needed after a call that is the very first instruction
+let calls = [0]
+
+fn tick() {
+    calls[0] += 1
+    if calls[0] > 1 { print("tick", calls) }
+}
+
+fn keep(a: int, b: int) -> int {
+    tick()
+    return a * 10 + b
+}
+
+fn main() {
+    let t = 0
+    for i in range(3) { t += keep(i, i + 1) }
+    print(t, calls)
+}

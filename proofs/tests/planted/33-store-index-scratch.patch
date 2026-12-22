@@ -1,0 +1,11 @@
+--- a/selfnative/arm64.zepto
++++ b/selfnative/arm64.zepto
+@@ -590,7 +590,7 @@
+             imm, reg = STR_X, STR_XR
+         }
+         if i.b != -1 {
+-            let idx = ru(c, i.b, 17)
++            let idx = ru(c, i.b, 8)
+             emit(c, x_memr(reg, rt, base, idx, i.size != 1))
+         } else {
+             mem(c, imm, rt, base, i.imm, if i.size == 1 { 1 } else { 8 })

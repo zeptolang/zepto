@@ -1,0 +1,19 @@
+# the body of the try goes through a comparison of floats before it changes the variable
+fn step(x: float, xs: [int]) -> int {
+    let n = 1
+    try {
+        if x < 2.0 {
+            n = 5
+        } else {
+            n = 7
+        }
+        n += xs[9]
+    } catch e {
+        return n
+    }
+    return 0
+}
+
+fn main() {
+    print(step(1.0, [1]), step(3.0, [1]))
+}

@@ -1,16 +1,23 @@
 """Runs the checker over what the compiler really did with many programs.
 
-usage: check.py [--zc build/zc] [--irdump build/irdump] [--jobs 2] [--sample K] [--random N] [--seed S] [--keep DIR] [PATH...]
+usage: check.py [--x86] [--zc build/zc] [--irdump build/irdump] [--jobs 2] [--sample K] [--random N] [--seed S] [--keep DIR] [--exe] [PATH...]
 
 PATH: a program, a folder of programs, or a module that is already IR (*.ir). --random N: N random programs (tests/native/rand.py).
 For each, `zc emit-ir` writes the IR, `irdump` (proofs/dump) runs the compiler's own optimizer and code generator over it
 and writes down every step, `zcheck` (proofs/Main.lean) decides whether each step kept the meaning.
-Programs the front end refuses are counted apart. Exit status 1 if any function is not accepted."""
-import concurrent.futures, importlib.util, os, shutil, subprocess, sys, tempfile
+--x86: the code for x86-64 (build/irdump-x86 and build/rt_amd64.elf, both from proofs/dump/build-x86.sh).
+--exe: of each program zc makes the executable, too, and its code must be that of the dump, function for function (words.py); not of a module of
+IR, which may call what no runtime has.
+Programs the front end refuses are counted apart: the tests of its errors, and at most 20 others of this checkout (12 on 22 Dec 2026). Exit status 1 if any
+function is not accepted, if one of the IR was not looked at, or if the executable has other code."""
+import concurrent.futures, importlib.util, os, re, shutil, subprocess, sys, tempfile
+
+from words import differs
 
 here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.abspath(os.path.join(here, "..", ".."))
-ZCHECK = os.path.join(root, "proofs", ".lake", "build", "bin", "zcheck")
+ZCHECK = os.environ.get("ZCHECK", os.path.join(root, "proofs", ".lake", "build", "bin", "zcheck"))
+LIMIT = 120  # seconds for one run of it, some tens of programs; it takes a few, but code with a wrong jump can have millions of ways through it
 
 
 def load(name, path):
@@ -22,6 +29,9 @@ def load(name, path):
 
 def main():
     a, opt, paths = sys.argv[1:], {"zc": "build/zc", "irdump": "build/irdump", "jobs": "2", "sample": "0", "random": "0", "seed": "1", "keep": ""}, []
+    x86, exe = "--x86" in a, "--exe" in a
+    if exe: a.remove("--exe")
+    if x86: a.remove("--x86"); opt["irdump"] = "build/irdump-x86"
     while a:
         x = a.pop(0)
         if x.startswith("--") and x[2:] in opt and a: opt[x[2:]] = a.pop(0)
@@ -43,7 +53,8 @@ def main():
     keep = opt["keep"]
     tmp = keep or tempfile.mkdtemp(prefix="zcheck-")
     os.makedirs(tmp, exist_ok=True)
-    refused, crashed = [], []
+    target = ["--target", "linux/amd64"] if x86 else []
+    refused, crashed, wanted = [], [], {}  # wanted: how many functions each dump has
 
     def dump(i):
         item, base = items[i], os.path.join(tmp, f"p{i}")
@@ -57,27 +68,38 @@ def main():
             shutil.copyfile(item, src)
         else: src = item
         if src:
-            r = subprocess.run([zc, "emit-ir", src, "-o", ir], capture_output=True, text=True)
+            r = subprocess.run([zc, "emit-ir", src, "-o", ir, *target], capture_output=True, text=True)
             if r.returncode or not os.path.exists(ir):
                 refused.append(item)
                 return None
-        r = subprocess.run([irdump, ir, base + ".dump"], capture_output=True, text=True)
+        r = subprocess.run([irdump, ir, base + ".dump"] + ([os.path.join(root, "build", "rt_amd64.elf")] if x86 else []), capture_output=True, text=True)
         if r.returncode:
             crashed.append((item, r.stderr[-200:]))
             return None
+        names, seen = (sorted(re.findall(r"^func (.*)$", open(p).read(), re.M)) for p in (ir, base + ".dump"))
+        if names != seen: crashed.append((item, f"{len(names)} functions in the IR, {len(seen)} in the dump, the difference: {sorted(set(names) ^ set(seen))[:5]}"))
+        wanted[base + ".dump"] = len(names)
+        if exe and src:
+            r = subprocess.run([zc, "build", src, "-o", base, *target], capture_output=True, text=True)
+            other = r.stderr[-200:] or "no executable" if r.returncode else differs(base + ".dump", base, x86)
+            if other: crashed.append((item, f"the executable that {opt['zc']} makes has other code than the dump: {other}"))
+            if not r.returncode: os.remove(base)
         if src and not keep: os.remove(ir)
         return base + ".dump"
 
     def batch(ids):
         dumps = {d: items[i] for i in ids for d in [dump(i)] if d}
         if not dumps: return 0, 0, 0, []
-        r = subprocess.run([ZCHECK, *dumps], capture_output=True, text=True)
+        try: r = subprocess.run([ZCHECK, *dumps], capture_output=True, text=True, timeout=LIMIT)
+        except subprocess.TimeoutExpired as e:  # what it refused before that says more
+            return 0, 1, 0, (e.stdout or b"").decode(errors="replace").splitlines()[:5] + [f"zcheck gave no answer within {LIMIT} s, so this counts as not accepted: one of {' '.join(dumps)[:300]}"]
         lines, out = r.stdout.splitlines(), []
         if r.returncode not in (0, 1) or not lines: return 0, 1, 0, [f"zcheck ended with {r.returncode}: {r.stderr[-300:]}"]
         for l in lines[:-1]:
             for d, item in dumps.items(): l = l.replace(d + ":", f"{item if isinstance(item, str) else f'random {item[1][0]}..'}:")
             out.append(l)
         n = [int(w) for w in lines[-1].replace(",", "").split() if w.isdigit()]
+        if n[0] != sum(wanted[d] for d in dumps): crashed.append((", ".join(dumps)[:300], f"zcheck looked at {n[0]} functions of {sum(wanted[d] for d in dumps)}"))
         if not keep:
             for d in dumps: os.remove(d)
         return n[0], n[1], n[2], out
@@ -90,6 +112,8 @@ def main():
             for l in out: print(l)
     if not keep: shutil.rmtree(tmp)
     for item, m in crashed: print(f"irdump failed: {item}: {m}")
+    known = [p for p in (os.path.relpath(i, root) if isinstance(i, str) else "tests/native/rand.py" for i in refused) if not p.startswith("..") and "errors" not in p.split(os.sep)]
+    if len(known) > 20: print(f"the front end refuses {len(known)} programs that are not in a folder `errors`: {known}"); bad += 1
     print(f"{len(items)} programs ({len(refused)} refused by the front end), {fn} functions, {bad} not accepted, {tries} with try")
     sys.exit(1 if bad or crashed or not fn else 0)
 

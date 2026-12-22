@@ -1,7 +1,12 @@
 import Zepto.CheckProof
+import Zepto.Needs
 import Zepto.Env
-/-! Everything that is proven. `lake build` prints what each main theorem rests on: besides the three axioms of Lean, only the
-`bv_decide` steps, which trust a compiled check of a proof by a SAT solver. -/
+import Zepto.CasesX86
+import Zepto.Example
+/-! Everything that is proven. `lake build` prints what each main theorem rests on: the three axioms of Lean and nothing else. -/
 open Zepto
 
 #print axioms checkFn_sound
+#print axioms checkX86_sound
+#print axioms needs_all
+#print axioms Ahead.needs

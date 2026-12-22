@@ -1,40 +1,14 @@
 import Zepto.Walk
-import Zepto.IR
+import Zepto.Statement
 /-! Finding the claims at the cut points. Nothing here is trusted: `checkCut` looks at the result. -/
 namespace Zepto
 open Std (HashMap HashSet)
 
-def Op.uses : Op → List Nat
-  | .set _ e => e.regs
-  | .store _ a v => a.regs ++ v.regs
-  | .guard c _ args _ => c.regs ++ args.flatMap Term.regs
-  | .call _ args _ _ => args.flatMap Term.regs
-
-def Op.dst? : Op → Option Nat
-  | .set d _ => some d
-  | .call _ _ d _ => d
-  | _ => none
-
-def Exit.uses : Exit → List Nat
-  | .br c _ _ => c.regs
-  | .ret vs => vs.flatMap Term.regs
-  | .enter a _ _ _ => a.regs
-  | _ => []
-
-def Exit.next : Exit → List Nat
-  | .jmp t => [t]
-  | .br _ t e | .enter _ _ t e => [t, e]
-  | _ => []
-
-/-- Where a block goes on. The two blocks behind an `rt_try_enter` test its result, which is known there. -/
-def Block.next (b : Block) : List Nat :=
-  let known (v : W) (d : Nat) : List Nat := match b.exit with
-    | .br (.op2 (.cmp c) (.reg r) (.cst 0)) t e => if r = d ∧ (c = .eq ∨ c = .ne) then [if c.eval v 0 then t else e] else [t, e]
-    | x => x.next
-  match b.ops with
-  | [.set d (.cst v)] => known v d
-  | [.set d (.reg r)] => if r = excLoc then known 1 d else b.exit.next
-  | _ => b.exit.next
+/-- Where a block goes on for the allocation of registers: also there where a constant in its text says it does not. So the target keeps at least what
+`Needs` says that the program needs, even if the optimizer has moved a constant into the block. -/
+def Block.all (b : Block) : List Nat := match b.exit with
+  | .br .. => { b with ops := b.ops.map fun | Op.set d (.cst _) => Op.set d (.res 0) | op => op }.next
+  | x => x.next
 
 /-- The locations that each block needs at its start; what an error inside a try needs is not among them. -/
 def liveIn (p : Prog) : Array (HashSet Nat) := Id.run do
@@ -51,7 +25,7 @@ def liveIn (p : Prog) : Array (HashSet Nat) := Id.run do
     gen := gen.push g
     kill := kill.push k
   let mut pred : Array (List Nat) := Array.replicate n []
-  for j in [0:n] do for s in p.blocks[j]!.next do pred := pred.modify s (j :: ·)
+  for j in [0:n] do for s in p.blocks[j]!.all do pred := pred.modify s (j :: ·)
   let mut live := gen
   let mut todo : Array Nat := Array.range n
   let mut queued : Array Bool := Array.replicate n true
@@ -67,6 +41,30 @@ def liveIn (p : Prog) : Array (HashSet Nat) := Id.run do
         live := live.set! p l
         if !queued[p]! then todo := todo.push p; queued := queued.set! p true
   return live
+
+/-- For every block the marked loads that may follow it, by the shortest way. -/
+def headsOf (p : Prog) : Heads := Id.run do
+  let n := p.blocks.size
+  let mut pred : Array (List Nat) := Array.replicate n []
+  let mut out : Heads := Array.replicate n []
+  let mut have_ : Array (HashSet Term) := Array.replicate n {}
+  let mut now : List (Nat × List Term) := []
+  for j in [0:n] do
+    let b := p.blocks[j]!
+    for t in b.next do if b.exit.ahead.contains t then pred := pred.modify t (j :: ·)
+    now := (j, (Heads.from_ #[] b b.ops).map (·.1)) :: now
+  let mut rank := 0
+  while !now.isEmpty do
+    let mut next : List (Nat × List Term) := []
+    for (j, l) in now do
+      let new := l.eraseDups.filter fun a => !have_[j]!.contains a
+      if new.isEmpty then continue
+      out := out.modify j (new.map (·, rank) ++ ·)
+      have_ := have_.modify j (·.insertMany new)
+      for i in pred[j]! do next := (i, p.blocks[i]!.ops.foldr (fun op l => l.filterMap op.back) (new.filter p.blocks[i]!.exit.passes)) :: next
+    now := next
+    rank := rank + 1
+  return out
 
 /-- Registers with one assignment that is a copy, a constant or a header word: what they equal as long as nothing changes it. -/
 def oneDefs (f : Code) (params : List Nat) : HashMap Nat Term := Id.run do
@@ -142,20 +140,23 @@ def claims (cs : List Same) : List (Nat × Term) × List (Nat × Term) := Id.run
     if let some t := t then
       for r in c.s do if t ≠ .reg r then fs := (r, t) :: fs
       for l in c.t do rel := (l, t) :: rel
-  let y : Sym := { s := .ofList (fs.filter fun (_, t) => match t with | .reg _ => true | _ => false) }
-  return (fs.map fun (r, t) => (r, (y.ofS t).getD t), rel)
+  -- what is known of a register goes into the values of the others
+  for _ in [0:3] do
+    let y : Sym := { s := .ofList fs }
+    fs := fs.map fun (r, t) => (r, if t.regs.contains r then t else (y.ofS t).getD t)
+  return (fs, rel)
 
 /-- The cuts for a target whose blocks begin at `places` of the source: what holds on the first way into a cut is claimed, and what does
 not hold on another way is taken away, until nothing changes. `known`, `oneT`: values of registers of source and target that are
 assigned once; `liveS`, `liveT`: what a cut has to speak about; the
 source has `nS` registers, those from there on are new in the target. -/
-def findCuts (S T : Prog) (places : Array (Option (Nat × Nat))) (liveS liveT : Nat → List Nat)
+def findCuts (w : Pair) (places : Array (Option (Nat × Nat))) (liveS liveT : Nat → List Nat)
     (one oneT : HashMap Nat Term) (nS entry : Nat) (entryRel : List (Nat × Term)) : Except String Cuts := do
+  let (S, T) := (w.S, w.T)
   let catching := T.handlers
   let mut cuts : Cuts := places.mapIdx fun j p => p.map fun p => { at_ := p, catches := catching.contains j }
   let mut same : HashMap Nat (List Same) := {}  -- by target block
-  let pos (j : Nat) : Option (Nat × Nat) := (places[j]?).join
-  let some p0 := pos entry | throw "no entry"
+  let some p0 := (places[entry]?).join | throw "no entry"
   cuts := cuts.set! entry (some { at_ := p0, rel := entryRel })
   let mut todo : Array Nat := #[entry]
   let mut steps := 0
@@ -165,9 +166,9 @@ def findCuts (S T : Prog) (places : Array (Option (Nat × Nat))) (liveS liveT : 
     steps := steps + 1
     if steps > 40 * places.size + 1000 then throw "the claims do not settle"
     let some c := (cuts[j]?).join | throw s!"no cut {j}"
-    let es ← match walk S T pos fuel c.start (c.src S) T.blocks[j]!.ops T.blocks[j]!.exit with
+    let es ← match walk w fuel c.start (c.src S) T.blocks[j]!.ops T.blocks[j]!.exit with
       | .ok es => .ok es
-      | .error m => .error s!"target block {j} (source {c.at_.1}:{c.at_.2}): {m}\n  facts {repr c.facts}\n  rel {repr c.rel}"
+      | .error m => .error s!"target block {j} (source {c.at_.1}:{c.at_.2}): {m.msg}\n  facts {repr c.facts}\n  rel {repr c.rel}"
     for (k, y) in es do
       if k == entry then continue  -- its claims are fixed; checkCut looks whether they hold
       let some d := (cuts[k]?).join | throw s!"no cut {k}"
@@ -190,5 +191,160 @@ def findCuts (S T : Prog) (places : Array (Option (Nat × Nat))) (liveS liveT : 
         if !todo.contains k then todo := todo.push k
   -- blocks that nothing reaches claim nothing and are not checked
   return cuts.mapIdx fun j c => if j == entry || same.contains j then c else none
+
+/-! ### What the collector must find -/
+
+/-- What is needed before an operation (`Needs`), if l is what is needed behind it, and `caught` what blocks need that catch errors. `loose`: what the
+allocation of registers keeps, `Block.all` and every register that is read at all. The search for places in the target looks at these. -/
+def Op.need (caught : HashSet Nat) (op : Op) (l : HashSet Nat) (loose := false) : HashSet Nat := match op with
+  | .set d e => if !loose && e.reads.isEmpty && !l.contains d && !caught.contains d then l else (l.erase d).insertMany e.regs
+  | op => (match op.dst? with | some d => l.erase d | none => l).insertMany op.uses
+
+/-- What is needed behind the operations of a block, if `needs` is what the blocks need. -/
+def Block.need (b : Block) (needs : Array (HashSet Nat)) (loose := false) : HashSet Nat :=
+  HashSet.ofList (b.exit.uses ++ (if loose then b.all else b.next).flatMap fun t => needs[t]!.toList)
+
+/-- What each block needs, and what blocks need that catch errors. -/
+def needsOf (P : Prog) (loose := false) : Array (HashSet Nat) × HashSet Nat := Id.run do
+  let n := P.blocks.size
+  let handlers := P.handlers
+  let mut pred : Array (List Nat) := Array.replicate n []
+  for j in [0:n] do for t in P.blocks[j]!.all do pred := pred.modify t (j :: ·)
+  let mut needs : Array (HashSet Nat) := Array.replicate n {}
+  let mut caught : HashSet Nat := {}
+  let mut more := true
+  while more do
+    let mut todo : Array Nat := Array.range n
+    let mut queued : Array Bool := Array.replicate n true
+    while todo.size > 0 do
+      let j := todo.back!
+      todo := todo.pop
+      queued := queued.set! j false
+      let l := P.blocks[j]!.ops.foldr (Op.need caught · · loose) (P.blocks[j]!.need needs loose)
+      if l.size > needs[j]!.size then
+        needs := needs.set! j l
+        for p in pred[j]! do if !queued[p]! then todo := todo.push p; queued := queued.set! p true
+    let size := caught.size
+    for h in handlers do caught := caught.insertMany needs[h]!
+    more := caught.size > size
+  return (needs, caught)
+
+/-- A large set of registers as in `Constants`. -/
+def constantsOf (P : Prog) (params : List Nat) : HashSet Nat := Id.run do
+  let mut good : HashSet Nat := {}
+  let mut bad : HashSet Nat := HashSet.ofList params
+  let mut copies : List (Nat × Nat) := []
+  for b in P.blocks do for op in b.ops do
+    match op with
+    | .set d (.cst _) | .set d (.sym ..) => good := good.insert d
+    | .set d (.reg q) => good := good.insert d; copies := (d, q) :: copies
+    | op => if let some d := op.dst? then bad := bad.insert d
+  copies := copies.reverse
+  let mut size := bad.size + 1
+  while bad.size ≠ size do
+    size := bad.size
+    for (d, q) in copies do if bad.contains q || !good.contains q then bad := bad.insert d
+  return good.filter (!bad.contains ·)
+
+/-- For every call of P what is needed behind it, for the blocks that catch errors what they need, without what is `apart`; and always `callers`. -/
+def listsOf (P : Prog) (apart : Nat → Bool) (needs : Array (HashSet Nat)) (caught : HashSet Nat) (callers : List Nat)
+    (loose := false) : Lists := Id.run do
+  let names (l : HashSet Nat) : List Nat := l.toList.filter (!apart ·) ++ callers
+  let mut calls := #[]
+  let mut wanted : Array (List Nat) := Array.replicate P.blocks.size []
+  for b in P.blocks do
+    let mut need := b.need needs loose
+    let mut l := []
+    for op in b.ops.reverse do
+      if let .call f _ d pos _ := op then l := (if looksUp f pos then [] else names (match d with | some d => need.erase d | none => need)) :: l
+      need := op.need caught need loose
+    calls := calls.push l
+    if let .enter _ _ _ h := b.exit then wanted := wanted.set! h (names needs[h]!)
+  return { calls, wanted }
+
+/-- The lists for T that name the values which those of S name, given the claims `cs` for the pair w without lists. At first each call of T
+has a number that is no register; there the walk stops, and says what is known. -/
+def namesOf (w : Pair) (l : Lists) (T : Prog) (float : Nat → Bool) (cs : Cuts) : Except String Lists := do
+  let mark := 4000000
+  let S := w.S.show l
+  -- registers of T that hold something at the call
+  let (needs, caught) := needsOf T true
+  let live := listsOf T (fun _ => false) needs caught [] true
+  let mut marks : Array (List (List Nat)) := #[]
+  let mut own : Array (Nat × List Nat) := #[]  -- for each number the block, and `live`
+  for h : b in [0:live.calls.size] do
+    let mut m := []
+    for l in live.calls[b] do m := [mark + own.size] :: m; own := own.push (b, l)
+    marks := marks.push m.reverse
+  let mut wanted : Array (List Nat) := Array.replicate T.blocks.size []
+  for h in T.handlers do
+    if let some (some c) := cs[h]? then
+      let mut m := []
+      for r in S.wanted[c.at_.1]?.getD [] do
+        let t := (c.facts.lookup r).getD (.reg r)
+        if r ≥ hidden || c.rel.contains (r, t) && needs[h]!.contains r then m := r :: m
+        else match c.rel.find? fun (q, t') => t' == t && needs[h]!.contains q && q < hidden && !float q with
+          | some (q, _) => m := q :: m
+          | none => throw s!"block {h} catches errors and does not have register {r} of the program"
+      wanted := wanted.set! h m.reverse
+  let mut names : Array (List Nat) := Array.replicate own.size []
+  let mut T := (T.show { calls := marks, wanted }).pure
+  for h : j in [0:cs.size] do
+    if let some c := cs[j] then
+      let mut stopped := true
+      while stopped do  -- once more from the beginning of the block, until no number is left on any way
+        stopped := false
+        let mut at_ := (c.start, c.src S, T.blocks[j]!.ops, T.blocks[j]!.exit)
+        let mut more := true
+        while more do
+          let (y, c, ops, x) := at_
+          match walk { w with S, T } fuel y c ops x with
+          | .ok _ => more := false
+          | .error e =>
+            let some (y, c, .call f args d pos [n] :: r, x) := e.here | throw s!"target block {j}: {e.msg}"
+            let (some (b, live), .call _ _ _ _ seen :: _) := (own[n - mark]?, c.ops) | throw s!"target block {j}: {e.msg}"
+            if n < mark then throw s!"target block {j}: {e.msg}"
+            let mut m := []
+            for r in seen do
+              let v := y.getS r
+              if r ≥ hidden || live.contains r && y.getT r == v then m := r :: m
+              else match live.find? fun q => y.getT q == v && q < hidden && !float q with
+                | some q => m := q :: m
+                | none => throw s!"call of {repr f} {repr pos}: the target does not have what the program needs later: register {r}, {repr v}"
+            let l := m.reverse
+            names := names.set! (n - mark) l
+            T := { T with blocks := T.blocks.modify b fun b => { b with ops := b.ops.map fun
+              | .call f args d pos seen => .call f args d pos (if seen = [n] then l else seen)
+              | op => op } }
+            at_ := (y, c, .call f args d pos l :: r, x)
+            stopped := true
+  let mut calls : Array (List (List Nat)) := Array.replicate live.calls.size []
+  for h : k in [0:own.size] do calls := calls.modify own[own.size - 1 - k]!.1 (names[own.size - 1 - k]! :: ·)
+  return { calls, wanted }
+
+/-- The lists for the machine code T, given those of P: `loc` says where it keeps a register of P, `snap` where that is while a try is active. T has the calls of P
+in the order of its words, where the blocks of P begin at `at_`, and besides them only those of failed checks. -/
+def listsOfCode (P T : Prog) (l : Lists) (at_ : Array Nat) (sites : List (Nat × Nat)) (loc : Nat → Nat) (snap : Nat → Nat → Nat) : Lists := Id.run do
+  let mut todo : List (List Nat) := []
+  for (_, k) in ((at_.zipIdx).qsort fun a b => a.1 < b.1 || a.1 == b.1 && a.2 < b.2).reverse do
+    let mut own : List (List Nat) := []
+    let mut j := k
+    for _ in [0:P.blocks.size] do
+      own := own ++ l.calls[j]!
+      match P.blocks[j]!.exit with | .enter _ _ t _ => j := t | _ => break  -- the rest of a block behind an `rt_try_enter`
+    todo := own ++ todo
+  let mut calls := #[]
+  for b in T.blocks do
+    let mut own := []
+    for op in b.ops do
+      if let .call f .. := op then
+        if f.any fun f => noret f || f == "rt_stack_overflow" then own := [] :: own
+        else
+          own := (todo.headD []).map loc :: own
+          todo := todo.tail
+    calls := calls.push own.reverse
+  let mut wanted : Array (List Nat) := Array.replicate T.blocks.size []
+  for ((h, site), k) in sites.zip P.handlers do wanted := wanted.set! h ((l.wanted[k]!).map fun r => snap site (loc r))
+  return { calls, wanted }
 
 end Zepto

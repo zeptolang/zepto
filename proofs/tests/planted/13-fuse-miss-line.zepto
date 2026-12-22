@@ -1,0 +1,11 @@
+# the key is missing: the error names the line where it is read
+fn bump(m: {str: int}, k: str) {
+    let old = m[k]
+    m[k] = old + 1
+}
+
+fn main() {
+    let m = {"a": 1}
+    bump(m, "a")
+    bump(m, "b")
+}

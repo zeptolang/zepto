@@ -1,0 +1,12 @@
+# a float key changes between reading and writing
+fn halve(m: {float: int}, x: float) {
+    let v = m.get(x, 0)
+    x = x * 0.5
+    m[x] = v + 1
+}
+
+fn main() {
+    let m = {8.0: 10}
+    halve(m, 8.0)
+    print(m)
+}

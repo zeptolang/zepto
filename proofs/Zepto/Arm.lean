@@ -14,9 +14,9 @@ def snapLoc (site l : Nat) : Nat := 3000000 + 100 * site + l
 def keptReg (l : Nat) : Nat := 1000000 + l
 def keptLocs : List Nat := (List.range 10).map (· + 19) ++ (List.range 8).map (· + 40)
 
-/-- What a call may change besides the memory. -/
+/-- What a call may change besides the memory. x18 belongs to the system, which may change it at any time: `armProg` lets nobody read it. -/
 def killedByCall (out : Nat) : List Nat :=
-  List.range 18 ++ [30] ++ (List.range 8).map (· + 32) ++ (List.range 16).map (· + 48) ++ [flagsLoc] ++ (List.range out).map slotLoc
+  List.range 19 ++ [30] ++ (List.range 8).map (· + 32) ++ (List.range 16).map (· + 48) ++ [flagsLoc] ++ (List.range out).map slotLoc
 
 /-- Where AAPCS64 puts arguments, by their class (float or not), and how many go on the stack, 8 bytes each. -/
 def argLocs (stack : Nat → Nat) (cls : List Bool) : List Nat := Id.run do
@@ -33,11 +33,29 @@ def argLocs (stack : Nat → Nat) (cls : List Bool) : List Nat := Id.run do
       ni := ni + 1
   return out.reverse
 
-/-- How a call of the IR passes its arguments and takes its result. -/
+/-- How a call of the IR passes its arguments and takes its result: the locations, and what they are (`Site`: the place comes from the table
+of lines, which the errors use). -/
 structure Sig where
   sym : Option String
   args : List Nat
-  dst : Nat
+  site : Site
+
+/-- The register of a result. -/
+def resultLoc (float : Option Bool) : Nat := if float = some true then 32 else 0
+
+/-- Words of the arguments that these calls leave on the stack. -/
+def stackWords (l : List (List Nat)) : Nat := l.foldl (fun n l => l.foldl (fun n l => if l ≥ slotLoc 0 then max n (l - slotLoc 0 + 1) else n) n) 0
+
+/-- The calls of an instruction list, in their order. `place`: where the calling convention puts arguments of these classes. -/
+def sigsOf (float : Nat → Bool) (place : List Bool → List Nat) (b : List Ins) : List Sig :=
+  b.filterMap fun x => if x.op == "call" || x.op == "callr" then
+    some { sym := if x.op == "call" then some x.sym else none, args := place (x.args.map float), site := x.site float } else none
+
+def increasing (l : List Nat) : Bool := (l.zip (l.drop 1)).all fun (a, b) => a < b
+
+/-- The table of lines by place. The runtime searches it by halves for the place behind a call. -/
+def linesOf (f : Fn) : Except String (HashMap Nat (Nat × Nat)) :=
+  if increasing (f.lines.toList.map (·.1)) then .ok (HashMap.ofList f.lines.toList) else .error "the table of lines is not in order"
 
 def bits (w lo n : Nat) : Nat := (w >>> lo) % 2 ^ n
 def signed (v n : Nat) : Int := if v < 2 ^ (n - 1) then v else v - 2 ^ n
@@ -58,6 +76,24 @@ def Ctx.slot (c : Ctx) (off : Nat) : Except String Nat :=
   let k := off / 8
   if off % 8 = 0 ∧ (k < c.slotEnd ∨ (c.saveAt ≤ k ∧ k < c.words)) then .ok (slotLoc k) else .error s!"sp + {off} is no place for a value"
 
+/-- The condition codes that generated code uses; the meaning of the others was never compared with the processor
+(tests/meaning.py), so they are refused. -/
+def condCodes : List Nat := [0, 1, 2, 3, 4, 6, 9, 10, 11, 12, 13]
+
+def flagTest (code : Nat) : Except String Term :=
+  if condCodes.contains code then .ok (.op1 (.flag code) (.reg flagsLoc)) else .error s!"condition code {code}"
+
+/-- Whether word w has the field that the linker fills in for an address of this kind (`Rel.kind`), and this reader looks for the address there.
+Anywhere else the linker would make another instruction of it. -/
+def addressed (w kind : Nat) : Bool :=
+  let n := bits w 5 5
+  match kind with
+  | 0 => w == 0x94000000
+  | 1 => w &&& 0xFFFFFFE0 == 0x90000000
+  | 2 => w &&& 0xFFFFFC00 == 0x91000000 && n != 31
+  | 3 => w &&& 0xFFFFFC00 ∈ [0xF9400000, 0xF9000000, 0xFD400000, 0xFD000000] && n < 29
+  | _ => false
+
 /-- One instruction that is no jump and no call. -/
 def Ctx.word (c : Ctx) (i : Nat) : Except String (List Op) := do
   let w := c.code[i]!
@@ -73,10 +109,11 @@ def Ctx.word (c : Ctx) (i : Nat) : Except String (List Op) := do
     let f := Op.set flagsLoc (.op2 fl a b)
     if d = 31 then return [f] else return f :: (← setX (.op2 o a b))
   let imm12 : Term := .cst (BitVec.ofNat 64 (bits w 10 12 <<< (if bits w 22 1 = 1 then 12 else 0)))
-  let noRel : Except String Unit := if (c.rel[i]?).isSome then .error "an address where none is expected" else .ok ()
+  -- the address of a memory access with an index; register 31 is sp there
+  let base : Except String Term := if n < 29 then .ok (.reg n) else .error s!"memory at x{n} and an index"
   -- mov, arithmetic
-  if w &&& 0xFFE00000 = 0x92800000 then noRel; return ← setX (.cst (~~~(BitVec.ofNat 64 (bits w 5 16))))
-  if w &&& 0xFF800000 = 0xD2800000 then noRel; return ← setX (.cst (BitVec.ofNat 64 (bits w 5 16 <<< (16 * bits w 21 2))))
+  if w &&& 0xFFE00000 = 0x92800000 then return ← setX (.cst (~~~(BitVec.ofNat 64 (bits w 5 16))))
+  if w &&& 0xFF800000 = 0xD2800000 then return ← setX (.cst (BitVec.ofNat 64 (bits w 5 16 <<< (16 * bits w 21 2))))
   if w &&& 0xFF800000 = 0xF2800000 then
     let s := 16 * bits w 21 2
     return ← setX (.op2 .or (.op2 .and (x d) (.cst (~~~(BitVec.ofNat 64 (0xFFFF <<< s))))) (.cst (BitVec.ofNat 64 (bits w 5 16 <<< s))))
@@ -103,12 +140,12 @@ def Ctx.word (c : Ctx) (i : Nat) : Except String (List Op) := do
   | 0x1E605800 => return ← setD (.op2 .fmin (v n) (v m))
   | 0x1E604800 => return ← setD (.op2 .fmax (v n) (v m))
   -- memory at a register and an index
-  | 0xF8607800 => return ← setX (.load 0 8 (.op2 .add (x n) (.op2 .shl (x m) (.cst 3))))
-  | 0xF8207800 => return [.store 8 (.op2 .add (x n) (.op2 .shl (x m) (.cst 3))) (x d)]
-  | 0xFC607800 => return ← setD (.load 0 8 (.op2 .add (x n) (.op2 .shl (x m) (.cst 3))))
-  | 0xFC207800 => return [.store 8 (.op2 .add (x n) (.op2 .shl (x m) (.cst 3))) (v d)]
-  | 0x38606800 => return ← setX (.load 0 1 (.op2 .add (x n) (x m)))
-  | 0x38206800 => return [.store 1 (.op2 .add (x n) (x m)) (x d)]
+  | 0xF8607800 => return ← setX (.load 0 8 (.op2 .add (← base) (.op2 .shl (x m) (.cst 3))))
+  | 0xF8207800 => return [.store 8 (.op2 .add (← base) (.op2 .shl (x m) (.cst 3))) (x d)]
+  | 0xFC607800 => return ← setD (.load 0 8 (.op2 .add (← base) (.op2 .shl (x m) (.cst 3))))
+  | 0xFC207800 => return [.store 8 (.op2 .add (← base) (.op2 .shl (x m) (.cst 3))) (v d)]
+  | 0x38606800 => return ← setX (.load 0 1 (.op2 .add (← base) (x m)))
+  | 0x38206800 => return [.store 1 (.op2 .add (← base) (x m)) (x d)]
   | _ => pure ()
   if w &&& 0xFFE00000 = 0xEB800000 then return ← flagged .nzcvSub .sub (x n) (.op2 .sar (x m) (.cst (BitVec.ofNat 64 (bits w 10 6))))
   match w &&& 0xFF800000 with
@@ -121,8 +158,8 @@ def Ctx.word (c : Ctx) (i : Nat) : Except String (List Op) := do
   | 0xB1000000 => if n < 29 then return ← flagged .nzcvAdd .add (.reg n) imm12
   | 0xF1000000 => if n < 29 then return ← flagged .nzcvSub .sub (.reg n) imm12
   | _ => pure ()
-  if w &&& 0xFFE00C00 = 0x9A800000 then return ← setX (.op3 .sel (.op1 (.flag (bits w 12 4)) (.reg flagsLoc)) (x n) (x m))
-  if w &&& 0xFFFF0FE0 = 0x9A9F07E0 then return ← setX (.op1 (.flag (bits w 12 4 ^^^ 1)) (.reg flagsLoc))
+  if w &&& 0xFFE00C00 = 0x9A800000 then return ← setX (.op3 .sel (← flagTest (bits w 12 4)) (x n) (x m))
+  if w &&& 0xFFFF0FE0 = 0x9A9F07E0 then return ← setX (← flagTest (bits w 12 4 ^^^ 1))
   if w &&& 0xFFC00000 = 0xD3400000 then
     let r := bits w 16 6
     let s := bits w 10 6
@@ -186,13 +223,17 @@ def Ctx.far (c : Ctx) (i : Nat) : Except String (Option (List Op × Nat)) := do
   if (c.rel[i + k]?).isSome ∨ bits m 10 12 ≠ 0 ∨ bits m 5 5 ≠ 9 then return none
   let l := c.slot off
   let r := bits m 0 5
-  let forget := Op.set 9 (.cst 0x7a7a7a)  -- x9 holds an address that nothing may use
+  let at9 := Op.set 9 (.sym frameSym ((off : Int) - 8 * c.frameAt))
   match m &&& 0xFFC00000 with
-  | 0xF9400000 => if writable r then return some ([forget, .set r (.reg (← l))], k + 1) else throw "a far load"
-  | 0xF9000000 => if r ≠ 9 ∧ r ≠ 31 then return some ([forget, .set (← l) (.reg r)], k + 1) else throw "a far store"
-  | 0xFD400000 => return some ([forget, .set (32 + r) (.reg (← l))], k + 1)
-  | 0xFD000000 => return some ([forget, .set (← l) (.reg (32 + r))], k + 1)
+  | 0xF9400000 => if writable r then return some ([at9, .set r (.reg (← l))], k + 1) else throw "a far load"
+  | 0xF9000000 => if r ≠ 9 ∧ r ≠ 31 then return some ([at9, .set (← l) (.reg r)], k + 1) else throw "a far store"
+  | 0xFD400000 => return some ([at9, .set (32 + r) (.reg (← l))], k + 1)
+  | 0xFD000000 => return some ([at9, .set (← l) (.reg (32 + r))], k + 1)
   | _ => return none
+
+/-- So many words, 512 KB, a frame may have at most: `slotLoc` and `inLoc` do not meet, `moveSp` can write the size, and what lies below
+`rt_stack_limit` (1 MB, `native/rt/core.c`) is enough: the check at the start of a function compares sp before it takes the frame. -/
+def maxFrame : Nat := 65536
 
 /-- The words that move sp by `size` bytes (`add_imm` in `arm64.zepto`), op the opcode of add or sub. -/
 def moveSp (op size : Nat) : List Nat :=
@@ -209,22 +250,29 @@ def armProg (f : Fn) : Except String (Prog × Nat × List (Nat × Nat)) := do
   let size := c.size
   let mut rel : HashMap Nat Rel := {}
   for r in f.rels do rel := rel.insert r.at_ r
-  let mut posAt : HashMap Nat Pos := {}
-  for (w, p) in f.lines do posAt := posAt.insert w p
+  let posAt ← linesOf f
+  if !increasing (f.rels.toList.map (·.at_)) || !f.rels.all fun r => r.at_ < size && addressed c[r.at_]! r.kind && r.sym != frameSym
+    then throw "an address where no instruction reads one"
+  let cls := f.after.isFloat
+  let calls := f.after.blocks.map fun b => sigsOf cls (argLocs slotLoc) b.toList
+  if f.out < stackWords (calls.toList.flatMap (·.map (·.args))) then throw "no room for the arguments of calls"
   let saveAt := f.out + f.slots + f.frameWords
   let words := (saveAt + f.saved.length + 1) / 2 * 2
+  if words > maxFrame then throw "a frame of more than 512 KB"
+  if !c.all (· < 2 ^ 32) then throw "a word of more than 32 bits"
   let ctx : Ctx := { code := c, rel, frameAt := f.out + f.slots, words, slotEnd := f.out + f.slots, saveAt }
   let is (i : Nat) (l : List Nat) : Bool := l.zipIdx.all fun (w, k) => c[i + k]? == some w
   -- prologue
   if !is 0 [0xA9BF7BFD, 0x910003FD] then throw "prologue"
   let mut i := 2
   let mut overflow : Option Nat := none
-  if c[2]? = some 0x90000010 ∧ (rel[2]?).any (·.sym == "rt_stack_limit") then
+  if c[2]? = some 0x90000010 ∧ (rel[2]?).any (fun r => r.sym == "rt_stack_limit" && r.kind == 1 && r.add == 0) then
     let some b := c[5]? | throw "stack check"
-    if !(is 2 [0x90000010, 0xF9400210, 0xEB3063FF]) || b &&& 0xFF00001F ≠ 0x54000003 || !(rel[3]?).any (fun r => r.sym == "rt_stack_limit" && r.kind == 3)
+    if !(is 2 [0x90000010, 0xF9400210, 0xEB3063FF]) || b &&& 0xFF00001F ≠ 0x54000003 || !(rel[3]?).any (fun r => r.sym == "rt_stack_limit" && r.kind == 3 && r.add == 0)
       then throw "stack check"
     overflow := some (5 + bits b 5 19)
     i := 6
+  else if 8 * words ≥ 4096 ∨ f.after.blocks.any (·.any fun i => i.op == "call" || i.op == "callr") then throw "no check of the stack"
   let down := moveSp 0xD1000000 (8 * words)
   if !is i down then throw "prologue: sp"
   i := i + down.length
@@ -241,26 +289,21 @@ def armProg (f : Fn) : Except String (Prog × Nat × List (Nat × Nat)) := do
       if cnd then leads := leads.insert (k + 1)
     if (rel[k]?).any (·.sym == "rt_try_enter") then leads := leads.insert (k + 1)
   -- the calls of the IR, block by block, in the order in which the code has them
-  let cls (r : Nat) : Bool := f.after.float[r]?.getD false
   let mut sigs : HashMap Nat (List Sig) := {}  -- by first word of the block
-  let mut rets : HashMap Nat (List Nat) := {}
-  let mut order : HashMap Nat Bool := {}
+  let mut rets : HashMap Nat (Option Bool) := {}
+  let mut order : HashSet Nat := {}
   for h : j in [0:f.after.blocks.size] do
-    let b := f.after.blocks[j]
-    let mut l : List Sig := []
-    for x in b do
-      if x.op == "call" || x.op == "callr" then
-        let sym := if x.op == "call" then some x.sym else none
-        l := { sym, args := argLocs slotLoc (x.args.map cls), dst := if x.dst.any cls then 32 else 0 } :: l
     let w := f.at_[j]!
-    sigs := sigs.insert w ((sigs.getD w []) ++ l.reverse)
-    order := order.insert w true
-    if let some x := b.back? then if x.op == "ret" then rets := rets.insert w ((x.a.map fun a => if cls a then 32 else 0).toList)
+    sigs := sigs.insert w ((sigs.getD w []) ++ calls[j]!)
+    order := order.insert w
+    if let some x := f.after.blocks[j].back? then if x.op == "ret" then rets := rets.insert w (x.a.map cls)
   let mut blocks : Array Block := Array.replicate (size + 1) {}
+  let mut opened : HashSet Nat := {}  -- the words where a block really begins
+  let mut stackCall := false
   let mut cur : Option Nat := none
   let mut ops : List Op := []
   let mut todo : List Sig := []
-  let mut ret : Option (List Nat) := none
+  let mut ret : Option (Option Bool) := none
   let mut more : Array Block := #[]
   let mut sites : List (Nat × Nat) := []
   let close (blocks : Array Block) (cur : Option Nat) (ops : List Op) (exit : Exit) : Array Block :=
@@ -270,6 +313,7 @@ def armProg (f : Fn) : Except String (Prog × Nat × List (Nat × Nat)) := do
     if leads.contains i then
       blocks := close blocks cur ops (.jmp i)
       cur := some i
+      opened := opened.insert i
       ops := []
     if order.contains i then
       if !todo.isEmpty then throw "calls are missing"
@@ -277,23 +321,22 @@ def armProg (f : Fn) : Except String (Prog × Nat × List (Nat × Nat)) := do
       ret := rets[i]?
     let w := c[i]!
     if let some (t, cnd) := target i w then
-      if (rel[i]?).isSome then throw "a jump with an address"
-      let exit : Exit := if !cnd then .jmp t else
-        if w >>> 24 = 0x54 then .br (.op1 (.flag (bits w 0 4)) (.reg flagsLoc)) t (i + 1)
-        else .br (.op2 (.cmp (if bits w 24 1 = 0 then .eq else .ne)) (if bits w 0 5 = 31 then .cst 0 else .reg (bits w 0 5)) (.cst 0)) t (i + 1)
+      let exit : Exit ← if !cnd then pure (.jmp t) else
+        if w >>> 24 = 0x54 then pure (.br (← flagTest (bits w 0 4)) t (i + 1))
+        else pure <| .br (.op2 (.cmp (if bits w 24 1 = 0 then .eq else .ne)) (if bits w 0 5 = 31 then .cst 0 else .reg (bits w 0 5)) (.cst 0)) t (i + 1)
       blocks := close blocks cur ops exit
       cur := none; ops := []; i := i + 1
     else if is i up && (words = 0 || c[i]? ≠ some 0xD65F03C0) then
       let some r := ret | throw "a return where the IR has none"
-      blocks := close blocks cur ops (.ret ((r ++ keptLocs).map .reg))
+      blocks := close blocks cur ops (.ret r (((r.map fun _ => resultLoc r).toList ++ keptLocs).map .reg))
       cur := none; ops := []; i := i + up.length
     else if w = 0xD4200020 then
       blocks := close blocks cur ops .trap
       cur := none; ops := []; i := i + 1
     else if w = 0x94000000 ∨ w &&& 0xFFFFFC1F = 0xD63F0000 then
-      let pos := posAt.getD (i + 1) (0, 0)
+      let (line, file) := posAt.getD (i + 1) (0, 0)
       let sym ← if w = 0x94000000 then match rel[i]? with
-          | some r => if r.kind = 0 then pure (some r.sym) else throw "a call with a wrong address"
+          | some r => if r.kind = 0 ∧ r.add = 0 then pure (some r.sym) else throw "a call with a wrong address"
           | none => throw "a call of nothing"
         else pure none
       let target : List Term := if sym.isNone then [.reg (bits w 5 5)] else []
@@ -305,21 +348,27 @@ def armProg (f : Fn) : Except String (Prog × Nat × List (Nat × Nat)) := do
           more := (more.push { ops := [.set 0 (.cst 0)], exit := .jmp (i + 1) }).push
             { ops := keptLocs.map (fun l => .set l (.reg (snapLoc i l))) ++ [.set 0 (.reg excLoc)], exit := .jmp (i + 1) }
           sites := (t + 1, i) :: sites
-          blocks := close blocks cur (keptLocs.map (fun l => .set (snapLoc i l) (.reg l)) ++ ops) (.enter (.reg 0) pos t (t + 1))
+          blocks := close blocks cur (keptLocs.map (fun l => .set (snapLoc i l) (.reg l)) ++ ops) (.enter (.reg 0) { s.site with line, file } t (t + 1))
           cur := none; ops := []
-        else ops := .call sym (target ++ s.args.map .reg) (some s.dst) pos :: ops
+        else ops := .call sym (target ++ s.args.map .reg) (some (resultLoc s.site.dst)) { s.site with line, file } [] :: ops
         todo := r
       | [] => match sym with
-        | some "overflow" => ops := .call sym [] none pos :: ops
-        | some "badIndex" => ops := .call sym [.reg 0, .reg 1] none pos :: ops
-        | some "rt_stack_overflow" => if overflow ≠ some i then throw "rt_stack_overflow"
+        | some "overflow" => ops := .call sym [] none { line, file } [] :: ops
+        | some "badIndex" => ops := .call sym [.reg 0, .reg 1] none { line, file, args := [false, false] } [] :: ops
+        | some "rt_stack_overflow" =>
+          if overflow ≠ some i then throw "rt_stack_overflow"
+          stackCall := true
+          ops := .call sym [] none { line, file } [] :: ops  -- only the check that is left out leads here: the IR has no such call
         | _ => throw s!"{repr sym} is called and the IR does not call it"
       i := i + 1
     else match ← ctx.far i with
       | some (l, k) => ops := l.reverse ++ ops; i := i + k
       | none => ops := (← ctx.word i).reverse ++ ops; i := i + 1
-  blocks := close blocks cur ops .trap
+  blocks := close blocks cur ops .nowhere  -- behind the last word
   if !todo.isEmpty then throw "calls are missing"
+  if overflow.isSome && !stackCall then throw "the check of the stack leads to something else"
+  for t in leads do if !opened.contains t then throw s!"a jump out of the function or into the middle of an operation: word {t}"
+  if blocks.any fun b => (b.exit.uses ++ b.ops.flatMap Op.uses).contains 18 then throw "x18 is read"
   return ({ blocks := blocks.set! size { ops := [], exit := .jmp start } ++ more, killed := killedByCall f.out }, size, sites.reverse)
 
 end Zepto

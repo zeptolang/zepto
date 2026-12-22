@@ -1,0 +1,22 @@
+# in one function a try (its frame) and a call whose last arguments go on the stack
+fn nine(a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int, i: int, j: int) -> int {
+    if j == 0 { fail("no j") }
+    return a + b + c + d + e + f + g + h + i * 10 + j * 100
+}
+
+fn run(k: int, z: int) -> int {
+    let t = 1
+    try {
+        k += 1
+        t = nine(k, k, k, k, k, k, k, k, k, k)
+        k += 1
+        t += nine(k, k, k, k, k, k, k, k, k, z)
+    } catch e {
+        return k * 10000 + t
+    }
+    return 0
+}
+
+fn main() {
+    print(run(3, 0))
+}

@@ -1,0 +1,247 @@
+# What proofs/ takes for granted about the runtime (laws of `Env` in Zepto/Term.lean), in one program: laws.py builds it with and
+# without `optimize`. The laws of maps: map_find, map_getOr, map_at and map_set speak of the same slot, for every kind of key, while the
+# map grows, after keys were taken out, for keys that are not there. The law of headers: only a call changes a length or a data pointer.
+enum Color { Red, Green, Blue }
+
+fn count_int(ks: [int]) -> {int: int} {
+    let m: {int: int} = {}
+    for k in ks { m[k] = m.get(k, 7) + k }
+    for k in ks { m[k] += 1 }
+    return m
+}
+
+fn count_str(ks: [str]) -> {str: int} {
+    let m: {str: int} = {}
+    for k in ks { m[k] = m.get(k, 0) + 1 }
+    for k in ks { m[k] = m[k] * 3 }
+    for i in [0, 9, 18] { m.pop(ks[i], 0) }  # few of them: a map that is empty begins anew
+    for k in ks { m[k] = m.get(k, 1000) + 1 }
+    return m
+}
+
+fn count_float(ks: [float]) -> {float: float} {
+    let m: {float: float} = {}
+    for k in ks { m[k] = m.get(k, 0.5) + k }
+    for k in ks { m[k] += 0.25 }
+    for i in [0, 9, 18] { m.pop(ks[i], 0.0) }
+    for k in ks { m[k] = m.get(k, 1000.0) + 1.0 }
+    return m
+}
+
+fn count_tuple(n: int) -> {(int, str): int} {
+    let m: {(int, str): int} = {}
+    for i in range(n) {
+        let k = (i % 7, str(i % 3))
+        m[k] = m.get(k, 100) + i
+        m[k] -= 1
+        if i % 9 == 0 { m.pop(k) }
+    }
+    return m
+}
+
+fn count_color(cs: [Color]) -> {Color: int} {
+    let m: {Color: int} = {}
+    for c in cs { m[c] = m.get(c, 0) + 1 }
+    for c in cs { m[c] += 10 }
+    m.pop(cs[0])
+    for c in cs { m[c] = m.get(c, 1000) + 1 }
+    return m
+}
+
+fn missing(m: {int: int}, k: int) -> str {
+    let before = len(m)
+    try {
+        m[k] += 1
+        return "there"
+    } catch e {
+        return f"{e} {len(m) == before}"
+    }
+}
+
+fn texts(m: {str: [int]}, n: int) -> int {
+    let t = 0
+    for i in range(n) {
+        let k = "key " + "x" * (i % 20)
+        m[k] = m.get(k, []) + [i]
+        t += len(m[k])
+    }
+    return t
+}
+
+fn headers(n: int) -> int {
+    let a = [k for k in range(n)]
+    let b = [0] * n
+    let t = 0
+    for i in range(len(a)) {  # stores into both, no call: the lengths may be read once
+        b[i] = a[i] * 2
+        a[i] = len(b) - i
+        t += len(a) + len(b) + b[i] - a[i]
+    }
+    for i in range(3) {  # calls that change them
+        a.append(i)
+        b.pop()
+        t = t * 3 + len(a) * 100 + len(b)
+    }
+    let grow = () => { a.append(1) }
+    for i in range(3) {
+        let before = len(a)
+        grow()
+        t += len(a) - before
+    }
+    a.clear()
+    return t + len(a)
+}
+
+# What is no header and changes in a loop without a call: a load of it must not be taken for one of a header.
+struct Counter { n: int, step: int, on: bool }
+
+struct Row { c: Counter, of: (int, int) }
+
+let total = 0
+
+fn stores(c: Counter, r: Row, xs: [int], k: int) -> int {
+    let t = 0
+    for i in range(k) {
+        c.n = c.n + c.step
+        r.c.n += c.n
+        c.on = not c.on
+        total += r.c.n + len(xs)
+        xs[0] = xs[0] + xs[1]
+        xs[1] = xs[0] - xs[1]
+        r.of = (r.of.1, r.of.0 + i)
+        if c.on { t += c.n * 3 + r.c.n + xs[1] + r.of.0 }
+    }
+    let inside = (m: int) => {  # t and total are not registers of this function
+        for i in range(m) {
+            t = t * 3 + i
+            total = total + t
+            if t > 1000000 { t = t - total % 1000 - 999000 }
+        }
+    }
+    inside(k)
+    return t + total
+}
+
+# Each method that changes a list, alone in its loop, between two readings of the length and of an element: a method that wrote the length itself
+# instead of calling the runtime would leave the first reading in place of the second, or in place of the next round's.
+fn changes(xs: [int]) -> [int] {
+    let t: [int] = []
+    let add = (v: int) => { t.append(v) }
+    for i in range(3) { add(len(xs)); xs.append(i); add(len(xs)); add(xs[-1]) }
+    for i in range(3) { add(len(xs)); xs.extend([i, i + 1]); add(len(xs)); add(xs[-1]) }
+    for i in range(3) { add(len(xs)); xs.insert(0, i + 50); add(len(xs)); add(xs[0]) }
+    for i in range(3) { add(len(xs)); xs.pop(); add(len(xs)); add(xs[-1]) }
+    for i in range(3) { add(len(xs)); xs.pop(0); add(len(xs)); add(xs[0]) }
+    for i in range(2) { add(len(xs)); xs.remove(1); add(len(xs)); add(xs[0]) }
+    for i in range(3) { add(len(xs)); xs.reverse(); add(len(xs)); add(xs[0]) }
+    for i in range(3) { add(len(xs)); xs.sort(); add(len(xs)); add(xs[0]) }
+    for i in range(3) { add(len(xs)); xs += [7]; add(len(xs)); add(xs[-1]) }
+    for i in range(3) { add(len(xs)); xs.clear(); add(len(xs)) }
+    return t
+}
+
+# The same without another call in the loop, where a length may leave it.
+fn cleared(xs: [int]) -> int {
+    let t = 0
+    for i in range(3) {
+        t = t * 10 + len(xs)
+        xs.clear()
+        t = t * 10 + len(xs)
+    }
+    return t
+}
+
+fn appended(xs: [int]) -> int {
+    let t = 0
+    for i in range(3) {
+        t = t * 10 + len(xs)
+        xs.append(i)
+        t = t * 10 + len(xs)
+    }
+    return t
+}
+
+fn popped(xs: [int]) -> int {
+    let t = 0
+    for i in range(3) {
+        t = t * 10 + len(xs)
+        xs.pop()
+        t = t * 10 + len(xs)
+    }
+    return t
+}
+
+fn keys(m: {int: int}) -> int {
+    let t = 0
+    for i in range(3) {
+        t = t * 10 + len(m)
+        m[i + 100] = i
+        t = t * 10 + len(m)
+    }
+    for i in range(3) {
+        t = t * 10 + len(m)
+        m.pop(i + 100)
+        t = t * 10 + len(m)
+    }
+    m.clear()
+    return t * 10 + len(m)
+}
+
+fn maybe(xs: [int]?, n: int) -> int {  # a list from the question on, not before: its length must not be read before the loop
+    let t = 0
+    for i in range(n) {
+        if xs != none { t += len(xs) + xs[i % len(xs)] } else { t += 1 }
+    }
+    return t
+}
+
+fn lines() -> int {  # a text until the input ends (here at once), and then none: the same
+    let t = 0
+    for line in read_lines() {
+        if len(line) > 0 and line[0] == "a" { t += len(line) }
+    }
+    return t
+}
+
+fn add(a: float, b: float) -> float { return a + b }
+
+fn show(x: float) -> str {  # everything that a program can find out about a float
+    let d: {float: int} = {}
+    let t: {(float, int): int} = {}
+    for i in range(3) {
+        d[x] = d.get(x, 0) + i
+        t[(x, 1)] = t.get((x, 1), 0) + i
+    }
+    return f"{x} {x:.2f} {x == x} {x < 0.0} {abs(x)} {[x]} {x in d} {d} {t} {min(x, 1.0)} {max(1.0, x)} {sorted([x, 1.0, -1.0])}"
+}
+
+fn nans() {  # no program sees the bits of a NaN: which of two a sum takes may differ (fadd_comm, fmul_comm)
+    let n = add(1e308 * 10.0, -1e308 * 10.0)
+    let m = -n
+    print(show(n))
+    for x in [m, add(n, m), add(m, n), n * m, m * n] {
+        if show(x) != show(n) { fail(f"a NaN can be told from another: {show(x)}") }
+    }
+}
+
+fn main() {
+    let ks = [(i * 7919) % 101 - 50 for i in range(2000)]
+    let m = count_int(ks)
+    print(len(m), sum(list(m.values())), m[0], m[-50])
+    for k in range(-50, 0) { m.pop(k) }
+    for k in ks { m[k] = m.get(k, 1) + 1 }
+    print(len(m), sum(list(m.values())), m[-50], missing(m, 51), missing(m, 3))
+    let s = count_str([f"{k % 13}" + "long enough for the slow way" * (k % 2) for k in range(500)])
+    print(len(s), s)
+    print(count_float([0.0, -0.0, 1.5, 1.5, 1e300, -2.0, 0.1 + 0.2, 0.3] + [float(k % 40) / 8.0 for k in range(100)]))
+    print(count_tuple(100))
+    print(count_color([Color.Red, Color.Blue, Color.Red, Color.Green, Color.Red]))
+    let t: {str: [int]} = {}
+    print(texts(t, 200), len(t))
+    print(headers(50), headers(3), maybe([4, 5, 6], 10), maybe(none, 10), lines())
+    print(changes([4, 5, 6]), cleared([4, 5, 6]), appended([4, 5, 6]), popped([4, 5, 6]), keys({1: 1}))
+    let c = Counter(n=0, step=2, on=false)
+    print(stores(c, Row(c=Counter(n=1, step=0, on=true), of=(1, 2)), [1, 2, 3], 9), c, total)
+    nans()
+    print("the laws hold")
+}

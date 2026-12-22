@@ -1,0 +1,11 @@
+--- a/selfnative/arm64.zepto
++++ b/selfnative/arm64.zepto
+@@ -115,7 +115,7 @@
+ 
+ # mem loads or stores 8 bytes (or one byte) at base + off; op is the opcode of the scaled unsigned form.
+ fn mem(c: Code, op: int, rt: int, base: int, off: int, size: int) {
+-    if off >= 0 and off % size == 0 and off // size < 4096 {
++    if off >= 0 and off % size == 0 and off // size <= 4096 {
+         emit(c, x_mem(op, rt, base, off // size))
+         return
+     }

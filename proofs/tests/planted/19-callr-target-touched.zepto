@@ -1,0 +1,8 @@
+# a function value called with several arguments
+fn apply(f: fn(int, int, int) -> int, a: int) -> int {
+    return f(a, a + 1, a + 2)
+}
+
+fn main() {
+    print(apply((x, y, z) => x * 100 + y * 10 + z, 1))
+}

@@ -1,0 +1,19 @@
+# b and c of fma live in the frame
+fn run(xs: [float]) {
+    let b = 2.0
+    let c = 100.0
+    let s = 0.0
+    try {
+        for i in range(9) {
+            b += 1.0
+            c += 10.0
+            s += fma(xs[i], b, c)
+        }
+    } catch e {
+        print(e, b, c, s)
+    }
+}
+
+fn main() {
+    run([1.0, 2.0])
+}

@@ -1,0 +1,11 @@
+--- a/selfnative/regalloc.zepto
++++ b/selfnative/regalloc.zepto
+@@ -272,7 +272,7 @@
+         if p > end[r] { end[r] = p }
+     }
+     for p in f.params {
+-        touch(p, -1)
++        touch(p, 0)
+     }
+     pos = 0
+     for b in f.blocks {

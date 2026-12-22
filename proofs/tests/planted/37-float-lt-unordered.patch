@@ -1,0 +1,11 @@
+--- a/selfnative/arm64.zepto
++++ b/selfnative/arm64.zepto
+@@ -58,7 +58,7 @@
+ let a64cond = [0, 1, 11, 13, 12, 10, 3, 2]  # eq ne lt le gt ge ult uge
+ 
+ # For floats the conditions must be false when an operand is NaN (except !=).
+-let a64fcond = [0, 1, 4, 9, 12, 10, -1, -1]
++let a64fcond = [0, 1, 11, 13, 12, 10, -1, -1]
+ 
+ fn emit(c: Code, w: int) {
+     c.w.append(w)

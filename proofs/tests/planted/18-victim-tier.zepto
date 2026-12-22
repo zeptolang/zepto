@@ -1,0 +1,49 @@
+# 18 numbers live around a loop without calls, and an assert in it that fails: its arguments find no free register
+fn mix(xs: [int], n: int) -> int {
+    let v0 = xs[0]
+    let v1 = xs[1]
+    let v2 = xs[2]
+    let v3 = xs[3]
+    let v4 = xs[4]
+    let v5 = xs[0]
+    let v6 = xs[1]
+    let v7 = xs[2]
+    let v8 = xs[3]
+    let v9 = xs[4]
+    let v10 = xs[0]
+    let v11 = xs[1]
+    let v12 = xs[2]
+    let v13 = xs[3]
+    let v14 = xs[4]
+    let v15 = xs[0]
+    let v16 = xs[1]
+    let v17 = xs[2]
+    for i in range(n) {
+        let ok = i < 9
+        assert ok
+        v0 = v1 ^ v7
+        v1 = v2 ^ v8
+        v2 = v3 ^ v9
+        v3 = v4 ^ v10
+        v4 = v5 ^ v11
+        v5 = v6 ^ v12
+        v6 = v7 ^ v13
+        v7 = v8 ^ v14
+        v8 = v9 ^ v15
+        v9 = v10 ^ v16
+        v10 = v11 ^ v17
+        v11 = v12 ^ v0
+        v12 = v13 ^ v1
+        v13 = v14 ^ v2
+        v14 = v15 ^ v3
+        v15 = v16 ^ v4
+        v16 = v17 ^ v5
+        v17 = v0 ^ v6
+    }
+    return v17 ^ v16 ^ v15 ^ v14 ^ v13 ^ v12 ^ v11 ^ v10 ^ v9 ^ v8 ^ v7 ^ v6 ^ v5 ^ v4 ^ v3 ^ v2 ^ v1 ^ v0
+}
+
+fn main() {
+    print(mix([3, 1, 4, 1, 5], 4))
+    try { print(mix([3, 1, 4, 1, 5], 12)) } catch e { print(e) }
+}

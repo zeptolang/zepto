@@ -1,0 +1,102 @@
+func f_once
+params 0
+noregs 1
+frame 22
+before
+regs iiiiiiiiiiiiiii
+block
+call 1 -1 -1 -1 0 eq 0 0 10 0 f_fill -1 -1 0
+mov 2 1 -1 -1 0 eq 0 0 10 0 - -1 -1
+const 3 -1 -1 -1 0 eq 0 0 11 0 - -1 -1
+mov 4 3 -1 -1 0 eq 0 0 11 0 - -1 -1
+frame 5 -1 -1 -1 0 eq 0 0 12 0 - -1 -1
+call 6 -1 -1 -1 0 eq 0 0 12 0 rt_try_enter -1 -1 5
+br -1 6 -1 -1 0 ne 0 0 12 0 - 2 1
+block
+load 7 2 -1 -1 0 eq 8 1 13 0 - -1 -1
+mov 4 7 -1 -1 0 eq 0 0 13 0 - -1 -1
+mov 8 4 -1 -1 0 eq 0 0 14 0 - -1 -1
+call 9 -1 -1 -1 0 eq 0 0 14 0 f_work -1 -1 0
+addv 10 8 9 -1 0 eq 0 0 14 0 - -1 -1
+mov 4 10 -1 -1 0 eq 0 0 14 0 - -1 -1
+frame 11 -1 -1 -1 0 eq 0 0 12 0 - -1 -1
+call -1 -1 -1 -1 0 eq 0 0 12 0 rt_try_leave -1 -1 11
+jmp -1 -1 -1 -1 0 eq 0 0 12 0 - 3 -1
+block
+mov 12 6 -1 -1 0 eq 0 1 12 0 - -1 -1
+mov 13 12 -1 -1 0 eq 0 0 12 0 - -1 -1
+load 14 13 -1 -1 0 eq 8 0 15 0 - -1 -1
+mov 4 14 -1 -1 0 eq 0 0 15 0 - -1 -1
+jmp -1 -1 -1 -1 0 eq 0 0 12 0 - 3 -1
+block
+ret -1 4 -1 -1 0 eq 0 0 16 0 - -1 -1
+place 0 1 2 3
+after
+regs iiiiiiiiiiiiiii
+block
+call 1 -1 -1 -1 0 eq 0 0 10 0 f_fill -1 -1 0
+nop -1 -1 -1 -1 0 eq 0 0 0 0 - -1 -1
+const 3 -1 -1 -1 0 eq 0 0 11 0 - -1 -1
+mov 4 3 -1 -1 0 eq 0 0 11 0 - -1 -1
+frame 5 -1 -1 -1 0 eq 0 0 12 0 - -1 -1
+call 6 -1 -1 -1 0 eq 0 0 12 0 rt_try_enter -1 -1 5
+br -1 6 -1 -1 0 ne 0 0 12 0 - 2 1
+block
+load 7 1 -1 -1 0 eq 8 1 13 0 - -1 -1
+mov 4 7 -1 -1 0 eq 0 0 13 0 - -1 -1
+mov 8 4 -1 -1 0 eq 0 0 14 0 - -1 -1
+call 9 -1 -1 -1 0 eq 0 0 14 0 f_work -1 -1 0
+addv 10 8 9 -1 0 eq 0 0 14 0 - -1 -1
+mov 4 10 -1 -1 0 eq 0 0 14 0 - -1 -1
+frame 11 -1 -1 -1 0 eq 0 0 12 0 - -1 -1
+call -1 -1 -1 -1 0 eq 0 0 12 0 rt_try_leave -1 -1 11
+jmp -1 -1 -1 -1 0 eq 0 0 12 0 - 3 -1
+block
+mov 12 6 -1 -1 0 eq 0 1 12 0 - -1 -1
+nop -1 -1 -1 -1 0 eq 0 0 0 0 - -1 -1
+load 14 12 -1 -1 0 eq 8 0 15 0 - -1 -1
+mov 4 14 -1 -1 0 eq 0 0 15 0 - -1 -1
+jmp -1 -1 -1 -1 0 eq 0 0 12 0 - 3 -1
+block
+ret -1 4 -1 -1 0 eq 0 0 16 0 - -1 -1
+place2 0 1 2 3
+tidy
+regs iiiiiiiiiiiiiii
+block
+call 1 -1 -1 -1 0 eq 0 0 10 0 f_fill -1 -1 0
+const 4 -1 -1 -1 0 eq 0 0 11 0 - -1 -1
+frame 5 -1 -1 -1 0 eq 0 0 12 0 - -1 -1
+call 6 -1 -1 -1 0 eq 0 0 12 0 rt_try_enter -1 -1 5
+br -1 6 -1 -1 0 ne 0 0 12 0 - 2 1
+block
+load 4 1 -1 -1 0 eq 8 1 13 0 - -1 -1
+call 9 -1 -1 -1 0 eq 0 0 14 0 f_work -1 -1 0
+addv 4 4 9 -1 0 eq 0 0 14 0 - -1 -1
+frame 11 -1 -1 -1 0 eq 0 0 12 0 - -1 -1
+call -1 -1 -1 -1 0 eq 0 0 12 0 rt_try_leave -1 -1 11
+jmp -1 -1 -1 -1 0 eq 0 0 12 0 - 3 -1
+block
+mov 12 6 -1 -1 0 eq 0 1 12 0 - -1 -1
+load 4 12 -1 -1 0 eq 8 0 15 0 - -1 -1
+jmp -1 -1 -1 -1 0 eq 0 0 12 0 - 3 -1
+block
+ret -1 4 -1 -1 0 eq 0 0 16 0 - -1 -1
+home 3 12 -1 -1 -1 7 13 -1 -1 7 -1 7 7 -1 -1
+slots 1
+saved 3 12 13
+at 28 67 113 123
+ins 28 39 47 54 62 67 75 86 99 106 111 113 116 123 123
+code 85 72 137 229 72 59 37 0 0 0 0 114 125 83 65 84 65 85 72 129 236 184 0 0 0 72 139 223 72 139 251 232 0 0 0 0 76 139 224 72 199 69 224 0 0 0 0 72 141 189 48 255 255 255 232 0 0 0 0 76 139 232 77 133 237 117 46 73 139 4 36 72 137 69 224 72 139 251 232 0 0 0 0 72 139 248 72 139 69 224 72 3 199 112 48 72 137 69 224 72 141 189 48 255 255 255 232 0 0 0 0 235 10 73 139 253 72 139 7 72 137 69 224 72 139 69 224 72 141 101 232 65 93 65 92 91 93 195 232 0 0 0 0 232 0 0 0 0
+rel 7 4 rt_stack_limit 0
+rel 32 4 f_fill 0
+rel 55 4 rt_try_enter 0
+rel 79 4 f_work 0
+rel 107 4 rt_try_leave 0
+rel 139 4 rt_stack_overflow 0
+rel 144 4 overflow 0
+line 36 10 0
+line 59 12 0
+line 83 14 0
+line 111 12 0
+line 148 14 0
+end

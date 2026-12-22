@@ -1,0 +1,11 @@
+--- a/selfnative/opt.zepto
++++ b/selfnative/opt.zepto
+@@ -223,7 +223,7 @@
+         for i in range(len(b.ins) - 1) {
+             let st = b.ins[i]
+             let br = b.ins[i + 1]
+-            if (st.op != "set" and st.op != "fset") or br.op != "br" or br.a != st.dst or br.b != -1 or br.imm != 0 or uses[st.dst] != 1 or defs[st.dst] != 1 {
++            if (st.op != "set" and st.op != "fset") or br.op != "br" or br.a != st.dst or br.b != -1 or br.imm != 0 or uses[st.dst] > 2 or defs[st.dst] != 1 {
+                 continue
+             }
+             if br.cond != 1 and br.cond != 0 { continue }

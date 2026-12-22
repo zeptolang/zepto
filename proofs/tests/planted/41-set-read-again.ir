@@ -1,0 +1,44 @@
+zepto-ir 1
+target darwin/arm64
+main f_main
+init f_init
+bss 512
+opt 1
+file x.zepto
+data 40
+x 010000000000000000000000000000000a0708090a0b0c0d0e0f101112131415161718191a1b1c1d
+sym d.0 0
+rel 8 d.0 16
+func f_init
+regs -
+params
+frame 0
+noregs 0
+where init
+block 0
+ret -1 -1 -1 -1 0 eq 0 0 0 0 - -1 -1
+end
+func f_set
+regs iiii
+params 0 1
+frame 0
+noregs 0
+where set
+block 0
+set 2 0 1 -1 0 lt 0 0 2 0 - -1 -1
+br -1 2 -1 -1 0 ne 0 0 3 0 - 1 2
+block 1
+add 3 2 -1 -1 5 eq 0 0 4 0 - -1 -1
+ret -1 3 -1 -1 0 eq 0 0 5 0 - -1 -1
+block 2
+ret -1 0 -1 -1 0 eq 0 0 6 0 - -1 -1
+end
+func f_main
+regs -
+params 
+frame 0
+noregs 0
+where main
+block 0
+ret -1 -1 -1 -1 0 eq 0 0 2 0 - -1 -1
+end

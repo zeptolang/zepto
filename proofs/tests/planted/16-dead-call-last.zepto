@@ -1,0 +1,21 @@
+# a value is needed after a call that comes back, in a block that ends in fail
+fn show(xs: [int]) {
+    let t = 1
+    for x in xs { t = t * 7 + x }
+    print(t)
+}
+
+fn check(n: int, xs: [int]) -> int {
+    let limit = len(xs) * 3
+    if n > limit {
+        let over = n - limit
+        show(xs)
+        fail(f"{over} too many")
+    }
+    return limit
+}
+
+fn main() {
+    print(check(5, [1, 2, 3]))
+    print(check(50, [1, 2, 3, 4]))
+}

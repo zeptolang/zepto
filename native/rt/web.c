@@ -2312,8 +2312,9 @@ static void too_many(Conn *c) { // more than all unfinished requests together ma
     }
 }
 
-// Is there no room for more of a request? When requests hold more than an eighth of the memory, a large one also has to leave
-// an eighth to the routes; when it is the tables that are full, there is still room for a few.
+// Is there no room for more of a request? What is unfinished leaves a sixteenth of the memory to the routes, or the smallest of
+// them would find none for its stack. When requests hold more than an eighth, a large one has to leave an eighth; when it is the
+// tables that are full, there is still room for a few.
 static bool no_place(Conn *c) {
     i64 rest = c->in.n - c->at;
     if (c->in.cap > IN_KEEP && rest + c->body_need < c->in.cap / 4) { // much more than the rest needs
@@ -2324,9 +2325,11 @@ static bool no_place(Conn *c) {
     count_in(c);
     if (!c->kept || c->active || c->drain || c->closing || c->stop_read) return false;
     Buf *b = c->body ? &c->body->b : &c->in;
-    i64 more = b->cap - b->n < 1 << 16 ? 2 * b->cap : 0; // it grows with the next read
-    if (small(c)) more = 0;
-    else if (unfinished + behind + bodies > eighth()) more += eighth();
+    i64 more = eighth() / 2;
+    if (!small(c)) {
+        if (b->cap - b->n < 1 << 16) more += 2 * b->cap; // it grows with the next read
+        if (unfinished + behind + bodies > eighth()) more += eighth() / 2;
+    }
     return crowded(c) || !memory_left(more);
 }
 
@@ -3195,7 +3198,7 @@ static void work(Conn *c) {
 static bool enough_behind(Conn *c) {
     count_in(c);
     i64 have = c->in.n - c->at;
-    return have >= 65536 || (have && (behind > eighth() || rt_held > rt_limit));
+    return have >= 65536 || (have && (behind > eighth() || rt_held + (u64)eighth() / 2 > rt_limit));
 }
 
 static void on_read_active(Conn *c, bool err_hup) {

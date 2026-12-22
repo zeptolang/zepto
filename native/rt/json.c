@@ -1450,7 +1450,6 @@ static bool fp_parse_into(FastParser *fp, Desc *d, u64 *out) {
             while (p < end && *p >= '0' && *p <= '9') p++;
         }
         if (p < end && (*p == '.' || *p == 'e' || *p == 'E' || *p == '+' || *p == '-')) return false;
-        if (p - start > BIG_DIGITS) return false; // the slow way knows whether it may
         fp->p = p;
         *out = (u64)bigLit(jstr_new(start, p - start));
         return true;

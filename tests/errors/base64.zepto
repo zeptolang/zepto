@@ -1,0 +1,12 @@
+# base64_encode and base64_decode, and the names they have elsewhere
+fn main() {
+    print(base64.b64encode("x"))
+    print(base64.StdEncoding.EncodeToString("x"))
+    print(b64encode("x"), b64decode("eA=="), btoa("x"), atob("eA=="))
+    print(urlsafe_b64encode("x"), urlsafe_b64decode("eA"))
+    print(base64encode("x"), base64_decod("eA=="))
+    print("x".b64encode(), "eA==".base64_decode())
+    print(base64_encode(), base64_encode("x", true, 1), base64_encode("x", urlsafe=true))
+    print(base64_encode([120]), base64_encode("x", 1), base64_encode("x", url="yes"), base64_encode("x", true, url=true))
+    let n: int = base64_decode("eA==")
+}

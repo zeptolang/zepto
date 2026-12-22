@@ -1,0 +1,42 @@
+   true true true
+f Zg== Zg true true true
+fo Zm8= Zm8 true true true
+foo Zm9v Zm9v true true true
+foob Zm9vYg== Zm9vYg true true true
+fooba Zm9vYmE= Zm9vYmE true true true
+foobar Zm9vYmFy Zm9vYmFy true true true
+AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/w==
+AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn-AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq-wsbKztLW2t7i5uru8vb6_wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t_g4eLj5OXm5-jp6uvs7e7v8PHy8_T19vf4-fr7_P3-_w
+eA== ['YQ==', 'YWI='] ÿþý
+base64_decode: padding is missing at position 2 (only with url=true it may be left out)
+[102]
+base64_decode: padding is missing at position 3
+base64_decode: padding is missing at position 3
+base64_decode: '=' at position 4 stands behind the padding
+base64_decode: '=' at position 4 stands behind the padding
+base64_decode: 'h' at position 1 has bits set that belong to no byte
+base64_decode: 'h' at position 1 has bits set that belong to no byte
+base64_decode: '9' at position 2 has bits set that belong to no byte
+base64_decode: '9' at position 2 has bits set that belong to no byte
+base64_decode: 'Z' at position 4 stands behind the padding
+base64_decode: 'Z' at position 4 stands behind the padding
+base64_decode: '\n' at position 4 stands behind the padding
+base64_decode: '\n' at position 4 stands behind the padding
+base64_decode: ' ' at position 4 is not Base64: take out white space first
+base64_decode: ' ' at position 4 is not Base64: take out white space first
+base64_decode: the text ends too early, at position 1
+base64_decode: the text ends too early, at position 1
+base64_decode: '=' at position 0 is misplaced
+base64_decode: '=' at position 0 is misplaced
+base64_decode: '=' at position 4 is misplaced
+base64_decode: '=' at position 4 is misplaced
+base64_decode: '-' at position 1 is not in the standard alphabet: use url=true
+[107, 239, 219]
+[107, 239, 219]
+base64_decode: '+' at position 1 is not in the alphabet of URLs: leave out url=true
+base64_decode: '\xc3' at position 0 is not Base64
+base64_decode: '\xc3' at position 0 is not Base64
+base64_decode: '\x00' at position 0 is not Base64
+base64_decode: '\x00' at position 0 is not Base64
+base64_decode: '=' at position 1 is misplaced
+base64_decode: '=' at position 1 is misplaced

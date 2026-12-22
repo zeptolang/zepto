@@ -1,5 +1,8 @@
 # The checker, continued: calls of functions, of built-ins and of methods, and f-strings.
 
+let to_base64 = "use `base64_encode(s)`, for URLs `base64_encode(s, url=true)`"
+let from_base64 = "use `base64_decode(s)`, for URLs `base64_decode(s, url=true)`"
+
 let call_hints = {
     "println": "use `print(...)`", "printf": "use `print(f\"...\")`", "append": "use `xs.append(x)`", "panic": "use `fail(\"message\")`",
     "dict": "write `{}` or `{k: v}`", "format": "use an f-string", "Some": "a plain value converts to an optional by itself", "Ok": "return the value itself",
@@ -7,6 +10,11 @@ let call_hints = {
     "deque": "a list is also a queue: `append` and `pop(0)`", "defaultdict": "use `m.get(k, default)` or `m.setdefault(k, default)`", "Counter": "use `m[k] = m.get(k, 0) + 1`",
     "trunc": "use `int(x)`", "copy": "use `x.copy()`", "open": "use `read_all()` for input", "string": "use `str(x)`", "tuple": "write `(a, b)`", "iter": "use a `for` loop",
     "mod": "use `%`", "frozenset": "use a tuple, or a string key",
+    "b64encode": to_base64, "standard_b64encode": to_base64, "btoa": to_base64, "b64_encode": to_base64, "encode_base64": to_base64, "to_base64": to_base64, "toBase64": to_base64,
+    "b64decode": from_base64, "standard_b64decode": from_base64, "atob": from_base64, "b64_decode": from_base64, "decode_base64": from_base64, "from_base64": from_base64, "fromBase64": from_base64,
+    "urlsafe_b64encode": "use `base64_encode(s, url=true)`", "base64url_encode": "use `base64_encode(s, url=true)`", "base64url": "use `base64_encode(s, url=true)`",
+    "urlsafe_b64decode": "use `base64_decode(s, url=true)`", "base64url_decode": "use `base64_decode(s, url=true)`",
+    "base64": "use `base64_encode(s)` or `base64_decode(s)`, for URLs with `url=true`",
 }
 
 let method_hints = {
@@ -20,6 +28,7 @@ let method_hints = {
     "encode": "use `bytes()`", "unwrap": "use `x!`", "unwrap_or": "use `x ?? default`", "sort_by": "use `xs.sort(key=x => ...)`", "to_list": "use `list(x)`", "clone": "use `copy()`",
     "length": "use `len(x)`", "size": "use `len(x)`", "toUpperCase": "use `upper()`", "toLowerCase": "use `lower()`", "to_upper": "use `upper()`", "to_lower": "use `lower()`",
     "entries": "use `items()`", "delete": "use `m.pop(k)`", "del": "use `m.pop(k)`", "charAt": "use `s[i]`", "indexOf": "use `s.find(x)`",
+    "base64_encode": to_base64, "b64encode": to_base64, "base64_decode": from_base64, "b64decode": from_base64,
 }
 
 let method_names = {
@@ -455,6 +464,23 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
         let bad = jsonable(t, true, [])
         if bad != "" { return c.err(e.pos, "", bad) }
         return t
+    }
+    if name == "base64_encode" or name == "base64_decode" {
+        if count(c, e, name, 1, 2, ["url"]) {
+            let t = c.check(a[0], ty_str)
+            c.may_be_void(a[0], t)
+            if t.k == KList {  # the help for other types, `str(x)`, would encode how the list is printed
+                c.err(a[0].pos(), "`bytes(xs)` makes a str of a list of bytes", f"the text should be str, but it is {t.str()}")
+            } else {
+                c.conv(a[0], t, ty_str, "the text")
+            }
+            let n = named_arg(e, "url")
+            if n != none and len(a) > 1 { return c.err(n.pos, "", "`url` is given twice") }
+            if n != none or len(a) > 1 {
+                c.check_to(if n != none { n.x } else { a[1] }, ty_bool, "`url`")
+            }
+        }
+        return ty_str
     }
     if name == "to_json" {
         if not count(c, e, name, 1, 2, ["indent"]) { return ty_str }

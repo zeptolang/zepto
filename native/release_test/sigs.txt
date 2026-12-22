@@ -8,6 +8,8 @@ args_	ptr		nounwind
 assertFail	void	ptr,ptr,i64,ptr,ptr,i64	noreturn nounwind
 at_index	ptr	i64,ptr	nounwind
 badIndex	void	i64,i64	noreturn nounwind
+base64_decode_	ptr	ptr,i64	nounwind
+base64_encode_	ptr	ptr,i64	nounwind
 best	i64	ptr,i64,ptr	nounwind
 bestByKeys	i64	ptr,i64,ptr	nounwind
 bestOr	i64	ptr,i64,ptr,i64	nounwind

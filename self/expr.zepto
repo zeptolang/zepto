@@ -151,6 +151,8 @@ fn ident(c: Checker, p: Pos, name: str, want: Type?) -> Type {
     let help = c.hint(name)
     if help != "" {} elif foreign.get(name, "") != "" {
         help = foreign[name]
+    } elif name == "base64" or name == "Base64" {  # base64.b64encode(...) of a module
+        help = call_hints["base64"]
     } else {
         let s2 = similar(c, name)
         if s2 != "" { help = f"did you mean `{s2}`?" }

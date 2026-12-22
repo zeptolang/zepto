@@ -12,7 +12,7 @@ An addition to [SPEC.md](SPEC.md): details that most programs do not need.
 
 ## Checking
 
-**Exit codes**, for scripts and CI. 0: nothing is wrong. 1: the program has an error, or the command found what it looks for: a test fails (`test`, also `--hostile`), a mistake is noticed by no test (`test --mutate`), a request goes wrong (`explore`: a finding marked ERROR; one marked CHECK, which may be meant so, leaves 0), two versions differ (`diff`), a file is not in the standard style (`fmt --check`). 1 also means that there was nothing to do: no test, or no route for `explore`. 2: the command line, a file or the system. `diff` gives 2 also when one of the two programs does not compile.
+**Exit codes**, for scripts and CI. 0: nothing is wrong. 1: the program has an error, or the command found what it looks for: a test fails (`test`, also `--hostile`), a request goes wrong (`explore`: a finding marked ERROR; one marked CHECK, which may be meant so, leaves 0), a file is not in the standard style (`fmt --check`). 1 also means that there was nothing to do: no test, or no route for `explore`. 2: the command line, a file or the system.
 
 **`zepto mcp FOLDER`** refuses paths that lead out of the folder, also through links. But `run` and `test` start the program, and a program can read and write all that you can: an agent that you do not trust needs a container.
 

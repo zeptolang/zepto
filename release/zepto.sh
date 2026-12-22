@@ -1,7 +1,7 @@
 #!/bin/sh
 # The command `zepto`: reads the command line and calls the compiler (lib/zepto/zc), which is written in Zepto and
 # therefore cannot start other programs. So what has to start one is here or beside it in lib/zepto: `run`, `test`, the
-# release build (llvm.sh), and the tools of selftools/ (zt: explore and test --hostile, changes.sh: diff, mcp.sh: mcp).
+# release build (llvm.sh), and the tools of selftools/ (zt: explore and test --hostile, mcp.sh: mcp).
 # release/build.sh installs this file as bin/zepto. For work on the runtime: ZEPTO_RT, another rt_arm64.elf or rt_amd64.elf.
 
 self=$0
@@ -30,8 +30,6 @@ usage:
   zepto test [PATH] [FILTER]      run the tests of the program whose name contains FILTER
   zepto test --hostile [PATH] [FILTER]
                                   the same tests with restarts, doubled requests, other servers down, at other dates
-  zepto test --mutate [PATH]      put mistakes into the program and list those that its tests do not notice;
-                                  --max N at most N, --seed N in another order, --all every one, --json for programs
   zepto explore PATH              send a service many requests and print what goes wrong as tests, ready to paste;
                                   --seed N another run, --requests N how many
   zepto fmt PATH ...              rewrite files in the standard style
@@ -40,7 +38,6 @@ usage:
   zepto spec                      the language in one sheet (SPEC.md)
   zepto context PATH              a program in few tokens, for a model; --budget N at most N (300 or more),
                                   --focus NAME the parts around NAME
-  zepto diff [--json] OLD NEW     what a new version of a program means for its data, rights and clients
   zepto mcp [FOLDER]              most of these commands as tools for an agent (Model Context Protocol, on stdin and stdout)
   zepto backup DATA DEST          copy the data folder of a service, also while it runs
   zepto repair DATA               copy a damaged data file without the lines that cannot be read
@@ -69,7 +66,7 @@ temp() {
     trap 'exit 143' TERM
 }
 
-# compile build|test|mutate PATH OUT: with the generator of the compiler itself, or through LLVM where that was asked for.
+# compile build|test PATH OUT: with the generator of the compiler itself, or through LLVM where that was asked for.
 compile() {
     if [ -n "$release" ]; then sh "$lib/llvm.sh" "$1" "$2" "$3" "$target"
     else "$lib/zc" "$1" "$2" -o "$3" --target "$target" --rt "${ZEPTO_RT:-$lib/rt_${target#*/}.elf}" --tls "$lib/tls_${target#*/}.elf"
@@ -171,29 +168,12 @@ check | build | run)
     esac ;;
 test) # the path may be left out: one argument that is no file or folder is the filter
     how=
-    case ${1-} in --hostile | --mutate) how=" $1"; shift ;; esac
+    case ${1-} in --hostile) how=" $1"; shift ;; esac
     case $#${1-} in 1--help | 1-h) usage; exit ;; esac
-    if [ "$how" = " --mutate" ]; then
-        keep=
-        while [ $# -gt 0 ]; do
-            case $1 in
-            --all | --json) keep="$keep $1" ;;
-            --seed) number "$1" "${2-}"; keep="$keep $1 $2"; shift ;;
-            --max) positive "$1" "${2-}"; keep="$keep $1 $2"; shift ;;
-            -?*) bad "\`zepto test --mutate\` has no option $1" ;;
-            *) [ -z "$file" ] || bad "\`zepto test --mutate\` takes one PATH (a file or a folder), not also $1"; file=$1 ;;
-            esac
-            shift
-        done
-        temp
-        compile mutate "${file:-.}" "$tmp/prog" || exit
-        program "$tmp/prog" $keep
-        exit
-    fi
     [ $# -le 2 ] || bad "\`zepto test$how\` takes a PATH and a FILTER, both may be left out; a FILTER of several words needs quotes"
     for a in "$@"; do
         case $a in
-        --hostile | --mutate) bad "\`$a\` comes first: zepto test $a PATH" ;;
+        --hostile) bad "\`$a\` comes first: zepto test $a PATH" ;;
         -?*) bad "\`zepto test$how\` has no option $a" ;;
         esac
     done
@@ -265,13 +245,6 @@ explore)
     [ -n "$file" ] || bad '`zepto explore` needs a PATH: a file FILE.zepto or a folder'
     tool zt explore "$file" $keep ;;
 spec | context) exec "$lib/zc" "$cmd" "$@" ;;
-diff)
-    json=
-    for a in "$@"; do # the option may stand anywhere
-        shift
-        case $a in --json) json=--json ;; *) set -- "$@" "$a" ;; esac
-    done
-    tool changes.sh $json "$@" ;;
 mcp)
     [ $# -le 1 ] || bad '`zepto mcp` takes one FOLDER'
     tool mcp.sh "$@" ;;

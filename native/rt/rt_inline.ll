@@ -1650,8 +1650,6 @@ declare hidden ptr @parts_share(ptr, ptr) nounwind
 @pl = external hidden global [3712 x i8], align 8
 ;;@play_again
 declare hidden i1 @play_again() nounwind
-;;@play_differs
-declare hidden void @play_differs(i64, ptr readonly) noreturn nounwind
 ;;@play_next
 declare hidden void @play_next(ptr) nounwind
 ;;@play_ready %struct.Ev @pl
@@ -1686,8 +1684,8 @@ declare hidden ptr @play_unbegun(i64) nounwind
 declare hidden i1 @play_unsynced(i64, i1 zeroext) nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 ;;@program
 @program = external hidden global [8 x i8], align 8
-;;@program.1055
-@program.1055 = external hidden global [8 x i8], align 8
+;;@program.1054
+@program.1054 = external hidden global [8 x i8], align 8
 ;;@pw_again
 define available_externally hidden void @pw_again(ptr writeonly %0) nofree norecurse nosync  willreturn memory(argmem: write) #0 {
   %2 = getelementptr inbounds i8, ptr %0, i64 8
@@ -2429,6 +2427,22 @@ declare hidden ptr @rt_coro_prep(ptr writeonly, ptr, ptr) nounwind memory(argmem
 declare hidden i64 @rt_eq(ptr readonly, i64, i64) nounwind
 ;;@rt_err_str
 declare hidden void @rt_err_str(ptr readonly) nounwind
+;;@rt_errno_name @errno_darwin @errno_linux @rt.55be21a98b62 @rt_os
+define available_externally hidden ptr @rt_errno_name(i64 %0) nofree norecurse nosync  willreturn memory(read, argmem: none, inaccessiblemem: none) #0 {
+  %2 = load i64, ptr @rt_os, align 8
+  %3 = icmp eq i64 %2, 0
+  %4 = add i64 %0, -1
+  %5 = icmp ult i64 %4, 133
+  %6 = and i1 %5, %3
+  %7 = getelementptr inbounds [50 x i8], ptr @errno_linux, i64 %0
+  %8 = select i1 %6, ptr %7, ptr @rt.55be21a98b62
+  %9 = icmp ne i64 %2, 0
+  %10 = icmp ult i64 %4, 106
+  %11 = and i1 %10, %9
+  %12 = getelementptr inbounds [50 x i8], ptr @errno_darwin, i64 %0
+  %13 = select i1 %11, ptr %12, ptr %8
+  ret ptr %13
+}
 ;;@rt_errno_text @errno_darwin @errno_linux @rt.55be21a98b62 @rt.e3cb9f1f5539 @rt_os @rt_sprintf @str_c
 define available_externally hidden ptr @rt_errno_text(i64 %0) #0 {
   %2 = load i64, ptr @rt_os, align 8
@@ -3084,8 +3098,8 @@ define available_externally hidden i1 @st_json(ptr readonly %0, ptr %1) #0 {
 }
 ;;@st_known
 declare hidden ptr @st_known(ptr readonly) nounwind
-;;@st_mapped.917
-@st_mapped.917 = external hidden global [8 x i8], align 8
+;;@st_mapped.916
+@st_mapped.916 = external hidden global [8 x i8], align 8
 ;;@st_named
 define available_externally hidden i1 @st_named(ptr readonly %0) nofree nosync  memory(read, inaccessiblemem: none) #0 {
   %2 = getelementptr inbounds i8, ptr %0, i64 16
@@ -3148,16 +3162,16 @@ declare hidden ptr @store_block(ptr readonly, i64) nofree norecurse nosync nounw
 declare hidden i1 @store_clone(ptr readonly, i64, ptr writeonly) nounwind
 ;;@store_free
 declare hidden void @store_free(ptr) nounwind
-;;@store_held @st_given @st_mapped.917
+;;@store_held @st_given @st_mapped.916
 define available_externally hidden i64 @store_held() nofree norecurse nosync  willreturn memory(read, argmem: none, inaccessiblemem: none) #0 {
-  %1 = load i64, ptr @st_mapped.917, align 8
+  %1 = load i64, ptr @st_mapped.916, align 8
   %2 = load i64, ptr @st_given, align 8
   %3 = sub i64 %1, %2
   ret i64 %3
 }
-;;@store_holes @st_given @st_mapped.917 @st_used
+;;@store_holes @st_given @st_mapped.916 @st_used
 define available_externally hidden i64 @store_holes() nofree norecurse nosync  willreturn memory(read, argmem: none, inaccessiblemem: none) #0 {
-  %1 = load i64, ptr @st_mapped.917, align 8
+  %1 = load i64, ptr @st_mapped.916, align 8
   %2 = load i64, ptr @st_given, align 8
   %3 = load i64, ptr @st_used, align 8
   %4 = add i64 %2, %3
@@ -3863,9 +3877,9 @@ define available_externally hidden void @tables_opened() nofree norecurse nosync
 }
 ;;@tables_reset
 declare hidden void @tables_reset() nounwind
-;;@tables_start @program.1055 @tables_init @tables_start.none
+;;@tables_start @program.1054 @tables_init @tables_start.none
 define available_externally hidden void @tables_start() #0 {
-  %1 = load ptr, ptr @program.1055, align 8
+  %1 = load ptr, ptr @program.1054, align 8
   %2 = icmp eq ptr %1, null
   br i1 %2, label %3, label %4
 

@@ -190,6 +190,16 @@ static i64 number_of(Str *name) { // 000012.zrec, 000012.tables; or 0
 // (little) does not fail because the program has used up its limit. Nothing is made between begin() and end().
 #define HEAP_BEGIN bool arena_was = rt_arena_on, reserve_was = rt_reserve(true); rt_arena_on = false
 #define HEAP_END rt_arena_on = arena_was, rt_reserve(reserve_was)
+// Between these two nothing may be made in the heap: there it could fail, and what the player had to tell would be lost. And no return.
+#ifdef ZEPTO_RUNTIME_TESTS // rt_alloc ends the program there
+extern bool rt_in_route;
+extern TryFrame *rt_try_top;
+#define NO_HEAP_BEGIN TryFrame *top_was = rt_try_top; bool in_was = rt_in_route; rt_try_top = 0, rt_in_route = true
+#define NO_HEAP_END rt_try_top = top_was, rt_in_route = in_was
+#else
+#define NO_HEAP_BEGIN
+#define NO_HEAP_END
+#endif
 
 // --- writing ---
 
@@ -234,6 +244,11 @@ static void rec_abort(Str *why) {
     static const char a[] = "recording stopped: ", b[] = "; the program goes on without it\n"; // makes nothing: there may be no memory
     rt_write_all(2, (const u8 *)a, sizeof a - 1), rt_write_all(2, why->p, why->len), rt_write_all(2, (const u8 *)b, sizeof b - 1);
 }
+static void give_up(const char *why) { // the same for a text that stands in the program: where no frame would catch that there is no memory
+    i64 n = 0;
+    while (why[n]) n++;
+    rec_abort(&(Str){n, (const u8 *)why});
+}
 
 // The window [at, at + WIN) of the file, filled with zeros.
 static bool window(i64 at) {
@@ -242,9 +257,8 @@ static bool window(i64 at) {
     i64 r = w.zeros ? pwrite_all(w.fd, w.zeros, WIN - plain, at + plain) : -12;
     u8 *m = r == 0 ? map_shared(w.fd, at, WIN) : 0;
     if (!m) {
-        HEAP_BEGIN;
-        rec_abort(r < 0 ? rt_errno_text(-r) : S("the file cannot be mapped"));
-        HEAP_END;
+        const char *why = r < 0 ? rt_errno_name(-r) : "the file cannot be mapped";
+        give_up(*why ? why : "the file cannot be written");
         return false;
     }
     w.map = m, w.at = at;
@@ -616,10 +630,10 @@ static void mask_body(u8 *p, i64 n) {
 
 // --- logs and their states ---
 
-static bool copy_file(Str *from, Str *to, i64 max) {
-    i64 a = sys_open(cpath(from), oflags(L_CLOEXEC, D_CLOEXEC), 0);
+static bool copy_path(const char *from, const char *to, i64 max) { // makes nothing in the heap
+    i64 a = sys_open(from, oflags(L_CLOEXEC, D_CLOEXEC), 0);
     if (a < 0) return false;
-    i64 b = sys_open(cpath(to), oflags(L_CREAT | L_TRUNC | L_WRONLY | L_CLOEXEC, D_CREAT | D_TRUNC | D_WRONLY | D_CLOEXEC), 0600);
+    i64 b = sys_open(to, oflags(L_CREAT | L_TRUNC | L_WRONLY | L_CLOEXEC, D_CREAT | D_TRUNC | D_WRONLY | D_CLOEXEC), 0600);
     u8 *buf = b < 0 ? 0 : sys_mmap(1 << 20);
     bool ok = buf != 0;
     for (i64 at = 0; ok && (max < 0 || at < max);) {
@@ -635,6 +649,7 @@ static bool copy_file(Str *from, Str *to, i64 max) {
     if (b >= 0) sys_close(b);
     return ok;
 }
+static bool copy_file(Str *from, Str *to, i64 max) { return copy_path(cpath(from), cpath(to), max); }
 
 // Deletes the oldest logs until the folder is within the limit. A state that is still the data file itself costs nothing.
 static bool in_use(i64 no);
@@ -775,7 +790,7 @@ static bool base(i64 size, i64 lines) {
         if (size < 0) size = m.size;
         i64 r = sys_link(cpath(w.data), cpath(to));
         if (r < 0 && lines >= 0 && size > 32 << 20)
-            return rec_abort(S("the folder is not on the disk of the data, and copying the state again would hold up the service")), false;
+            return give_up("the folder is not on the disk of the data, and copying the state again would hold up the service"), false;
         if (r < 0 && !copy_file(w.data, to, size)) return rec_abort(rt_sprintf("%s cannot be written", to)), false;
     }
     if (!begin(K_BASE)) return false;
@@ -917,7 +932,7 @@ static __attribute__((noinline)) Str *try_next_log(void) {
 void rec_turn(bool busy) {
     w.turn = 0;
     if (w.pos <= w.log_max || (busy && w.pos <= 2 * w.log_max) || w.pro_big || !w.serving) {
-        if (w.pro_big && w.pos > w.limit) rec_abort(S("the folder is full, and what the program did before serve() is too long to begin a new log with"));
+        if (w.pro_big && w.pos > w.limit) give_up("the folder is full, and what the program did before serve() is too long to begin a new log with");
         return;
     }
     HEAP_BEGIN;
@@ -1048,19 +1063,23 @@ static void line_c(const char *s) {
 }
 static void key(const char *k) { line_c(line.some ? ", \"" : "{\""), line_c(k), line_c("\": "), line.some = true; }
 static void say(void) { line_c("}\n"), line_out(), line.some = false; } // the end of the line
-static void say_num(const char *k, i64 v) {
-    u8 t[24];
-    int i = sizeof t;
+enum { DIGITS = 24 };
+static int digits(u8 *t, i64 v) { // at the end of t; gives where they begin
+    int i = DIGITS;
     u64 n = v < 0 ? 0 - (u64)v : (u64)v;
     do t[--i] = (u8)('0' + n % 10);
     while (n /= 10);
     if (v < 0) t[--i] = '-';
-    key(k), line_add(t + i, (i64)sizeof t - i);
+    return i;
 }
-static void say_bytes(const char *k, const u8 *p, i64 n) {
+static void say_num(const char *k, i64 v) {
+    u8 t[DIGITS];
+    int i = digits(t, v);
+    key(k), line_add(t + i, DIGITS - i);
+}
+static void say_part(const u8 *p, i64 n) { // of a text, between its quotes
     enum { PART = 2000 };
     static u8 room[6 * PART + 64]; // the most that a part becomes, so json_add_str never asks for more
-    key(k), line_c("\"");
     while (n > 0) {
         i64 m = n;
         if (m > PART) { // not in the middle of a character
@@ -1074,8 +1093,8 @@ static void say_bytes(const char *k, const u8 *p, i64 n) {
         line_add(b.p + 1, b.n - 2); // without its quotes
         p += m, n -= m;
     }
-    line_c("\"");
 }
+static void say_bytes(const char *k, const u8 *p, i64 n) { key(k), line_c("\""), say_part(p, n), line_c("\""); }
 static void say_str(const char *k, Str *s) { say_bytes(k, s->p, s->len); }
 static void say_hash(const char *k, u64 h) {
     u8 t[16];
@@ -1361,9 +1380,33 @@ static void play_start(Str *log) {
     say();
 }
 
-_Noreturn void play_differs(i64 rec, Str *what) {
-    say_num("differs", rec - 1), say_num("held", pl.held ? pl.held[rec] | (pl.held_env ? HELD_ENV : 0) | (pl.rows_off ? HELD_ROWS : 0) | (pl.short_of ? HELD_MEMORY : 0) | (pl.small ? HELD_SMALL : 0) : 0), say_str("what", what);
-    say();
+// fmt: only %d, %s and %c, as in rt_sprintf. The text is not made first: without memory for it the run would fail in another way, or
+// only its connection would be dropped, and nobody would hear of the difference.
+static _Noreturn void play_differs(i64 rec, const char *fmt, ...) {
+    NO_HEAP_BEGIN;
+    say_num("differs", rec - 1), say_num("held", pl.held ? pl.held[rec] | (pl.held_env ? HELD_ENV : 0) | (pl.rows_off ? HELD_ROWS : 0) | (pl.short_of ? HELD_MEMORY : 0) | (pl.small ? HELD_SMALL : 0) : 0);
+    key("what"), line_c("\"");
+    va_list ap;
+    va_start(ap, fmt);
+    for (const char *f = fmt, *to; *f; f = to) {
+        for (to = f; *to && *to != '%';) to++;
+        say_part((const u8 *)f, to - f);
+        if (!*to) break;
+        if (*++to == 'd') {
+            u8 t[DIGITS];
+            int i = digits(t, va_arg(ap, i64));
+            line_add(t + i, DIGITS - i);
+        } else if (*to == 's') {
+            Str *s = va_arg(ap, Str *);
+            say_part(s->p, s->len);
+        } else {
+            line_c(va_arg(ap, const char *)); // %c: a word of the player
+        }
+        to++;
+    }
+    va_end(ap);
+    line_c("\""), say();
+    NO_HEAP_END;
     flushOut();
     sys_exit(3);
 }
@@ -1499,10 +1542,10 @@ Str *rec_memory(Str *why, Str **trace) {
     if (!e) {
         if (pl.loose) return why;
         if (!peek() && !pl.finished[rec_run]) cut(0);
-        if (pl.had <= pl.most) play_differs(rec_run, S("the playback ran out of memory here; when it was recorded there was enough"));
+        if (pl.had <= pl.most) play_differs(rec_run, "the playback ran out of memory here; when it was recorded there was enough");
         pl.small = true, rt_reserve(true);
-        play_differs(rec_run, rt_sprintf("the playback ran out of memory here: it may take %s on this machine, and the service %s", rt_size_text(pl.most),
-                                         pl.had >= (u64)1 << 60 ? S("had no limit") : rt_sprintf("might take %s", rt_size_text(pl.had))));
+        play_differs(rec_run, "the playback ran out of memory here: it may take %s on this machine, and the service %s", rt_size_text(pl.most),
+                     pl.had >= (u64)1 << 60 ? S("had no limit") : rt_sprintf("might take %s", rt_size_text(pl.had)));
     }
     if (pl.loose) e->used = true, limits();
     else used_up(e), pl.short_of = true;
@@ -1558,7 +1601,7 @@ static Ev *take(int kind) {
             In in = in_of(e);
             cut(rstr(&in));
         }
-        play_differs(rec_run, rt_sprintf("the program %c here; when it was recorded it %c", kind_name(kind), kind_name(e->kind)));
+        play_differs(rec_run, "the program %c here; when it was recorded it %c", kind_name(kind), kind_name(e->kind));
     }
     while (pl.head[rec_run] && pl.ev[pl.head[rec_run]].used) pl.head[rec_run] = pl.ev[pl.head[rec_run]].next;
     for (i64 i = pl.head[rec_run]; i; i = pl.ev[i].next)
@@ -1672,7 +1715,7 @@ void rec_wrote(const u8 *row, i64 n) {
         say();
     }
     if (same || pl.loose) return;
-    if (!pl.rows_off && !(pl.held[rec_run] & HELD_PASSWORD)) play_differs(rec_run, S("the program stores other rows"));
+    if (!pl.rows_off && !(pl.held[rec_run] & HELD_PASSWORD)) play_differs(rec_run, "the program stores other rows");
     pl.rows_off = true; // it stores the password, or something made of it; rows that come later may hold it too
 }
 
@@ -1840,7 +1883,7 @@ bool rec_env(Str *name, Str **v) {
         if (in.p < in.e) *v = rstr(&in);
         return true;
     }
-    if (!pl.loose && e) take(K_ENV), play_differs(rec_run, rt_sprintf("the program asked for the environment variable %s, which it had not asked for when it was recorded", name));
+    if (!pl.loose && e) take(K_ENV), play_differs(rec_run, "the program asked for the environment variable %s, which it had not asked for when it was recorded", name);
     if (pl.loose) cut_loose();
     else if (!pl.finished[rec_run]) cut(0);
     missing(rt_sprintf("the environment variable %s", name));
@@ -1923,7 +1966,7 @@ bool rec_file(int op, Str *path, Str *text, u64 *result) {
             i64 was = (i64)rnum(&in);
             rnum(&in), rnum(&in);
             Str *p = rstr(&in);
-            if (was != op || !strEq(p, path)) play_differs(rec_run, rt_sprintf("the program used the file %s; when it was recorded it was %s, or it did something else with it", path, p));
+            if (was != op || !strEq(p, path)) play_differs(rec_run, "the program used the file %s; when it was recorded it was %s, or it did something else with it", path, p);
         }
     } else {
         for (i64 i = pl.head[rec_run]; i && !e; i = pl.ev[i].next) {
@@ -1980,11 +2023,11 @@ bool rec_file(int op, Str *path, Str *text, u64 *result) {
                 missing(rt_sprintf("the text of the file %s", path));
                 return *result = (u64)S(""), true;
             }
-            if (!pl.kept[i].hash) play_differs(rec_run, rt_sprintf("the program read the file %s: its text was written before the recording begins, or by a run that went another way", path));
+            if (!pl.kept[i].hash) play_differs(rec_run, "the program read the file %s: its text was written before the recording begins, or by a run that went another way", path);
             *result = (u64)str_new(pl.kept[i].p, pl.kept[i].n);
         } else *result = (u64)S("");
     } else if (text && how == 2 && !own && word(in.p) != (rec_hash(text->p, text->len) | 1)) {
-        play_differs(rec_run, rt_sprintf("the program wrote another text to the file %s", path));
+        play_differs(rec_run, "the program wrote another text to the file %s", path);
     }
     return true;
 }
@@ -2068,7 +2111,7 @@ static Response *play_fetch(Str *url, Str *method, Str *body) {
     }
     In in = {e->p + 8, e->p + e->n};
     Str *m = rstr(&in), *u = rstr(&in);
-    if (!pl.loose && word(e->p) != h && !(held && same_ask(e, url, method))) play_differs(rec_run, rt_sprintf("the program asks for %s; when it was recorded it was fetch %s %s, or another body", what, m, bare_url(u)));
+    if (!pl.loose && word(e->p) != h && !(held && same_ask(e, url, method))) rt_reserve(true), play_differs(rec_run, "the program asks for %s; when it was recorded it was fetch %s %s, or another body", what, m, bare_url(u));
     // The answers of a run come in the order of its questions.
     if (pl.loose)
         for (i64 i = pl.head[rec_run]; i && &pl.ev[i] < e; i = pl.ev[i].next)
@@ -2229,7 +2272,7 @@ void rec_loop_end(void) {
 
 i64 rec_req(u64 conn, const u8 *head, i64 nhead, const u8 *body, i64 nbody, i64 flags) {
     if (rec_on != REC_WRITE) return 0;
-    if (w.full) return rec_abort(S("the file cannot be written any more")), 0;
+    if (w.full) return give_up("the file cannot be written any more"), 0;
     i64 run = w.runs++, ms = server_ms();
     if (nbody > w.limit / 2) nbody = 0, flags |= REC_UNKEPT;
     // Only what holds a password is copied, and never into the heap: the program would run into its limit earlier than without us.
@@ -2239,7 +2282,7 @@ i64 rec_req(u64 conn, const u8 *head, i64 nhead, const u8 *body, i64 nbody, i64 
         if (n > 1 << 20) rt_limit_look();
         if (nbody && n > (i64)sizeof few && rt_held + (u64)n > rt_limit + rt_limit / 8) nbody = 0, n = nhead, flags |= REC_UNKEPT;
         t = n <= (i64)sizeof few ? few : sys_mmap((u64)n);
-        if (!t) return rec_abort(S("there is no memory for a request")), 0;
+        if (!t) return give_up("there is no memory for a request"), 0;
         memcpy(t, head, (size_t)nhead);
         if (nbody) memcpy(t + nhead, body, (size_t)nbody);
         if (next_secret(t, nhead, 0) < nhead) mask_head(t, nhead);
@@ -2295,13 +2338,21 @@ void rec_again(void) {
     end();
 }
 
-static void copy_before(i64 run) { // the tables as the run finds them. With a frame of its own: a route has none yet, or none any more
-    if (!pl.data || pl.show_all) return;
-    TryFrame f;
-    Str *e = rt_try_enter(&f);
-    if (e) play_die(e);
-    copy_file(pl.data, rt_sprintf("%s.before-%d", pl.data, run - 1), -1);
-    rt_try_leave(&f);
+// The tables as they are now, for the tool: what: ".before-" or ".after-" a run. As with a line, nothing of it is made in the heap.
+// A route that begins again has no frame yet, and its memory is not for this.
+static void copy_tables(const char *what, i64 run) {
+    static char from[4096], to[sizeof from + 8 + DIGITS]; // a longer path cannot be opened
+    if (!pl.data || pl.show_all || pl.data->len >= (i64)sizeof from) return;
+    NO_HEAP_BEGIN;
+    i64 n = pl.data->len;
+    memcpy(from, pl.data->p, (size_t)n), from[n] = 0;
+    memcpy(to, from, (size_t)n);
+    while (*what) to[n++] = *what++;
+    u8 t[DIGITS];
+    int i = digits(t, run - 1);
+    memcpy(to + n, t + i, (size_t)(DIGITS - i)), to[n + DIGITS - i] = 0;
+    copy_path(from, to, -1);
+    NO_HEAP_END;
 }
 
 bool play_again(void) {
@@ -2311,7 +2362,7 @@ bool play_again(void) {
     pl.want[run] = K_AGAIN;
     while (pl.left[run] || pl.at < pl.again[run]) play_yield(); // for ever, if the recording ends while it waits
     pl.want[run] = 0;
-    if (shown(run)) copy_before(run);
+    if (shown(run)) copy_tables(".before-", run);
     return true;
 }
 
@@ -2360,6 +2411,7 @@ void rec_answer(i64 rec, i64 status, Str *wire) {
         return;
     }
     if (rec_on != REC_PLAY) return;
+    NO_HEAP_BEGIN;
     u64 h = hash_str(wire), was = 0;
     i64 was_status = 0, was_len = 0;
     if (pl.ans[rec]) {
@@ -2373,10 +2425,11 @@ void rec_answer(i64 rec, i64 status, Str *wire) {
     bool want = shown(rec);
     if (want) say_str("text", wire);
     say();
-    if (want && !pl.show_all) copy_file(pl.data ? pl.data : S(""), rt_sprintf("%s.after-%d", pl.data ? pl.data : S("state"), rec - 1), -1);
+    if (want) copy_tables(".after-", rec);
     if (!pl.loose && pl.ans[rec] && was != h)
-        play_differs(rec, was_status != status ? rt_sprintf("the answer has the status %d; when it was recorded it was %d", status, was_status)
-                                               : rt_sprintf("the answer has the same status but another text (%d bytes, recorded %d)", wire->len, was_len));
+        was_status != status ? play_differs(rec, "the answer has the status %d; when it was recorded it was %d", status, was_status)
+                             : play_differs(rec, "the answer has the same status but another text (%d bytes, recorded %d)", wire->len, was_len);
+    NO_HEAP_END;
 }
 
 // --- streams ---
@@ -2390,7 +2443,7 @@ void rec_sent(Str *payload) {
     if (rec_on != REC_PLAY) return;
     Ev *e = pl.loose ? next_of(K_SENT) : take(K_SENT);
     bool same = e ? word(e->p) == h : pl.loose && beyond();
-    if (e && !same && !pl.loose) play_differs(rec_run, S("the stream sends another text"));
+    if (e && !same && !pl.loose) play_differs(rec_run, "the stream sends another text");
     pl.sent_n++;
     say_num("sent", rec_run - 1), say_hash("hash", h), say_num("same", same);
     if (shown(rec_run)) say_str("text", payload);
@@ -2470,7 +2523,7 @@ void play_next(PlayStep *s) {
             }
             return;
         case K_ANSWER:
-            if (known && !pl.loose && !pl.answered[e->run]) play_differs(e->run, S("there is no answer; when it was recorded there was one here"));
+            if (known && !pl.loose && !pl.answered[e->run]) play_differs(e->run, "there is no answer; when it was recorded there was one here");
             continue;
         case K_IOFAIL_SERVER:
             if (pl.niofail < 16) pl.iofail[pl.niofail].e = (i64)rnum(&in), pl.iofail[pl.niofail++].call = (i64)rnum(&in);
@@ -2483,7 +2536,7 @@ void play_next(PlayStep *s) {
             i64 there = (i64)rnum(&in), size = (i64)rnum(&in);
             pl.bases++;
             if (there && !pl.loose && !pl.rows_off && !same_as_base(numbered(pl.dir, pl.nos[pl.bases], ".tables"), size))
-                play_differs(1, rt_sprintf("the data file is not the one that %s begins with", numbered(pl.dir, pl.nos[pl.bases], ".zrec")));
+                rt_reserve(true), play_differs(1, "the data file is not the one that %s begins with", numbered(pl.dir, pl.nos[pl.bases], ".zrec"));
             continue;
         }
         case K_FOREIGN: {
@@ -2520,7 +2573,7 @@ void play_req_info(i64 rec, Str *method, Str *path, Str *route) {
     i64 flags = (i64)rnum(&in), nhead = (i64)rnum(&in), nbody = (i64)rnum(&in);
     say_num("shown", rec - 1), say_num("flags", flags), say_bytes("head", in.p, nhead), say_bytes("body", in.p + nhead, nbody);
     say();
-    copy_before(rec);
+    copy_tables(".before-", rec);
 }
 
 void (*rt_journal_compact)(void);

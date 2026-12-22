@@ -21,6 +21,8 @@
 #             their headers again at every access; 1.5x on such a loop, nothing lost elsewhere).
 #   range     a length is at least 0 and below 2^60: rt_alloc could not give more.
 #   alloc     rt_alloc and list_new return a block that nothing else points to.
+#   align     the address of a new block is a multiple of 8. Said where the number of a variant is added to it, so that a
+#             `match` on a value that was made nearby is decided when the program is compiled.
 #   attrs     what clang found out about a function of the runtime (reads only, returns always).
 #   inv       rt_stack_limit stays the same while a function runs. Every route has a stack and a limit of its own, but a
 #             function that has begun on one stack goes on there: coro_enter (web.c) puts the limit back before a route
@@ -151,6 +153,7 @@ struct LLGen {
     # the function being written
     f: Func = Func("")
     valid: {int} = set()
+    blocks: {int} = set()  # registers with the address of a new block
     vol: {int} = set()  # the registers whose accesses are volatile (ll_try_volatile)
     n: int = 0
     ovf: {str} = set()  # the blocks that call overflow
@@ -319,6 +322,7 @@ struct LLGen {
     fn function(self, f: Func, promise: LLPromise) {
         self.f = f
         self.valid = promise.valid
+        self.blocks = set()
         self.n = 0
         self.ovf = set()
         self.rare = []
@@ -514,6 +518,7 @@ struct LLGen {
             self.fused_call(self.fuses[self.fused[self.at_ins]], i)
             return
         }
+        if i.sym == "rt_alloc" { self.blocks.add(i.dst) }
         if i.sym == "rt_try_enter" {
             self.declare(i.sym)
             let at = ll_at(self, i)
@@ -702,6 +707,10 @@ struct LLGen {
             self.put(i.dst, self.get(i.a))
         } elif op in ["add", "sub", "mul", "and", "or", "xor"] {
             let x = self.get(i.a)
+            if op == "add" and i.b == -1 and i.imm > 0 and i.imm < 8 and i.a in self.blocks and self.hints.get("align", false) {
+                self.decl["@llvm.assume"] = "declare void @llvm.assume(i1)"
+                self.p("  call void @llvm.assume(i1 " + self.tmp("icmp eq i64 " + self.tmp(f"and i64 {x}, 7") + ", 0") + ")\n")
+            }
             self.put(i.dst, self.tmp(f"{ll_bin[op]} i64 {x}, {self.opb(i)}"))
         } elif op in ["shl", "shr", "sar"] {  # the processor uses the low six bits of the count
             let x = self.get(i.a)
@@ -955,7 +964,7 @@ fn ll_release(out: str, m: Module, target: str, rt_path: str, tls_path: str, inl
 fn ll_text(m: Module, darwin: bool, tls: TlsImage?, inline: str = "") -> str {
     let g = LLGen(darwin, m, ll_new_places(m), tls)
     g.own = inline != ""
-    g.hints = {"const": true, "cold": true, "inline": true, "fuse": true, "tbaa": true, "inv": true}
+    g.hints = {"const": true, "cold": true, "inline": true, "fuse": true, "tbaa": true, "align": true, "inv": true}
     for h in (env("ZEPTO_LL_HINTS") ?? "").split(",") {  # to measure them: "tbaa,-const"
         if h == "" { continue }
         g.hints[h.removeprefix("-")] = not h.startswith("-")

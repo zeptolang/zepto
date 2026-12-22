@@ -1216,12 +1216,12 @@ declare hidden ptr @list_dir(ptr) nounwind
 declare hidden void @list_extend(ptr, ptr readonly) nounwind
 ;;@list_for @llvm.ctlz.i64 @llvm.umin.i64 @rt_alloc
 define available_externally hidden ptr @list_for(i64 %0, i64 %1, i32 %2, i64 %3) #0 {
-  %5 = call ptr @rt_alloc(i64 40, i32 0) nobuiltin nomerge nounwind
-  %6 = getelementptr inbounds i8, ptr %5, i64 24
-  store i64 %1, ptr %6, align 8
-  %7 = sext i32 %2 to i64
-  %8 = getelementptr inbounds i8, ptr %5, i64 32
-  store i64 %7, ptr %8, align 8
+  %5 = call ptr @rt_alloc(i64 32, i32 0) nobuiltin nomerge nounwind
+  %6 = trunc i64 %1 to i32
+  %7 = getelementptr inbounds i8, ptr %5, i64 24
+  store i32 %6, ptr %7, align 8
+  %8 = getelementptr inbounds i8, ptr %5, i64 28
+  store i32 %2, ptr %8, align 4
   %9 = icmp ult i64 %0, %3
   %10 = call i64 @llvm.umin.i64(i64 %0, i64 %3)
   store i64 %10, ptr %5, align 8
@@ -1262,15 +1262,15 @@ declare hidden void @list_insert(ptr, i64, i64) nounwind
 declare hidden void @list_more(ptr, i64, i64) nounwind
 ;;@list_new @rt_alloc
 define available_externally hidden ptr @list_new(i64 %0, i64 %1, i32 %2) #0 {
-  %4 = call ptr @rt_alloc(i64 40, i32 0) nobuiltin nomerge nounwind
+  %4 = call ptr @rt_alloc(i64 32, i32 0) nobuiltin nomerge nounwind
   %5 = getelementptr inbounds i8, ptr %4, i64 8
   store i64 %0, ptr %5, align 8
   store i64 %0, ptr %4, align 8
-  %6 = getelementptr inbounds i8, ptr %4, i64 24
-  store i64 %1, ptr %6, align 8
-  %7 = sext i32 %2 to i64
-  %8 = getelementptr inbounds i8, ptr %4, i64 32
-  store i64 %7, ptr %8, align 8
+  %6 = trunc i64 %1 to i32
+  %7 = getelementptr inbounds i8, ptr %4, i64 24
+  store i32 %6, ptr %7, align 8
+  %8 = getelementptr inbounds i8, ptr %4, i64 28
+  store i32 %2, ptr %8, align 4
   %9 = icmp sgt i64 %0, 0
   br i1 %9, label %10, label %14
 
@@ -1284,6 +1284,29 @@ define available_externally hidden ptr @list_new(i64 %0, i64 %1, i32 %2) #0 {
 14:                                               ; preds = %10, %3
   ret ptr %4
 }
+;;@list_new_at @rt_alloc
+define available_externally hidden void @list_new_at(ptr writeonly %0, i64 %1, i64 %2, i32 %3) #0 {
+  %5 = getelementptr inbounds i8, ptr %0, i64 8
+  store i64 %1, ptr %5, align 8
+  store i64 %1, ptr %0, align 8
+  %6 = trunc i64 %2 to i32
+  %7 = getelementptr inbounds i8, ptr %0, i64 24
+  store i32 %6, ptr %7, align 8
+  %8 = getelementptr inbounds i8, ptr %0, i64 28
+  store i32 %3, ptr %8, align 4
+  %9 = icmp sgt i64 %1, 0
+  br i1 %9, label %10, label %14
+
+10:                                               ; preds = %4
+  %11 = mul i64 %2, %1
+  %12 = call ptr @rt_alloc(i64 %11, i32 %3) nobuiltin nomerge nounwind
+  %13 = getelementptr inbounds i8, ptr %0, i64 16
+  store ptr %12, ptr %13, align 8
+  br label %14
+
+14:                                               ; preds = %10, %4
+  ret void
+}
 ;;@list_pop @failc @rt.5787dadd138d
 define available_externally hidden i64 @list_pop(ptr %0) #0 {
   %2 = load i64, ptr %0, align 8
@@ -1296,10 +1319,9 @@ define available_externally hidden i64 @list_pop(ptr %0) #0 {
   unreachable
 
 6:                                                ; preds = %1
-  store i64 %3, ptr %0, align 8
   %7 = getelementptr inbounds i8, ptr %0, i64 24
-  %8 = load i64, ptr %7, align 8
-  %9 = icmp eq i64 %8, 8
+  %8 = load i32, ptr %7, align 8
+  %9 = icmp eq i32 %8, 8
   %10 = getelementptr inbounds i8, ptr %0, i64 16
   %11 = load ptr, ptr %10, align 8
   br i1 %9, label %12, label %15, !prof !{!"branch_weights", i32 2000, i32 1}
@@ -1319,6 +1341,7 @@ define available_externally hidden i64 @list_pop(ptr %0) #0 {
 
 19:                                               ; preds = %15, %12
   %20 = phi i64 [ %14, %12 ], [ %18, %15 ]
+  store i64 %3, ptr %0, align 8
   ret i64 %20
 }
 ;;@list_popAt
@@ -1341,8 +1364,8 @@ define available_externally hidden void @list_push(ptr %0, i64 %1) alwaysinline 
   %9 = add i64 %3, 1
   store i64 %9, ptr %0, align 8
   %10 = getelementptr inbounds i8, ptr %0, i64 24
-  %11 = load i64, ptr %10, align 8
-  %12 = icmp eq i64 %11, 8
+  %11 = load i32, ptr %10, align 8
+  %12 = icmp eq i32 %11, 8
   br i1 %12, label %13, label %17, !prof !{!"branch_weights", i32 2000, i32 1}
 
 13:                                               ; preds = %8
@@ -1365,6 +1388,11 @@ define available_externally hidden void @list_push(ptr %0, i64 %1) alwaysinline 
 }
 ;;@list_push_grow
 declare hidden void @list_push_grow(ptr, i64) nounwind
+;;@list_put @llvm.memcpy.p0.p0.i64
+define available_externally hidden void @list_put(ptr writeonly %0, ptr readonly %1) nofree norecurse nosync  willreturn memory(argmem: readwrite) #0 {
+  call void @llvm.memcpy.p0.p0.i64(ptr nonnull align 8 dereferenceable(32) %0, ptr nonnull align 8 dereferenceable(32) %1, i64 32, i1 false)
+  ret void
+}
 ;;@list_reverse
 declare hidden void @list_reverse(ptr readonly) nofree norecurse nosync nounwind memory(readwrite, inaccessiblemem: none)
 ;;@llvm.abs.i64
@@ -1379,6 +1407,8 @@ declare i64 @llvm.ctlz.i64(i64, i1 immarg)
 declare double @llvm.fabs.f64(double)
 ;;@llvm.floor.f64
 declare double @llvm.floor.f64(double)
+;;@llvm.memcpy.p0.p0.i64
+declare void @llvm.memcpy.p0.p0.i64(ptr noalias writeonly , ptr noalias readonly , i64, i1 immarg)
 ;;@llvm.memset.p0.i64
 declare void @llvm.memset.p0.i64(ptr writeonly , i8, i64, i1 immarg)
 ;;@llvm.sadd.with.overflow.i64

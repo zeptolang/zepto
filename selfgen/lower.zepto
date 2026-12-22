@@ -36,6 +36,7 @@ fn lower(c: Checker, files: [Source], rts: {str: int}, testing: bool = false) ->
     g.json_parse = calls_builtin(g, "parse_json") or len(p.routes) > 0 or tbls or len(p.migrates) > 0
     let has_schema = tbls or len(p.migrates) > 0 or len(p.drops) > 0
     if has_schema { reserve_tables(g) }
+    g.embedded = find_embedded(g)
     g.captured = set()
     for l in lets {
         match l {
@@ -113,7 +114,8 @@ fn lower(c: Checker, files: [Source], rts: {str: int}, testing: bool = false) ->
             }
         }
     }
-    fast_loops(g.m, g.facts)
+    settle(g)  # owned.zepto
+    fast_loops(g.m, g.facts)  # copies instructions, so settle has to come first
     return g.m
 }
 

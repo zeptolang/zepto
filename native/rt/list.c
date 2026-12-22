@@ -11,12 +11,20 @@ void *rt_box(u64 word) {
     return p;
 }
 
-List *list_new(i64 len, i64 esz, int kind) {
-    List *l = rt_alloc(sizeof(List), SCAN);
+// The header lies inside a new struct (selfgen/embed.zepto), whose block is zeroed.
+void list_new_at(List *l, i64 len, i64 esz, int kind) {
     l->len = l->cap = len, l->esz = esz, l->kind = kind;
     if (len > 0) l->data = rt_alloc(len * esz, kind);
+}
+
+List *list_new(i64 len, i64 esz, int kind) {
+    List *l = rt_alloc(sizeof(List), SCAN);
+    list_new_at(l, len, esz, kind);
     return l;
 }
+
+// The same for a list that exists: nobody uses `from` afterwards.
+void list_put(List *at, List *from) { *at = *from; }
 
 static __attribute__((noinline)) void grow(List *l, i64 need) {
     if (need <= l->cap) return;
@@ -138,23 +146,33 @@ void list_insert(List *l, i64 i, u64 x) {
 u64 list_pop(List *l) { // short enough to be put into programs (release/rt_inline.py)
     i64 n = l->len - 1;
     if (__builtin_expect(n < 0, 0)) failc("pop from an empty list");
-    l->len = n;
     u64 x;
     if (__builtin_expect(l->esz == 8, 1)) {
         u64 *p = (u64 *)l->data + n;
-        x = *p, *p = 0;
+        x = *p, *p = 0;  // so that the list keeps nothing alive
     } else {
         u8 *p = (u8 *)l->data + n;
         x = *p, *p = 0;
     }
+    l->len = n;
     return x;
 }
 
 u64 list_popFront(List *l) {
-    if (l->len == 0) failc("pop from an empty list");
-    u64 x = list_get(l, 0);
-    list_set(l, 0, 0);
-    l->data = (u8 *)l->data + l->esz, l->len--, l->cap--;
+    i64 n = l->len - 1;
+    if (__builtin_expect(n < 0, 0)) failc("pop from an empty list");
+    u64 x;
+    if (__builtin_expect(l->esz == 8, 1)) {
+        u64 *p = LONE(l->data);
+        x = *p, *p = 0;
+        LONE(l->data) = p + 1;
+    } else {
+        u8 *p = LONE(l->data);
+        x = *p, *p = 0;
+        LONE(l->data) = p + 1;
+    }
+    LONE(l->len) = n;
+    LONE(l->cap)--;
     return x;
 }
 

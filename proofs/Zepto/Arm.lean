@@ -121,6 +121,7 @@ def Ctx.word (c : Ctx) (i : Nat) : Except String (List Op) := do
     return ← setX (.op2 .or (.op2 .and (x d) (.cst (~~~(BitVec.ofNat 64 (0xFFFF <<< s))))) (.cst (BitVec.ofNat 64 (bits w 5 16 <<< s))))
   if w &&& 0xFFE0FFE0 = 0xAA0003E0 then return ← setX (x m)
   if w &&& 0xFFE0FFE0 = 0xAA2003E0 then return ← setX (.op1 .not (x m))
+  if w &&& 0xFFFF0000 = 0x92400000 ∧ bits w 10 6 < 63 then return ← setX (.op2 .and (x n) (.cst (BitVec.ofNat 64 (2 ^ (bits w 10 6 + 1) - 1))))  -- a mask of the low bits
   match w &&& 0xFFE0FC00 with
   | 0x8B000000 => return ← setX (.op2 .add (x n) (x m))
   | 0xCB000000 => return ← setX (.op2 .sub (x n) (x m))
@@ -225,6 +226,14 @@ def Ctx.word (c : Ctx) (i : Nat) : Except String (List Op) := do
       | some r => if r.kind = 3 ∧ off = 0 ∧ size = 8 then pure (Term.lo r.sym r.add (.reg n)) else throw "a wrong address"
       | none => pure (.op2 .add (.reg n) (.cst (BitVec.ofNat 64 (off * size))))
     if isLoad then return ← if float then setD (.load 0 size addr) else setX (.load 0 size addr) else return [.store size addr reg]
+  -- memory at a register and a number of bytes from -256 to 255 (ldur, stur): the address of a value of an enum has the number of its variant in it
+  if [0xF8400000, 0xF8000000, 0xFC400000, 0xFC000000, 0x38400000, 0x38000000].contains (w &&& 0xFFE00C00) then
+    if n ≥ 29 then throw s!"memory at x{n} and a number of bytes"
+    let size := if bits w 30 2 = 0 then 1 else 8
+    let addr := Term.op2 .add (.reg n) (.cst (BitVec.ofInt 64 (signed (bits w 12 9) 9)))
+    let float := bits w 26 1 = 1
+    if bits w 22 1 = 1 then return ← if float then setD (.load 0 size addr) else setX (.load 0 size addr)
+    else return [.store size addr (if float then v d else x d)]
   throw s!"unknown instruction {w}"
 
 /-- A place in the frame too far for one instruction: `add x9, sp, #a; (add x9, x9, #b;) ldr or str [x9]`. The place, how many words. -/

@@ -201,11 +201,13 @@ list_for	ptr	i64,i64,i32,i64	nounwind
 list_insert	void	ptr,i64,i64	nounwind
 list_more	void	ptr,i64,i64	nounwind
 list_new	ptr	i64,i64,i32	nounwind
+list_new_at	void	ptr,i64,i64,i32	nounwind
 list_pop	i64	ptr	nounwind
 list_popAt	i64	ptr,i64	nounwind
 list_popFront	i64	ptr	nounwind
 list_push	void	ptr,i64	nounwind
 list_push_grow	void	ptr,i64	nounwind
+list_put	void	ptr,ptr	nofree norecurse nosync nounwind willreturn memory(argmem: readwrite)
 list_reverse	void	ptr	nofree norecurse nosync nounwind memory(readwrite, inaccessiblemem: none)
 make_dir	void	ptr	nounwind
 make_dirs	void	ptr,i64	nounwind

@@ -176,7 +176,7 @@ i64 rt_eq(Desc *d, u64 a, u64 b) {
     case K_SET:
         return eqSet((void *)a, (void *)b);
     case K_ENUM: {
-        u64 *x = (u64 *)a, *y = (u64 *)b;
+        u64 *x = enum_block(a), *y = enum_block(b);
         if (x == y) return 1;
         if (x[0] != y[0]) return 0;
         Variant *v = (Variant *)d->args[1 + x[0]];
@@ -300,7 +300,7 @@ static void show(Buf *b, Desc *d, u64 v) {
         buf_c(b, ")");
         return;
     case K_ENUM: {
-        u64 *x = (u64 *)v;
+        u64 *x = enum_block(v);
         Variant *vd = (Variant *)d->args[1 + x[0]];
         buf_str(b, vd->name);
         if (vd->n == 0) return;

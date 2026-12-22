@@ -154,7 +154,11 @@ int main(int argc, char **argv) {
         }
         for (i64 i = 0; i < n; i++) v[i] = (u64)i, mk[i] = k[i], mv[i] = v[i], ((u64 *)own->data)[i] = k[i];
         model(mk, mv, t, t + n, n, rev);
+        List of = *keys; // the sort takes the list of the keys with it
+        of.data = rt_alloc((u64)n * 8, 0);
+        if (n) memcpy(of.data, keys->data, (size_t)n * 8);
         sortByKeys(vals, keys, now, rev);
+        *keys = of;
         for (i64 i = 0; i < n; i++)
             if (((u64 *)vals->data)[i] != mv[i]) { printf("sortByKeys: list %lld, n %lld, mode %d, rev %d, place %lld\n", (long long)r, (long long)n, mode, rev, (long long)i); bad++; break; }
         sortList(own, now, rev); // stable too: the same pointers in the same order; sortByKeys has freed the other list

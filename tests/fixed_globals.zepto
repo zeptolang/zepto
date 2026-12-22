@@ -1,0 +1,55 @@
+# Global variables that are one int or bool from start to end stand in the program as that number (fixed_globals in
+# selfgen/web.zepto): the same results, errors and wrong indexes as with a variable.
+let window = 32768
+let day = 24 * 60 * 60
+let last = -1
+let debug = false
+let big_one = 9223372036854775807
+let least = -9223372036854775807 - 1
+let count = 0
+let maybe: int? = 5
+let ratio: float = 2
+let far: big = 7
+let early = twice(3)
+let two = 2
+let a, b = (3, 4)
+let zero = 0
+let got = tried(read_later)  # before `later_on` has its value
+let later_on = 2 * 3
+let too_big = tried(() => 9223372036854775807 + two)
+let shadow = 10
+let swapped = 1
+let other = 2
+
+fn twice(x: int) -> int { return x * two }
+
+fn read_later() -> int { return later_on % 4 }
+
+fn tried(f: fn() -> int) -> str {
+    try { return f"{f()}" } catch e { return str(e) }
+}
+
+fn main() {
+    print(got, tried(read_later), later_on, too_big)
+    let xs = [1, 2, 3]
+    print(window % 1000, 100000 % window, -5 % window, -5 // day, 100000 // day, day)
+    print(debug, not debug, big_one, least, maybe, ratio, far, early, a, b)
+    try { print(xs[last]) } catch e { print(e) }
+    print(xs[-1])
+    try { print(5 % zero) } catch e { print(e) }
+    try { print(5 // zero) } catch e { print(e) }
+    try { print(big_one + two) } catch e { print(e) }
+    try { print(least % last, least // last) } catch e { print(e) }
+    count += window
+    print(count, count % window)
+    let shadow = 20
+    print(shadow, 100 % shadow)
+    for two in [5, 7] { print(100 % two) }
+    swapped, other = other, swapped
+    print(swapped, other, 7 % other, 9 % swapped)
+    let f = (window: int) => 100 % window
+    print(f(7), (() => 100 % day)())
+    print(f"{window} {day:>9} {-window}")
+    print([k % two for k in range(5)], {window: day}, (window, day))
+    print(1 << two, 1024 >> two, two ** 10, day // -7, day % -7)
+}

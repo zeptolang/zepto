@@ -197,6 +197,7 @@ struct Checker {
     absent: {str} = set()  # globals `let x: int? = 5` that a function may make none, by name: see forget_absent
     present: {str} = set()  # the globals that count as present in functions, by the id of their Sym
     noned: {str} = set()  # the variables that are given a value that may be none, by the id of their Sym
+    reassigned: {str} = set()  # the variables that something is assigned to after their `let`, by the id of their Sym
     early_globals: {str} = set()  # globals that may be used before they have their first value, by the id of their Sym
     value_calls: {str} = set()  # calls of a function value, by expr_key
     best_calls: {str} = set()  # min and max of several values that the checker made a list of (the type was not known yet)
@@ -1204,7 +1205,10 @@ struct Checker {
         match e {
             Ident(p, name) => {
                 let s = self.lookup(name)
-                if s != none { self.ident_syms[pos_key(p)] = s }
+                if s != none {
+                    self.ident_syms[pos_key(p)] = s
+                    self.reassigned.add(s.id)
+                }
                 if s == none {
                     if name == "_" { return new_var() }
                     let help = self.hint(name)

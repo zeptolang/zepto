@@ -38,8 +38,8 @@ Str *str_next_line(Str *s, i64 *at);     // the line at byte *at (as str_splitli
 
 // A variable that takes s += x in a loop (selfgen/growing.zepto) is a Growing in the frame of its function: the bytes lie in
 // a buffer with room behind them, and a text is made when the variable is read. The text is a copy, and the buffer serves the
-// next value too; but one that is long, or read more than once while it grows, is the buffer itself: more bytes come behind
-// those of the text. Behind the struct lies its first buffer, if the function has given it one.
+// next value too; but one that is long, that began with a long one, or that is read more than once while it grows, is the
+// buffer itself, which goes to those of s + x then: more bytes come behind those of the text. Behind the struct lies its first buffer, if the function has given it one.
 typedef struct {
     u8 *at, *end; // the next byte and the end of the room. at == p and `made`: the value lies only there, and end is p too
     Str *made;    // the value as a text, 0 if it has grown since
@@ -48,10 +48,11 @@ typedef struct {
 } Growing;        // 5 words: GROWING in growing.zepto
 enum {
     GROW_GONE = 1,   // another value gets another buffer: a text lies in this one, or it is large
-    GROW_SHARED = 2, // it comes from the buffers of s + x, and goes back there with the text
-    GROW_READ = 4,   // a text has been made of the value since it began
-    GROW_TWO = 8,    // its first two parts were joined without a buffer: many variables get no more
-    GROW_ALL = 15
+    GROW_READ = 2,   // the next text of the value is no copy: it is not the first, or the value began with a long one
+    GROW_TWO = 4,    // its first two parts were joined without a buffer: many variables get no more
+    GROW_ALL = 7,    // these end with the value
+    GROW_MANY = 8,   // an earlier value had more parts
+    GROW_BITS = 15
 };
 void grow_new(Growing *g, i64 own); // the empty text; own bytes (a multiple of 16) lie behind the struct
 void grow_clear(Growing *g);

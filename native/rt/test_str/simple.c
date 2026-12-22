@@ -473,25 +473,69 @@ static void costs(void) {
         for (int k = 0; k < 9; k++) grow_new(&b.g, 80), grow_add(&b.g, half), grow_add(&b.g, half), grow_add(&b.g, half), grow_text(&b.g);
         page = strCat(page, few);
     }
-    cost("s + x beside short texts", 110 << 20);
+    cost("s + x beside short texts", 90 << 20);
+    for (i64 i = 0; i < 5000; i++) { // and nine that are read twice: their buffers go where that of the long one is
+        for (int k = 0; k < 9; k++) {
+            grow_new(&b.g, 80), grow_add(&b.g, half), grow_add(&b.g, half), grow_add(&b.g, half);
+            grow_text(&b.g), grow_add(&b.g, one), grow_text(&b.g);
+        }
+        page = strCat(page, few);
+    }
+    cost("s + x beside short buffers", 90 << 20);
+    for (i64 i = 0; i < 5000; i++) grow_new(&b.g, 80), grow_set(&b.g, page), grow_add(&b.g, few), grow_add(&b.g, one), page = grow_text(&b.g);
+    cost("a function that makes a page longer", 200 << 10);
+    grow_new(&a.g, 80), grow_set(&a.g, page);
+    for (i64 i = 0; i < 5000; i++) { // save = s; s = ""; ...; s = save; s += t
+        page = grow_text(&a.g), grow_clear(&a.g), grow_add(&a.g, few), grow_add(&a.g, one), s = grow_text(&a.g);
+        grow_set(&a.g, page), grow_add(&a.g, s);
+    }
+    page = grow_text(&a.g);
+    cost("a page that is put aside", 1 << 20);
     grow_new(&a.g, 80);
     for (i64 i = 0; i < 5000; i++) grow_set(&a.g, strCat(grow_text(&a.g), few)), grow_add(&a.g, one); // s = f(s); s += x
-    cost("s = f(s); s += x", 3 << 20);
+    cost("s = f(s); s += x", 600 << 10);
     grow_clear(&a.g);
     for (i64 i = 0; i < 5000; i++) grow_add(&a.g, few), s = grow_text(&a.g); // read at every step
-    cost("s += x; f(s)", 3 << 20);
+    cost("s += x; f(s)", 440 << 10);
     grow_clear(&a.g);
-    for (i64 i = 0; i < 5000; i++) grow_clear(&a.g), grow_add(&a.g, half), grow_add(&a.g, half), s = grow_text(&a.g); // no new buffer for each
-    cost("a buffer for all values", 2 << 20);
+    for (i64 i = 0; i < 5000; i++) grow_clear(&a.g), grow_add(&a.g, half), grow_add(&a.g, half), grow_add(&a.g, half), s = grow_text(&a.g); // no new buffer for each
+    cost("a buffer for all values", 3 << 20);
     grow_new(&a.g, 0), grow_new(&b.g, 80), grow_add(&b.g, half);
     for (i64 i = 0; i < 5000; i++) { // the text itself again, and two variables that change places
         grow_add(&a.g, few), grow_set(&a.g, grow_text(&a.g)), grow_add(&a.g, few);
         Str *x = grow_text(&a.g), *y = grow_text(&b.g);
         grow_set(&a.g, y), grow_set(&b.g, x);
     }
-    cost("s = s; a, b = b, a", 6 << 20);
-    check(s->len == 300 && page->len == 100020, s, page);
+    cost("s = s; a, b = b, a", 1100 << 10);
+    for (int k = 0; k < 8; k++) page = strCat(str_new(bytes, 300), strRepeat(few, 5000 + k)); // eight long ones that nobody goes on with
+    lasted = 0, page = s, s = strCat(half, half);
+    for (i64 i = 0; i < 2000; i++) page = strCat(page, one), s = strCat(s, one);
+    cost("two texts beside dead long ones", 150 << 10);
+    check(s->len == 2300 && page->len == 2450, s, page);
     rt_arena_on = true, lasted_most = ~0ull, rt_cat_forget(0, (u8 *)~0ull);
+}
+
+// What the collector and the end of a request do to the buffers of s + x: a text goes on in its own only if that was kept.
+void rt_cat_swap(u64 hold[8]);
+static void buffers(void) {
+    u8 bytes[300];
+    memset(bytes, 'x', sizeof bytes);
+    Str *a = str_new(bytes, 300), *one = str_new(bytes, 1), *t, *u;
+    u64 hold[8];
+    rt_arena_on = false;
+    for (int gone = 0; gone < 2; gone++) {
+        t = strCat(a, one), rt_cat_swap(hold);
+        for (int i = 0; i < 8; i++)
+            if (gone && hold[i] == (u64)t->p) hold[i] = 0;
+        rt_cat_swap(hold), u = strCat(t, one);
+        what = "rt_cat_swap", check((u->p == t->p) == !gone, t, u);
+        for (i64 k = 0; k < 20; k++) strCat(str_new(bytes, 290 + k % 9), one); // the free one is taken like others
+    }
+    t = strCat(a, one), rt_cat_forget((u8 *)t->p + 1, (u8 *)t->p + 9), u = strCat(t, one);
+    what = "rt_cat_forget: another range", check(u->p == t->p, t, u);
+    t = strCat(a, one), rt_cat_forget((u8 *)t->p, (u8 *)t->p + 1), u = strCat(t, one);
+    what = "rt_cat_forget", check(u->p != t->p, t, u);
+    rt_arena_on = true, rt_cat_forget(0, (u8 *)~0ull);
 }
 
 int main(int argc, char **argv) {
@@ -499,6 +543,7 @@ int main(int argc, char **argv) {
     rs = (argc > 2 ? strtoull(argv[2], 0, 10) : 1) * 0x9E3779B97F4A7C15ull | 1;
     walls();
     costs();
+    buffers();
     only_separators();
     if (setjmp(failed)) {
         printf("WRONG: a function failed that must not, near %s\nSIMPLE FAILED\n", what);

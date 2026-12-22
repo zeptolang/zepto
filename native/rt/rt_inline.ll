@@ -698,7 +698,7 @@ declare hidden void @grow_char(ptr, i64) nounwind
 define available_externally hidden void @grow_clear(ptr %0) nofree norecurse nosync  willreturn memory(argmem: readwrite) #0 {
   %2 = getelementptr inbounds i8, ptr %0, i64 32
   %3 = load i64, ptr %2, align 8
-  %4 = and i64 %3, 15
+  %4 = and i64 %3, 7
   %5 = icmp eq i64 %4, 0
   br i1 %5, label %8, label %6
 
@@ -712,19 +712,18 @@ define available_externally hidden void @grow_clear(ptr %0) nofree norecurse nos
   %10 = getelementptr inbounds i8, ptr %0, i64 24
   %11 = load ptr, ptr %10, align 8
   store ptr %11, ptr %0, align 8
-  %12 = getelementptr inbounds i8, ptr %11, i64 %9
-  %13 = getelementptr inbounds i8, ptr %0, i64 8
-  store ptr %12, ptr %13, align 8
-  %14 = getelementptr inbounds i8, ptr %0, i64 16
-  store ptr null, ptr %14, align 8
+  %12 = and i64 %9, -16
+  %13 = getelementptr inbounds i8, ptr %11, i64 %12
+  %14 = getelementptr inbounds i8, ptr %0, i64 8
+  store ptr %13, ptr %14, align 8
+  %15 = getelementptr inbounds i8, ptr %0, i64 16
+  store ptr null, ptr %15, align 8
   ret void
 }
 ;;@grow_end
 declare hidden void @grow_end(ptr) nofree norecurse nosync nounwind willreturn memory(argmem: readwrite)
 ;;@grow_int
 declare hidden void @grow_int(ptr, i64) nounwind
-;;@grow_leave
-declare hidden void @grow_leave(ptr) nofree norecurse nosync nounwind willreturn memory(readwrite, inaccessiblemem: none)
 ;;@grow_len
 define available_externally hidden i64 @grow_len(ptr readonly %0) nofree norecurse nosync  willreturn memory(read, inaccessiblemem: none) #0 {
   %2 = getelementptr inbounds i8, ptr %0, i64 16
@@ -766,16 +765,16 @@ define available_externally hidden void @grow_new(ptr %0, i64 %1) nofree norecur
   store ptr null, ptr %10, align 8
   ret void
 }
-;;@grow_set @grow_leave
-define available_externally hidden void @grow_set(ptr %0, ptr %1) nofree norecurse nosync  willreturn memory(readwrite, inaccessiblemem: none) #0 {
+;;@grow_set @grow_end
+define available_externally hidden void @grow_set(ptr %0, ptr %1) nofree norecurse nosync  willreturn memory(argmem: readwrite) #0 {
   %3 = getelementptr inbounds i8, ptr %0, i64 32
   %4 = load i64, ptr %3, align 8
-  %5 = and i64 %4, 15
+  %5 = and i64 %4, 7
   %6 = icmp eq i64 %5, 0
   br i1 %6, label %8, label %7
 
 7:                                                ; preds = %2
-  call void @grow_leave(ptr nonnull %0) nobuiltin nomerge
+  call void @grow_end(ptr nonnull %0) nobuiltin nomerge
   br label %8
 
 8:                                                ; preds = %7, %2
@@ -786,6 +785,17 @@ define available_externally hidden void @grow_set(ptr %0, ptr %1) nofree norecur
   store ptr %10, ptr %0, align 8
   %12 = getelementptr inbounds i8, ptr %0, i64 16
   store ptr %1, ptr %12, align 8
+  %13 = load i64, ptr %1, align 8
+  %14 = icmp sgt i64 %13, 255
+  br i1 %14, label %15, label %18
+
+15:                                               ; preds = %8
+  %16 = load i64, ptr %3, align 8
+  %17 = or i64 %16, 2
+  store i64 %17, ptr %3, align 8
+  br label %18
+
+18:                                               ; preds = %15, %8
   ret void
 }
 ;;@grow_text
@@ -1839,8 +1849,8 @@ declare hidden ptr @play_unbegun(i64) nounwind
 declare hidden i1 @play_unsynced(i64, i1 zeroext) nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 ;;@program
 @program = external hidden global [8 x i8], align 8
-;;@program.1059
-@program.1059 = external hidden global [8 x i8], align 8
+;;@program.1060
+@program.1060 = external hidden global [8 x i8], align 8
 ;;@pw_again
 define available_externally hidden void @pw_again(ptr writeonly %0) nofree norecurse nosync  willreturn memory(argmem: write) #0 {
   %2 = getelementptr inbounds i8, ptr %0, i64 8
@@ -4085,9 +4095,9 @@ define available_externally hidden void @tables_opened() nofree norecurse nosync
 }
 ;;@tables_reset
 declare hidden void @tables_reset() nounwind
-;;@tables_start @program.1059 @tables_init @tables_start.none
+;;@tables_start @program.1060 @tables_init @tables_start.none
 define available_externally hidden void @tables_start() #0 {
-  %1 = load ptr, ptr @program.1059, align 8
+  %1 = load ptr, ptr @program.1060, align 8
   %2 = icmp eq ptr %1, null
   br i1 %2, label %3, label %4
 

@@ -807,19 +807,22 @@ List *strChars(Str *s) {
 
 // Building a string with s += x in a loop is linear: a result with a first part of 256 bytes or more gets a buffer of twice
 // its size, and a string that still ends where the used part of its buffer ends is extended in place. Only bytes that no
-// string refers to yet are written. There are 8 buffers, and the one that was not used for the longest time goes first: a
-// text stays linear while fewer than 8 others are extended between two of its own steps. Only + comes here. An f-string
-// is a plain copy of its parts (strConcatN) and takes no buffer from a text that grows.
+// string refers to yet are written. There are 8 buffers. The one that costs least to lose goes first: its worth is its length
+// and what the lost ones were worth, counted from its last step. So short texts drive out a long one only after they have
+// cost as much as its copy, and all steps together stay linear while no more than 8 long texts grow at the same time.
+// Only + and variables that grow (below) come here. An f-string is a plain copy of its parts (strConcatN).
 #define NCAT 8
 static u8 *cat_p[NCAT];
-static i64 cat_len[NCAT], cat_cap[NCAT];
-static u64 cat_used[NCAT], cat_clock;
+static i64 cat_len[NCAT], cat_cap[NCAT], cat_last; // cat_last: where the last step was, most often that of the next one
+static u64 cat_worth[NCAT], cat_lost;              // 0 for one that is free
 
 // The collector (gc.c) takes these pointers away while it marks, and brings back those that something else points to.
 void rt_cat_swap(u64 hold[NCAT]) {
     static bool away;
     for (i64 i = 0; i < NCAT; i++) {
-        if (away) cat_p[i] = (u8 *)hold[i];
+        if (away) {
+            if (!(cat_p[i] = (u8 *)hold[i])) cat_worth[i] = 0;
+        }
         else hold[i] = (u64)cat_p[i], cat_p[i] = 0;
     }
     away = !away;
@@ -828,32 +831,47 @@ void rt_cat_swap(u64 hold[NCAT]) {
 // The memory of a request (gc.c) is given back: buffers in it are forgotten.
 void rt_cat_forget(u8 *lo, u8 *hi) {
     for (i64 i = 0; i < NCAT; i++)
-        if (cat_p[i] >= lo && cat_p[i] < hi) cat_p[i] = 0, cat_len[i] = cat_cap[i] = 0, cat_used[i] = 0;
+        if (cat_p[i] >= lo && cat_p[i] < hi) cat_p[i] = 0, cat_worth[i] = 0;
+}
+
+// cat_find is the buffer whose used part is these bytes, or -1; cat_room is one for another text.
+static inline __attribute__((always_inline)) i64 cat_find(const u8 *p, i64 len) {
+    i64 j = cat_last;
+    if (cat_p[j] == p && cat_len[j] == len) return j;
+    for (j = NCAT - 1; j >= 0; j--)
+        if (cat_p[j] == p && cat_len[j] == len) break;
+    return j;
+}
+static inline __attribute__((always_inline)) i64 cat_room(void) {
+    i64 k = cat_last;
+    if (cat_worth[k] == 0) return k;
+    for (i64 j = 0; j < NCAT; j++)
+        if (cat_worth[j] < cat_worth[k]) k = j;
+    if (cat_worth[k]) cat_lost = cat_worth[k];
+    return k;
+}
+static inline __attribute__((always_inline)) void cat_put(i64 j, u8 *p, i64 len, i64 cap) {
+    cat_p[j] = p, cat_len[j] = len, cat_cap[j] = cap, cat_worth[j] = cat_lost + (u64)len, cat_last = j;
 }
 
 static inline __attribute__((always_inline)) Str *cat_grow(Str *a, Str **more, i64 n, i64 len) { // a is long, len is the length of a and the n others
-    i64 al = a->len, i = -1, old = 0;
-    for (i64 j = 0; j < NCAT; j++) {
-        if (cat_p[j] == a->p && cat_len[j] == al) {
-            i = j;
-            break;
-        }
-        if (cat_used[j] < cat_used[old]) old = j;
-    }
-    if (i < 0 || len > cat_cap[i]) { // as Go's append: a bigger buffer
-        if (i < 0) i = old;
-        u8 *p = rt_alloc((u64)(2 * len), ATOMIC);
+    i64 al = a->len, j = cat_find(a->p, al), cap;
+    u8 *p;
+    if (j < 0 || len > (cap = cat_cap[j])) { // as Go's append: a bigger buffer
+        cap = 2 * len;
+        p = rt_alloc((u64)cap, ATOMIC); // may collect: the buffers change
         memcpy(p, a->p, (size_t)al);
-        cat_p[i] = p, cat_cap[i] = 2 * len;
+        if (j < 0) j = cat_room();
+    } else {
+        p = cat_p[j];
     }
-    u8 *q = cat_p[i] + al;
+    u8 *q = p + al;
     for (i64 k = 0; k < n; k++) {
         copy_bytes(q, more[k]->p, more[k]->len);
         q += more[k]->len;
     }
-    cat_len[i] = len;
-    cat_used[i] = ++cat_clock;
-    return view_alloc(cat_p[i], len);
+    cat_put(j, p, len, cap);
+    return view_alloc(p, len);
 }
 
 static __attribute__((noinline)) Str *cat_long(Str *a, Str *b) { return cat_grow(a, &b, 1, a->len + b->len); }
@@ -897,90 +915,85 @@ Str *strCatN(Str **parts, i64 n) {
 // --- a variable that grows ---
 
 // See Growing in strings.h. The room behind a text that was given out belongs to one owner, or two would write there: to the
-// variable, or to the buffers of s + x. The variable keeps its own: were each of its texts entered there, a few short ones
-// would drive out the long text that somebody else builds with +, and he would copy it at every step. Only a buffer that
-// was taken from there goes back, so `s = f(s); s += x` stays linear when f does + too.
-#define GROW_COPY 4096 // the first text of a value is a copy up to this length
+// buffers of s + x. There whoever goes on with the text finds it: this variable, another one (a, b = b, a), a function that
+// takes a page and gives back a longer one, or +. The variable has a buffer only while no text of its value lies there.
+#define GROW_COPY 4096 // the first text of a value is a copy up to this length, and the buffer serves again
 #define GROW_LARGE (64 << 10)
 
-static __attribute__((noinline)) void grow_more(Growing *g, const u8 *s, i64 n) {
-    if (n <= 0) return;
+static __attribute__((noinline)) void grow_slow(Growing *g, const u8 *s, i64 n) {
+    if (g->how & GROW_TWO) g->how |= GROW_MANY;
     const u8 *old = g->p;
-    i64 len = g->at - old, size = g->how & ~GROW_ALL;
+    i64 len = g->at - old, size = g->how & ~GROW_BITS;
     if (len == 0 && g->made) {
         old = g->made->p, len = g->made->len;
-        if (len >= 256)
-            for (i64 j = 0; j < NCAT; j++)
-                if (cat_p[j] == old && cat_len[j] == len) {
-                    size = cat_cap[j] & ~GROW_ALL;
-                    g->p = cat_p[j], g->how = size | GROW_GONE | GROW_SHARED;
-                    cat_p[j] = 0, cat_len[j] = cat_cap[j] = 0, cat_used[j] = 0;
-                    break;
-                }
+        i64 j = len < 256 ? -1 : cat_find(old, len);
+        if (j >= 0) {
+            size = cat_cap[j] & ~GROW_BITS;
+            g->p = cat_p[j], g->how = size | (g->how & GROW_BITS) | GROW_GONE;
+            cat_p[j] = 0, cat_worth[j] = 0, cat_last = j;
+        }
     }
     u8 *q = g->p;
     if (len + n > size) {
-        size = (2 * (len + n) + 79) & ~GROW_ALL;
+        size = (2 * (len + n) + 79) & ~GROW_BITS;
         q = rt_alloc((u64)size, ATOMIC);
-        g->how = size | (g->how & (GROW_SHARED | GROW_READ | GROW_TWO)) | (size > GROW_LARGE ? GROW_GONE : 0);
+        g->how = size | (g->how & GROW_BITS & ~GROW_GONE) | (size > GROW_LARGE ? GROW_GONE : 0);
     }
     if (q != old) copy_bytes(q, old, len);
     copy_bytes(q + len, s, n);
     g->p = q, g->at = q + len + n, g->end = q + size, g->made = 0;
 }
+static __attribute__((noinline)) void grow_more(Growing *g, const u8 *s, i64 n) {
+    if (n <= 0) return;
+    if (!g->made || g->made->len < 256 || g->at != g->p) return grow_slow(g, s, n);
+    // most often the text that was given out last, with room behind it
+    i64 len = g->made->len, j = cat_last, cap = cat_cap[j] & ~GROW_BITS;
+    u8 *q = cat_p[j];
+    if (q != g->made->p || cat_len[j] != len || len + n > cap) return grow_slow(g, s, n);
+    cat_p[j] = 0, cat_worth[j] = 0;
+    copy_bytes(q + len, s, n);
+    g->how = cap | (g->how & GROW_BITS) | GROW_GONE;
+    g->p = q, g->at = q + len + n, g->end = q + cap, g->made = 0;
+}
 static __attribute__((noinline)) void grow_second(Growing *g, Str *s) { // the value lies only in made, and s comes behind it
     Str *a = g->made;
-    if (a->len >= 256 || g->how & GROW_TWO) return grow_more(g, s->p, s->len);
+    i64 len = a->len, n = s->len;
+    if (len >= 256 || g->how & (GROW_TWO | GROW_MANY)) return grow_more(g, s->p, n);
     u8 *p;
-    Str *r = str_buf(a->len + s->len, &p);
-    copy_bytes(p, a->p, a->len);
-    copy_bytes(p + a->len, s->p, s->len);
+    Str *r = str_buf(len + n, &p);
+    copy_bytes(p, a->p, len);
+    copy_bytes(p + len, s->p, n);
     g->made = r, g->how |= GROW_TWO;
-}
-static void grow_share(Growing *g) { // its buffer goes to those of s + x
-    i64 old = 0;
-    for (i64 j = 1; j < NCAT; j++)
-        if (cat_used[j] < cat_used[old]) old = j;
-    cat_p[old] = g->p, cat_len[old] = g->at - g->p, cat_cap[old] = g->end - g->p, cat_used[old] = ++cat_clock;
 }
 static __attribute__((noinline)) Str *grow_make(Growing *g) {
     u8 *p = g->p;
     i64 n = g->at - p;
     if (n < 256) return g->made = n == 0 ? empty() : n == 1 ? one_byte(p[0]) : str_new(p, n);
-    if (g->how & GROW_SHARED) {
-        Str *s = view_alloc(p, n);
-        grow_share(g);
-        g->p = g->at = g->end = 0, g->how = 0;
-        return g->made = s;
-    }
     if (n <= GROW_COPY && !(g->how & GROW_READ)) {
         g->how |= GROW_READ;
         return g->made = str_new(p, n);
     }
-    g->how |= GROW_GONE;
-    return g->made = view_alloc(p, n);
+    Str *s = view_alloc(p, n); // may collect: the buffers change
+    cat_put(cat_room(), p, n, g->end - p);
+    g->p = g->at = g->end = 0, g->how &= GROW_BITS & ~GROW_GONE;
+    return g->made = s;
 }
 // The value ends, and there is something in `how`.
 __attribute__((noinline)) void grow_end(Growing *g) {
-    if (g->how & GROW_GONE) g->p = 0, g->how = 0;
+    if (g->how & GROW_GONE) g->p = 0, g->how &= GROW_BITS;
     g->how &= ~GROW_ALL;
-}
-// Its text may be the next value of this variable or of another one that grows (s = s.strip(); a, b = b, a): then the room
-// behind it is not lost.
-__attribute__((noinline)) void grow_leave(Growing *g) {
-    if (g->how & GROW_GONE && g->made && g->at != g->p) grow_share(g);
-    grow_end(g);
 }
 void grow_new(Growing *g, i64 own) {
     g->p = g->at = own ? (u8 *)(g + 1) : 0, g->end = g->at + own, g->how = own, g->made = 0;
 }
 void grow_clear(Growing *g) {
     if (g->how & GROW_ALL) grow_end(g);
-    g->at = g->p, g->end = g->p + g->how, g->made = 0;
+    g->at = g->p, g->end = g->p + (g->how & ~GROW_BITS), g->made = 0;
 }
 void grow_set(Growing *g, Str *s) {
-    if (g->how & GROW_ALL) grow_leave(g);
+    if (g->how & GROW_ALL) grow_end(g);
     g->at = g->end = g->p, g->made = s;
+    if (s->len >= 256) g->how |= GROW_READ; // it may be a text that grows from hand to hand
 }
 Str *grow_text(Growing *g) { return g->made ? g->made : grow_make(g); }
 i64 grow_len(Growing *g) { return g->made ? g->made->len : g->at - g->p; }

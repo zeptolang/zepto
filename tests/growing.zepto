@@ -294,6 +294,64 @@ fn beside(rows: int) -> int {
     return sum + len(page.name)
 }
 
+# a loop reads s, and something in it that does not look like an assignment to s changes it
+fn hidden(n: int) -> str {
+    let s = "ab"
+    let t = ""
+    let i = 0
+    let seen: [str] = []
+    for k in range(2) { s += str(k) }
+    for k in range(n) {
+        seen.append(s[-4:])
+        i, s = k, s[1:] + "p"
+    }
+    for k in range(if len(s) > 1 {
+        s += "q"
+        3
+    } else { 4 }) { seen.append(s[-3:] + str(k)) }
+    seen.append(s)
+    while i < 9 and (if i % 2 == 0 {
+        s = "x"
+        true
+    } else { len(s) > 0 }) {
+        i += 1
+        t += s
+        seen.append(t[-5:])
+        for k in range(2) { s += "y" }
+    }
+    for k in range(n) {
+        for j in range(2) { seen.append(t[-2:] + s) }
+        if k == 1 { t, s = s, t[:3] }
+    }
+    return ",".join(seen) + f"|{s}|{t}"
+}
+
+# a page goes from hand to hand and grows in each
+fn add_row(page: str, row: [str]) -> str {
+    let s = page
+    for c in row { s += c }
+    return s
+}
+fn pages(n: int) -> str {
+    let page = ""
+    let first = ""
+    for i in range(n) {
+        page = add_row(page, [f"row {i};", "é", "\n"])
+        if i == 40 { first = page }
+    }
+    let s = page
+    for i in range(n) {
+        let save = s
+        s = ""
+        for k in range(3) { s += str(k * i) }
+        let t = s
+        s = save
+        s += t
+    }
+    let other = add_row(first, ["other"])
+    return f"{len(page)} {len(s)} {s[-9:]} {first[-8:].strip()} {other[-9:]} {page[len(first):][:7]}"
+}
+
 fn main() {
     print(words("a bc,def  ghij,,é漢🙂 x"))
     print(wrapped("the quick brown fox jumps over the lazy dog and runs away from the bear", 16))
@@ -317,6 +375,8 @@ fn main() {
     print(render(Node("a", [Node("b"), Node("c", [Node("d"), Node("é")])]), 0))
     print(come_back(400))
     print(beside(3000))
+    print(hidden(3))
+    print(pages(2000))
     let boxes: [Box] = []
     let name = "n"
     for i in range(3) {

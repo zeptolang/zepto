@@ -716,19 +716,22 @@ def interrupted():  # Ctrl-C and TERM at any moment: no folder with a copy of th
     s = Service("interrupted", 'route POST "/n" (req: Request) -> int { return len(req.body) }\n' + MAIN)
     with s: [s.ask("POST", "/n", b"x") for _ in range(20)]
     tmp = s.w + "/tmp"; os.mkdir(tmp); rnd = random.Random(3); env = {**os.environ, "TMPDIR": tmp}; bad = []; ended = 0
-    def once(shell, sig, args, wait):
-        p = subprocess.Popen([shell, sh, *args], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+    # Most signals come just as the playbacks begin, where a new process may still make a file: the compiler is a cache then, for speed.
+    fast = s.w + "/zc"; open(fast, "w").write(f'#!/bin/sh\nif [ "$1" = build ]; then ln "{s.w}/app" "$4"; elif [ "$2" != everys ]; then exec "{os.path.abspath(zc)}" "$@"; fi\n'); os.chmod(fast, 0o755)
+    def once(shell, sig, args, wait, aimed=False):
+        p = subprocess.Popen([shell, sh, *args], env={**env, "ZEPTO_ZC": fast} if aimed else env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+        while aimed and p.poll() is None and not any(os.path.exists(f"{tmp}/{d}/sorted") for d in os.listdir(tmp)): time.sleep(0.0005)
         time.sleep(wait); early = p.poll() is None
         try: os.killpg(p.pid, sig) if sig == signal.SIGINT else p.send_signal(sig)  # Ctrl-C reaches every program of the terminal
         except ProcessLookupError: pass
         return early, p.wait(30)
     for shell in [x for x in ("/bin/sh", "/bin/dash") if os.path.exists(x)]:
         t = time.time(); assert once(shell, 0, ["diff", s.main, s.main, s.rec], 0)[1] == 0; whole = time.time() - t
-        for k in range(40):
-            early, code = once(shell, (signal.SIGINT, signal.SIGTERM)[k % 2], ["diff", s.main, s.main, s.rec], rnd.random() * whole); ended += early
+        for k in range(120):
+            aimed = k >= 20; early, code = once(shell, (signal.SIGINT, signal.SIGTERM)[k % 2], ["diff", s.main, s.main, s.rec], rnd.random() * (0.05 if aimed else whole), aimed); ended += early
             left = os.listdir(tmp); bad += [(shell, k, code, left)] if left else []; [shutil.rmtree(tmp + "/" + d, ignore_errors=True) for d in left]
             assert code in (0, 130, 143, -2, -15), code
-    assert not bad, f"{len(bad)} left something: {bad[:3]}"; assert ended > 20, ended
+    assert not bad, f"{len(bad)} left something: {bad[:3]}"; assert ended > 100, ended
     def running():  # programs of this case; without ps where there is /proc
         if not os.path.isdir("/proc/self"): return [l for l in subprocess.run(["ps", "-axo", "command"], capture_output=True, text=True).stdout.split("\n") if s.w in l]
         out = []

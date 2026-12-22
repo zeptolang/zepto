@@ -623,14 +623,14 @@ theorem Told.move {s s' : C R D L O} (n : Nums s) (i : Told p s) (h : Move p s s
       intro r' l' sec' must' clk hp'
       cases hp'
       exact .inr rfl
-  case saw c x r l sec k₀ b k g t pre post o nx free must hx hp hg hs hb h1 h2 h3' ha hf =>
+  case saw c x r l sec k₀ b k g t late pre post o nx free must hx hp hg hs hb h1 h2 h3' h4' ha hf =>
     obtain ⟨_, _, h4⟩ := (i.conns c x hx).snap _ _ _ _ _ hp
     have h3 := (i.conns c x hx).noMore (by simp [hp])
     have hord := order_front hg hs
     have hU : ∀ e ∈ s.front k g pre, e ∈ s.order := by rw [hord]; exact fun e he => List.mem_append_left _ he
     have hup := upTo_saw (s' := { s.setConn c (x.went ⟨(c, x.req, sec), o, free, k, s.gen, false⟩ r sec must nx) with
-        segs := modifyAt s.segs k fun g => { g with reads := pre ++ ⟨(c, x.req, sec), r, l, t, false, o, nx, b⟩ :: post } }) hg hs rfl
-    refine i.add (e := ⟨(c, x.req, sec), r, l, t, false, o, nx, b⟩) (U := s.front k g pre) (M := s.behind k post) hx h3
+        segs := modifyAt s.segs k fun g => { g with reads := pre ++ ⟨(c, x.req, sec), r, l, t, false, o, nx, b, late⟩ :: post } }) hg hs rfl
+    refine i.add (e := ⟨(c, x.req, sec), r, l, t, false, o, nx, b, late⟩) (U := s.front k g pre) (M := s.behind k post) hx h3
       (by intro q m; simp only [Conn.did, hp]) rfl ⟨rfl, rfl, rfl, rfl⟩ hord ?_ hb (h4.front i.nodup hU hb) ⟨rfl, rfl, rfl, hf⟩ ?_ rfl ⟨rfl, rfl⟩ rfl rfl ?_ (by simp [C.last, length_modifyAt]) ?_
     · rcases hup (max k s.last) with ⟨_, _⟩ | ⟨_, m, hm, hu⟩
       · omega
@@ -649,20 +649,20 @@ theorem Told.move {s s' : C R D L O} (n : Nums s) (i : Told p s) (h : Move p s s
         rw [hg] at hj; cases hj
         exact ⟨_, by rw [getElem?_modifyAt]; simp [hg]; rfl, by simp only [Seg.execs, hs]; grind⟩
       · exact ⟨g₀, by rw [getElem?_modifyAt]; simp [hjk, hj], fun _ h => h⟩
-  case commit c x r l sec k₀ b g t d o nx must hx hp hg h1 h2' ha =>
+  case commit c x r l sec k₀ b g t late d o nx must hx hp hg h1 h2' h4' ha =>
     obtain ⟨h5, h6, h4⟩ := (i.conns c x hx).snap _ _ _ _ _ hp
     have h3 := (i.conns c x hx).noMore (by simp [hp])
     have ne := n.ne
     have hlen : s.segs.length = s.last + 1 := by simp only [C.last]; omega
     have hb : ∀ i ∈ b, ∃ a ∈ s.order, a.id = i := fun j hj => by obtain ⟨a, h7, h8⟩ := h6 j hj; exact ⟨a, order_sub _ a h7, h8⟩
-    refine i.add (e := ⟨(c, x.req, sec), r, l, t, true, o, nx, b⟩) (U := s.order) (M := []) hx h3
+    refine i.add (e := ⟨(c, x.req, sec), r, l, t, true, o, nx, b, late⟩) (U := s.order) (M := []) hx h3
       (by intro q m; simp only [Conn.did, hp]) rfl ⟨rfl, rfl, rfl, rfl⟩ (by simp) ?_ hb (h4.mono (order_sub _) fun _ h => h) ⟨rfl, rfl, rfl, by simp⟩ ?_ rfl ⟨rfl, rfl⟩ rfl rfl ?_ (by simp [C.last]) ?_
     · show flat (_ ++ _) = _
       rw [flat_append]; simp [flat, C.order, Seg.execs]
-    · exact ⟨⟨d, some ⟨(c, x.req, sec), r, l, t, true, o, nx, b⟩, [], none⟩, by simp only [← hlen]; simp, by simp [Seg.execs]⟩
+    · exact ⟨⟨d, some ⟨(c, x.req, sec), r, l, t, true, o, nx, b, late⟩, [], none⟩, by simp only [← hlen]; simp, by simp [Seg.execs]⟩
     · intro j a ha'
       rcases upTo_snoc (s' := { s.setConn c (x.went ⟨(c, x.req, sec), o, false, s.last + 1, s.gen, false⟩ r sec must nx) with
-        segs := s.segs ++ [⟨d, some ⟨(c, x.req, sec), r, l, t, true, o, nx, b⟩, [], none⟩] }) ne rfl j with ⟨_, h⟩ | ⟨_, h⟩
+        segs := s.segs ++ [⟨d, some ⟨(c, x.req, sec), r, l, t, true, o, nx, b, late⟩, [], none⟩] }) ne rfl j with ⟨_, h⟩ | ⟨_, h⟩
       · exact h.symm ▸ ha'
       · exact h.symm ▸ List.mem_append_left _ (order_sub j a ha')
     · intro j g₀ hj
@@ -823,13 +823,13 @@ theorem Asked.move {todo : List (List R)} {s s' : C R D L O} (i : Asked todo s) 
     case again c x r l k b hx hp must =>
       have h1 := i.conns c x hx
       exact set hx ⟨h1.1, fun r' hr => h1.2 r' (by simpa [Phase.route?, hp] using hr)⟩
-    case saw c x r l sec k₀ b k g t pre post o nx free must hx hp hg hs hb h1 h2 h3 ha hf =>
+    case saw c x r l sec k₀ b k g t late pre post o nx free must hx hp hg hs hb h1 h2 h3 h4' ha hf =>
       have h1 := i.conns c x hx
       refine set hx ⟨by simpa [Conn.went] using h1.1, fun r' hr => ?_⟩
       have := h1.2 r (by simp [Phase.route?, hp])
       cases nx <;> simp [Conn.went, Phase.route?] at hr ⊢
       subst hr; exact this
-    case commit c x r l sec k₀ b g t d o nx must hx hp hg h1 h2 ha =>
+    case commit c x r l sec k₀ b g t late d o nx must hx hp hg h1 h2 h4' ha =>
       have h1 := i.conns c x hx
       refine set hx ⟨by simpa [Conn.went] using h1.1, fun r' hr => ?_⟩
       have := h1.2 r (by simp [Phase.route?, hp])
@@ -856,7 +856,7 @@ structure Inv (p : Prog R D L O) (d₀ : D) (todo : List (List R)) (s : C R D L 
   nums : Nums s
   serial : SerialOk p d₀ s
   clock : s.order.Pairwise fun a b => a.t ≤ b.t
-  ahead : ∀ e ∈ s.order, e.t ≤ s.now
+  ahead : ∀ e ∈ s.order, e.t ≤ s.now ∧ e.clk ≤ s.now
   told : Told p s
   asked : Asked todo s
 
@@ -945,8 +945,8 @@ theorem Later.move {s₁ s s' : C R D L O} (i : Later s₁ s) (h : Move p s s') 
     case start hx hp ht must => exact set hx (by simp) (by simp)
     case begin hx hp hk hq hw => exact set hx (Nat.le_refl _) (by intro r l sec k b h; cases h; exact .inr fun j hj => List.mem_append_left _ hj)
     case again hx hp must => exact set hx (Nat.le_refl _) (by simp)
-    case saw nx _ _ hx hp hg hs hb h1 h2 h3 ha hf => exact set hx (Nat.le_refl _) (by cases nx <;> simp [Conn.went])
-    case commit nx _ hx hp hg h1 h2 ha => exact set hx (Nat.le_refl _) (by cases nx <;> simp [Conn.went])
+    case saw nx _ _ hx hp hg hs hb h1 h2 h3 h4' ha hf => exact set hx (Nat.le_refl _) (by cases nx <;> simp [Conn.went])
+    case commit nx _ hx hp hg h1 h2 h4' ha => exact set hx (Nat.le_refl _) (by cases nx <;> simp [Conn.went])
     case leave hx hq hv => exact set hx (Nat.le_refl _) (fun _ _ _ _ _ h => .inl ⟨h, rfl⟩)
     case lost hx hq hv => exact set hx (Nat.le_refl _) (by intro r l sec k b h; split at h <;> simp_all)
     case refuse hx hp hq => exact set hx (Nat.le_refl _) (by simp)
@@ -1018,13 +1018,13 @@ theorem Piped.move {s s' : C R D L O} (t : Told p s) (i : Piped s) (h : Move p s
     case start hx hp ht must => exact hj.elim (fun h => .inl (.inl h)) (set hx fun _ h => .inl h)
     case begin hx hp hk hq hw => exact hj.elim (fun h => .inl (.inl h)) (set hx fun _ h => .inl h)
     case again hx hp must => exact hj.elim (fun h => .inl (.inl h)) (set hx fun _ h => .inl h)
-    case saw hx hp hg hs hb h1 h2 h3 ha hf =>
+    case saw hx hp hg hs hb h1 h2 h3 h4' ha hf =>
       refine hj.elim (fun h => .inl (.inl h)) (set hx fun i h => ?_)
       simp only [Conn.went, List.map_append, List.map_cons, List.map_nil, List.mem_append, List.mem_singleton] at h
       rcases h with h | h
       · exact .inl h
       · subst h; exact .inr ⟨rfl, _, _, _, _, _, hp⟩
-    case commit hx hp hg h1 h2 ha =>
+    case commit hx hp hg h1 h2 h4' ha =>
       refine hj.elim (fun h => .inl (.inl h)) (set hx fun i h => ?_)
       simp only [Conn.went, List.map_append, List.map_cons, List.map_nil, List.mem_append, List.mem_singleton] at h
       rcases h with h | h
@@ -1101,8 +1101,8 @@ theorem Piped.move {s s' : C R D L O} (t : Told p s) (i : Piped s) (h : Move p s
           exact List.mem_append_right _ h
       · exact keep y (by rw [← List.getElem?_set_ne hc]; exact hy) rfl hp
     case again hx hp' must => exact set hx hy (by simp)
-    case saw nx _ _ hx hp' hg hs hb h1 h2 h3 ha hf => exact set hx hy (by cases nx <;> simp [Conn.went])
-    case commit nx _ hx hp' hg h1 h2 ha => exact set hx hy (by cases nx <;> simp [Conn.went])
+    case saw nx _ _ hx hp' hg hs hb h1 h2 h3 h4' ha hf => exact set hx hy (by cases nx <;> simp [Conn.went])
+    case commit nx _ hx hp' hg h1 h2 h4' ha => exact set hx hy (by cases nx <;> simp [Conn.went])
     case leave hx hq hv => exact set hx hy (fun h => ⟨rfl, h⟩)
     case lost hx hq hv => exact set hx hy (by intro h; split at h <;> simp_all)
     case refuse hx hp' hq => exact set hx hy (by simp)

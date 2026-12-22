@@ -25,7 +25,6 @@ structure Mine (p : CProg R X V L O) (s s' : S R D X V L O) (c : Nat) : Prop whe
   closing : s'.closing = some c ↔ s.closing = some c
   closed : s.closing = some c → ∀ g, Closed p s g → Closed p s' g
   holds : s.right = some c → ∀ u known, u.gen ≤ s.gen → Holds s u known → Holds s' u known
-  late : s.closing = some c → s'.time s'.last = s.time s.last
 
 theorem lost_mono {s : S R D X V L O} {j k g : Nat} (h : j ≤ k) (hl : s.lost k g = false) : s.lost j g = false := by
   simp only [S.lost, Bool.and_eq_false_iff, bne_eq_false_iff_eq, decide_eq_false_iff_not] at *
@@ -65,17 +64,15 @@ theorem Keep.phase {s s' : S R D X V L O} (k : Keep p s s') {c : Nat} (m : Mine 
     exact ⟨h1, k.run h2, h3, fun hl => k.knows h2.gen hl (h4 (k.lost _ _ h2.gen hl)), h5, h6, Nat.le_trans h7 hn, Nat.le_trans h8 hw, k.behind h2.gen h9.1, h9.2⟩
   | commits u v known clk gave =>
     simp only [PhaseOk, ne_eq, hr, hc] at i ⊢
-    obtain ⟨h1, h2, h3, h4, h5, h6, h7, h10, h11⟩ := i
-    refine ⟨h1, k.run h2, m.closed h1 _ h3, fun t ht => Nat.le_trans (h4 t ht) hn, h5, fun h => m.holds h u known h2.gen (h6 h), fun h hg => ?_, h10, by rw [m.late h1]; exact h11⟩
+    obtain ⟨h1, h2, h3, h4, h5, h6, h7, h10⟩ := i
+    refine ⟨h1, k.run h2, m.closed h1 _ h3, Nat.le_trans h4 hn, h5, fun h => m.holds h u known h2.gen (h6 h), fun h hg => ?_, h10⟩
     have := h2.gen; have := k.gen
     obtain ⟨h8, h9⟩ := h7 h (by omega)
     exact ⟨k.knows h2.gen (by rw [hg]; exact not_lost v) h8, h9⟩
   | way u known clk =>
     simp only [PhaseOk, ne_eq, hr, hc] at i ⊢
-    obtain ⟨h1, h2, h3, h4, h5⟩ := i
-    refine ⟨h1, k.run h2, m.holds h1 u known h2.gen h3, h4, fun t g h => ?_⟩
-    obtain ⟨h6, h7, h8, h9⟩ := h5 t g h
-    exact ⟨h6, Nat.le_trans h7 hn, m.closed h6 g h8, by rw [m.late h6]; exact h9⟩
+    obtain ⟨h1, h2, h3, h4⟩ := i
+    exact ⟨h1, k.run h2, m.holds h1.1 u known h2.gen h3, fun t h => Nat.le_trans (h4 t h) hn⟩
 
 /-- One connection takes a step, the others look on. -/
 theorem conns_step {s s' : S R D X V L O} (i : Ok p s) (k : Keep p s s') {c : Nat} {x y : CConn R D X V L O} (hx : s.conns[c]? = some x)
@@ -105,7 +102,7 @@ theorem time_same {s s' : S R D X V L O} (h1 : s'.info = s.info) (v : Nat) : s'.
 
 theorem Mine.still {s s' : S R D X V L O} (h1 : s'.segs = s.segs ∧ s'.info = s.info ∧ s'.gen = s.gen) (h2 : s.gaveMax ≤ s'.gaveMax) {c : Nat}
     (hr : s'.right = some c ↔ s.right = some c) (hc : s'.closing = some c ↔ s.closing = some c) (hs : s.right = some c → ∀ y ∈ s.reserved, y ∈ s'.reserved) : Mine p s s' c := by
-  refine ⟨hr, hc, fun _ g ⟨h3, h4⟩ => ⟨by omega, ?_⟩, fun h u known hu ⟨h3, h4⟩ => ⟨fun k hk => hs h _ (h3 k hk), fun h5 => ?_⟩, fun _ => by rw [last_same h1.1, time_same h1.2.1]⟩
+  refine ⟨hr, hc, fun _ g ⟨h3, h4⟩ => ⟨by omega, ?_⟩, fun h u known hu ⟨h3, h4⟩ => ⟨fun k hk => hs h _ (h3 k hk), fun h5 => ?_⟩⟩
   · simpa only [C.order, S.abs, h1, last_same h1.1, time_same h1.2.1] using h4
   · obtain ⟨g, h6, h7⟩ := h4 (by omega)
     exact ⟨g, by rwa [h1.1, last_same h1.1], h7⟩
@@ -224,7 +221,7 @@ theorem Ok.add {s s' : S R D X V L O} (i : Ok p s) {v : Nat} {e : Exec R L O} (h
     · exact ht
     · have := i.reads j g' h7 a h8; omega
   · exact h6.2.2
-  · refine conns_step i k hx hs hw hy fun c' hc => ⟨(m c' hc).1, (m c' hc).2.1, fun hc' g hg => ⟨by have := hg.1; omega, fun a ha => ?_⟩, fun hr u known hu hh => ⟨fun k hk => (m c' hc).2.2.1 hr _ (hh.1 k hk), fun hg => ?_⟩, fun _ => by rw [hl, time_same h2]⟩
+  · refine conns_step i k hx hs hw hy fun c' hc => ⟨(m c' hc).1, (m c' hc).2.1, fun hc' g hg => ⟨by have := hg.1; omega, fun a ha => ?_⟩, fun hr u known hu hh => ⟨fun k hk => (m c' hc).2.2.1 hr _ (hh.1 k hk), fun hg => ?_⟩⟩
     · rw [hl, time_same h2]
       obtain ⟨j, g', hg', h7⟩ := mem_order.mp ha
       obtain ⟨g'', h8, h9, h10, h11⟩ := hget j g' hg'

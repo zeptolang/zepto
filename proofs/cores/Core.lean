@@ -4,7 +4,7 @@ import Model
 
 `Move` is not a protocol but what a protocol has to respect: where a section may be put into the order, with which clock,
 when an answer may leave, what may be cut off. `right` (end of `CoreProof.lean`) proves that this is enough for
-everything that is promised. `Lock.lean` proves it of the first design, `KeeperProof.lean` of the second.
+everything that is promised. `Lock.lean` proves it of the first design, `CommitRight.lean` of the one that will be built.
 -/
 namespace Cores
 variable {R D L O : Type}
@@ -91,20 +91,21 @@ inductive Move (s : C R D L O) : C R D L O → Prop
   /-- a run is thrown away; that is possible as long as nothing of the route has left -/
   | again {c x r l k b} (hx : s.conns[c]? = some x) (hp : x.phase = .snap r l 0 k b) (must) :
       Move s (s.setConn c { x with phase := .ready r (p.start r) 0 must none })
-  /-- a section that changes nothing gets a place among those that have seen the same tables, where its clock fits -/
-  | saw {c x r l sec k₀ b k g t pre post o n free must} (hx : s.conns[c]? = some x) (hp : x.phase = .snap r l sec k₀ b)
+  /-- a section that changes nothing gets a place among those that have seen the same tables, where its clock fits. `late`: it has read
+  another clock than that of its place, but none that was still to come. Which sections may do that is a matter of the design -/
+  | saw {c x r l sec k₀ b k g t late pre post o n free must} (hx : s.conns[c]? = some x) (hp : x.phase = .snap r l sec k₀ b)
       (hg : s.segs[k]? = some g) (hs : g.reads = pre ++ post)
       (hb : ∀ i ∈ b, ∃ a ∈ s.front k g pre, a.id = i)
       (h1 : ∀ e ∈ s.front k g pre, e.t ≤ t) (h2 : ∀ e ∈ s.behind k post, t ≤ e.t) (h3 : t ≤ s.now)
-      (ha : p.sect r l g.d t = ⟨none, o, n⟩) (hf : free = true → k ≤ s.cur) :
+      (h4 : late.getD t ≤ s.now) (ha : p.sect r l g.d (late.getD t) = ⟨none, o, n⟩) (hf : free = true → k ≤ s.cur) :
       Move s { s.setConn c (x.went ⟨(c, x.req, sec), o, free, k, s.gen, false⟩ r sec must n) with
-        segs := modifyAt s.segs k fun g => { g with reads := pre ++ ⟨(c, x.req, sec), r, l, t, false, o, n, b⟩ :: post } }
+        segs := modifyAt s.segs k fun g => { g with reads := pre ++ ⟨(c, x.req, sec), r, l, t, false, o, n, b, late⟩ :: post } }
   /-- a section that changes something sees the newest tables and stands at the end -/
-  | commit {c x r l sec k₀ b g t d o n must} (hx : s.conns[c]? = some x) (hp : x.phase = .snap r l sec k₀ b)
+  | commit {c x r l sec k₀ b g t late d o n must} (hx : s.conns[c]? = some x) (hp : x.phase = .snap r l sec k₀ b)
       (hg : s.segs[s.last]? = some g) (h1 : ∀ e ∈ s.order, e.t ≤ t) (h2 : t ≤ s.now)
-      (ha : p.sect r l g.d t = ⟨some d, o, n⟩) :
+      (h4 : late.getD t ≤ s.now) (ha : p.sect r l g.d (late.getD t) = ⟨some d, o, n⟩) :
       Move s { s.setConn c (x.went ⟨(c, x.req, sec), o, false, s.last + 1, s.gen, false⟩ r sec must n) with
-        segs := s.segs ++ [⟨d, some ⟨(c, x.req, sec), r, l, t, true, o, n, b⟩, [], none⟩] }
+        segs := s.segs ++ [⟨d, some ⟨(c, x.req, sec), r, l, t, true, o, n, b, late⟩, [], none⟩] }
   /-- an answer leaves: what it has seen is stored -/
   | leave {c x w rest} (hx : s.conns[c]? = some x) (hq : x.queue = w :: rest)
       (hv : w.free = true ∨ (w.gen = s.gen ∧ w.k ≤ s.cur) ∨ (w.gen ≠ s.gen ∧ w.k ≤ s.ends.getD w.gen 0)) :
@@ -139,8 +140,8 @@ in it. -/
 def Serial (d : D) : List (Exec R L O) → D → Prop
   | [], d' => d = d'
   | e :: es, d' =>
-    (p.sect e.r e.l d e.t).out = e.out ∧ (p.sect e.r e.l d e.t).next = e.next ∧ (p.sect e.r e.l d e.t).new.isSome = e.changed ∧
-      Serial ((p.sect e.r e.l d e.t).new.getD d) es d'
+    (p.sect e.r e.l d e.clk).out = e.out ∧ (p.sect e.r e.l d e.clk).next = e.next ∧ (p.sect e.r e.l d e.clk).new.isSome = e.changed ∧
+      Serial ((p.sect e.r e.l d e.clk).new.getD d) es d'
 
 /-- Where a section of a route begins: at the start of the route, or where the section before it went on, which is one of `seen`
 and had left the service (`ids`). -/
@@ -164,8 +165,8 @@ structure Right (d₀ : D) (todo : List (List R)) (s : C R D L O) : Prop where
   /-- what had left the service when a section began stands before it, and a route goes on where it was. What this means for a client
   is `real_time`, which does not speak of `before` -/
   orderly : Orderly p [] s.order
-  /-- the clock never goes back along the order, and is never ahead -/
-  clock : s.order.Pairwise (fun a b => a.t ≤ b.t) ∧ ∀ e ∈ s.order, e.t ≤ s.now
+  /-- the places in time never go back along the order. A section has read the clock of its place (`late = none`), or one that is not ahead -/
+  clock : s.order.Pairwise (fun a b => a.t ≤ b.t) ∧ ∀ e ∈ s.order, e.t ≤ s.now ∧ e.clk ≤ s.now
   /-- whatever has left the service (answers, events, requests to others) is in the order, with that content: no crash, no
   power loss and no failed fsync has taken back anything that somebody saw -/
   told : ∀ d ∈ s.delivered, ∃ e ∈ s.order, e.id = d.1 ∧ e.out = d.2

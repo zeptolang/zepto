@@ -13,14 +13,14 @@ column, a table, the last id, a global, ...: the tables are a value for every th
 namespace Cores.Commit
 open Cores
 
-/-- What a section does: the things it looks at, in this order, what it changes, what leaves, how the route goes on, and whether
-it reads the clock. Which thing it looks at next depends only on what it has seen before (`Honest.notes` in `CommitProof.lean`). -/
+/-- What a section does: the things it looks at, in this order, what it changes, what leaves, how the route goes on, and how fine it
+reads the clock: 0 not at all, otherwise it does the same for all times of a block of `clock` (1 for `now_ms()`, 1000 for `now()`). Which thing it looks at next depends only on what it has seen before (`Honest.notes` in `CommitProof.lean`). -/
 structure Did (X V L O : Type) where
   looked : List X
   writes : List (X × V)
   out : O
   next : Option L
-  clock : Bool
+  clock : Nat
   deriving Repr, BEq, Hashable
 
 /-- Tables of any shape. -/
@@ -57,15 +57,17 @@ structure CRules where
   wayFirst : Bool := true
   /-- 12: a commit is refused if a later time was given out already -/
   clockChecks : Bool := true
-  /-- 12: a run with the right of way that reads the clock compares it with what was given out before it set `closing`, not at its end -/
-  wayGave : Bool := true
+  /-- 9, E1: a run with the right of way is not refused because of its clock -/
+  wayLate : Bool := true
+  /-- 12: the time of a version never goes down, whatever clock its change has read -/
+  timeGrows : Bool := true
   /-- 12: a run that changes nothing waits while `closing` is set -/
   closingWaits : Bool := true
   /-- 12: the time that a worker has given out stays in its word -/
   gaveStays : Bool := true
   /-- 12: a run that changes nothing compares its clock with the time of the next version -/
   timeChecks : Bool := true
-  /-- 4 and 12: a run that has read the clock, moved forward and changed nothing: its time is not before that of its version -/
+  /-- 4 and 12: a run that has read the clock, moved forward and changed nothing: its block does not end before the time of its version -/
   ownTime : Bool := true
   /-- 14: after stepping back every thing counts as changed -/
   backChanges : Bool := true
@@ -91,13 +93,14 @@ inductive CPhase (R D X V L : Type)
   /-- it runs on version `v`, whose tables are `d`; `known`: what it had seen when it last moved forward; `clk`: the time that it has
   read (once) -/
   | runs (u : Run R L) (v : Nat) (d : D) (known : List (X × V)) (chg : Bool) (clk : Option Nat)
-  /-- 12: a run that changes nothing has put its time into the word of its worker and now looks at `closing` -/
+  /-- 12: a run that changes nothing has put the start of its block into the word of its worker and now looks at `closing`; `t`: the time that
+  it has read -/
   | asks (u : Run R L) (v : Nat) (known : List (X × V)) (t : Nat)
-  /-- 6: it has the lock, has set `closing` and has seen that the time `gave` was given out; `known`: all that it has looked at -/
-  | commits (u : Run R L) (v : Nat) (known : List (X × V)) (clk : Option Nat) (gave : Nat)
-  /-- 9: it has the right of way; `known`: what it has reserved and looked at; `clk`: its time, and the time that had been given out when
-  it set `closing` to read it -/
-  | way (u : Run R L) (known : List (X × V)) (clk : Option (Nat × Nat))
+  /-- 6: it has the lock, has set `closing` and has seen that the time `gave` was given out; `known`: all that it has looked at; `clk`: the
+  time that it has read (0 if none) -/
+  | commits (u : Run R L) (v : Nat) (known : List (X × V)) (clk : Nat) (gave : Nat)
+  /-- 9: it has the right of way; `known`: what it has reserved and looked at -/
+  | way (u : Run R L) (known : List (X × V)) (clk : Option Nat)
   deriving Repr, BEq, Hashable
 
 structure CConn (R D X V L O : Type) where
@@ -130,8 +133,11 @@ structure S (R D X V L O : Type) where
   conns : List (CConn R D X V L O)
   delivered : List (Id × O)
   refused : List Id
-  /-- a run with the right of way, or a section after a wait, was refused although nothing was lost: that must not happen -/
+  /-- a run with the right of way, or a section after a wait whose route may change something, was refused although nothing was lost: that
+  must not happen -/
   blamed : Bool
+  /-- E1: sections that had the right of way, or ran for more than 5 ms, and whose clock did not fit their place -/
+  excused : List Id
   deriving Repr, BEq, Hashable
 
 inductive CAct
@@ -141,8 +147,8 @@ inductive CAct
   | clock (c : Nat)     -- the run reads the clock
   | forward (c : Nat) (n : Nat)  -- 4, after it has looked at `n` things
   | over (c : Nat)      -- the run is over: on to 6, or to 7 and 12
-  | place (c : Nat)     -- 7 and 12: a run that changed nothing gets its place
-  | publish (c : Nat)   -- 6: check, apply, publish, open the lock
+  | place (c : Nat) (slow : Bool)    -- 7 and 12: a run that changed nothing gets its place; `slow`: it ran for more than 5 ms
+  | publish (c : Nat) (slow : Bool)  -- 6: check, apply, publish, open the lock
   | right (c : Nat)     -- 9: gets the right of way
   | reserve (c : Nat)   -- 9: reserves the next thing and looks at it
   | leave (c : Nat)     -- 8
@@ -160,8 +166,13 @@ def S.stamp (s : S R D X V L O) (x : X) : Nat := s.info.zipIdx.foldl (fun m (i, 
 
 def S.time (s : S R D X V L O) (v : Nat) : Nat := (s.info[v]?.map (·.2)).getD 0
 
-/-- The latest clock in the order up to version `v`. -/
-def S.latest (s : S R D X V L O) (v : Nat) : Nat := ((s.segs.take (v + 1)).flatMap Seg.execs).foldl (fun m e => max m e.t) 0
+/-- The first place in time for a section that stands on version `v` behind the sections `ids`. (The code does not know this number, only the
+history has it.) -/
+def S.point (s : S R D X V L O) (v : Nat) (ids : List Id) : Nat :=
+  (((s.segs.take (v + 1)).flatMap Seg.execs).filter fun e => ids.contains e.id).foldl (fun m e => max m e.t) (s.time v)
+
+/-- The start of the block of `g` that the time `t` lies in; 0 if `g` is 0. -/
+def block (g t : Nat) : Nat := t / g * g
 
 /-- A section that changes nothing stands among the others on its version by its clock. -/
 def insertRead (g : Seg R D L O) (e : Exec R L O) : Seg R D L O :=
@@ -207,9 +218,9 @@ def S.opens (s : S R D X V L O) (mine : Bool) : S R D X V L O :=
   if mine then { s with right := none, reserved := [], closing := none } else { s with closing := none }
 
 /-- 7: a run that changed nothing gets its place. -/
-def S.placed (rules : CRules) (reads : Bool) (s : S R D X V L O) (c : Nat) (x : CConn R D X V L O) (u : Run R L) (v t : Nat) (a : Did X V L O) : S R D X V L O :=
+def S.placed (rules : CRules) (reads : Bool) (s : S R D X V L O) (c : Nat) (x : CConn R D X V L O) (u : Run R L) (v t : Nat) (late : Option Nat) (a : Did X V L O) : S R D X V L O :=
   { s.setConn c (x.after rules ⟨(c, x.req, u.sec), a.out, false, v, s.gen, false⟩ u.r u.sec reads a.next) with
-    segs := modifyAt s.segs v (insertRead · ⟨(c, x.req, u.sec), u.r, u.l, t, false, a.out, a.next, u.before⟩) }
+    segs := modifyAt s.segs v (insertRead · ⟨(c, x.req, u.sec), u.r, u.l, t, false, a.out, a.next, u.before, late⟩) }
 
 def step [Inhabited V] (p : CProg R X V L O) (rules : CRules) (s : S R D X V L O) : CAct → Option (S R D X V L O)
   | .tick => some { s with now := s.now + 1 }
@@ -233,8 +244,7 @@ def step [Inhabited V] (p : CProg R X V L O) (rules : CRules) (s : S R D X V L O
     let x ← s.conns[c]?
     match x.phase with
     | .runs u v d known chg none => some (s.setConn c { x with phase := .runs u v d known chg (some s.now) })
-    | .way u known none => -- K4: it keeps `closing` set from its reading to its end
-      if s.closing.isSome then none else some { s.setConn c { x with phase := .way u known (some (s.now, s.gaveMax)) } with closing := some c }
+    | .way u known none => some (s.setConn c { x with phase := .way u known (some s.now) })
     | _ => none
   | .forward c n => do
     let x ← s.conns[c]?
@@ -253,64 +263,69 @@ def step [Inhabited V] (p : CProg R X V L O) (rules : CRules) (s : S R D X V L O
     | .runs u v d known chg clk =>
       let a := p.run u.r u.l (on known (Tables.get d)) (clk.getD 0)
       let all := seen known (Tables.get d) a.looked
-      if a.clock && clk.isNone then none
+      if a.clock != 0 && clk.isNone then none
       else if !a.writes.isEmpty then
-        if !chg then if u.sec = 0 then some (s.setConn c { x with phase := .ready u.r u.l 0 true }) else none -- 2
+        if !chg && u.sec = 0 then some (s.setConn c { x with phase := .ready u.r u.l 0 true }) -- 2
         else if s.closing.isSome then none
-        else some { s.setConn c { x with phase := .commits u v all clk s.gaveMax } with closing := some c }
+        else some { s.setConn c { x with phase := .commits u v all (clk.getD 0) s.gaveMax } with closing := some c }
       else if s.lost v u.gen then if u.sec = 0 then some (s.setConn c { x with phase := .ready u.r u.l 0 chg }) else none
-      else if a.clock then
+      else if a.clock != 0 then
         let t := clk.getD 0
-        some { s.setConn c { x with phase := .asks u v all t } with gave := s.gave.modify x.worker (max t) }
-      else some (s.placed rules (p.reads u.r) c x u v (s.latest v) a) -- no clock, so it fits behind the others on its version
+        some { s.setConn c { x with phase := .asks u v all t } with gave := s.gave.modify x.worker (max (block a.clock t)) }
+      else some (s.placed rules (p.reads u.r) c x u v (s.point v u.before) none a) -- no clock, so it fits behind all that it must follow
     | .way u known clk =>
-      let a := only p u.r u.l known ((clk.map (·.1)).getD 0)
-      if a.clock && clk.isNone then none
+      let a := only p u.r u.l known (clk.getD 0)
+      if a.clock != 0 && clk.isNone then none
       else if a.looked.any fun x => !known.any (·.1 == x) then none
-      else if s.closing.isSome && s.closing != some c then none
-      else
-        let gave := match clk with | some (_, g) => if rules.wayGave then g else s.gaveMax | none => s.gaveMax
-        some { s.setConn c { x with phase := .commits u s.last known (clk.map (·.1)) gave } with closing := some c }
+      else if s.closing.isSome then none
+      else some { s.setConn c { x with phase := .commits u s.last known (clk.getD 0) s.gaveMax } with closing := some c }
     | _ => none
-  | .place c => do
+  | .place c slow => do
     let x ← s.conns[c]?
     match x.phase with
     | .asks u v known t =>
+      let a := only p u.r u.l known t
       if s.lost v u.gen then if u.sec = 0 then some (s.setConn c { x with phase := .ready u.r u.l 0 (!p.reads u.r) }) else none
       else if rules.closingWaits && s.closing.isSome then none
       else
         let s := if rules.gaveStays then s else { s with gave := s.gave.set x.worker 0 }
-        if (v = s.last ∨ !rules.timeChecks ∨ t ≤ s.time (v + 1)) ∧ (!rules.ownTime ∨ s.time v ≤ t) then
-          some (s.placed rules (p.reads u.r) c x u v t (only p u.r u.l known t))
+        if (v = s.last ∨ !rules.timeChecks ∨ block a.clock t ≤ s.time (v + 1)) ∧ (!rules.ownTime ∨ s.time v / a.clock ≤ t / a.clock) then
+          some (s.placed rules (p.reads u.r) c x u v (max (block a.clock t) (s.point v u.before)) none a)
+        else if slow then
+          some { s.placed rules (p.reads u.r) c x u v (s.point v u.before) (some t) a with excused := (c, x.req, u.sec) :: s.excused }
         else do -- once more, on `cur`
           let newest ← s.segs[s.last]?
           some (s.setConn c { x with phase := .runs { u with gen := s.gen } s.last newest.d [] (!p.reads u.r) none })
     | _ => none
-  | .publish c => do
+  | .publish c slow => do
     let x ← s.conns[c]?
     match x.phase with
     | .commits u v known clk gave =>
       let mine := s.right == some c
       let newest ← s.segs[s.last]?
-      let t := clk.getD (max (s.latest s.last) gave)
-      let a := only p u.r u.l known t
+      let a := only p u.r u.l known clk
+      let reached := max (s.time s.last) gave
+      let t := max (block a.clock clk) reached
+      let fits := !rules.clockChecks || reached / a.clock ≤ clk / a.clock
       if (rules.backChanges && u.gen != s.gen) || (!mine && rules.commitChecks && a.looked.any fun x => v < s.stamp x) ||
-        (!mine && rules.reservedHolds && a.writes.any fun (x, _) => s.reserved.contains x) ||
-        (rules.clockChecks && t < max (s.time s.last) gave) then
+        (!mine && rules.reservedHolds && a.writes.any fun (x, _) => s.reserved.contains x) || (!fits && !(mine && rules.wayLate) && !slow) then
         if u.sec = 0 && !mine then some ((s.opens mine).setConn c { x with phase := .ready u.r u.l 0 true })
         else some { (s.opens mine).setConn c { x with phase := .idle } with
-          refused := s.refused ++ [(c, x.req, u.sec)], blamed := s.blamed || ((mine || 0 < u.sec) && u.gen == s.gen) }
-      else if a.writes.isEmpty then -- it gives out its time as in `place`
-        some { (s.opens mine).placed rules (p.reads u.r) c x u s.last t a with gave := if clk.isSome then s.gave.modify x.worker (max t) else s.gave }
+          refused := s.refused ++ [(c, x.req, u.sec)], blamed := s.blamed || ((mine || (0 < u.sec && !p.reads u.r)) && u.gen == s.gen) }
       else
-        some { (s.opens mine).setConn c (x.after rules ⟨(c, x.req, u.sec), a.out, false, s.last + 1, s.gen, false⟩ u.r u.sec (p.reads u.r) a.next) with
-          segs := s.segs ++ [⟨Tables.put newest.d a.writes, some ⟨(c, x.req, u.sec), u.r, u.l, t, true, a.out, a.next, u.before⟩, [], none⟩]
-          info := s.info ++ [(a.writes.map (·.1), t)] }
+        let s := { s with excused := if fits then s.excused else (c, x.req, u.sec) :: s.excused }
+        let late := if fits then none else some clk
+        if a.writes.isEmpty then -- it gives out its time as in `over`
+          some { (s.opens mine).placed rules (p.reads u.r) c x u s.last t late a with gave := s.gave.modify x.worker (max (block a.clock clk)) }
+        else
+          some { (s.opens mine).setConn c (x.after rules ⟨(c, x.req, u.sec), a.out, false, s.last + 1, s.gen, false⟩ u.r u.sec (p.reads u.r) a.next) with
+            segs := s.segs ++ [⟨Tables.put newest.d a.writes, some ⟨(c, x.req, u.sec), u.r, u.l, t, true, a.out, a.next, u.before, late⟩, [], none⟩]
+            info := s.info ++ [(a.writes.map (·.1), if rules.timeGrows then t else clk)] }
     | _ => none
   | .right c => do
     let x ← s.conns[c]?
     match x.phase with
-    | .ready r l sec true =>
+    | .ready r l sec _ =>
       if s.right.isSome ∨ (sec > 0 ∧ !x.queue.isEmpty) ∨ (x.queue.any fun w => s.verdict w == .lost) then none else
       some { s.setConn c { x with phase := .way ⟨r, l, sec, if sec = 0 then s.last else s.dur, s.gen, s.delivered.map (·.1) ++ x.queue.map (·.id)⟩ [] none } with right := some c }
     | _ => none
@@ -318,8 +333,8 @@ def step [Inhabited V] (p : CProg R X V L O) (rules : CRules) (s : S R D X V L O
     let x ← s.conns[c]?
     match x.phase with
     | .way u known clk =>
-      if (s.closing.isSome && s.closing != some c) || u.gen != s.gen then none else -- under the lock
-      let a := only p u.r u.l known ((clk.map (·.1)).getD 0)
+      if s.closing.isSome || u.gen != s.gen then none else -- under the lock
+      let a := only p u.r u.l known (clk.getD 0)
       let y ← a.looked.find? fun x => !known.any (·.1 == x)
       let g ← s.segs[if rules.reservesFirst then s.last else s.dur]?
       some { s.setConn c { x with phase := .way u (known ++ [(y, Tables.get g.d y)]) clk } with reserved := y :: s.reserved }
@@ -369,7 +384,7 @@ def fair (s : S R D X V L O) : CAct → Bool
 def init (d : D) (workers : Nat) (todo : List (Nat × List R)) : S R D X V L O :=
   { now := 0, segs := [⟨d, none, [], none⟩], info := [([], 0)], dur := 0, gen := 0, ends := [], closing := none, right := none, reserved := []
     batch := none, synced := 0, gave := List.replicate workers 0
-    conns := todo.map fun (w, t) => ⟨w, t, 0, .idle, []⟩, delivered := [], refused := [], blamed := false }
+    conns := todo.map fun (w, t) => ⟨w, t, 0, .idle, []⟩, delivered := [], refused := [], blamed := false, excused := [] }
 
 /-- The history, for what is promised. -/
 def S.hist (s : S R D X V L O) : St R D L O :=

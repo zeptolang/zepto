@@ -90,13 +90,10 @@ def PhaseOk (p : CProg R X V L O) (s : S R D X V L O) (c : Nat) : CPhase R D X V
   | .runs u v d known chg clk => (s.right ≠ some c ∧ s.closing ≠ some c) ∧ RunOk p s u ∧ u.k ≤ v ∧ (s.lost v u.gen = false → ∃ g, s.segs[v]? = some g ∧ g.d = d) ∧
       (∀ k ∈ known, k.2 = Tables.get d k.1) ∧ (∀ t, clk = some t → t ≤ s.now ∧ Behind p s u t) ∧ (0 < u.sec → p.reads u.r = true ∧ chg = false)
   | .asks u v known t => (s.right ≠ some c ∧ s.closing ≠ some c) ∧ RunOk p s u ∧ u.k ≤ v ∧ (s.lost v u.gen = false → Knows s v known) ∧ Whole p u known t ∧
-      (only p u.r u.l known t).writes = [] ∧ t ≤ s.now ∧ t ≤ s.gaveMax ∧ Behind p s u t ∧ (0 < u.sec → p.reads u.r = true)
-  | .commits u v known clk gave => s.closing = some c ∧ RunOk p s u ∧ Closed p s gave ∧ (∀ t, clk = some t → t ≤ s.now) ∧ (∀ t, Whole p u known (clk.getD t)) ∧
-      (s.right = some c → Holds s u known) ∧
-      (s.right ≠ some c → u.gen = s.gen → Knows s v known ∧ ∀ k ∈ known, ∀ t, k.1 ∈ (only p u.r u.l known (clk.getD t)).looked) ∧
-      (s.right ≠ some c → u.sec = 0) ∧ (s.right = some c → ∀ t, clk = some t → max (s.time s.last) gave ≤ t)
-  | .way u known clk => s.right = some c ∧ RunOk p s u ∧ Holds s u known ∧ (clk = none → s.closing ≠ some c) ∧
-      ∀ t g, clk = some (t, g) → s.closing = some c ∧ t ≤ s.now ∧ Closed p s g ∧ max (s.time s.last) g ≤ t
+      (only p u.r u.l known t).writes = [] ∧ t ≤ s.now ∧ block (only p u.r u.l known t).clock t ≤ s.gaveMax ∧ Behind p s u t ∧ (0 < u.sec → p.reads u.r = true)
+  | .commits u v known clk gave => s.closing = some c ∧ RunOk p s u ∧ Closed p s gave ∧ clk ≤ s.now ∧ Whole p u known clk ∧ (s.right = some c → Holds s u known) ∧
+      (s.right ≠ some c → u.gen = s.gen → Knows s v known ∧ ∀ k ∈ known, k.1 ∈ (only p u.r u.l known clk).looked) ∧ (s.right ≠ some c → 0 < u.sec → p.reads u.r = true)
+  | .way u known clk => (s.right = some c ∧ s.closing ≠ some c) ∧ RunOk p s u ∧ Holds s u known ∧ ∀ t, clk = some t → t ≤ s.now
 
 structure Ok (p : CProg R X V L O) (s : S R D X V L O) : Prop where
   batch : Batch s
@@ -172,21 +169,56 @@ theorem Ok.upTo_le {s : S R D X V L O} (i : Ok p s) (h : (s.abs p).order.Pairwis
 theorem Ok.order_le {s : S R D X V L O} (i : Ok p s) (h : (s.abs p).order.Pairwise fun a b => a.t ≤ b.t) : Closed p s s.gaveMax :=
   ⟨Nat.le_refl _, fun e he => i.upTo_le h (Nat.le_refl _) e (by rwa [upTo_last (s.abs p) (k := s.last) (Nat.le_refl _)])⟩
 
-theorem latest_eq (s : S R D X V L O) (v : Nat) : s.latest v = ((s.abs p).upTo v).foldl (fun m e => max m e.t) 0 := rfl
+/-- The time of a version never goes down. -/
+theorem Ok.time_mono {s : S R D X V L O} (i : Ok p s) (h : (s.abs p).order.Pairwise fun a b => a.t ≤ b.t) {v w : Nat} (hvw : v ≤ w) (hw : w ≤ s.last := by exact Nat.le_refl _) :
+    s.time v ≤ s.time w := by
+  have ne := i.batch.ne
+  rcases Nat.eq_or_lt_of_le hvw with rfl | hlt
+  · exact Nat.le_refl _
+  rcases Nat.eq_zero_or_pos v with rfl | hv
+  · rw [i.first]; exact Nat.zero_le _
+  have h1 := List.getElem?_eq_getElem (l := s.segs) (i := v) (by simp only [S.last] at hw; omega)
+  have h2 := List.getElem?_eq_getElem (l := s.segs) (i := w) (by simp only [S.last] at hw; omega)
+  obtain ⟨e, he⟩ := Option.isSome_iff_exists.mp ((i.made v _ h1).2 hv)
+  obtain ⟨e', he'⟩ := Option.isSome_iff_exists.mp ((i.made w _ h2).2 (by omega))
+  rw [← (i.made v _ h1).1 e he, ← (i.made w _ h2).1 e' he']
+  exact sorted_segs h h1 h2 hlt e (by simp [Seg.execs, he]) e' (by simp [Seg.execs, he'])
 
-theorem le_latest (s : S R D X V L O) (v : Nat) : ∀ e ∈ (s.abs p).upTo v, e.t ≤ s.latest v := (foldl_max_le (f := fun e : Exec R L O => e.t)).2
-
-theorem latest_le {s : S R D X V L O} {v b : Nat} (h : ∀ e ∈ (s.abs p).upTo v, e.t ≤ b) : s.latest v ≤ b := foldl_le (Nat.zero_le _) h
-
-theorem Ok.time_latest {s : S R D X V L O} (i : Ok p s) : s.time s.last ≤ s.latest s.last := by
-  by_cases h : s.last = 0
+/-- It is the clock of a change, so it is not ahead. -/
+theorem Ok.time_now {s : S R D X V L O} (i : Ok p s) {d₀ : D} {todo : List (List R)} (a : Inv p.toProg d₀ todo (s.abs p)) : s.time s.last ≤ s.now := by
+  have ne := i.batch.ne
+  rcases Nat.eq_zero_or_pos s.last with h | h
   · rw [h, i.first]; exact Nat.zero_le _
-  · have hl : s.last < s.segs.length := by simp only [S.last] at *; omega
-    have hg := List.getElem?_eq_getElem hl
-    obtain ⟨h1, h2⟩ := i.made _ _ hg
-    obtain ⟨e, he⟩ := Option.isSome_iff_exists.mp (h2 (by omega))
-    rw [← h1 e he]
-    exact le_latest (p := p) s s.last e (at_upTo (s := s.abs p) (j := s.last) hg e (by simp [Seg.execs, he]))
+  have h1 := List.getElem?_eq_getElem (l := s.segs) (i := s.last) (by simp only [S.last]; omega)
+  obtain ⟨e, he⟩ := Option.isSome_iff_exists.mp ((i.made _ _ h1).2 h)
+  rw [← (i.made _ _ h1).1 e he]
+  exact (a.ahead e (order_sub s.last e (at_upTo (s := s.abs p) (j := s.last) h1 e (by simp [Seg.execs, he])))).1
+
+theorem time_le_point (s : S R D X V L O) (v : Nat) (ids : List Id) : s.time v ≤ s.point v ids := (foldl_max_le (f := fun e : Exec R L O => e.t)).1
+
+theorem le_point (s : S R D X V L O) {v : Nat} {ids : List Id} : ∀ e ∈ (s.abs p).upTo v, e.id ∈ ids → e.t ≤ s.point v ids :=
+  fun e he hi => (foldl_max_le (f := fun e : Exec R L O => e.t)).2 e (List.mem_filter.mpr ⟨he, by simpa using hi⟩)
+
+theorem point_le {s : S R D X V L O} {v b : Nat} {ids : List Id} (h0 : s.time v ≤ b) (h : ∀ e ∈ (s.abs p).upTo v, e.id ∈ ids → e.t ≤ b) : s.point v ids ≤ b :=
+  foldl_le h0 fun e he => by obtain ⟨h1, h2⟩ := List.mem_filter.mp he; exact h e h1 (by simpa using h2)
+
+theorem foldl_max_mem {l : List α} {f : α → Nat} {m : Nat} : l.foldl (fun m a => max m (f a)) m = m ∨ ∃ a ∈ l, l.foldl (fun m a => max m (f a)) m = f a := by
+  induction l generalizing m with
+  | nil => exact .inl rfl
+  | cons a l ih =>
+    simp only [List.foldl_cons]
+    rcases ih (m := max m (f a)) with h | ⟨b, h1, h2⟩
+    · rw [h]
+      rcases Nat.le_total m (f a) with h3 | h3
+      · exact .inr ⟨a, by simp, Nat.max_eq_right h3⟩
+      · exact .inl (Nat.max_eq_left h3)
+    · exact .inr ⟨b, by simp [h1], h2⟩
+
+theorem point_mem (s : S R D X V L O) (v : Nat) (ids : List Id) : s.point v ids = s.time v ∨ ∃ e ∈ (s.abs p).upTo v, e.id ∈ ids ∧ s.point v ids = e.t := by
+  rcases foldl_max_mem (l := (((s.segs.take (v + 1)).flatMap Seg.execs).filter fun e => ids.contains e.id)) (f := fun e : Exec R L O => e.t) (m := s.time v) with h | ⟨e, h1, h2⟩
+  · exact .inl h
+  · obtain ⟨h3, h4⟩ := List.mem_filter.mp h1
+    exact .inr ⟨e, h3, by simpa using h4, h2⟩
 
 /-- Nothing that a run stands on is gone, as long as it is not `lost`. -/
 theorem Ok.lost_le {s : S R D X V L O} (i : Ok p s) {v g : Nat} (hg : g ≤ s.gen) (h : s.lost v g = false) (h' : g ≠ s.gen) : v ≤ s.dur := by

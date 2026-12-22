@@ -121,7 +121,7 @@ theorem something_happens : ∃ s, Reach demo good [] [[.add, .getNow, .getNow],
       s.delivered = [((2, 1, 0), [0]), ((0, 2, 0), [1]), ((2, 1, 1), [1]), ((1, 2, 0), [2]), ((0, 3, 0), [3, 0, 0, 0]), ((2, 2, 0), [0, 0, 0])])) = true := by decide
   obtain ⟨s, h1, h2⟩ := (Option.any_eq_true _ _).mp this
   have hr := play_reach .init h1
-  exact ⟨s, hr, lock_right demo_reads hr, of_decide_eq_true h2⟩
+  exact ⟨s, hr, (lock_right demo_reads hr).1, of_decide_eq_true h2⟩
 
 end Cores
 

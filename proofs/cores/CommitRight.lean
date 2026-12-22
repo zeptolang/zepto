@@ -68,15 +68,15 @@ theorem dropWhile_lt {l : List (Exec R L O)} {t : Nat} (h : l.Pairwise fun a b =
       · exact ha
       · exact Nat.lt_of_lt_of_le ha ((List.pairwise_cons.mp h).1 e he)
 
-/-- A section that changes nothing gets its place in version `v`, if its clock `t` fits between the changes before and after it. -/
+/-- A section that changes nothing gets its place in version `v`, at a time `t` between the changes before and after it. -/
 theorem place_sim {d₀ : D} {todo : List (List R)} {s : S R D X V L O} (i : Ok p s) (a : Inv p.toProg d₀ todo (s.abs p)) {c : Nat} {x : CConn R D X V L O} (hx : s.conns[c]? = some x)
-    {u : Run R L} (hph : (absConn p s x).phase = .snap u.r u.l u.sec u.k u.before) {v t : Nat} {g : Seg R D L O} (hg : s.segs[v]? = some g)
+    {u : Run R L} (hph : (absConn p s x).phase = .snap u.r u.l u.sec u.k u.before) {v t : Nat} {late : Option Nat} {g : Seg R D L O} (hg : s.segs[v]? = some g)
     (hb : ∀ j ∈ u.before, ∃ e ∈ (s.abs p).upTo v, e.id = j ∧ e.t ≤ t) (h1 : ∀ e, g.made = some e → e.t ≤ t) (h2 : ∀ g' e, s.segs[v + 1]? = some g' → g'.made = some e → t ≤ e.t) (h3 : t ≤ s.now)
-    {o : O} {n : Option L} (ha : p.toProg.sect u.r u.l g.d t = ⟨none, o, n⟩) :
+    (h4 : late.getD t ≤ s.now) {o : O} {n : Option L} (ha : p.toProg.sect u.r u.l g.d (late.getD t) = ⟨none, o, n⟩) :
     Moves p.toProg (s.abs p) { (s.abs p).setConn c ((absConn p s x).went ⟨(c, x.req, u.sec), o, false, v, s.gen, false⟩ u.r u.sec false n) with
-      segs := modifyAt s.segs v (insertRead · ⟨(c, x.req, u.sec), u.r, u.l, t, false, o, n, u.before⟩) } := by
+      segs := modifyAt s.segs v (insertRead · ⟨(c, x.req, u.sec), u.r, u.l, t, false, o, n, u.before, late⟩) } := by
   have hsort := a.clock
-  have hs := insertRead_split g (⟨(c, x.req, u.sec), u.r, u.l, t, false, o, n, u.before⟩ : Exec R L O)
+  have hs := insertRead_split g (⟨(c, x.req, u.sec), u.r, u.l, t, false, o, n, u.before, late⟩ : Exec R L O)
   have hin : g.execs.Pairwise fun a b => a.t ≤ b.t := (List.pairwise_flatMap.mp hsort).1 g (List.mem_of_getElem? hg)
   have hreads : g.reads.Pairwise fun a b => a.t ≤ b.t := (List.pairwise_append.mp hin).2.1
   have hpost := dropWhile_lt (t := t) hreads
@@ -91,7 +91,7 @@ theorem place_sim {d₀ : D} {todo : List (List R)} {s : S R D X V L O} (i : Ok 
     · exact h1 e he
     · have := List.all_takeWhile (l := g.reads) (p := fun a => decide (a.t ≤ t))
       simpa using List.all_eq_true.mp this e he
-  refine Moves.one (.saw (c := c) (x := absConn p s x) (k := v) (g := g) (t := t) (o := o) (n := n) (free := false) (must := false) (at_ hx) hph hg' hs ?_ hfront ?_ h3 ha (by simp)) ?_
+  refine Moves.one (.saw (c := c) (x := absConn p s x) (k := v) (g := g) (t := t) (late := late) (o := o) (n := n) (free := false) (must := false) (at_ hx) hph hg' hs ?_ hfront ?_ h3 h4 ha (by simp)) ?_
   · intro j hj
     obtain ⟨e, h4, h5, h6⟩ := hb j hj
     rw [upTo_front hg' hs, List.mem_append] at h4
@@ -153,29 +153,38 @@ theorem sect_some {r : R} {l : L} {d : D} {t : Nat} {b : Did X V L O} (h : p.run
 theorem abs_snap {s : S R D X V L O} {x : CConn R D X V L O} {u : Run R L} (h : absPhase p s x.phase = if s.lost u.k u.gen then .ready u.r (p.start u.r) 0 false none else .snap u.r u.l u.sec u.k u.before)
     (hl : s.lost u.k u.gen = false) : (absConn p s x).phase = .snap u.r u.l u.sec u.k u.before := by simpa [absConn, hl] using h
 
-theorem abs_placed (s : S R D X V L O) (b : Bool) (c : Nat) (x : CConn R D X V L O) (u : Run R L) (v t : Nat) (a : Did X V L O) :
-    (S.placed good b s c x u v t a).abs p = { (s.abs p).setConn c ((absConn p s x).went ⟨(c, x.req, u.sec), a.out, false, v, s.gen, false⟩ u.r u.sec false a.next) with
-      segs := modifyAt s.segs v (insertRead · ⟨(c, x.req, u.sec), u.r, u.l, t, false, a.out, a.next, u.before⟩) } := by
+theorem abs_placed (s : S R D X V L O) (b : Bool) (c : Nat) (x : CConn R D X V L O) (u : Run R L) (v t : Nat) (late : Option Nat) (a : Did X V L O) :
+    (S.placed good b s c x u v t late a).abs p = { (s.abs p).setConn c ((absConn p s x).went ⟨(c, x.req, u.sec), a.out, false, v, s.gen, false⟩ u.r u.sec false a.next) with
+      segs := modifyAt s.segs v (insertRead · ⟨(c, x.req, u.sec), u.r, u.l, t, false, a.out, a.next, u.before, late⟩) } := by
   simp only [S.placed, S.abs, S.setConn, C.setConn, List.map_set, ← abs_after (p := p) s x _ u.r u.sec b a.next]; rfl
 
 /-- What a run knows that may be published is so in the newest version. -/
-theorem knows_newest {s : S R D X V L O} (i : Ok p s) {c : Nat} {u : Run R L} {v : Nat} {known : List (X × V)} {clk : Option Nat} {gave T : Nat} {g : Seg R D L O}
+theorem knows_newest {s : S R D X V L O} (i : Ok p s) {c : Nat} {u : Run R L} {v : Nat} {known : List (X × V)} {clk gave : Nat} {g : Seg R D L O}
     (h : PhaseOk p s c (.commits u v known clk gave)) (hg : s.segs[s.last]? = some g) (hu : u.gen = s.gen)
-    (h1 : s.right ≠ some c → ∀ y ∈ (only p u.r u.l known (clk.getD T)).looked, s.stamp y ≤ v) : ∀ k ∈ known, k.2 = Tables.get g.d k.1 := by
+    (h1 : s.right ≠ some c → ∀ y ∈ (only p u.r u.l known clk).looked, s.stamp y ≤ v) : ∀ k ∈ known, k.2 = Tables.get g.d k.1 := by
   obtain ⟨_, _, _, _, _, h2, h3, _⟩ := h
   intro k hk
   by_cases hr : s.right = some c
   · obtain ⟨g', h4, h5⟩ := (h2 hr).2 hu
     rw [hg] at h4; cases h4; exact h5 k hk
   · obtain ⟨⟨g', h4, h5⟩, h6⟩ := h3 hr hu
-    rw [h5 k hk, i.same h4 hg (h1 hr _ (h6 k hk T))]
+    rw [h5 k hk, i.same h4 hg (h1 hr _ (h6 k hk))]
 
-theorem time_le {d₀ : D} {todo : List (List R)} {s : S R D X V L O} (i : Ok p s) (a : Inv p.toProg d₀ todo (s.abs p)) {c : Nat} {u : Run R L} {v : Nat} {known : List (X × V)} {clk : Option Nat} {gave : Nat}
-    (h : PhaseOk p s c (.commits u v known clk gave)) : clk.getD (max (s.latest s.last) gave) ≤ s.now := by
-  obtain ⟨_, _, h3, h4, _⟩ := h
-  cases clk with
-  | some t => exact h4 t rfl
-  | none => exact Nat.max_le.mpr ⟨latest_le (p := p) fun e he => a.ahead e (order_sub _ e he), Nat.le_trans h3.1 i.gave⟩
+/-- A run that is told the time of its place does what it did, if that lies in the block that it has read. -/
+theorem told_place (hp : Honest p) {r : R} {l : L} {f : X → V} {t T : Nat} {b : Did X V L O} (h : p.run r l f t = b) (hT : T / b.clock = t / b.clock) : p.run r l f T = b := by
+  subst h; exact hp.clock _ _ _ _ _ hT
+
+/-- The place of a commit is not ahead, and neither is its clock; with the clock that it is told there it does what it did. -/
+theorem commit_place (hp : Honest p) {d₀ : D} {todo : List (List R)} {s : S R D X V L O} (i : Ok p s) (a : Inv p.toProg d₀ todo (s.abs p)) {f : X → V} {r : R} {l : L} {clk gave T : Nat} {b : Did X V L O}
+    {late : Option Nat} (hb : p.run r l f clk = b) (hc : clk ≤ s.now) (hg : gave ≤ s.gaveMax) (hT : T = max (block b.clock clk) (max (s.time s.last) gave))
+    (hl : late = none ∧ max (s.time s.last) gave / b.clock ≤ clk / b.clock ∨ late = some clk) : T ≤ s.now ∧ late.getD T ≤ s.now ∧ p.run r l f (late.getD T) = b := by
+  have h1 := block_le b.clock clk
+  have h2 := i.gave
+  have h3 : s.time s.last ≤ s.now := Nat.le_trans (time_le_point s s.last []) (point_le (p := p) (i.time_now a) (by simp))
+  have h4 : T ≤ s.now := by omega
+  rcases hl with ⟨rfl, hl⟩ | rfl
+  · exact ⟨h4, h4, told_place hp hb (by rw [hT]; exact in_block hl)⟩
+  · exact ⟨h4, hc, hb⟩
 
 theorem CMove.sim (hp' : Honest p) {d₀ : D} {todo : List (List R)} {s s' : S R D X V L O} (i : Ok p s) (a : Inv p.toProg d₀ todo (s.abs p)) (h : CMove p s s') :
     Moves p.toProg (s.abs p) (s'.abs p) := by
@@ -183,6 +192,24 @@ theorem CMove.sim (hp' : Honest p) {d₀ : D} {todo : List (List R)} {s s' : S R
   have ig := i.gave
   have nb := i.batch.batch
   have nd := i.batch.dur
+  -- the place of a section that changes nothing: behind the change before it and all that it must follow, before the next change, and not ahead
+  have hpn : ∀ {v : Nat}, v ≤ s.last → ∀ ids, s.point v ids ≤ s.now := fun hv ids =>
+    point_le (p := p) (Nat.le_trans (i.time_mono a.clock hv) (i.time_now a)) fun e he _ => (a.ahead e (order_sub _ e he)).1
+  have hpl : ∀ {v : Nat} {g : Seg R D L O}, s.segs[v + 1]? = some g → ∀ ids, s.point v ids ≤ s.time (v + 1) := fun {v g} hg ids => by
+    have hv : v + 1 ≤ s.last := by simp only [S.last]; grind
+    refine point_le (p := p) (i.time_mono a.clock (Nat.le_succ v) hv) fun e he _ => ?_
+    obtain ⟨j, g', h1, h2, h3⟩ := mem_upTo.mp he
+    obtain ⟨m, hm⟩ := Option.isSome_iff_exists.mp ((i.made _ g hg).2 (Nat.succ_pos v))
+    rw [← (i.made _ g hg).1 m hm]
+    exact sorted_segs a.clock h2 hg (by omega) e h3 m (by simp [Seg.execs, hm])
+  have hpb : ∀ {c : Nat} {x : CConn R D X V L O} {u : Run R L} {v T : Nat}, u.k ≤ v → s.conns[c]? = some x →
+      absPhase p s x.phase = (if s.lost u.k u.gen then .ready u.r (p.start u.r) 0 false none else .snap u.r u.l u.sec u.k u.before) → s.lost v u.gen = false →
+      s.point v u.before ≤ T → ∀ j ∈ u.before, ∃ e ∈ (s.abs p).upTo v, e.id = j ∧ e.t ≤ T := by
+    intro c x u v T h3 hx hph hl hT j hj
+    obtain ⟨_, h6, _⟩ := (a.told.conns c _ (at_ hx)).snap _ _ _ _ _ (abs_snap (p := p) hph (lost_mono h3 hl))
+    obtain ⟨e, h7, h8⟩ := h6 j hj
+    have := upTo_sub h3 e h7
+    exact ⟨e, this, h8, Nat.le_trans (le_point (p := p) s e this (h8 ▸ hj)) hT⟩
   cases h
   case tick => exact .one (.tick (n := s.now + 1) (Nat.le_succ _)) rfl
   case start c x r rest hx hp ht =>
@@ -209,15 +236,15 @@ theorem CMove.sim (hp' : Honest p) {d₀ : D} {todo : List (List R)} {s s' : S R
     · simp only [S.abs, C.setConn, S.setConn, List.map_set, absConn, absPhase, not_lost, Bool.false_eq_true, ite_false]; rfl
   case clockRun c x u v d known chg hx hp =>
     exact quiet ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ hx rfl (by simp only [absConn, hp, absPhase])
-  case clockWay c x u known hx hp hc =>
+  case clockWay c x u known hx hp =>
     exact quiet ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ hx rfl (by simp only [absConn, hp, absPhase])
   case forward c x u v d known clk n g hx hp hg hu hv hn hs =>
     exact quiet ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ hx rfl (by simp only [absConn, hp, absPhase])
-  case toCommit c x u v d known clk hx hp hc hk =>
+  case toCommit c x u v d known chg clk b hx hp hc hs hb =>
     exact quiet ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ hx rfl (by simp only [absConn, hp, absPhase])
-  case ask c x u v d known chg t hx hp hl hw =>
+  case ask c x u v d known chg t b hx hp hl hb hw =>
     exact quiet ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ hx rfl (by simp only [absConn, hp, absPhase])
-  case wayOver c x u known clk hx hp hc hk hl =>
+  case wayOver c x u known clk hx hp hc hl =>
     exact quiet ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ hx rfl (by simp only [absConn, hp, absPhase])
   case reserve c x u known clk y g hx hp hc hu hg =>
     exact quiet ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩ hx rfl (by simp only [absConn, hp, absPhase])
@@ -258,38 +285,55 @@ theorem CMove.sim (hp' : Honest p) {d₀ : D} {todo : List (List R)} {s s' : S R
     · rw [hp] at h; exact key (by rw [hp]; rfl) (h.2.1.l hs)
     · rw [hp] at h; exact key (by rw [hp]; rfl) (h.2.1.l hs)
     · rw [hp] at h; exact key (by rw [hp]; rfl) (h.2.1.l hs)
-  case free c x u v d known chg clk hx hp hl hw hk =>
+  case free c x u v d known chg clk b hx hp hl hb hw hk =>
     have h := (i.conns c x hx).2
     rw [hp] at h
     obtain ⟨_, _, h3, h4, h5, _⟩ := h
     obtain ⟨g, hg, rfl⟩ := h4 hl
-    rw [on_same h5] at hw hk ⊢
-    have hph := abs_snap (p := p) (by rw [hp]; rfl) (lost_mono h3 hl)
-    obtain ⟨_, h6, _⟩ := (a.told.conns c _ (at_ hx)).snap _ _ _ _ _ hph
+    rw [on_same h5] at hb
     have hv : v ≤ s.last := by simp only [S.last]; grind
+    have hn := hpn hv u.before
     rw [abs_placed]
-    refine place_sim i a hx hph hg (fun j hj => ?_) (fun e he => le_latest (p := p) s v e (mem_upTo.mpr ⟨v, g, Nat.le_refl _, hg, by simp [Seg.execs, he]⟩)) (fun g' e hg' he => ?_)
-      (latest_le (p := p) fun e he => a.ahead e (order_sub _ e he)) (sect_none (hp'.clock _ _ _ _ _ hk) hw)
-    · obtain ⟨e, h7, h8⟩ := h6 j hj
-      have := upTo_sub h3 e h7
-      exact ⟨e, this, h8, le_latest (p := p) s v e this⟩
-    · refine latest_le (p := p) fun e' he' => ?_
-      obtain ⟨j, g'', h7, h8, h9⟩ := mem_upTo.mp he'
-      exact sorted_segs a.clock h8 hg' (by omega) e' h9 e (by simp [Seg.execs, he])
-  case place c x u v known t hx hp hl hc h1 h2 =>
+    exact place_sim (late := none) i a hx (abs_snap (p := p) (by rw [hp]; rfl) (lost_mono h3 hl)) hg (hpb h3 hx (by rw [hp]; rfl) hl (Nat.le_refl _))
+      (fun e he => by rw [(i.made v g hg).1 e he]; exact time_le_point _ _ _) (fun g' e hg' he => by rw [(i.made _ g' hg').1 e he]; exact hpl hg' _) hn hn
+      (sect_none (told_place hp' hb (by rw [hk]; simp)) hw)
+  case place c x u v known t b hx hp hl hc hb h1 h2 =>
     have h := (i.conns c x hx).2
     rw [hp] at h
     obtain ⟨_, _, h3, h4, h5, h6, h7, _, h8, _⟩ := h
     obtain ⟨g, hg, h9⟩ := h4 hl
-    have hph := abs_snap (p := p) (by rw [hp]; rfl) (lost_mono h3 hl)
+    have hv : v ≤ s.last := by simp only [S.last]; grind
+    have hb' := (only_eq hp' h9 h5).trans hb
+    have hw : b.writes = [] := by rw [← hb]; exact h6
+    have hn : max (block b.clock t) (s.point v u.before) ≤ s.now := Nat.max_le.mpr ⟨Nat.le_trans (block_le _ _) h7, hpn hv _⟩
+    -- all that it must follow had left when it read the clock
+    have hblock : s.point v u.before / b.clock ≤ t / b.clock := by
+      rcases point_mem (p := p) s v u.before with h | ⟨e, h10, h11, h12⟩
+      · rw [h]; exact h2
+      · obtain ⟨e', h13, h14, h15⟩ := h8 (lost_mono h3 hl) e.id h11
+        rw [h12, eq_of_id a.told.nodup (order_sub _ e h10) (order_sub _ e' h13) h14.symm]
+        exact Nat.div_le_div_right h15
     rw [abs_placed]
-    refine place_sim i a hx hph hg (fun j hj => ?_) (fun e he => by rw [(i.made v g hg).1 e he]; exact h2) (fun g' e hg' he => ?_) h7 (sect_none (only_eq hp' h9 h5) h6)
-    · obtain ⟨e, h10, h11⟩ := h8 (lost_mono h3 hl) j hj
-      exact ⟨e, upTo_sub h3 e h10, h11⟩
-    · rw [(i.made _ g' hg').1 e he]
-      rcases h1 with h1 | h1
-      · subst h1; simp only [S.last] at hg'; grind
-      · exact h1
+    refine place_sim (late := none) i a hx (abs_snap (p := p) (by rw [hp]; rfl) (lost_mono h3 hl)) hg (hpb h3 hx (by rw [hp]; rfl) hl (Nat.le_max_right _ _))
+      (fun e he => by rw [(i.made v g hg).1 e he]; exact Nat.le_trans (time_le_point _ _ _) (Nat.le_max_right _ _)) (fun g' e hg' he => ?_) hn hn
+      (sect_none (told_place hp' hb' (in_block hblock)) hw)
+    rw [(i.made _ g' hg').1 e he]
+    refine Nat.max_le.mpr ⟨?_, hpl hg' _⟩
+    rcases h1 with h1 | h1
+    · subst h1; simp only [S.last] at hg'; grind
+    · exact h1
+  case placeLate c x u v known t b hx hp hl hc hb =>
+    have h := (i.conns c x hx).2
+    rw [hp] at h
+    obtain ⟨_, _, h3, h4, h5, h6, h7, _⟩ := h
+    obtain ⟨g, hg, h9⟩ := h4 hl
+    have hv : v ≤ s.last := by simp only [S.last]; grind
+    have hw : b.writes = [] := by rw [← hb]; exact h6
+    have hab := abs_placed (p := p) s (p.reads u.r) c x u v (s.point v u.before) (some t) b
+    refine Eq.mpr (congrArg (Moves p.toProg (s.abs p)) hab) ?_
+    exact place_sim (late := some t) i a hx (abs_snap (p := p) (by rw [hp]; rfl) (lost_mono h3 hl)) hg (hpb h3 hx (by rw [hp]; rfl) hl (Nat.le_refl _))
+      (fun e he => by rw [(i.made v g hg).1 e he]; exact time_le_point _ _ _) (fun g' e hg' he => by rw [(i.made _ g' hg').1 e he]; exact hpl hg' _) (hpn hv _) h7
+      (sect_none ((only_eq hp' h9 h5).trans hb) hw)
   case onceMore c x u v known t g hx hp hl hg =>
     have h := (i.conns c x hx).2
     rw [hp] at h
@@ -309,40 +353,36 @@ theorem CMove.sim (hp' : Honest p) {d₀ : D} {todo : List (List R)} {s s' : S R
         simp [Phase.sec?, this]
     refine .one (.refuse (c := c) (x := absConn p s x) (sec := u.sec) (at_ hx) hsec.1 ((a.told.conns c _ (at_ hx)).noMore hsec.2)) ?_
     simp only [S.abs, C.setConn, S.setConn, List.map_set, S.opens]; split <;> rfl
-  case readOver c x u v known clk gave g hx hp hg hu h1 h2 hw =>
+  case readOver c x u v known clk gave g b T late ex hx hp hg hu hb h1 hT hl hw =>
     have h := (i.conns c x hx).2
     rw [hp] at h
-    have hk := knows_newest i h hg hu h1
-    have hT := time_le i a h
-    have hW := h.2.2.2.2.1 (max (s.latest s.last) gave)
-    have hC := h.2.2.1
-    generalize clk.getD (max (s.latest s.last) gave) = T at *
-    have hph := abs_snap (p := p) (s := s) (x := x) (u := u) (by rw [hp]; rfl) (by rw [hu]; exact not_lost _)
-    obtain ⟨_, h6, _⟩ := (a.told.conns c _ (at_ hx)).snap _ _ _ _ _ hph
-    have hall : ∀ e ∈ (s.abs p).order, e.t ≤ T := fun e he => Nat.le_trans (hC.2 e he) h2
-    have hs : (s.placed good (p.reads u.r) c x u s.last T (only p u.r u.l known T)).abs p =
-        ({ (s.opens (s.right == some c)).placed good (p.reads u.r) c x u s.last T (only p u.r u.l known T) with gave := if clk.isSome then s.gave.modify x.worker (max T) else s.gave } : S R D X V L O).abs p := by
+    have hk := knows_newest i h hg hu (by rw [hb]; exact h1)
+    obtain ⟨_, _, hC, h4, hW, _⟩ := h
+    obtain ⟨h5, h6, h7⟩ := commit_place hp' i a ((only_eq hp' hk hW).trans hb) h4 hC.1 hT (hl.imp (fun h => ⟨h.1, h.2.2⟩) (·.1))
+    have hall : ∀ e ∈ (s.abs p).order, e.t ≤ T := fun e he => Nat.le_trans (hC.2 e he) (by omega)
+    have hs : (s.placed good (p.reads u.r) c x u s.last T late b).abs p =
+        ({ (S.opens { s with excused := ex } (s.right == some c)).placed good (p.reads u.r) c x u s.last T late b with gave := s.gave.modify x.worker (max (block b.clock clk)) } : S R D X V L O).abs p := by
       simp only [S.opens]; split <;> rfl
+    have hph := abs_snap (p := p) (s := s) (x := x) (u := u) (by rw [hp]; rfl) (by rw [hu]; exact not_lost _)
+    obtain ⟨_, h8, _⟩ := (a.told.conns c _ (at_ hx)).snap _ _ _ _ _ hph
     rw [← hs, abs_placed]
-    refine place_sim i a hx hph hg (fun j hj => ?_) (fun e he => hall e (mem_order.mpr ⟨_, g, hg, by simp [Seg.execs, he]⟩)) (fun g' e hg' he => ?_) hT (sect_none (only_eq hp' hk hW) hw)
-    · obtain ⟨e, h7, h8⟩ := h6 j hj
-      have := order_sub _ e h7
-      exact ⟨e, by rw [upTo_last (s.abs p) (k := s.last) (Nat.le_refl _)]; exact this, h8, hall e this⟩
+    refine place_sim i a hx hph hg (fun j hj => ?_) (fun e he => hall e (mem_order.mpr ⟨_, g, hg, by simp [Seg.execs, he]⟩)) (fun g' e hg' he => ?_) h5 h6 (sect_none h7 hw)
+    · obtain ⟨e, h9, h10⟩ := h8 j hj
+      have := order_sub _ e h9
+      exact ⟨e, by rw [upTo_last (s.abs p) (k := s.last) (Nat.le_refl _)]; exact this, h10, hall e this⟩
     · simp only [S.last] at hg'; grind
-  case publish c x u v known clk gave g hx hp hg hu h1 h2 hw =>
+  case publish c x u v known clk gave g b T late ex hx hp hg hu hb h1 hT hl hw =>
     have h := (i.conns c x hx).2
     rw [hp] at h
-    have hk := knows_newest i h hg hu fun hr => (h1 hr).1
-    have hT := time_le i a h
-    have hW := h.2.2.2.2.1 (max (s.latest s.last) gave)
-    have hC := h.2.2.1
-    generalize clk.getD (max (s.latest s.last) gave) = T at *
+    have hk := knows_newest i h hg hu (by rw [hb]; exact fun hr => (h1 hr).1)
+    obtain ⟨_, _, hC, h4, hW, _⟩ := h
+    obtain ⟨h5, h6, h7⟩ := commit_place hp' i a ((only_eq hp' hk hW).trans hb) h4 hC.1 hT (hl.imp (fun h => ⟨h.1, h.2.2⟩) (·.1))
+    have hall : ∀ e ∈ (s.abs p).order, e.t ≤ T := fun e he => Nat.le_trans (hC.2 e he) (by omega)
     have hph := abs_snap (p := p) (s := s) (x := x) (u := u) (by rw [hp]; rfl) (by rw [hu]; exact not_lost _)
-    have hall : ∀ e ∈ (s.abs p).order, e.t ≤ T := fun e he => Nat.le_trans (hC.2 e he) h2
-    refine .one (.commit (c := c) (x := absConn p s x) (g := g) (t := T) (must := false) (at_ hx) hph hg hall hT (sect_some (only_eq hp' hk hW) hw)) ?_
+    refine .one (.commit (c := c) (x := absConn p s x) (g := g) (t := T) (late := late) (must := false) (at_ hx) hph hg hall h5 h6 (sect_some h7 hw)) ?_
     rw [show (s.abs p).last = s.last from rfl, show (s.abs p).gen = s.gen from rfl, show (absConn p s x).req = x.req from rfl, ← abs_after (p := p) s x _ u.r u.sec (p.reads u.r)]
     simp only [S.abs, C.setConn, S.setConn, List.map_set, S.opens]; split <;> rfl
-  case right c x r l sec hx hp hr hs hw =>
+  case right c x r l sec chg hx hp hr hs hw =>
     refine .one (.begin (c := c) (x := absConn p s x) (r := r) (l := l) (sec := sec) (must := false) (clk := none) (k := if sec = 0 then s.last else s.dur) (at_ hx) (by simp only [absConn, hp, absPhase]) ?_ hs fun w hq => ?_) ?_
     · show s.dur ≤ _ ∧ _ ≤ s.last
       split <;> omega
@@ -499,7 +539,7 @@ theorem commit_moves (hp : Honest p) {d₀ : D} {workers : Nat} {todo : List (Na
 /-! ## Who has the right of way gets through -/
 
 theorem CMove.blamed {s s' : S R D X V L O} (i : Ok p s) (h : CMove p s s') (hb : s.blamed = false) : s'.blamed = false := by
-  have opens : ∀ b, (s.opens b).blamed = false := by intro b; simp only [S.opens]; split <;> exact hb
+  have opens : ∀ b ex, (S.opens { s with excused := ex } b).blamed = false := by intro b ex; simp only [S.opens]; split <;> exact hb
   cases h
   case anew hs' => rcases hs' with ⟨rfl, _⟩ | ⟨_, _, _, _, _, _, rfl⟩ <;> exact hb
   case refuse c x u v known clk gave b hx hp hb' =>
@@ -508,19 +548,15 @@ theorem CMove.blamed {s s' : S R D X V L O} (i : Ok p s) (h : CMove p s s') (hb 
     | true =>
       have h := (i.conns c x hx).2
       rw [hp] at h
-      obtain ⟨_, _, _, _, _, _, _, h1, h2⟩ := h
-      rcases hb' rfl with h3 | ⟨_, ⟨h3, h4⟩ | ⟨h3, h4⟩⟩
+      rcases hb' rfl with h3 | ⟨h3, h4, h5⟩
       · rw [hb] at h3; cases h3
-      · cases clk with
-        | some t => have := h2 h3 t rfl; simp only [Option.getD_some] at h4; omega
-        | none => have := i.time_latest; simp only [Option.getD_none] at h4; omega
-      · have := h1 h3; omega
-  case readOver => exact opens _
-  case publish => exact opens _
+      · have := h.2.2.2.2.2.2.2 h3 h4; rw [h5] at this; cases this
+  case readOver => exact opens _ _
+  case publish => exact opens _ _
   all_goals exact hb
 
 /-- **Nobody waits forever for a lucky moment, and nothing is given up half way.** `blamed` is set when a run with the right of way, or a section after a
-pause (whose route has sent something already), is refused although no failed fsync has taken away what it stands on. Under the good rules
+pause whose route may change something (`reads` is false; it has sent something already), is refused although no failed fsync has taken away what it stands on. Under the good rules
 that never happens: the run ends with an answer. (That it gets the right of way is a matter of the queue in rule 9, which is not in this model.) -/
 theorem way_wins (hp : Honest p) {d₀ : D} {workers : Nat} {todo : List (Nat × List R)} (hw : ∀ t ∈ todo, t.1 < workers) {s : S R D X V L O} (h : Reach p good d₀ workers todo s) :
     s.blamed = false := by
@@ -528,8 +564,128 @@ theorem way_wins (hp : Honest p) {d₀ : D} {workers : Nat} {todo : List (Nat ×
   | init => rfl
   | step a h hf hs ih => have i := reach_ok hp hw h; exact (cmoves p i.1.batch hf hs).blamed i.1 ih
 
+/-! ## The exception E1: whose clock need not fit -/
+
+/-- No step takes an excuse back, and it adds only sections with an excuse. -/
+theorem CMove.late {s s' : S R D X V L O} (h : CMove p s s') (i : ∀ e ∈ (s.abs p).order, e.late.isSome → e.id ∈ s.excused) :
+    ∀ e ∈ (s'.abs p).order, e.late.isSome → e.id ∈ s'.excused := by
+  have cut : ∀ (l : List (Seg R D L O)) (m : Nat), l = s.segs.take m → ∀ e ∈ l.flatMap Seg.execs, e ∈ (s.abs p).order := by
+    rintro l m rfl e he
+    obtain ⟨g, h1, h2⟩ := List.mem_flatMap.mp he
+    exact List.mem_flatMap.mpr ⟨g, List.mem_of_mem_take h1, h2⟩
+  have put : ∀ (v : Nat) (n : Exec R L O), ∀ e ∈ (modifyAt s.segs v (insertRead · n)).flatMap Seg.execs, e = n ∨ e ∈ (s.abs p).order := by
+    intro v n e he
+    obtain ⟨g, h1, h2⟩ := List.mem_flatMap.mp he
+    obtain ⟨j, hj⟩ := List.mem_iff_getElem?.mp h1
+    rw [getElem?_modifyAt] at hj
+    split at hj
+    · obtain ⟨g', h3, rfl⟩ := Option.map_eq_some_iff.mp hj
+      exact (mem_insertRead.mp h2).imp_right fun h => mem_order.mpr ⟨j, g', h3, h⟩
+    · exact .inr (mem_order.mpr ⟨j, g, hj, h2⟩)
+  have opens : ∀ ex b, (S.opens { s with excused := ex } b).segs = s.segs ∧ (S.opens { s with excused := ex } b).excused = ex := by intro ex b; simp only [S.opens]; split <;> exact ⟨rfl, rfl⟩
+  have opens' : ∀ b, (s.opens b).segs = s.segs ∧ (s.opens b).excused = s.excused := by intro b; simp only [S.opens]; split <;> exact ⟨rfl, rfl⟩
+  cases h
+  case anew hs' => rcases hs' with ⟨rfl, _⟩ | ⟨_, _, _, _, _, _, rfl⟩ <;> exact i
+  case free =>
+    intro e he hl
+    rcases put _ _ e he with rfl | h
+    · simp at hl
+    · exact i e h hl
+  case place =>
+    intro e he hl
+    rcases put _ _ e he with rfl | h
+    · simp at hl
+    · exact i e h hl
+  case placeLate =>
+    intro e he hl
+    rcases put _ _ e he with rfl | h
+    · exact List.mem_cons_self
+    · exact List.mem_cons_of_mem _ (i e h hl)
+  case refuse c x u v known clk gave b hx hp hb =>
+    intro e he hl
+    show e.id ∈ (s.opens _).excused
+    rw [(opens' _).2]
+    exact i e (by have : e ∈ (s.opens (s.right == some c)).segs.flatMap Seg.execs := he
+                  rw [(opens' _).1] at this; exact this) hl
+  case readOver c x u v known clk gave g b T late ex hx hp hg hu hb h1 hT hl hw =>
+    intro e he hlate
+    show e.id ∈ (S.opens { s with excused := ex } _).excused
+    rw [(opens _ _).2]
+    have he : e ∈ (modifyAt (S.opens { s with excused := ex } (s.right == some c)).segs s.last (insertRead · ⟨(c, x.req, u.sec), u.r, u.l, T, false, b.out, b.next, u.before, late⟩)).flatMap Seg.execs := he
+    rw [(opens _ _).1] at he
+    rcases put _ _ e he with rfl | h <;> rcases hl with ⟨h2, h3, _⟩ | ⟨h2, h3⟩
+    · subst h2; simp at hlate
+    · rw [h3]; exact List.mem_cons_self
+    · rw [h3]; exact i e h hlate
+    · rw [h3]; exact List.mem_cons_of_mem _ (i e h hlate)
+  case publish c x u v known clk gave g b T late ex hx hp hg hu hb h1 hT hl hw =>
+    intro e he hlate
+    show e.id ∈ (S.opens { s with excused := ex } _).excused
+    rw [(opens _ _).2]
+    have he : e ∈ (s.abs p).order ∨ e = ⟨(c, x.req, u.sec), u.r, u.l, T, true, b.out, b.next, u.before, late⟩ := by
+      have he : e ∈ (s.segs ++ [(⟨Tables.put g.d b.writes, some ⟨(c, x.req, u.sec), u.r, u.l, T, true, b.out, b.next, u.before, late⟩, [], none⟩ : Seg R D L O)]).flatMap Seg.execs := he
+      simpa [List.flatMap_append, Seg.execs, C.order, S.abs] using he
+    rcases he with h | h <;> rcases hl with ⟨h2, h3, _⟩ | ⟨h2, h3⟩
+    · rw [h3]; exact i e h hlate
+    · rw [h3]; exact List.mem_cons_of_mem _ (i e h hlate)
+    · rw [h, h2] at hlate; simp at hlate
+    · rw [h3, h]; exact List.mem_cons_self
+  case back => intro e he; exact i e (cut _ _ rfl e he)
+  case restart => intro e he; exact i e (cut _ _ rfl e he)
+  all_goals exact i
+
+/-- **Every section has read the clock of its place, but for those with an excuse**; `excused_by` says who gets one. -/
+theorem late_only (hp : Honest p) {d₀ : D} {workers : Nat} {todo : List (Nat × List R)} (hw : ∀ t ∈ todo, t.1 < workers) {s : S R D X V L O} (h : Reach p good d₀ workers todo s) :
+    ∀ e ∈ (s.abs p).order, e.late.isSome → e.id ∈ s.excused := by
+  induction h with
+  | init => simp [Commit.init, S.abs, C.order, Seg.execs]
+  | step a h hf hs ih => have i := reach_ok hp hw h; exact (cmoves p i.1.batch hf hs).late ih
+
+/-- Only what ran for more than 5 ms (`slow`) or had the right of way is excused. -/
+theorem excused_by {s s' : S R D X V L O} {a : CAct} (h : step p good s a = some s') :
+    s'.excused = s.excused ∨ ∃ c i, s'.excused = i :: s.excused ∧ i.1 = c ∧ (a = .place c true ∨ a = .publish c true ∨ a = .publish c false ∧ s.right = some c) := by
+  have opens : ∀ ex b, (S.opens { s with excused := ex } b).excused = ex := by intro ex b; simp only [S.opens]; split <;> rfl
+  have opens' : ∀ b, (s.opens b).excused = s.excused := by intro b; simp only [S.opens]; split <;> rfl
+  cases a
+  case place c slow =>
+    simp only [step, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+    obtain ⟨x, hx, h⟩ := h
+    repeat' split at h
+    all_goals first | (simp only [Option.bind_eq_some_iff] at h; obtain ⟨_, _, h⟩ := h; cases h; exact .inl rfl) | (cases h; done) | (cases h; exact .inl rfl) | skip
+    all_goals cases h; exact .inr ⟨c, _, rfl, rfl, by simp_all⟩
+  case publish c slow =>
+    simp only [step, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+    obtain ⟨x, hx, h⟩ := h
+    split at h <;> try contradiction
+    simp only [Option.bind_eq_some_iff] at h
+    obtain ⟨g, hg, h⟩ := h
+    split at h
+    · left; split at h <;> cases h <;> exact opens' _
+    · rename_i hh
+      split at h <;> cases h <;> (
+        simp only [S.setConn, S.placed, opens]
+        split
+        · exact .inl rfl
+        · refine .inr ⟨c, _, rfl, rfl, ?_⟩
+          cases slow <;> simp_all)
+  case reserve c =>
+    simp only [step, Option.bind_eq_bind, Option.bind_eq_some_iff] at h
+    obtain ⟨x, hx, h⟩ := h
+    split at h <;> try contradiction
+    split at h <;> try contradiction
+    simp only [Option.bind_eq_some_iff] at h
+    obtain ⟨_, _, _, _, h⟩ := h
+    cases h; exact .inl rfl
+  all_goals
+    left
+    simp only [step, Option.bind_eq_bind] at h
+    repeat' first | split at h | (simp only [Option.bind_eq_some_iff] at h; obtain ⟨_, _, h⟩ := h)
+    all_goals first | (cases h; done) | (cases h; rfl)
+
 end Cores.Commit
 
 #print axioms Cores.Commit.commit_right
 #print axioms Cores.Commit.commit_moves
 #print axioms Cores.Commit.way_wins
+#print axioms Cores.Commit.late_only
+#print axioms Cores.Commit.excused_by

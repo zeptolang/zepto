@@ -2,5 +2,5 @@
 # check.sh: as proofs/journal/check.sh (which has to run first: Walk.lean is there), for several cores.
 cd "$(dirname "$0")" || exit 2
 [ -f ../journal/build/Walk.olean ] || sh ../journal/lean.sh ../journal/Walk.lean || exit 1
-PROOFS="Model Core CoreProof CoreTold Lock Explore Cases Needed Alive Reclaim Main" \
-MAIN="Walk Model Explore Cases Reclaim Main" THEOREMS=20 exec sh ../journal/check.sh "$PWD"
+PROOFS="Model Core CoreProof CoreTold Lock Explore Cases Needed Alive Reclaim Commit CommitProof CommitInv CommitSteps CommitKept CommitRight CommitCases CommitNeeded Main" \
+MAIN="Walk Model Explore Cases Reclaim Commit CommitCases Main" THEOREMS=44 exec sh ../journal/check.sh "$PWD"

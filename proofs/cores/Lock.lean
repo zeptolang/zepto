@@ -33,18 +33,18 @@ inductive LMove (s : St R D L O) : St R D L O → Prop
   | saw {c x r l sec k before g o n} (hx : s.conns[c]? = some x) (hp : x.phase = .snap r l sec k before) (hg : s.segs[k]? = some g)
       (ha : p.sect r l g.d (s.readClock good k) = ⟨none, o, n⟩) :
       LMove s { s.setConn c (x.went ⟨(c, x.req, sec), o, true, k, s.gen, false⟩ r sec (!p.reads r) n) with
-        segs := modifyAt s.segs k fun g => { g with reads := g.reads ++ [⟨(c, x.req, sec), r, l, s.readClock good k, false, o, n, before⟩] } }
+        segs := modifyAt s.segs k fun g => { g with reads := g.reads ++ [⟨(c, x.req, sec), r, l, s.readClock good k, false, o, n, before, none⟩] } }
   | commit {c x r l sec k₀ t0 clk before g d o n} (hx : s.conns[c]? = some x) (hp : x.phase = .locked r l sec k₀ t0 clk before)
       (hg : s.segs[s.last]? = some g) (ha : p.sect r l g.d (clk.getD s.now) = ⟨some d, o, n⟩) :
       LMove s { s.setConn c (x.went ⟨(c, x.req, sec), o, false, s.last + 1, s.gen, false⟩ r sec (!p.reads r) n) with
         lock := none
         segs := modifyAt s.segs s.last ({ · with cap := some t0 }) ++
-          [⟨d, some ⟨(c, x.req, sec), r, l, clk.getD s.now, true, o, n, before⟩, [], none⟩] }
+          [⟨d, some ⟨(c, x.req, sec), r, l, clk.getD s.now, true, o, n, before, none⟩, [], none⟩] }
   | keep {c x r l sec k₀ t0 clk before g o n} (hx : s.conns[c]? = some x) (hp : x.phase = .locked r l sec k₀ t0 clk before)
       (hg : s.segs[s.last]? = some g) (ha : p.sect r l g.d (clk.getD s.now) = ⟨none, o, n⟩) :
       LMove s { s.setConn c (x.went ⟨(c, x.req, sec), o, false, s.last, s.gen, false⟩ r sec (!p.reads r) n) with
         lock := none
-        segs := modifyAt s.segs s.last fun g => { g with reads := g.reads ++ [⟨(c, x.req, sec), r, l, clk.getD s.now, false, o, n, before⟩] } }
+        segs := modifyAt s.segs s.last fun g => { g with reads := g.reads ++ [⟨(c, x.req, sec), r, l, clk.getD s.now, false, o, n, before, none⟩] } }
   | anew {c x r l k before} (hx : s.conns[c]? = some x) (hp : x.phase = .snap r l 0 k before) :
       LMove s (s.setConn c { x with phase := .ready r (p.start r) 0 true none })
   | refuse {c x r l sec k₀ t0 clk before} (hx : s.conns[c]? = some x) (hp : x.phase = .locked r l sec k₀ t0 clk before) :
@@ -369,6 +369,8 @@ theorem Locks.move {s s' : St R D L O} (i : Locks s) (h : LMove p s s') : Locks 
 /-- The time at which a change was begun lies between what stands before it and what stands behind it. -/
 structure Clock (s : St R D L O) : Prop where
   now : ∀ e ∈ s.order, e.t ≤ s.now
+  /-- every section has read the clock of its place -/
+  own : ∀ e ∈ s.order, e.late = none
   sorted : s.order.Pairwise fun (a b : Exec R L O) => a.t ≤ b.t
   cap : ∀ (k : Nat) (g : Seg R D L O), s.segs[k]? = some g → k < s.last →
     ∃ c : Nat, g.cap = some c ∧ c ≤ s.now ∧ (∀ e ∈ s.upTo k, e.t ≤ c) ∧ (∀ m : List (Exec R L O), s.order = s.upTo k ++ m → ∀ e ∈ m, c ≤ e.t)
@@ -438,7 +440,7 @@ theorem Clock.read {s : St R D L O} (i : Clock s) (lk : Locks s) {k g} (hg : s.s
 theorem last_eq {s s' : St R D L O} (h : s'.segs.length = s.segs.length) : s'.last = s.last := by simp only [St.last, h]
 
 theorem Clock.addRead {s s' : St R D L O} (i : Clock s) {k g e} (hg : s.segs[k]? = some g) (h : s'.segs = Cores.addRead s.segs k e)
-    (hn : s'.now = s.now)
+    (hn : s'.now = s.now) (ho : e.late = none)
     (hc : ∀ (c : Nat) (x : Conn R L O) r l sec k₀ t0 clk b, s'.conns[c]? = some x → x.phase = .locked r l sec k₀ t0 clk b → s.conns[c]? = some x ∧ e.t ≤ t0)
     (t1 : e.t ≤ s.now) (t2 : ∀ e' ∈ s.upTo k, e'.t ≤ e.t) (t3 : ∀ m : List (Exec R L O), s.order = s.upTo k ++ m → ∀ e' ∈ m, e.t ≤ e'.t)
     (t4 : ∀ (j : Nat) (g : Seg R D L O) (c : Nat), s.segs[j]? = some g → j < k → g.cap = some c → c ≤ e.t)
@@ -457,8 +459,11 @@ theorem Clock.addRead {s s' : St R D L O} (i : Clock s) {k g e} (hg : s.segs[k]?
   have isorted := i.sorted
   have t3 := t3 m hm
   rw [hm] at inow isorted
+  have iown := i.own
+  rw [hm] at iown
   constructor
   · rw [hm', hn]; grind
+  · rw [hm']; grind
   · rw [hm']
     simp only [List.pairwise_append, List.pairwise_cons] at isorted ⊢
     grind
@@ -512,8 +517,11 @@ theorem Clock.cut {s s' : St R D L O} (i : Clock s) {m} (hm : m ≤ s.last) (h :
   have inow := i.now
   have isorted := i.sorted
   rw [hr] at inow isorted
+  have iown := i.own
+  rw [hr] at iown
   constructor
   · rw [ho, hn]; grind
+  · rw [ho]; grind
   · rw [ho]; exact (List.pairwise_append.mp isorted).1
   · intro j g' hj hjl
     obtain ⟨g₀, hg₀, _, hcap, _⟩ := hget j g' hj
@@ -541,7 +549,7 @@ theorem Clock.move {s s' : St R D L O} (n : LNums s) (lk : Locks s) (i : Clock s
   cases h
   case saw c x r l sec k before g o nx hx hp hg ha =>
     obtain ⟨t1, t2, t3, t4, t5, t6⟩ := i.read lk hg
-    refine i.addRead hg rfl rfl ?_ t1 t2 t3 t4 t5
+    refine i.addRead hg rfl rfl rfl ?_ t1 t2 t3 t4 t5
     intro c' x' r' l' sec' k₀' t0' clk' b' hx' hp'
     have := @went_phase R L O
     have h1 : s.conns[c']? = some x' := by simp only [getElem?_setConn] at hx'; grind
@@ -552,7 +560,7 @@ theorem Clock.move {s s' : St R D L O} (n : LNums s) (lk : Locks s) (i : Clock s
     have inow := i.now
     have hord := St.upTo_last s (Nat.le_refl _)
     have hheld := i.held c x r l sec k₀ t0 none before hx hp
-    refine i.addRead hg rfl rfl ?_ (Nat.le_refl _) (by rw [hord]; exact inow) ?_ ?_ ?_
+    refine i.addRead hg rfl rfl rfl ?_ (Nat.le_refl _) (by rw [hord]; exact inow) ?_ ?_ ?_
     · intro c' x' r' l' sec' k₀' t0' clk' b' hx' hp'
       have := (lk'.held c' x' r' l' sec' k₀' t0' clk' b' hx' hp').1
       simp at this
@@ -578,15 +586,15 @@ theorem Clock.move {s s' : St R D L O} (n : LNums s) (lk : Locks s) (i : Clock s
     generalize hs' : ({ s.setConn c (x.went ⟨(c, x.req, sec), o, false, s.last + 1, s.gen, false⟩ r sec (!p.reads r) nx) with
         lock := none
         segs := modifyAt s.segs s.last ({ · with cap := some t0 }) ++
-          [⟨d, some ⟨(c, x.req, sec), r, l, (none : Option Nat).getD s.now, true, o, nx, before⟩, [], none⟩] } : St R D L O) = s' at *
+          [⟨d, some ⟨(c, x.req, sec), r, l, (none : Option Nat).getD s.now, true, o, nx, before, none⟩, [], none⟩] } : St R D L O) = s' at *
     have hseg : s'.segs = modifyAt s.segs s.last ({ · with cap := some t0 }) ++
-          [⟨d, some ⟨(c, x.req, sec), r, l, s.now, true, o, nx, before⟩, [], none⟩] := by rw [← hs']; rfl
+          [⟨d, some ⟨(c, x.req, sec), r, l, s.now, true, o, nx, before, none⟩, [], none⟩] := by rw [← hs']; rfl
     have hnow : s'.now = s.now := by rw [← hs']; rfl
     have hlock : s'.lock = none := by rw [← hs']
     clear hs'
     have hlen : s.segs.length = s.last + 1 := by simp only [St.last]; omega
     have hl : s'.last = s.last + 1 := by simp only [St.last] at *; rw [hseg]; simp only [List.length_append, length_modifyAt, List.length_cons, List.length_nil]; omega
-    have ho : s'.order = s.order ++ [⟨(c, x.req, sec), r, l, s.now, true, o, nx, before⟩] := by
+    have ho : s'.order = s.order ++ [⟨(c, x.req, sec), r, l, s.now, true, o, nx, before, none⟩] := by
       rcases St.upTo_commit ne hseg s'.last with ⟨h, _⟩ | ⟨_, h⟩
       · omega
       · rw [St.upTo_last s' (Nat.le_refl _)] at h; simpa [Seg.execs] using h
@@ -601,6 +609,7 @@ theorem Clock.move {s s' : St R D L O} (n : LNums s) (lk : Locks s) (i : Clock s
         grind
     constructor
     · rw [ho, hnow]; grind
+    · rw [ho]; have := i.own; grind
     · rw [ho, List.pairwise_append]
       refine ⟨i.sorted, by simp, ?_⟩
       grind
@@ -654,8 +663,8 @@ theorem Clock.move {s s' : St R D L O} (n : LNums s) (lk : Locks s) (i : Clock s
     have := (lk'.held c x r l sec k₀ t0 clk b hx hp).1
     simp [St.restart] at this
   case lock c x r l sec must clk hx hp hq hl =>
-    obtain ⟨a1, a2, a3, a4, a5, a6⟩ := i
-    refine ⟨a1, a2, a3, a4, a5, ?_⟩
+    obtain ⟨a1, a0, a2, a3, a4, a5, a6⟩ := i
+    refine ⟨a1, a0, a2, a3, a4, a5, ?_⟩
     intro c' x' r' l' sec' k₀' t0' clk' b' hx' hp'
     have hc : c < s.conns.length := by grind
     have h0 := lk.held
@@ -674,8 +683,8 @@ theorem Clock.move {s s' : St R D L O} (n : LNums s) (lk : Locks s) (i : Clock s
     · obtain ⟨c'', h3, h4, _⟩ := a3 k g h1 (by omega)
       grind
   all_goals
-    obtain ⟨a1, a2, a3, a4, a5, a6⟩ := i
-    refine ⟨?_, a2, ?_, a4, a5, ?_⟩
+    obtain ⟨a1, a0, a2, a3, a4, a5, a6⟩ := i
+    refine ⟨?_, a0, a2, ?_, a4, a5, ?_⟩
   all_goals first | exact a1 | exact a3 | skip
   case tick.refine_1 => intro e he; have := a1 e he; simp only; omega
   case tick.refine_2 =>
@@ -774,8 +783,8 @@ theorem LMove.sim (hreads : ∀ r l d t, p.reads r = true → (p.sect r l d t).n
     have hg' : s.abs.segs[k]? = some g.strip := by simp [St.abs, hg]
     have hs : g.strip.reads = g.reads ++ [] := by simp [Seg.strip]
     have hf : s.abs.front k g.strip g.reads = s.abs.upTo k := by rw [upTo_front hg' hs, List.append_nil]
-    refine one (.saw (c := c) (x := x.abs) (k := k) (t := s.readClock good k) (o := o) (n := nx) (free := true) (must := !p.reads r)
-      (at_ hx) hp' hg' hs (by rw [hf]; exact h3) (by rw [hf]; exact t2) (t3 _ (by rw [← abs_order, order_front hg' hs, hf]; rfl)) t1 ha (fun _ => h2)) ?_
+    refine one (.saw (c := c) (x := x.abs) (k := k) (t := s.readClock good k) (late := none) (o := o) (n := nx) (free := true) (must := !p.reads r)
+      (at_ hx) hp' hg' hs (by rw [hf]; exact h3) (by rw [hf]; exact t2) (t3 _ (by rw [← abs_order, order_front hg' hs, hf]; rfl)) t1 t1 ha (fun _ => h2)) ?_
     rw [← abs_went]
     simp only [St.abs, C.setConn, St.setConn, List.map_set]
     congr 1
@@ -784,8 +793,8 @@ theorem LMove.sim (hreads : ∀ r l d t, p.reads r = true → (p.sect r l d t).n
     obtain ⟨_, h2, _, h4⟩ := lk.held c x r l sec k₀ t0 clk before hx hp
     subst h2
     have hp' : x.abs.phase = .snap r l sec k₀ before := by simp only [Conn.abs, hp]
-    refine one (.commit (c := c) (x := x.abs) (g := g.strip) (t := s.now) (d := d) (o := o) (n := nx) (must := !p.reads r) (at_ hx) hp'
-      (by rw [abs_last]; simp [St.abs, hg]) (by rw [abs_order]; exact cl.now) (Nat.le_refl _) ha) ?_
+    refine one (.commit (c := c) (x := x.abs) (g := g.strip) (t := s.now) (late := none) (d := d) (o := o) (n := nx) (must := !p.reads r) (at_ hx) hp'
+      (by rw [abs_last]; simp [St.abs, hg]) (by rw [abs_order]; exact cl.now) (Nat.le_refl _) (Nat.le_refl _) ha) ?_
     rw [← abs_went]
     simp only [St.abs, C.setConn, St.setConn, List.map_set, List.map_append, strip_cap, ← abs_last]
     rfl
@@ -801,9 +810,9 @@ theorem LMove.sim (hreads : ∀ r l d t, p.reads r = true → (p.sect r l d t).n
       have := order_front hg' hs
       rw [hf, abs_order] at this
       exact (List.self_eq_append_right.mp this)
-    refine one (.saw (c := c) (x := x.abs) (k := s.last) (t := s.now) (o := o) (n := nx) (free := false) (must := !p.reads r)
+    refine one (.saw (c := c) (x := x.abs) (k := s.last) (t := s.now) (late := none) (o := o) (n := nx) (free := false) (must := !p.reads r)
       (at_ hx) hp' hg' hs (by rw [hf, ← abs_order]; exact fun j hj => let ⟨a, h5, h6⟩ := h3 j hj; ⟨a, order_sub _ a h5, h6⟩)
-      (by rw [hf]; exact cl.now) (by rw [hb]; simp) (Nat.le_refl _) ha (by simp)) ?_
+      (by rw [hf]; exact cl.now) (by rw [hb]; simp) (Nat.le_refl _) (Nat.le_refl _) ha (by simp)) ?_
     rw [← abs_went]
     simp only [St.abs, C.setConn, St.setConn, List.map_set]
     congr 1
@@ -883,9 +892,11 @@ theorem LInv.reach (hreads : ∀ r l d t, p.reads r = true → (p.sect r l d t).
 
 /-- **The first design is right.** For every program whose reading routes change nothing (`hreads`: what the compiler's ROUTE_READS
 promises), any number of connections with any requests, and every sequence of steps, crashes, power losses and failed writes
-and fsyncs that is `Fair` (part of `Reach`). -/
+and fsyncs that is `Fair` (part of `Reach`). Here every section has read the clock of its place. -/
 theorem lock_right (hreads : ∀ r l d t, p.reads r = true → (p.sect r l d t).new = none) {d₀ : D} {todo : List (List R)} {s : St R D L O}
-    (h : Reach p good d₀ todo s) : Right p d₀ todo s.abs := (LInv.reach hreads h).core.right
+    (h : Reach p good d₀ todo s) : Right p d₀ todo s.abs ∧ ∀ e ∈ s.abs.order, e.late = none :=
+  have i := LInv.reach hreads h
+  ⟨i.core.right, by rw [abs_order]; exact i.clock.own⟩
 
 /-- One state of the first design after another is moves of the core, so `real_time` holds for it as it stands. -/
 theorem lock_moves (hreads : ∀ r l d t, p.reads r = true → (p.sect r l d t).new = none) {d₀ : D} {todo : List (List R)} {s s' : St R D L O} {a : Act}

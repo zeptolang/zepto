@@ -65,7 +65,7 @@ theorem Ok.append {s s' : S R D X V L O} (i : Ok p s) {n g : Seg R D L O} {e : E
     · rw [htime j h8, hm]; exact i.reads j a h7 b hb
     · subst h8; simp [hn.2] at hb
   · rw [hm, h5]; exact i.gave
-  · refine conns_step i k hx hs hw hy fun c' hc => ⟨(m c' hc).1, (m c' hc).2.1, fun hc' => absurd hc' (m c' hc).2.2.1, fun hr u known hu hh => ?_, fun hc' => absurd hc' (m c' hc).2.2.1⟩
+  · refine conns_step i k hx hs hw hy fun c' hc => ⟨(m c' hc).1, (m c' hc).2.1, fun hc' => absurd hc' (m c' hc).2.2.1, fun hr u known hu hh => ?_⟩
     obtain ⟨h7, h8⟩ := (m c' hc).2.2.2 hr
     refine ⟨fun k hk => h7 _ (hh.1 k hk), fun hgen => ?_⟩
     obtain ⟨a, h9, h10⟩ := hh.2 (by omega)
@@ -126,7 +126,7 @@ theorem behind_now {d₀ : D} {todo : List (List R)} {s : S R D X V L O} (i : In
   have hp : (absConn p s x).phase = .snap u.r u.l u.sec u.k u.before := by simpa [absConn, hl] using hp
   obtain ⟨_, h1, _⟩ := (i.told.conns c _ (at_ hx)).snap _ _ _ _ _ hp
   obtain ⟨a, h2, h3⟩ := h1 j hj
-  exact ⟨a, h2, h3, i.ahead a (order_sub _ a h2)⟩
+  exact ⟨a, h2, h3, (i.ahead a (order_sub _ a h2)).1⟩
 
 theorem ne_some {α : Type} {a b : α} {o : Option α} (h : o = some a) (hb : b ≠ a) : (none = some b ↔ o = some b) := by
   subst h; simp [Ne.symm hb]
@@ -142,6 +142,9 @@ theorem Ok.step (hp' : Honest p) {d₀ : D} {todo : List (List R)} {s s' : S R D
   have ig := i.gave
   have nb := i.batch.batch
   have nd := i.batch.dur
+  have hpt : ∀ {v : Nat}, v ≤ s.last → ∀ ids, s.point v ids ≤ max (s.time v) s.gaveMax := fun hv ids => point_le (p := p) (Nat.le_max_left _ _) fun e he _ => i.upTo_le a.clock hv e he
+  have hpc : ∀ {v : Nat}, v ≤ s.last → ∀ ids g, Closed p s g → s.point v ids ≤ max (s.time s.last) g := fun hv ids g hg =>
+    point_le (p := p) (Nat.le_trans (i.time_mono a.clock hv) (Nat.le_max_left _ _)) fun e he _ => hg.2 e (order_sub _ e he)
   cases h
   case tick =>
     have k : Keep p s { s with now := s.now + 1 } := .still rfl ⟨rfl, rfl⟩ (Nat.le_refl _) (Nat.le_succ _) ⟨rfl, Nat.le_refl _⟩
@@ -168,14 +171,11 @@ theorem Ok.step (hp' : Honest p) {d₀ : D} {todo : List (List R)} {s s' : S R D
     refine i.quiet ⟨rfl, rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, rfl, rfl⟩ rfl ⟨rfl, Nat.le_refl _, i.gave⟩ hx rfl rfl ⟨h1, ⟨h2.1, h2.2, h2.3⟩, h3, h4, h5, fun t ht => ?_, h6⟩ fun c' _ => still c'
     cases ht
     exact ⟨Nat.le_refl _, behind_now a hx (by rw [hp]; rfl)⟩
-  case clockWay c x u known hx hp hc =>
+  case clockWay c x u known hx hp =>
     have h := (i.conns c x hx).2
     simp only [hp, PhaseOk] at h
-    obtain ⟨h1, h2, h3, h4, _⟩ := h
-    refine i.quiet ⟨rfl, rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, rfl, rfl⟩ rfl ⟨rfl, Nat.le_refl _, i.gave⟩ hx rfl rfl ⟨h1, ⟨h2.1, h2.2, h2.3⟩, h3, by simp, fun t g h => ?_⟩
-      fun c' hn => ⟨.rfl, by simp [hc, Ne.symm hn], fun _ _ h => h⟩
-    cases h
-    exact ⟨rfl, Nat.le_refl _, hord, Nat.max_le.mpr ⟨Nat.le_trans i.time_latest (latest_le (p := p) fun e he => a.ahead e (order_sub _ e he)), ig⟩⟩
+    obtain ⟨h1, h2, h3, _⟩ := h
+    exact i.quiet ⟨rfl, rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, rfl, rfl⟩ rfl ⟨rfl, Nat.le_refl _, i.gave⟩ hx rfl rfl ⟨h1, ⟨h2.1, h2.2, h2.3⟩, h3, fun t h => by cases h; exact Nat.le_refl _⟩ fun c' _ => still c'
   case forward c x u v d known clk n g hx hp hg hu hv hn hs =>
     have h := (i.conns c x hx).2
     simp only [hp, PhaseOk] at h
@@ -196,63 +196,54 @@ theorem Ok.step (hp' : Honest p) {d₀ : D} {todo : List (List R)} {s s' : S R D
       exact i.quiet ⟨rfl, rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, rfl, rfl⟩ rfl ⟨rfl, Nat.le_refl _, i.gave⟩ hx rfl rfl ⟨h.1, fun _ => h.2.1.l hs, by simp⟩ fun c' _ => still c'
     · simp only [hp, PhaseOk] at h
       exact i.quiet ⟨rfl, rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, rfl, rfl⟩ rfl ⟨rfl, Nat.le_refl _, i.gave⟩ hx rfl rfl ⟨⟨hr, by simp [S.setConn]⟩, fun _ => h.2.1.l hs, by simp⟩ fun c' hn => ⟨.rfl, ne_some h.1 hn, fun _ _ h => h⟩
-  case toCommit c x u v d known clk hx hp hc hk =>
+  case toCommit c x u v d known chg clk b hx hp hc hs hb =>
     have h := (i.conns c x hx).2
     simp only [hp, PhaseOk] at h
     obtain ⟨h1, h2, h3, h4, h5, h6, h6'⟩ := h
     have he := on_same h5
     rw [seen_same he]
-    rw [he] at hk ⊢
-    have hn := only_noted hp' (r := u.r) (l := u.l) (f := Tables.get d) (clk := clk) hk
+    rw [he] at hb
+    subst hb
+    have hn := only_seen hp' (r := u.r) (l := u.l) (f := Tables.get d) (t := clk.getD 0)
     refine i.quiet ⟨rfl, rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, rfl, rfl⟩ rfl ⟨rfl, Nat.le_refl _, i.gave⟩ hx rfl rfl
-      ⟨rfl, ⟨h2.1, h2.2, h2.3⟩, hord, fun t ht => (h6 t ht).1, fun t y hy => ?_, fun h => absurd h h1.1, fun _ hg => ⟨?_, fun k hk t => ?_⟩, fun _ => ?_, fun h => absurd h h1.1⟩
+      ⟨rfl, ⟨h2.1, h2.2, h2.3⟩, hord, ?_, fun y hy => ?_, fun h => absurd h h1.1, fun _ hg => ⟨?_, fun k hk => ?_⟩, fun _ h => (h6' h).1⟩
       fun c' hn => ⟨.rfl, by simp [hc, Ne.symm hn], fun _ _ h => h⟩
-    · rw [hn t] at hy; exact seen_has hy
+    · cases clk with
+      | none => exact Nat.zero_le _
+      | some t => exact (h6 t rfl).1
+    · rw [hn] at hy; exact seen_has hy
     · obtain ⟨g, h7, h8⟩ := h4 (by rw [show u.gen = s.gen from hg]; exact not_lost v)
       exact ⟨g, h7, by rw [h8]; exact seen_val⟩
-    · rw [hn t]; exact seen_key k hk
-    · rcases Nat.eq_zero_or_pos u.sec with h | h
-      · exact h
-      · simpa using (h6' h).2
-  case ask c x u v d known chg t hx hp hl hw =>
+    · rw [hn]; exact seen_key k hk
+  case ask c x u v d known chg t b hx hp hl hb hw =>
     have hcx := i.conns c x hx
     have h := hcx.2
     simp only [hp, PhaseOk] at h
     obtain ⟨h1, h2, h3, h4, h5, h6⟩ := h
     have he := on_same h5
     rw [seen_same he]
-    rw [he] at hw ⊢
+    rw [he] at hb
+    subst hb
     obtain ⟨h7, h8⟩ := h6.1 t rfl
     have hn := only_seen hp' (r := u.r) (l := u.l) (f := Tables.get d) (t := t)
-    have hg : (s.gave.modify x.worker (max t)).foldl max 0 = max s.gaveMax t := foldl_max_modify hcx.1
-    have hg' : (s.gave.modify x.worker (max t)).foldl max 0 ≤ s.now := by rw [hg]; exact Nat.max_le.mpr ⟨ig, h7⟩
+    have hle := block_le (p.run u.r u.l (Tables.get d) t).clock t
+    have hg := foldl_max_modify (a := 0) (t := block (p.run u.r u.l (Tables.get d) t).clock t) hcx.1
+    have hg' : (s.gave.modify x.worker (max (block (p.run u.r u.l (Tables.get d) t).clock t))).foldl max 0 ≤ s.now := by rw [hg]; exact Nat.max_le.mpr ⟨ig, Nat.le_trans hle h7⟩
     refine i.quiet ⟨rfl, rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, rfl, rfl⟩ rfl ⟨by simp, by simp only [S.gaveMax] at hg ⊢; omega, hg'⟩ hx rfl rfl
-      ⟨h1, ⟨h2.1, h2.2, h2.3⟩, h3, fun hl => ?_, fun y hy => ?_, by rw [hn]; exact hw, h7, by simp only [S.gaveMax] at hg ⊢; omega, h8, fun h => (h6.2 h).1⟩ fun c' _ => still c'
+      ⟨h1, ⟨h2.1, h2.2, h2.3⟩, h3, fun hl => ?_, fun y hy => ?_, by rw [hn]; exact hw, h7, by rw [hn]; simp only [S.gaveMax] at hg ⊢; omega, h8, fun h => (h6.2 h).1⟩ fun c' _ => still c'
     · obtain ⟨g, h9, h10⟩ := h4 hl
       exact ⟨g, h9, by rw [h10]; exact seen_val⟩
     · rw [hn] at hy; exact seen_has hy
-  case wayOver c x u known clk hx hp hc hk hl =>
+  case wayOver c x u known clk hx hp hc hl =>
     have h := (i.conns c x hx).2
     simp only [hp, PhaseOk] at h
-    obtain ⟨h1, h2, h3, h4, h5⟩ := h
+    obtain ⟨h1, h2, h3, h4⟩ := h
     refine i.quiet ⟨rfl, rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, rfl, rfl⟩ rfl ⟨rfl, Nat.le_refl _, i.gave⟩ hx rfl rfl
-      ⟨rfl, ⟨h2.1, h2.2, h2.3⟩, ?_, fun t ht => ?_, fun t y hy => ?_, fun _ => h3, fun h => absurd h1 h, fun h => absurd h1 h, fun _ t ht => ?_⟩
-      fun c' hn => ⟨.rfl, by rcases hc with hc | hc <;> simp [hc, Ne.symm hn], fun _ _ h => h⟩
-    · cases clk with
-      | none => exact hord
-      | some q => exact (h5 q.1 q.2 rfl).2.2.1
-    · cases clk with
-      | none => cases ht
-      | some q => cases ht; exact (h5 q.1 q.2 rfl).2.1
-    · refine hl y ?_
-      cases clk with
-      | none =>
-        have : only p u.r u.l known t = only p u.r u.l known 0 := hp'.clock _ _ _ 0 t (hk rfl)
-        simpa [this] using hy
-      | some q => exact hy
-    · cases clk with
-      | none => cases ht
-      | some q => cases ht; exact (h5 q.1 q.2 rfl).2.2.2
+      ⟨rfl, ⟨h2.1, h2.2, h2.3⟩, hord, ?_, hl, fun _ => h3, fun h => absurd h1.1 h, fun h => absurd h1.1 h⟩
+      fun c' hn => ⟨.rfl, by simp [hc, Ne.symm hn], fun _ _ h => h⟩
+    cases clk with
+    | none => exact Nat.zero_le _
+    | some t => exact h4 t rfl
   case onceMore c x u v known t g hx hp hl hg =>
     have h := (i.conns c x hx).2
     simp only [hp, PhaseOk] at h
@@ -277,21 +268,21 @@ theorem Ok.step (hp' : Honest p) {d₀ : D} {todo : List (List R)} {s s' : S R D
         fun c' hn => ⟨ne_some hr hn, ne_some hc hn, fun h => by rw [hr] at h; cases h; exact absurd rfl hn⟩
     · simp only [S.opens, beq_eq_false_iff_ne.mpr hr, Bool.false_eq_true, ite_false]
       exact i.quiet ⟨rfl, rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, rfl, rfl⟩ rfl ⟨rfl, Nat.le_refl _, i.gave⟩ hx rfl rfl ⟨hr, by simp [S.setConn]⟩ fun c' hn => ⟨.rfl, ne_some hc hn, fun _ _ h => h⟩
-  case right c x r l sec hx hp hr hs hw =>
+  case right c x r l sec chg hx hp hr hs hw =>
     have h := (i.conns c x hx).2
     simp only [hp, PhaseOk] at h
     obtain ⟨h1, h2, h3⟩ := h
     have hg := List.getElem?_eq_getElem (l := s.segs) (i := s.last) (by have := i.batch.ne; simp only [S.last]; omega)
     refine i.quiet ⟨rfl, rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, rfl, rfl⟩ rfl ⟨rfl, Nat.le_refl _, i.gave⟩ hx rfl rfl
-      ⟨rfl, ⟨h2, Nat.le_refl _, fun h => ⟨not_lost _, fun _ => ?_⟩⟩, ⟨by simp, fun _ => ⟨_, hg, by simp⟩⟩, fun _ => h1.2, by simp⟩
+      ⟨⟨rfl, h1.2⟩, ⟨h2, Nat.le_refl _, fun h => ⟨not_lost _, fun _ => ?_⟩⟩, ⟨by simp, fun _ => ⟨_, hg, by simp⟩⟩, by simp⟩
       fun c' hn => ⟨by simp [hr, Ne.symm hn], .rfl, fun h => by simp [hr] at h⟩
     simp only [show sec ≠ 0 from Nat.pos_iff_ne_zero.mp h, ite_false]; exact Nat.le_refl _
   case reserve c x u known clk y g hx hp hc hu hg =>
     have h := (i.conns c x hx).2
     simp only [hp, PhaseOk] at h
-    obtain ⟨h1, h2, h3, h4, h5⟩ := h
+    obtain ⟨h1, h2, h3, h4⟩ := h
     refine i.quiet ⟨rfl, rfl⟩ ⟨rfl, rfl⟩ ⟨rfl, rfl, rfl⟩ rfl ⟨rfl, Nat.le_refl _, i.gave⟩ hx rfl rfl
-      ⟨h1, ⟨h2.1, h2.2, h2.3⟩, ⟨fun k hk => ?_, fun hgen => ⟨g, hg, fun k hk => ?_⟩⟩, h4, h5⟩ fun c' hn => ⟨.rfl, .rfl, fun h => by rw [h1] at h; cases h; exact absurd rfl hn⟩
+      ⟨h1, ⟨h2.1, h2.2, h2.3⟩, ⟨fun k hk => ?_, fun hgen => ⟨g, hg, fun k hk => ?_⟩⟩, h4⟩ fun c' hn => ⟨.rfl, .rfl, fun h => by rw [h1.1] at h; cases h; exact absurd rfl hn⟩
     · rcases List.mem_append.mp hk with hk | hk
       · exact List.mem_cons_of_mem _ (h3.1 k hk)
       · simp only [List.mem_singleton] at hk; subst hk; exact List.mem_cons_self
@@ -332,43 +323,47 @@ theorem Ok.step (hp' : Honest p) {d₀ : D} {todo : List (List R)} {s s' : S R D
     have k : Keep p s { s with batch := none, synced := n, dur := n } := .still rfl ⟨rfl, rfl⟩ (Nat.le_of_lt h1) (Nat.le_refl _) ⟨rfl, Nat.le_refl _⟩
     have m : Mine p s { s with batch := none, synced := n, dur := n } c := by same
     exact k.phase m (i.conns c x hx).2
-  case free c x u v d known chg clk hx hp hl hw hk =>
+  case free c x u v d known chg clk b hx hp hl hb hw hk =>
     have h := (i.conns c x hx).2
     simp only [hp, PhaseOk] at h
     obtain ⟨h1, _, _, h4, _⟩ := h
     obtain ⟨g, h5, _⟩ := h4 hl
     have hv : v ≤ s.last := by simp only [S.last]; grind
     rw [S.placed, after_good]
-    exact i.add (v := v) rfl rfl ⟨rfl, rfl⟩ ⟨rfl, rfl, rfl⟩ rfl ⟨rfl, Nat.le_refl _, ig⟩ (latest_le (p := p) (i.upTo_le a.clock hv)) hx rfl rfl (after_phase h1)
-      fun c' _ => ⟨.rfl, .rfl, fun _ _ h => h, fun _ g hg => latest_le (p := p) fun e he => hg.2 e (order_sub _ e he)⟩
-  case place c x u v known t hx hp hl hc h1' h2' =>
+    exact i.add (v := v) rfl rfl ⟨rfl, rfl⟩ ⟨rfl, rfl, rfl⟩ rfl ⟨rfl, Nat.le_refl _, ig⟩ (hpt hv _) hx rfl rfl (after_phase h1)
+      fun c' _ => ⟨.rfl, .rfl, fun _ _ h => h, fun _ g hg => hpc hv _ g hg⟩
+  case place c x u v known t b hx hp hl hc hb h1' h2' =>
     have h := (i.conns c x hx).2
     simp only [hp, PhaseOk] at h
-    obtain ⟨h1, _, _, _, _, _, _, h8, _⟩ := h
+    obtain ⟨h1, _, _, h4, _, _, _, h8, _⟩ := h
+    obtain ⟨g, h5, _⟩ := h4 hl
+    have hv : v ≤ s.last := by simp only [S.last]; grind
+    rw [hb] at h8
     rw [S.placed, after_good]
-    exact i.add (v := v) rfl rfl ⟨rfl, rfl⟩ ⟨rfl, rfl, rfl⟩ rfl ⟨rfl, Nat.le_refl _, ig⟩ (Nat.le_trans h8 (Nat.le_max_right _ _)) hx rfl rfl (after_phase h1)
+    exact i.add (v := v) rfl rfl ⟨rfl, rfl⟩ ⟨rfl, rfl, rfl⟩ rfl ⟨rfl, Nat.le_refl _, ig⟩ (Nat.max_le.mpr ⟨Nat.le_trans h8 (Nat.le_max_right _ _), hpt hv _⟩) hx rfl rfl (after_phase h1)
       fun c' _ => ⟨.rfl, .rfl, fun _ _ h => h, fun h => by simp [hc] at h⟩
-  case readOver c x u v known clk gave g hx hp hg hu h1' h2' hw =>
+  case placeLate c x u v known t b hx hp hl hc hb =>
+    have h := (i.conns c x hx).2
+    simp only [hp, PhaseOk] at h
+    obtain ⟨h1, _, _, h4, _⟩ := h
+    obtain ⟨g, h5, _⟩ := h4 hl
+    have hv : v ≤ s.last := by simp only [S.last]; grind
+    rw [S.placed, after_good]
+    exact i.add (v := v) rfl rfl ⟨rfl, rfl⟩ ⟨rfl, rfl, rfl⟩ rfl ⟨rfl, Nat.le_refl _, ig⟩ (hpt hv _) hx rfl rfl (after_phase h1)
+      fun c' _ => ⟨.rfl, .rfl, fun _ _ h => h, fun h => by simp [hc] at h⟩
+  case readOver c x u v known clk gave g b T late ex hx hp hg hu hb h1' hT hl hw =>
     have hcx := i.conns c x hx
     have h := hcx.2
     simp only [hp, PhaseOk] at h
     obtain ⟨hc, _, h3, h4, _⟩ := h
-    have hword : let w := if clk.isSome then s.gave.modify x.worker (max (clk.getD (max (s.latest s.last) gave))) else s.gave
-        s.gave.length = w.length ∧ s.gaveMax ≤ w.foldl max 0 ∧ w.foldl max 0 ≤ s.now ∧ clk.getD (max (s.latest s.last) gave) ≤ max (s.time s.last) (w.foldl max 0) := by
-      cases clk with
-      | none =>
-        refine ⟨rfl, Nat.le_refl _, ig, ?_⟩
-        have := latest_le (p := p) (i.upTo_le a.clock (Nat.le_refl _))
-        have := h3.1
-        simp only [S.gaveMax, Option.getD_none, Option.isSome_none, Bool.false_eq_true, ite_false] at *
-        omega
-      | some t =>
-        have := foldl_max_modify (a := 0) (t := t) hcx.1
-        have := h4 t rfl
-        simp only [S.gaveMax, Option.getD_some, Option.isSome_some, ite_true, List.length_modify, true_and] at *
-        omega
-    generalize clk.getD (max (s.latest s.last) gave) = T at *
-    generalize (if clk.isSome then s.gave.modify x.worker (max T) else s.gave) = W at *
+    have hword : let w := s.gave.modify x.worker (max (block b.clock clk))
+        s.gave.length = w.length ∧ s.gaveMax ≤ w.foldl max 0 ∧ w.foldl max 0 ≤ s.now ∧ T ≤ max (s.time s.last) (w.foldl max 0) := by
+      have h5 := foldl_max_modify (a := 0) (t := block b.clock clk) hcx.1
+      have h6 := block_le b.clock clk
+      have h7 := h3.1
+      simp only [S.gaveMax, List.length_modify, true_and] at *
+      omega
+    generalize s.gave.modify x.worker (max (block b.clock clk)) = W at *
     rw [S.placed, after_good]
     by_cases hr : s.right = some c
     · simp only [S.opens, hr, beq_self_eq_true, ite_true]
@@ -377,12 +372,10 @@ theorem Ok.step (hp' : Honest p) {d₀ : D} {todo : List (List R)} {s s' : S R D
     · simp only [S.opens, beq_eq_false_iff_ne.mpr hr, Bool.false_eq_true, ite_false]
       exact i.add (v := s.last) rfl rfl ⟨rfl, rfl⟩ ⟨rfl, rfl, rfl⟩ rfl ⟨hword.1, hword.2.1, hword.2.2.1⟩ hword.2.2.2 hx rfl rfl (after_phase ⟨hr, by simp [S.setConn]⟩)
         fun c' hn => ⟨.rfl, ne_some hc hn, fun _ _ h => h, fun h => by rw [hc] at h; cases h; exact absurd rfl hn⟩
-  case publish c x u v known clk gave g hx hp hg hu h1' h2' hw =>
+  case publish c x u v known clk gave g b T late ex hx hp hg hu hb h1' hT hl hw =>
     have h := (i.conns c x hx).2
     simp only [hp, PhaseOk] at h
     have hc := h.1
-    generalize clk.getD (max (s.latest s.last) gave) = T at *
-    generalize only p u.r u.l known T = b at *
     have hd : ∀ x, x ∉ b.writes.map (·.1) → Tables.get (Tables.put g.d b.writes) x = Tables.get g.d x := Lawful.keep _ _
     rw [after_good]
     by_cases hr : s.right = some c
@@ -430,7 +423,7 @@ theorem Ok.step (hp' : Honest p) {d₀ : D} {todo : List (List R)} {s s' : S R D
     · rcases List.mem_append.mp he with he | he
       · exact i.endsLe e he
       · simp only [List.mem_singleton] at he; omega
-    · refine k.phase ⟨.rfl, .rfl, fun h => by simp [hc] at h, fun _ u known hu hh => ⟨hh.1, fun h => ?_⟩, fun h => by simp [hc] at h⟩ (i.conns c x hx).2
+    · refine k.phase ⟨.rfl, .rfl, fun h => by simp [hc] at h, fun _ u known hu hh => ⟨hh.1, fun h => ?_⟩⟩ (i.conns c x hx).2
       exact absurd h (by show u.gen ≠ s.gen + 1; omega)
   case die w cl ri re hc hr =>
     have k : Keep p s { s with closing := cl, right := ri, reserved := re, conns := s.conns.map fun x => if x.worker == w then { x with phase := .idle, queue := [] } else x } :=

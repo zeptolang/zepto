@@ -1,4 +1,5 @@
 import Cases
+import CommitCases
 import Reclaim
 open Cores
 
@@ -24,6 +25,7 @@ def good : List Case := [
   ⟨"good: connections break, runs are given up", [[.add, .get], [.paid]], { ticks := 0, fails := 1, kills := 1, powers := 1, odd := 2 }, {}, ""⟩,
   ⟨"good: once, ask", [[.once], [.ask, .get], [.add]], { ticks := 0, fails := 1, kills := 1 }, {}, ""⟩]
 
+/-- `build/small [MAX] [long]` -/
 def main (args : List String) : IO UInt32 := do
   let max := (args[0]?.bind (·.toNat?)).getD 1000000
   let mut bad := 0
@@ -31,4 +33,5 @@ def main (args : List String) : IO UInt32 := do
   let reclaim (twice : Bool) (n : Nat) := walk Reclaim.pinit (Reclaim.pnext twice n) Reclaim.broken max
   unless ← report "freeing: the number is read out of the version (mc_begin)" "FREED" max (reclaim false 6) do bad := bad + 1
   unless ← report "freeing: and compared once more" "" max (reclaim true 12) do bad := bad + 1
+  for c in Commit.mistakes max ++ Commit.goods max ++ (if args.contains "long" then Commit.longs max else []) do unless ← c do bad := bad + 1
   return if bad == 0 then 0 else 1

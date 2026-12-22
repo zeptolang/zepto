@@ -65,7 +65,12 @@ structure Exec (R L O : Type) where
   out : O
   next : Option L
   before : List Id
+  /-- the clock that it has read, if that is not its place in time (`t`): exception E1 of the design in `Commit.lean`; never in this file -/
+  late : Option Nat
   deriving Repr, BEq, Hashable
+
+/-- The clock that a section has read. -/
+abbrev Exec.clk (e : Exec R L O) : Nat := e.late.getD e.t
 
 /-- The tables after a number of changes, the change that made them, and the sections that saw them and changed nothing,
 in the order in which they ran. `cap`: when the lock was taken for the next change. The list of all segments is the
@@ -265,14 +270,14 @@ def step (p : Prog R D L O) (rules : Rules) (s : St R D L O) : Act → Option (S
       if a.new.isSome || (a.next.isSome && !p.reads r && rules.tryStops) then
         some (s.setConn c { x with phase := .ready r (p.start r) 0 true none }) -- from the start of the route, under the lock
       else
-        let e : Exec R L O := ⟨(c, x.req, sec), r, l, t, false, a.out, a.next, before⟩
+        let e : Exec R L O := ⟨(c, x.req, sec), r, l, t, false, a.out, a.next, before, none⟩
         let x := x.after rules ⟨e.id, a.out, true, k, s.gen, false⟩ r sec (!p.reads r && rules.tryStops) a.next
         some { s.setConn c x with segs := modifyAt s.segs k fun g => { g with reads := g.reads ++ [e] } }
     | .locked r l sec _ t0 clk before =>
       let g ← s.segs[s.last]?
       let t := clk.getD s.now
       let a := p.sect r l g.d t
-      let e : Exec R L O := ⟨(c, x.req, sec), r, l, t, a.new.isSome, a.out, a.next, before⟩
+      let e : Exec R L O := ⟨(c, x.req, sec), r, l, t, a.new.isSome, a.out, a.next, before, none⟩
       match a.new with
       | some d =>
         let x := x.after rules ⟨e.id, a.out, false, s.last + 1, s.gen, false⟩ r sec (!p.reads r) a.next
@@ -369,7 +374,7 @@ anything else than what is written in it. -/
 def serial [BEq O] [BEq L] (p : Prog R D L O) (d : D) : List (Exec R L O) → Option D
   | [] => some d
   | e :: es =>
-    let a := p.sect e.r e.l d e.t
+    let a := p.sect e.r e.l d e.clk
     if a.out == e.out && a.next == e.next && a.new.isSome == e.changed then serial p (a.new.getD d) es else none
 
 /-- The order of all sections that count. -/

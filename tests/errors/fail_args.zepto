@@ -1,0 +1,24 @@
+# `fail` takes a message, or a status and a message, and nothing by name
+route GET "/a" () -> str {
+    fail(429, "slow down", headers={"Retry-After": "7"})
+}
+
+route GET "/b" () -> str {
+    fail("no", status=404)
+}
+
+route GET "/c" () -> str {
+    fail(404, 5)
+}
+
+route GET "/d" () -> str {
+    fail("404", "no")
+}
+
+route GET "/e" () -> str {
+    fail(404, "no", "more")
+}
+
+fn main() {
+    serve(port=8080)
+}

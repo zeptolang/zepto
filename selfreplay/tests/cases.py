@@ -182,6 +182,23 @@ def limit():  # ulimit -f must not end the service
     with s: assert s.ask("POST", "/n?text=a") == (200, "1"), open(s.w + "/err").read()
     has(open(s.w + "/err").read(), "recording stopped")
 
+def window():  # the file may not grow just where a route is thrown away for its password, or begins again: no error of the route would be caught there
+    # (the runtime of tests/test_runtime.sh ends a service that allocates there; the ordinary one would do so only without memory)
+    s = Service("window", 'route POST "/b" (req: Request) -> int { return len(req.body) }\nroute POST "/login" (password: str) -> int { return len(hash_password(password)) }\n' + MAIN)
+    most = 256 << 10; runs = 0  # the file grows by so much at a time
+    s.pre = [sys.executable, "-c", f"import os, resource, sys; resource.setrlimit(resource.RLIMIT_FSIZE, ({most}, {most})); os.execv(sys.argv[1], sys.argv[1:])"]
+    def run(n, login):  # how long the log is then
+        nonlocal runs; runs += 1; s.rec = s.env["ZEPTO_RECORD"] = f"{s.w}/rec{runs:03}"
+        with s:
+            assert s.ask("POST", "/b", b"z" * n) == (200, str(n))
+            if login: assert s.ask("POST", "/login?password=q")[0] == 200
+            assert s.p.poll() is None
+        assert s.p.returncode == 0, open(s.w + "/err").read(); return os.path.getsize(s.rec + "/000001.zrec")
+    before, behind = (run(100000, login) - 100000 for login in (False, True)); assert before < behind < 4000, (before, behind)
+    sizes = range(most - behind // 8 * 8 - 64, most - before + 64, 8)  # the login lies over the end of the window, each time 8 bytes later
+    for n in sizes: run(n, True)
+    err = open(s.w + "/err").read(); stopped = err.count("recording stopped: file too large; the program goes on without it"); assert 5 < stopped < len(sizes), (stopped, len(sizes), err[-2000:])
+
 def folder():  # two processes in one folder
     a = Service("folder", 'table N { v: str }\nroute POST "/n" (req: Request) -> int { return N.add(v=req.body).id }\n' + MAIN, mb=4); b = Service("folder2", open(a.main).read(), mb=4, rec=a.rec)
     with a, b:
@@ -414,7 +431,7 @@ def shapes():  # what the tools put in the place of a secret fits: an enum stays
     with s: s.ask("POST", "/talk?session=2026&day=2026-12-22&pin=7391"); s.ask("POST", "/talk?session=main&day=2026-12-23&pin=7392"); s.ask("GET", "/day?id=1"); s.ask("GET", "/day?id=2")
     made = set()
     for run in (3, 4, 4):
-        t = f"{s.w}/{run}_test.zepto"; code, out = tool("replay", "--at", str(run), "--test", t, s.rec, s.main); test = open(t).read(); has(out, "with the same error at the same place (tried)", "at main.zepto:", f"{time.gmtime().tm_year}-"); has(test, "2026-12-2"); lacks(test, "739"); made.add(re.search(r'pin="(\d{4})"', test)[1])
+        t = f"{s.w}/{run}_test.zepto"; code, out = tool("replay", "--at", str(run), "--test", t, s.rec, s.main); test = open(t).read(); has(out, "with the same error at the same place (tried)", "at main.zepto:", f"{time.gmtime().tm_year}-"); has(test, "2026-12-2"); lacks(test, "7391", "7392"); made.add(re.search(r'pin="(\d{4})"', test)[1])
     assert len(made) > 1, "a made-up PIN is always the same: it can be found by trying"
 
 def letters():  # passwords and tokens in any alphabet, in each way in which a client may write them
@@ -777,7 +794,7 @@ def interrupted():  # Ctrl-C and TERM at any moment: no folder with a copy of th
     while running() and time.time() < end: time.sleep(0.2)
     assert not running(), running()
 
-ALL = [near, cuts, interrupted, hashes, rows, killed, tests, secrets, passwords, bodies, files, limit, folder, endless, later, everys, exported, itself, pauses, pruned, places, open_stream, kept, forms, holes, two, overtaken, live, first_env, asked, chain, nested, shapes, letters, ends, more, bounded, unread, unlisted, memory, unwritten, filling, crowded, hashed, refused]
+ALL = [near, cuts, interrupted, hashes, rows, killed, tests, secrets, passwords, bodies, files, limit, window, folder, endless, later, everys, exported, itself, pauses, pruned, places, open_stream, kept, forms, holes, two, overtaken, live, first_env, asked, chain, nested, shapes, letters, ends, more, bounded, unread, unlisted, memory, unwritten, filling, crowded, hashed, refused]
 def one(f):
     for k in range(8):
         try: f(); return None

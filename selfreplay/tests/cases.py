@@ -270,6 +270,9 @@ def holes():  # a log in the middle is missing, empty or damaged: never "all is 
         code, out = tool("replay", f"{s.rec}/{logs[2]}", s.main); has(out, "GET /bug  (route")
     open(second, "wb").write(keep); last = f"{s.rec}/{logs[-1]}"; keep = open(last, "rb").read(); os.remove(last)
     code, out = tool("diff", s.main, other, s.rec); assert code == 3, out; has(out, f"the log that followed {int(logs[-2][:6])} is missing")
+    for what in (keep[:32], keep[:32] + bytes((256 << 10) - 32)):  # killed when it had just begun this log: nothing is missing
+        open(last, "wb").write(what); code, out = tool("diff", s.main, other, s.rec); assert code == 0, out; lacks(out, "NOT ALL")
+    open(last, "wb").write(keep[:32] + bytes(len(keep) + (256 << 10))); code, out = tool("diff", s.main, other, s.rec); assert code == 3, out
     open(last, "wb").write(keep); open(f"{s.rec}/{int(logs[-1][:6]) + 1:06d}.zrec", "wb").write(keep[:24] + b"another!" + bytes(5000))
     code, out = tool("replay", s.rec, s.main); assert code == 0, out; has(out, "GET /bug  (route"); lacks(out, "NOT ALL")
 
@@ -280,6 +283,17 @@ def two():  # the logs of two processes that take turns: those of one follow eac
         for i in range(420): (a if i % 3 else b).ask("POST", "/n", os.urandom(4000).hex().encode())
         a.ask("GET", "/bug")
     code, out = tool("replay", a.rec, a.main); assert code == 0, out; has(out, "2 processes are recorded", "GET /bug  (route"); lacks(out, "NOT ALL")
+
+def live():  # the tools beside a service that records on: they see a beginning of the run, and nothing is missing in it
+    s = Service("live", 'table N { v: str }\nroute POST "/n" (req: Request) -> int { return N.add(v=req.body[:20]).id }\n' + MAIN, mb=4); end = False
+    def load():
+        while not end: s.ask("POST", "/n", os.urandom(20000).hex().encode())
+    with s:
+        ts = [threading.Thread(target=load) for _ in range(2)]; [t.start() for t in ts]
+        try:
+            for _ in range(8): code, out = tool("replay", s.rec, s.main); assert code == 0, out; has(out, "POST /n"); lacks(out, "NOT ALL", "DIFFERENT", "stored other rows")
+        finally: end = True; [t.join() for t in ts]
+    assert "000001.zrec" not in os.listdir(s.rec), "nothing was deleted"
 
 def first_env():  # a run that began in a log that is gone is the first in a later log that asks for a variable
     s = Service("first_env", 'table N { v: str }\nlet go = false\nroute GET "/slow" () -> Events {\n    send("a")\n    while not go { sleep(0.02) }\n    N.add(v=env("GREETING") ?? "none")\n    send("b")\n}\nroute POST "/n" (req: Request) -> int { return N.add(v=req.body).id }\nroute POST "/go" () -> int {\n    go = true\n    return 1\n}\nroute GET "/g" () -> str { return env("GREETING") ?? "none" }\n' + MAIN, mb=4, env={"GREETING": "hello"})
@@ -339,7 +353,7 @@ class Up(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 up = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Up); upstream = up.server_address[1]; threading.Thread(target=up.serve_forever, daemon=True).start()
 
-ALL = [rows, killed, tests, secrets, passwords, bodies, files, limit, folder, endless, later, everys, exported, itself, pauses, pruned, places, open_stream, kept, forms, holes, two, first_env, asked, chain, nested]
+ALL = [rows, killed, tests, secrets, passwords, bodies, files, limit, folder, endless, later, everys, exported, itself, pauses, pruned, places, open_stream, kept, forms, holes, two, live, first_env, asked, chain, nested]
 def one(f):
     for k in range(8):
         try: f(); return None

@@ -630,8 +630,6 @@ static void put_nonce(u8 *plain) {
     random_bytes(plain + 8, 12);
     memset(plain + 20, 0, 4);
     memcpy(plain + 24, &w.process, 8);
-    memcpy(w.c.nonce, plain + 8, 12);
-    w.c.at = -1;
 }
 
 // The log that a process writes is locked: another one that records into the same folder does not delete it.
@@ -661,21 +659,38 @@ static __attribute__((noinline)) i64 highest(Str *dir) {
     return top;
 }
 
+static void close_log(void) {
+    if (!w.map) return;
+    sys_munmap(w.map, WIN);
+    w.map = 0;
+    sys_call(46, 201, w.fd, w.pos, 0, 0, 0, 0); // ftruncate
+    sys_close(w.fd);
+    w.fd = -1;
+}
+
 static bool new_log(void) {
     u8 plain[PLAIN];
     put_nonce(plain);
     HEAP_BEGIN;
-    i64 top = highest(w.dir), before = w.no; // before: the last log of this process, or 0. A player sees by it that none is missing.
+    i64 no = highest(w.dir), before = w.no; // before: the last log of this process, or 0. A player sees by it that none is missing.
     HEAP_END;
-    if (top > w.no) w.no = top;
-    for (;;) {
-        w.no++;
-        w.fd = sys_open(cpath(numbered(w.dir, w.no, ".zrec")), oflags(L_CREAT | L_RDWR | L_CLOEXEC | 0x80, D_CREAT | D_RDWR | D_CLOEXEC | 0x800), 0600); // O_EXCL
-        if (w.fd != -17) break; // EEXIST
+    if (before > no) no = before;
+    i64 fd;
+    do fd = sys_open(cpath(numbered(w.dir, ++no, ".zrec")), oflags(L_CREAT | L_RDWR | L_CLOEXEC | 0x80, D_CREAT | D_RDWR | D_CLOEXEC | 0x800), 0600); // O_EXCL
+    while (fd == -17); // EEXIST
+    for (int i = 0; fd >= 0 && i < 1000 && lock(fd) < 0; i++) {} // another process may be looking at it just now
+    i64 r = fd < 0 ? fd : pwrite_all(fd, plain, PLAIN, 0);
+    if (r < 0) {
+        if (fd >= 0) sys_close(fd);
+        return rec_abort(rt_sprintf("%s: %s", numbered(w.dir, no, ".zrec"), rt_errno_text(-r))), false;
     }
-    for (int i = 0; w.fd >= 0 && i < 1000 && lock(w.fd) < 0; i++) {} // another process may be looking at it just now
-    i64 r = w.fd < 0 ? w.fd : pwrite_all(w.fd, plain, PLAIN, 0);
-    if (r < 0) return rec_abort(rt_sprintf("%s: %s", numbered(w.dir, w.no, ".zrec"), rt_errno_text(-r))), false;
+    if (w.map) { // only now, when it exists, the log before it says that another one follows: a kill -9 in between leaves no riddle
+        event(K_NEXT, 0, false);
+        if (!rec_on) return sys_close(fd), false;
+        close_log();
+    }
+    w.fd = fd, w.no = no;
+    memcpy(w.c.nonce, plain + 8, 12), w.c.at = -1;
     if (!window(0)) return false;
     w.pos = PLAIN, w.head = 0;
     w.nenvs = 0, w.first = w.runs;
@@ -687,15 +702,6 @@ static bool new_log(void) {
     end();
     w.told = 0;
     return true;
-}
-
-static void close_log(void) {
-    if (!w.map) return;
-    sys_munmap(w.map, WIN);
-    w.map = 0;
-    sys_call(46, 201, w.fd, w.pos, 0, 0, 0, 0); // ftruncate
-    sys_close(w.fd);
-    w.fd = -1;
 }
 
 // The state that this log begins with. lines: the counter of the running process (journal.c), or -1 for one that starts.
@@ -826,9 +832,7 @@ void rec_turn(bool busy) {
         return;
     }
     HEAP_BEGIN;
-    event(K_NEXT, 0, false);
-    if (rec_on) close_log();
-    if (rec_on && new_log()) {
+    if (new_log()) {
         for (i64 at = 0; at < w.pro_n;) { // what main did
             i64 n;
             memcpy(&n, w.pro + at, 8);
@@ -979,6 +983,15 @@ static i64 log_before(const u8 *f, i64 n) {
     return (i64)rnum(&in);
 }
 
+// A log in which nothing stands but its head: the service was killed when it had just begun it, or goes on while the log was copied.
+static bool only_begun(const u8 *f, i64 n) {
+    if (n > WIN || (n >= PLAIN + 8 && word(f + PLAIN))) return false;
+    for (i64 i = PLAIN + 128; i < n; i++) { // (the first record gets its length last)
+        if (f[i]) return false;
+    }
+    return true;
+}
+
 static void read_log(const u8 *f, i64 n, bool follows) {
     static i64 cur;
     pl.full = false;
@@ -1106,6 +1119,7 @@ static void play_start(Str *log) {
     u64 process = 0;
     pl.nos = sys_mmap(8 * MAX_LOGS);
     i64 top = highest(pl.dir), lost = 0;
+    bool begun = false; // the last log of this process is only begun
     if (top < pl.log) top = pl.log;
     for (i64 no = pl.log; nfiles < MAX_LOGS && no <= top; no++) { // this log, and those that the same process wrote after it
         Str *path = numbered(pl.dir, no, ".zrec");
@@ -1120,6 +1134,7 @@ static void play_start(Str *log) {
             sys_munmap(f, (u64)n + 16);
             continue;
         }
+        if (nfiles && (begun = only_begun(f, n))) continue;
         memcpy(c.nonce, f + 8, 12), c.at = -1;
         i64 damaged = decrypt(f, n, &c);
         if (nfiles && log_before(f, n) != pl.nos[nfiles - 1]) { // a hole: what is behind it does not follow from what is known
@@ -1138,7 +1153,7 @@ static void play_start(Str *log) {
         if (pass == 0) pl.ev = sys_mmap((u64)(pl.nev + 1) * sizeof(Ev));
     }
     if (lost) pl.hole = rt_sprintf("a log between %d and %d is missing or cannot be read; log %d by itself, given instead of the folder, plays what is behind it", pl.nos[nfiles - 1], lost, lost);
-    else if (pl.full && !pl.damaged) pl.hole = rt_sprintf("the log that followed %d is missing or cannot be read", pl.nos[nfiles - 1]);
+    else if (pl.full && !begun && !pl.damaged) pl.hole = rt_sprintf("the log that followed %d is missing or cannot be read", pl.nos[nfiles - 1]);
     i64 nr = pl.nruns + 2;
     pl.head = sys_mmap(8 * (u64)nr), pl.ans = sys_mmap(8 * (u64)nr), pl.made = sys_mmap(8 * (u64)nr), pl.answered = sys_mmap((u64)nr), pl.finished = sys_mmap((u64)nr), pl.held = sys_mmap((u64)nr), pl.want = sys_mmap((u64)nr);
     pl.kept = sys_mmap(65536 * sizeof(struct Kept));

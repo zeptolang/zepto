@@ -58,10 +58,16 @@ snapshot() {
     [ -d "$dir" ] || { only=$(basename "$recording") dir=$(dirname "$recording"); }
     [ -f "$dir.key" ] || say "there is no $dir.key; without it the recording cannot be read"
     mkdir "$tmp/rec"
-    for f in "$dir"/*.zrec; do
-        t=${f%.zrec}.tables
-        [ ! -f "$t" ] || ln "$t" "$tmp/rec/" 2> /dev/null || ln -s "$(cd "$dir" && pwd)/$(basename "$t")" "$tmp/rec/"
-        [ ! -f "$f" ] || cp "$f" "$tmp/rec/" 2> /dev/null || rm -f "$tmp/rec/$(basename "$f")"
+    names=$(ls "$dir" | sed -n 's/^\([0-9]*\)\.zrec$/\1/p' | sort -r) # the newest first: what is deleted meanwhile leaves no hole
+    for n in $names; do
+        # the log before its state: the service makes the state first and names it in the log then
+        cp "$dir/$n.zrec" "$tmp/rec/" 2> /dev/null || { rm -f "$tmp/rec/$n.zrec"; continue; }
+        t=$dir/$n.tables
+        [ ! -f "$t" ] || ln "$t" "$tmp/rec/" 2> /dev/null || ln -s "$(cd "$dir" && pwd)/$n.tables" "$tmp/rec/"
+        [ -f "$dir/$n.zrec" ] || rm -f "$tmp/rec/$n".* # deleted while it was copied
+    done
+    for n in $(ls "$dir" | sed -n 's/^\([0-9]*\)\.zrec$/\1/p'); do # begun meanwhile: its head says that the one before it is whole
+        case " $(echo $names) " in *" $n "*) ;; *) head -c 32 "$dir/$n.zrec" > "$tmp/rec/$n.zrec" 2> /dev/null || rm -f "$tmp/rec/$n.zrec" ;; esac
     done
     cp "$dir.key" "$tmp/rec.key" || exit 2
     shown=$dir recording=$tmp/rec${only:+/$only}

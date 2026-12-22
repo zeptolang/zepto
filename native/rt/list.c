@@ -18,6 +18,10 @@ List *list_new(i64 len, i64 esz, int kind) {
     return l;
 }
 
+// The header of a list that lies inside a new struct (selfgen/embed.zepto). Nobody uses `from` afterwards.
+void list_put(List *at, List *from) { *at = *from; }
+void list_put_empty(List *at, i64 esz, int kind) { *at = (List){.esz = (int)esz, .kind = kind}; }
+
 static __attribute__((noinline)) void grow(List *l, i64 need) {
     if (need <= l->cap) return;
     i64 cap = l->cap < 8 ? 8 : l->cap * 2;

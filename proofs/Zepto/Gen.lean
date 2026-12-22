@@ -66,7 +66,8 @@ def headsOf (p : Prog) : Heads := Id.run do
     rank := rank + 1
   return out
 
-/-- Registers with one assignment that is a copy, a constant or a header word: what they equal as long as nothing changes it. -/
+/-- Registers with one assignment that is a copy, a constant, a register and a constant added, or a header word: what they equal
+as long as nothing changes it. -/
 def oneDefs (f : Code) (params : List Nat) : HashMap Nat Term := Id.run do
   let mut defs : HashMap Nat Nat := {}
   for p in params do defs := defs.insert p 1
@@ -84,16 +85,21 @@ def oneDefs (f : Code) (params : List Nat) : HashMap Nat Term := Id.run do
   let mut const : HashMap Nat W := {}
   for b in f.blocks do for i in b do
     if let some d := i.dst then if one d && (i.op == "const" || i.op == "fconst") then const := const.insert d (BitVec.ofInt 64 i.imm)
+  let mut adds : HashMap Nat Term := {}  -- the address of a list inside a struct
+  for b in f.blocks do for i in b do
+    if let (some d, some a) := (i.dst, i.a) then
+      if i.op == "add" && i.b.isNone && one d && one a then adds := adds.insert d (mkAdd (.reg (root a)) (BitVec.ofInt 64 i.imm))
+  let base (r : Nat) : Term := adds.getD (root r) (.reg (root r))
   for b in f.blocks do for i in b do
     if let some d := i.dst then if one d then
       match i.op with
       | "mov" => if copy.contains d then
-          let r := root d
-          out := out.insert d (match const[r]? with | some v => .cst v | none => .reg r)
+          out := out.insert d (match const[root d]? with | some v => .cst v | none => base d)
       | "frame" => out := out.insert d (.sym frameSym (8 * i.imm))
       | "const" | "fconst" => out := out.insert d (.cst (BitVec.ofInt 64 i.imm))
+      | "add" => if let some t := adds[d]? then out := out.insert d t
       | "load" => if i.hdr && i.b.isNone then
-          if let some a := i.a then if one a then out := out.insert d (.hdr 0 (mkAdd (.reg (root a)) (BitVec.ofInt 64 i.imm)))
+          if let some a := i.a then if one a then out := out.insert d (.hdr 0 (mkAdd (base a) (BitVec.ofInt 64 i.imm)))
       | _ => pure ()
   return out
 

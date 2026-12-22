@@ -448,7 +448,7 @@ fn field_expr(g: NG, e: Expr, x: Expr, name: str, t: Type) -> NVal {
         fail(refuse(f"`.{name}` of {st.str()}"))
     }
     let i = field_index(st.sdecl!, name)
-    let v = g.load(g.expr(x).r, 8 * i, prune(st.sdecl!.fields[i].t!))
+    let v = load_field(g, g.expr(x).r, st.sdecl!, i)
     if g.c.unwraps.get(k, false) { v = g.unwrap(v) }
     return own(g, e, br, v)
 }

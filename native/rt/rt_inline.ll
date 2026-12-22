@@ -1138,15 +1138,15 @@ declare hidden void @list_extend(ptr, ptr readonly) nounwind
 declare hidden void @list_insert(ptr, i64, i64) nounwind
 ;;@list_new @rt_alloc
 define available_externally hidden ptr @list_new(i64 %0, i64 %1, i32 %2) #0 {
-  %4 = call ptr @rt_alloc(i64 40, i32 0) nobuiltin nomerge nounwind
+  %4 = call ptr @rt_alloc(i64 32, i32 0) nobuiltin nomerge nounwind
   %5 = getelementptr inbounds i8, ptr %4, i64 8
   store i64 %0, ptr %5, align 8
   store i64 %0, ptr %4, align 8
-  %6 = getelementptr inbounds i8, ptr %4, i64 24
-  store i64 %1, ptr %6, align 8
-  %7 = sext i32 %2 to i64
-  %8 = getelementptr inbounds i8, ptr %4, i64 32
-  store i64 %7, ptr %8, align 8
+  %6 = trunc i64 %1 to i32
+  %7 = getelementptr inbounds i8, ptr %4, i64 24
+  store i32 %6, ptr %7, align 8
+  %8 = getelementptr inbounds i8, ptr %4, i64 28
+  store i32 %2, ptr %8, align 4
   %9 = icmp sgt i64 %0, 0
   br i1 %9, label %10, label %14
 
@@ -1182,8 +1182,8 @@ define available_externally hidden void @list_push(ptr %0, i64 %1) alwaysinline 
   %9 = add i64 %3, 1
   store i64 %9, ptr %0, align 8
   %10 = getelementptr inbounds i8, ptr %0, i64 24
-  %11 = load i64, ptr %10, align 8
-  %12 = icmp eq i64 %11, 8
+  %11 = load i32, ptr %10, align 8
+  %12 = icmp eq i32 %11, 8
   br i1 %12, label %13, label %17, !prof !{!"branch_weights", i32 2000, i32 1}
 
 13:                                               ; preds = %8
@@ -1206,6 +1206,21 @@ define available_externally hidden void @list_push(ptr %0, i64 %1) alwaysinline 
 }
 ;;@list_push_grow
 declare hidden void @list_push_grow(ptr, i64) nounwind
+;;@list_put @llvm.memcpy.p0.p0.i64
+define available_externally hidden void @list_put(ptr writeonly %0, ptr readonly %1) nofree norecurse nosync  willreturn #0 {
+  call void @llvm.memcpy.p0.p0.i64(ptr nonnull align 8 dereferenceable(32) %0, ptr nonnull align 8 dereferenceable(32) %1, i64 32, i1 false)
+  ret void
+}
+;;@list_put_empty @llvm.memset.p0.i64
+define available_externally hidden void @list_put_empty(ptr writeonly %0, i64 %1, i32 %2) nofree norecurse nosync  willreturn #0 {
+  %4 = trunc i64 %1 to i32
+  call void @llvm.memset.p0.i64(ptr nonnull align 8 dereferenceable(24) %0, i8 0, i64 24, i1 false)
+  %5 = getelementptr inbounds i8, ptr %0, i64 24
+  store i32 %4, ptr %5, align 8
+  %6 = getelementptr inbounds i8, ptr %0, i64 28
+  store i32 %2, ptr %6, align 4
+  ret void
+}
 ;;@list_reverse
 declare hidden void @list_reverse(ptr readonly) nofree norecurse nosync nounwind
 ;;@llvm.ceil.f64
@@ -1216,6 +1231,8 @@ declare double @llvm.copysign.f64(double, double)
 declare double @llvm.fabs.f64(double)
 ;;@llvm.floor.f64
 declare double @llvm.floor.f64(double)
+;;@llvm.memcpy.p0.p0.i64
+declare void @llvm.memcpy.p0.p0.i64(ptr noalias writeonly , ptr noalias readonly , i64, i1 immarg)
 ;;@llvm.memset.p0.i64
 declare void @llvm.memset.p0.i64(ptr writeonly , i8, i64, i1 immarg)
 ;;@llvm.sadd.with.overflow.i64

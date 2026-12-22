@@ -1,0 +1,76 @@
+base64.zepto:3:11: error: `base64` is not declared
+        print(base64.b64encode("x"))
+              ^
+    help: use `base64_encode(s)` or `base64_decode(s)`, for URLs with `url=true`
+base64.zepto:4:11: error: `base64` is not declared
+        print(base64.StdEncoding.EncodeToString("x"))
+              ^
+    help: use `base64_encode(s)` or `base64_decode(s)`, for URLs with `url=true`
+base64.zepto:5:11: error: there is no function `b64encode`
+        print(b64encode("x"), b64decode("eA=="), btoa("x"), atob("eA=="))
+              ^
+    help: use `base64_encode(s)`, for URLs `base64_encode(s, url=true)`
+base64.zepto:5:27: error: there is no function `b64decode`
+        print(b64encode("x"), b64decode("eA=="), btoa("x"), atob("eA=="))
+                              ^
+    help: use `base64_decode(s)`, for URLs `base64_decode(s, url=true)`
+base64.zepto:5:46: error: there is no function `btoa`
+        print(b64encode("x"), b64decode("eA=="), btoa("x"), atob("eA=="))
+                                                 ^
+    help: use `base64_encode(s)`, for URLs `base64_encode(s, url=true)`
+base64.zepto:5:57: error: there is no function `atob`
+        print(b64encode("x"), b64decode("eA=="), btoa("x"), atob("eA=="))
+                                                            ^
+    help: use `base64_decode(s)`, for URLs `base64_decode(s, url=true)`
+base64.zepto:6:11: error: there is no function `urlsafe_b64encode`
+        print(urlsafe_b64encode("x"), urlsafe_b64decode("eA"))
+              ^
+    help: use `base64_encode(s, url=true)`
+base64.zepto:6:35: error: there is no function `urlsafe_b64decode`
+        print(urlsafe_b64encode("x"), urlsafe_b64decode("eA"))
+                                      ^
+    help: use `base64_decode(s, url=true)`
+base64.zepto:7:11: error: there is no function `base64encode`
+        print(base64encode("x"), base64_decod("eA=="), base64Decode("eA=="), base64Encode("x"), base64UrlDecode("eA"), str_from_base64("eA=="))
+              ^
+    help: did you mean `base64_encode`?
+base64.zepto:7:30: error: there is no function `base64_decod`
+        print(base64encode("x"), base64_decod("eA=="), base64Decode("eA=="), base64Encode("x"), base64UrlDecode("eA"), str_from_base64("eA=="))
+                                 ^
+    help: did you mean `base64_decode`?
+base64.zepto:7:52: error: there is no function `base64Decode`
+        print(base64encode("x"), base64_decod("eA=="), base64Decode("eA=="), base64Encode("x"), base64UrlDecode("eA"), str_from_base64("eA=="))
+                                                       ^
+    help: use `base64_decode(s)`, for URLs `base64_decode(s, url=true)`
+base64.zepto:7:74: error: there is no function `base64Encode`
+        print(base64encode("x"), base64_decod("eA=="), base64Decode("eA=="), base64Encode("x"), base64UrlDecode("eA"), str_from_base64("eA=="))
+                                                                             ^
+    help: did you mean `base64_encode`?
+base64.zepto:7:93: error: there is no function `base64UrlDecode`
+        print(base64encode("x"), base64_decod("eA=="), base64Decode("eA=="), base64Encode("x"), base64UrlDecode("eA"), str_from_base64("eA=="))
+                                                                                                ^
+    help: use `base64_decode(s, url=true)`
+base64.zepto:7:116: error: there is no function `str_from_base64`
+        print(base64encode("x"), base64_decod("eA=="), base64Decode("eA=="), base64Encode("x"), base64UrlDecode("eA"), str_from_base64("eA=="))
+                                                                                                                       ^
+    help: use `base64_decode(s)`, for URLs `base64_decode(s, url=true)`
+base64.zepto:8:15: error: str has no method `b64encode`
+        print("x".b64encode(), "eA==".base64_decode(), "x".toBase64(), "eA==".atob(), map(btoa, ["x"]))
+                  ^
+    help: use `base64_encode(s)`, for URLs `base64_encode(s, url=true)`
+base64.zepto:8:35: error: str has no method `base64_decode`
+        print("x".b64encode(), "eA==".base64_decode(), "x".toBase64(), "eA==".atob(), map(btoa, ["x"]))
+                                      ^
+    help: use `base64_decode(s)`, for URLs `base64_decode(s, url=true)`
+base64.zepto:8:56: error: str has no method `toBase64`
+        print("x".b64encode(), "eA==".base64_decode(), "x".toBase64(), "eA==".atob(), map(btoa, ["x"]))
+                                                           ^
+    help: use `base64_encode(s)`, for URLs `base64_encode(s, url=true)`
+base64.zepto:8:75: error: str has no method `atob`
+        print("x".b64encode(), "eA==".base64_decode(), "x".toBase64(), "eA==".atob(), map(btoa, ["x"]))
+                                                                              ^
+    help: use `base64_decode(s)`, for URLs `base64_decode(s, url=true)`
+base64.zepto:8:87: error: `btoa` is not declared
+        print("x".b64encode(), "eA==".base64_decode(), "x".toBase64(), "eA==".atob(), map(btoa, ["x"]))
+                                                                                          ^
+    help: use `base64_encode(s)`, for URLs `base64_encode(s, url=true)`

@@ -1,0 +1,65 @@
+base64_own.zepto:14:22: error: there is no function `b64decode`
+        let b64decoded = b64decode(blob)
+                         ^
+    help: use `base64_decode(s)`, for URLs `base64_decode(s, url=true)`
+base64_own.zepto:15:11: error: there is no function `atob`
+        print(atob(blob), base64Encode(blob), my_b64_decod(blob), b64_tx("x"))
+              ^
+    help: use `base64_decode(s)`, for URLs `base64_decode(s, url=true)`
+base64_own.zepto:15:23: error: there is no function `base64Encode`
+        print(atob(blob), base64Encode(blob), my_b64_decod(blob), b64_tx("x"))
+                          ^
+    help: did you mean `base64_encode`?
+base64_own.zepto:15:43: error: there is no function `my_b64_decod`
+        print(atob(blob), base64Encode(blob), my_b64_decod(blob), b64_tx("x"))
+                                              ^
+    help: did you mean `my_b64_decode`?
+base64_own.zepto:15:63: error: there is no function `b64_tx`
+        print(atob(blob), base64Encode(blob), my_b64_decod(blob), b64_tx("x"))
+                                                                  ^
+    help: use `base64_encode(s)` or `base64_decode(s)`, for URLs with `url=true`
+base64_own.zepto:17:11: error: `b64_tx` is not declared
+        print(b64_tx, b64_tx("x"), btoa(b64decoded))
+              ^
+    help: did you mean `b64_txt`?
+base64_own.zepto:17:19: error: there is no function `b64_tx`
+        print(b64_tx, b64_tx("x"), btoa(b64decoded))
+                      ^
+    help: use `base64_encode(s)` or `base64_decode(s)`, for URLs with `url=true`
+base64_own.zepto:17:32: error: there is no function `btoa`
+        print(b64_tx, b64_tx("x"), btoa(b64decoded))
+                                   ^
+    help: use `base64_encode(s)`, for URLs `base64_encode(s, url=true)`
+base64_own.zepto:18:11: error: there is no function `base32_encode`
+        print(base32_encode("key"), base58_decode("key"), base62_encode(7), bas64_encode("x"), base64_encod("x"))
+              ^
+base64_own.zepto:18:33: error: there is no function `base58_decode`
+        print(base32_encode("key"), base58_decode("key"), base62_encode(7), bas64_encode("x"), base64_encod("x"))
+                                    ^
+base64_own.zepto:18:55: error: there is no function `base62_encode`
+        print(base32_encode("key"), base58_decode("key"), base62_encode(7), bas64_encode("x"), base64_encod("x"))
+                                                          ^
+base64_own.zepto:18:73: error: there is no function `bas64_encode`
+        print(base32_encode("key"), base58_decode("key"), base62_encode(7), bas64_encode("x"), base64_encod("x"))
+                                                                            ^
+    help: did you mean `base64_encode`?
+base64_own.zepto:18:92: error: there is no function `base64_encod`
+        print(base32_encode("key"), base58_decode("key"), base62_encode(7), bas64_encode("x"), base64_encod("x"))
+                                                                                               ^
+    help: did you mean `base64_encode`?
+base64_own.zepto:19:11: error: there is no function `to_base64_data_url`
+        print(to_base64_data_url("x"), base64url_to_base64("x"), base64_codec("x"), photo_base64)
+              ^
+    help: use `base64_encode(s)`, for URLs `base64_encode(s, url=true)`
+base64_own.zepto:19:36: error: there is no function `base64url_to_base64`
+        print(to_base64_data_url("x"), base64url_to_base64("x"), base64_codec("x"), photo_base64)
+                                       ^
+    help: use `base64_encode(s)` or `base64_decode(s)`, for URLs with `url=true`
+base64_own.zepto:19:62: error: there is no function `base64_codec`
+        print(to_base64_data_url("x"), base64url_to_base64("x"), base64_codec("x"), photo_base64)
+                                                                 ^
+    help: use `base64_encode(s)` or `base64_decode(s)`, for URLs with `url=true`
+base64_own.zepto:19:81: error: `photo_base64` is not declared
+        print(to_base64_data_url("x"), base64url_to_base64("x"), base64_codec("x"), photo_base64)
+                                                                                    ^
+    help: use `base64_encode(s)` or `base64_decode(s)`, for URLs with `url=true`

@@ -447,6 +447,7 @@ struct Typer {
                 }
                 if name == "send" { return [a[0], given(n("event"), quote(""))] }
                 if name == "random_token" { return [if len(a) > 0 { a[0] } else { given(n("length"), "32") }] }
+                if name == "base64_encode" or name == "base64_decode" { return [a[0], if len(a) > 1 { a[1] } else { given(n("url"), "false") }] }
                 if name == "len" { return a[:1] }
                 if name == "enumerate" { return [a[0], if len(a) > 1 { a[1] } else { given(n("start"), "0") }] }
                 if name == "sorted" {

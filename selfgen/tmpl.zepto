@@ -50,7 +50,7 @@ fn builtin_code(g: NG, e: Expr, name: str, argv: [Expr], t: Type) -> str {
                 let fname = if name == "args" or name == "env" { name + "_" } else { name }
                 return fname + "(" + all_ops + ")"
             }
-            if name in ["sha256", "today", "add_days", "days_between", "weekday", "unix_time", "hash_password", "check_password", "random_token", "now", "now_ms", "iso_time", "csv_rows", "csv_text", "quote_url", "sleep"] {
+            if name in ["sha256", "today", "add_days", "days_between", "weekday", "unix_time", "hash_password", "check_password", "random_token", "now", "now_ms", "iso_time", "csv_rows", "csv_text", "quote_url", "base64_encode", "base64_decode", "sleep"] {
                 return name + "_(" + all_ops + ")"
             }
             if name == "call" { return "call_($0, $1, $2, \"\", $3, $4)" }

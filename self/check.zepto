@@ -1214,11 +1214,12 @@ struct Checker {
                 return t
             }
             Index(p, x, _) => {
-                let t = self.check(x, none)
-                if t.k == KStr or t.k == KTuple {
-                    return self.err(p, "build a new one, or use a list", f"{t.str()} values cannot be changed")
+                let t = self.check(e, none)  # one time, with x: a second check would convert the values of a function in x again
+                let of = prune(self.types_at[expr_key(x)])
+                if of.k == KStr or of.k == KTuple {
+                    return self.err(p, "build a new one, or use a list", f"{of.str()} values cannot be changed")
                 }
-                return self.check(e, none)
+                return t
             }
             _ => return self.err(e.pos(), "", "this cannot be assigned to")
         }

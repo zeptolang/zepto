@@ -3,7 +3,7 @@
 another service how many orders there are (over connections that are open already) come in by turns; then it handles all of them
 in one turn and the disk refuses the orders (ZEPTO_TEST_FSYNC). Nobody may have been told of them, neither by a route that tries again; and no answer may
 count them, whatever the route does with the error of its fetch.
-    python3 tests/native/fetch_stored.py ZEPTO        (`ZEPTO build --native FILE -o OUT`, with a runtime made by HOOKS=OUT sh native/rt/build.sh)
+    python3 tests/native/fetch_stored.py ZEPTO        with ZEPTO_RT=OUT, a runtime made by HOOKS=OUT sh native/rt/build.sh
 The last line is STORED OK or FAILED"""
 import http.client, http.server, os, re, shutil, signal, socket, subprocess, sys, tempfile, threading, time
 here = os.path.dirname(os.path.abspath(__file__)); tmp = tempfile.mkdtemp(); bad = []; told = []; exposed = 0
@@ -19,7 +19,7 @@ def answer(c):  # a disk that does not even take the refused lines back: a chang
     except http.client.RemoteDisconnected: return 599, ""
 def number(answer): return int((re.findall(r"\d+", answer[1]) or [0])[0])
 def ask(c, how, path): c.request(how, path); r = c.getresponse(); return r.status, r.read().decode()
-b = subprocess.run([os.path.abspath(sys.argv[1]), "build", "--native", here + "/fetch_stored.zepto", "-o", tmp + "/svc"], capture_output=True, text=True)
+b = subprocess.run([os.path.abspath(sys.argv[1]), "build", here + "/fetch_stored.zepto", "-o", tmp + "/svc"], capture_output=True, text=True)
 if b.returncode: sys.exit(b.stdout + b.stderr + "STORED FAILED")
 other = Server(("127.0.0.1", 0), Other); threading.Thread(target=other.serve_forever, daemon=True).start()
 s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()

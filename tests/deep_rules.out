@@ -1,0 +1,48 @@
+c01_addr_ok: ok
+c02_addr_hi: v.floor must be from 0 to 50
+c03_addr_lo: v.floor must be from 0 to 50
+c04_room_ok: ok
+c05_room_name: v.name must have at least 1 character
+c06_room_size: v.size must be at least 1
+c07_room_tag_elem: v.tags [1] must have 1 to 5 characters
+c08_room_tag_len: v.tags must have 1 to 2 elements
+c09_metric_ok: ok
+c10_metric_oneof: v.label must be one of: ok, warn
+c11_metric_rate: v.rate must be from 0 to 1
+c12_metric_date: v.day must be a date like 2026-05-01
+c13_metric_big: v.bigv is out of range
+c14_wrap_ok: ok
+c15_wrap_addr: v.addr.floor must be from 0 to 50
+c16_wrap_metric: v.metric.rate must be from 0 to 1
+c17_plan_ok: ok
+c18_plan_len: v.rooms must have 1 to 2 elements
+c19_plan_deep: v.rooms[1].name must have at least 1 character
+c20_list_empty: ok
+c21_list_ok: ok
+c22_list_bad: v[1].size must be at least 1
+c23_opt_none: ok
+c24_opt_ok: ok
+c25_opt_bad: v.floor must be from 0 to 50
+c26_list_opt_none: ok
+c27_list_opt_ok: ok
+c28_list_opt_bad: v[1].floor must be from 0 to 50
+c29_tup_ok: ok
+c30_tup_first: v[1].floor must be from 0 to 50
+c31_tup_second: v[2].name must have at least 1 character
+c32_map_str_ok: ok
+c33_map_str_bad: v[home].floor must be from 0 to 50
+c34_map_int_ok: ok
+c35_map_int_bad: v[20].size must be at least 1
+c36_enum_empty: ok
+c37_enum_plain: ok
+c38_enum_one_ok: ok
+c39_enum_one_bad: v(One).0.floor must be from 0 to 50
+c40_enum_named_0: v(Named).0.name must have at least 1 character
+c41_enum_named_1: v(Named).1.floor must be from 0 to 50
+c42_rec_struct_ok: ok
+c43_rec_struct_bad: v.next.next.val must be from 0 to 10
+c44_rec_enum_ok: ok
+c45_rec_enum_bad: v(Branch).1(Branch).1(Leaf).0.floor must be from 0 to 50
+c46_combo_1: v[k][1][0](One).0.floor must be from 0 to 50
+c47_combo_2: v[k][1][1].floor must be from 0 to 50
+1 1 1 1 1 2 2 2 1 1 1 3 1 1 0

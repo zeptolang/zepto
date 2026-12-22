@@ -1,4 +1,4 @@
-# Unit tests of the front end: zepto test self. The comparison with the Go compiler on whole programs is
+# Unit tests of the front end: zepto test self. The comparison with the frozen reference on whole programs is
 # self/tests/diff.sh.
 
 fn kinds(src: str) -> str {

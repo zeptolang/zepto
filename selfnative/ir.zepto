@@ -1,4 +1,4 @@
-# The intermediate representation, as `zepto build --native --emit-ir OUT PATH` writes it (native/irtext.go):
+# The intermediate representation, as `zc emit-ir PATH -o OUT` writes it (selfgen/text.zepto):
 # linear three-address code over virtual registers, in basic blocks. A missing register or block is -1.
 
 struct Ins {

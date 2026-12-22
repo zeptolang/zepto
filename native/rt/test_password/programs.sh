@@ -1,15 +1,15 @@
 #!/bin/sh
-# Real programs: hashes made by programs.zepto built three ways (native on the Mac, native on Linux, through Go on Linux)
-# are each checked by all three, with the right and a wrong password. On the Mac, after the compiler with password.c in its
-# runtime has been built as build/zepto and build/zepto-darwin in the folder ROOT (default: this working copy):
-#   native/rt/test_password/programs.sh [ROOT]      the last line is PROGRAMS OK or PROGRAMS FAILED
-root=${1:-$(dirname "$0")/../../..} status=0
-root=$(cd "$root" && pwd) && cd "$(dirname "$0")" || exit 1
-dx=${DX-$(cd ../../../../bin && pwd)/dx} src=$(pwd)/programs.zepto
-b=$root/build/programs && mkdir -p "$b" && cp "$src" "$b/pw.zepto" && cd "$b" || exit 1
-"$root/build/zepto-darwin" build --native pw.zepto -o pw-mac && "$dx" "$root/build/zepto" build --native pw.zepto -o pw-linux &&
-    "$dx" "$root/build/zepto" build pw.zepto -o pw-go || { echo "PROGRAMS FAILED"; exit 1; }
-run() { if [ "$1" = mac ]; then ./pw-mac; else "$dx" "./pw-$1"; fi; }
+# Real programs: hashes made by programs.zepto built three ways (for the Mac and for Linux by this Zepto, and for Linux by
+# the last compiler written in Go) are each checked by all three, with the right and a wrong password. On a Mac:
+#   ZEPTO_REF=path/to/zepto-026 DX="a command that runs its arguments on Linux in the same folder" \
+#       native/rt/test_password/programs.sh path/to/zepto      the last line is PROGRAMS OK or PROGRAMS FAILED
+status=0 zepto=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+[ -x "$zepto" ] && [ -n "$ZEPTO_REF" ] && [ -n "$DX" ] || { sed -n 2,5p "$0"; exit 2; }
+ref=$(cd "$(dirname "$ZEPTO_REF")" && pwd)/$(basename "$ZEPTO_REF"); cd "$(dirname "$0")/../../.." || exit 1
+b=$(pwd)/build/programs && mkdir -p "$b" && cp native/rt/test_password/programs.zepto "$b/pw.zepto" && cd "$b" || exit 1
+"$zepto" build pw.zepto -o pw-mac && "$zepto" build pw.zepto -o pw-linux --target linux/arm64 && $DX "$ref" build pw.zepto -o pw-go ||
+    { echo "PROGRAMS FAILED"; exit 1; }
+run() { if [ "$1" = mac ]; then ./pw-mac; else $DX "./pw-$1"; fi; }
 pws="a password1 пароль-Ünï x$(printf '%064d' 7) y$(printf '%063d' 8) $(printf '%0500d' 9) p@ss,w0rd! 世界😀"
 for maker in mac linux go; do
     line="" want=""

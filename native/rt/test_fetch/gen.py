@@ -1,4 +1,4 @@
-"""Random input for `harness answers` / `gocheck answers` and `harness urls` / `gocheck urls`.
+"""Random input for `harness answers` and `harness urls`; what Go made of it is in answers.want.gz and urls.want.gz.
     gen.py answers COUNT SEED > FILE      gen.py urls COUNT SEED > FILE"""
 import gzip, random, sys, zlib
 

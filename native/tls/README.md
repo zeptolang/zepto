@@ -12,7 +12,6 @@ that the compiler puts into programs that use `fetch`, and only into those.
 | `src/certs.rs` | the check of certificates, with the five places where Go's rules differ from webpki's |
 | `src/host.rs` | memory, random numbers, time from the runtime; the few libc functions that ring names |
 | `mem.c`, `blob.ld`, `build.sh` | memcpy and the like, the layout of the image, the build with its checks |
-| `linker.patch` | "For the linker" below as a working change of `ir.go`, `link.go`, `macho.go`, `nativegen.go` |
 
 `sh native/tls/build.sh` writes `tls_arm64.elf` (`build.sh x86`: `tls_x86.elf`). It needs Rust with the target
 `aarch64-linux-android`, clang and lld, and no network. The same sources and tools give the same bytes. The results
@@ -42,7 +41,7 @@ The file is an ELF with two PT_LOAD segments and no section or symbol that anyon
    Data must therefore be writable at start.
 3. **`$tls`.** 24 bytes in the data of the program, 8-byte aligned (`struct TlsLink`): the address of offset 0 of
    the image; the address of `dlopen`; the address of `dlsym`. On Linux the last two are 0.
-4. **The call.** `rt_tls_link(&$tls)` before the first `fetch_`. The patch emits it before every `fetch_`; once at
+4. **The call.** `rt_tls_link(&$tls)` before the first `fetch_`. The compiler emits it before every `fetch_`; once at
    the start does as well. `fetch_(url, method, body, headers, timeout)` returns the `Response` itself.
 
 **ELF** (`buildELF`): the image goes behind the data in the file, at a multiple of 4 KB (`tlsOff`), and behind the

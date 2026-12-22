@@ -6,7 +6,7 @@ As a command it stands in for the compiler in the tests of the Go build:
     TWIN=folder python3 tests/web/test_schema_cases.py native/rt/test_table/schema_zepto
 
 The program that it builds first compares the two on copies of the folder, adds a line to $TWIN/log, and then is the Go
-program. ZEPTO_HOME is the folder of the compiler (with build/zepto for the container and, on macOS, build/zepto-mac).
+program. ZEPTO_HOME is a folder with the last compiler written in Go, 0.2.6, as build/zepto and, on macOS, build/zepto-mac.
 The folder $TWIN holds the programs by the hash of their source and lies inside the folder that the container sees.
 """
 import fcntl, hashlib, json, os, pickle, re, shutil, subprocess, sys, tempfile, threading

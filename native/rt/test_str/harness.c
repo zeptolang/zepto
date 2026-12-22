@@ -1,6 +1,6 @@
-// Checks native/rt/strings.c and fmt.c against the answers of gen.go, read from stdin:
+// Checks native/rt/strings.c and fmt.c against the answers of Go in cases.gz, read from stdin:
 //
-//	go run gen.go | ./harness        compare every case, exit 1 on any mismatch
+//	gzip -dc cases.gz | ./harness    compare every case, exit 1 on any mismatch
 //
 // The first part is a hosted stand-in for the rest of the runtime (memory, lists, errors).
 #define _GNU_SOURCE

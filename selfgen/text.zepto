@@ -1,4 +1,4 @@
-# The text of a module, as native/irtext.go writes it (`zepto build --native --emit-ir OUT PATH`), and the
+# The text of a module, as native/irtext.go wrote it (`zc emit-ir PATH -o OUT`), and the
 # helpers the generator needs to fill a Module of selfnative/ir.zepto: bytes of the data, the bits of floats.
 
 let hex_digits = "0123456789abcdef"

@@ -1,6 +1,6 @@
 # The checked program becomes the intermediate representation (a Module of selfnative/ir.zepto): the
 # generator of nativegen.go, nativedata.go and nativeobj.go, step by step, so that the text of the module
-# is the same as `zepto build --native --emit-ir` writes. It reads the tree of self/ and what the checker
+# is the same as the compiler in Go wrote (0.2.6). It reads the tree of self/ and what the checker
 # noted next to it (types, conversions, the arguments of calls; see BIG-self.md). What the generator in Go
 # refuses is refused with the same message: "native: X is not supported yet".
 

@@ -1,5 +1,5 @@
-// Hosted test harness for native/rt/math.c: reads the stream that gen.go writes (inputs and Go's
-// results as bit patterns, see gen.go), recomputes every result with math.c and compares the bits.
+// Hosted test harness for native/rt/math.c: reads the stream of cases.gz (inputs and Go's
+// results as bit patterns), recomputes every result with math.c and compares the bits.
 // A result counts as a mismatch unless the bits are equal or both are NaN; NaNs whose sign or
 // payload differ are counted separately (informational). Prints a table and MATH OK / MATH FAILED.
 #include <stdio.h>

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Make a failing program small: delete lines, then tokens, as long as the failure stays the same.
 
-    python3 tests/fuzz/reduce.py build/zepto PROGRAM.zepto "TEXT" [--cmd check|emit|build|run] > small.zepto
+    python3 tests/fuzz/reduce.py build/zepto PROGRAM.zepto "TEXT" [--cmd check|build|run] > small.zepto
 
 The failure is "the output of `zepto CMD PROGRAM` (stdout and stderr) contains TEXT", for example
-"check.go:1010" for a crash or "does not build" for Go that does not build.
+"Segmentation fault" or "internal error".
 """
 import argparse
 import subprocess

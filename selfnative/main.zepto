@@ -1,6 +1,6 @@
 # The back half of the native compiler, written in Zepto: from the text of the intermediate
-# representation to the executable file, byte for byte as native.Build in Go writes it.
-#   zepto build --native --emit-ir prog.ir PATH        the text of the module (native/irtext.go)
+# representation to the executable file, byte for byte as native.Build in Go wrote it.
+#   zc emit-ir PATH -o prog.ir                         the text of the module (selfgen/text.zepto)
 #   selfnative prog.ir native/rt/rt_arm64.elf OUT [--tls TLS.elf]
 # Steps: read_ir (ir.zepto), optimize (opt.zepto), allocate (regalloc.zepto), compile_arm64
 # (arm64.zepto, encode.zepto), link and build_elf (link.zepto), build_macho with its signature (macho.zepto).

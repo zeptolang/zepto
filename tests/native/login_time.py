@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """check_password(p, none) must take as long as with a hash, else the time of a login tells who has an account. Measured is the CPU
 time of a process that checks 12 passwords, the least of 5 runs in turn, so that a busy machine does not matter.
-    python3 tests/native/login_time.py ZEPTO        (`ZEPTO build --native FILE -o OUT`)       the last line is LOGIN TIME OK or FAILED"""
+    python3 tests/native/login_time.py ZEPTO              the last line is LOGIN TIME OK or FAILED"""
 import os, subprocess, sys, tempfile
 SRC = """fn main() {
     let hash: str? = if args()[0] == "hash" { hash_password("secret123") } else { none }
@@ -16,7 +16,7 @@ def cpu(exe, how):
     return ru.ru_utime + ru.ru_stime
 with tempfile.TemporaryDirectory() as d:
     open(d + "/t.zepto", "w").write(SRC)
-    b = subprocess.run([os.path.abspath(sys.argv[1]), "build", "--native", d + "/t.zepto", "-o", d + "/t"], capture_output=True, text=True)
+    b = subprocess.run([os.path.abspath(sys.argv[1]), "build", d + "/t.zepto", "-o", d + "/t"], capture_output=True, text=True)
     if b.returncode: sys.exit(b.stdout + b.stderr + "LOGIN TIME FAILED")
     t = {"none": [], "hash": []}
     for _ in range(5):

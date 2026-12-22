@@ -1,18 +1,15 @@
-"""End-to-end differential tests vs Go 0.2.6 for native tables, journal, schema,
-migrates, regex rules, and passwords (Step 7 Track A).
+"""End-to-end differential tests vs the frozen reference (reference.py: Go 0.2.6) for native tables, journal, schema,
+migrates, regex rules, and passwords, also with the data of the one opened by the other.
 
-Usage:
-    Linux (full differential vs Go 0.2.6 + Go<->Native interchange):
-        python3 tests/native/webtables.py build/zepto
-    macOS (native-only on Apple Silicon):
-        python3 tests/native/webtables.py build/zepto-darwin --native-only
+Usage (Linux container or macOS host):
+    ZEPTO_REF=path/to/zepto-026 python3 tests/native/webtables.py path/to/zepto
 
 Ends with WEBTABLES OK or WEBTABLES FAILED."""
 import json, os, re, shutil, signal, socket, subprocess, sys, tempfile, time
 import urllib.error, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import webdiff
+import reference, webdiff
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 POLLS_DIR = os.path.join(ROOT, "examples", "polls")
@@ -73,14 +70,11 @@ class Srv:
         return self.p.returncode, out, err
 
 
-def build(zepto, src_or_dir, out_path, native=True):
-    cmd = [zepto, "build"]
-    if native:
-        cmd.append("--native")
-    cmd += [src_or_dir, "-o", out_path]
-    r = subprocess.run(cmd, capture_output=True, text=True)
+def build(zepto, src_or_dir, out_path):
+    """Builds with the compiler zepto, or with the reference if it is None."""
+    r = subprocess.run([zepto, "build", src_or_dir, "-o", out_path], capture_output=True) if zepto else reference.build(src_or_dir, out_path)
     if r.returncode != 0:
-        raise RuntimeError(f"build failed ({cmd}): {r.stderr}")
+        raise RuntimeError(f"build failed ({zepto or 'the reference'}, {src_or_dir}): {r.stderr.decode('utf-8', 'replace')}")
 
 
 class Checker:
@@ -99,13 +93,16 @@ class Checker:
 # ---------------------------------------------------------------------------
 # 1. examples/polls end-to-end (+ Go <-> Native cross-open & password parity)
 # ---------------------------------------------------------------------------
-def test_polls(zepto, native_only, tmp, c):
+def test_polls(zepto, tmp, c):
     nat_bin = os.path.join(tmp, "polls_nat")
-    build(zepto, POLLS_DIR, nat_bin, native=True)
-    ref_bin = None
-    if not native_only:
-        ref_bin = os.path.join(tmp, "polls_ref")
-        build(zepto, POLLS_DIR, ref_bin, native=False)
+    build(zepto, POLLS_DIR, nat_bin)
+    ref_bin = os.path.join(tmp, "polls_ref")
+    old = shutil.copytree(POLLS_DIR, os.path.join(tmp, "polls_026"))  # 0.2.6 has no check_password(p, none)
+    login = open(old + "/accounts.zepto").read()
+    since = "    let hash = if u != none { u.password } else { none }\n    if not check_password(body.password, hash) or u == none {"
+    assert login.count(since) == 1, "examples/polls/accounts.zepto has another login"
+    open(old + "/accounts.zepto", "w").write(login.replace(since, "    if u == none or not check_password(body.password, u.password) {"))
+    build(None, old, ref_bin)
 
     def run_flow(bin_path, data_dir, tag):
         s = Srv(bin_path, data_dir)
@@ -192,30 +189,29 @@ def test_polls(zepto, native_only, tmp, c):
     finally:
         s.stop()
 
-    if ref_bin:
-        # Go <-> Native data dir & password hash cross-interchange!
-        # 1. Open Native-written data dir with Go 0.2.6: verify existing polls, login with Native-hashed password, register new user with Go-hashed password
-        s_go = Srv(ref_bin, nat_dir)
-        try:
-            st, b = http_req(s_go.port, "GET", "/polls")
-            c.check(st == 200 and len(json.loads(b)) == 1 and json.loads(b)[0]["question"] == "Coffee?",
-                    "Go opens Native tables.jsonl", (st, b))
-            st, b = http_req(s_go.port, "POST", "/login", {"username": "ann", "password": "correct horse"})
-            c.check(st == 200 and "token" in json.loads(b), "Go checks Native password hash", (st, b))
-            st, b = http_req(s_go.port, "POST", "/register", {"username": "carol", "password": "go password 99"})
-            c.check(st == 201, "Go registers carol on Native dir", (st, b))
-        finally:
-            s_go.stop()
+    # Go <-> Native data dir & password hash cross-interchange!
+    # 1. Open Native-written data dir with Go 0.2.6: verify existing polls, login with Native-hashed password, register new user with Go-hashed password
+    s_go = Srv(ref_bin, nat_dir)
+    try:
+        st, b = http_req(s_go.port, "GET", "/polls")
+        c.check(st == 200 and len(json.loads(b)) == 1 and json.loads(b)[0]["question"] == "Coffee?",
+                "Go opens Native tables.jsonl", (st, b))
+        st, b = http_req(s_go.port, "POST", "/login", {"username": "ann", "password": "correct horse"})
+        c.check(st == 200 and "token" in json.loads(b), "Go checks Native password hash", (st, b))
+        st, b = http_req(s_go.port, "POST", "/register", {"username": "carol", "password": "go password 99"})
+        c.check(st == 201, "Go registers carol on Native dir", (st, b))
+    finally:
+        s_go.stop()
 
-        # 2. Re-open Go-updated data dir with Native: verify Native checks Go-hashed password!
-        s_nat = Srv(nat_bin, nat_dir)
-        try:
-            st, b = http_req(s_nat.port, "POST", "/login", {"username": "carol", "password": "go password 99"})
-            c.check(st == 200 and "token" in json.loads(b), "Native checks Go password hash", (st, b))
-            st, _ = http_req(s_nat.port, "POST", "/login", {"username": "carol", "password": "wrong password"})
-            c.check(st == 401, "Native rejects wrong Go password", st)
-        finally:
-            s_nat.stop()
+    # 2. Re-open Go-updated data dir with Native: verify Native checks Go-hashed password!
+    s_nat = Srv(nat_bin, nat_dir)
+    try:
+        st, b = http_req(s_nat.port, "POST", "/login", {"username": "carol", "password": "go password 99"})
+        c.check(st == 200 and "token" in json.loads(b), "Native checks Go password hash", (st, b))
+        st, _ = http_req(s_nat.port, "POST", "/login", {"username": "carol", "password": "wrong password"})
+        c.check(st == 401, "Native rejects wrong Go password", st)
+    finally:
+        s_nat.stop()
 
 
 # ---------------------------------------------------------------------------
@@ -390,17 +386,16 @@ fn main() {
 '''
 
 
-def test_table_ops(zepto, native_only, tmp, c):
+def test_table_ops(zepto, tmp, c):
     src = os.path.join(tmp, "table_svc.zepto")
     with open(src, "w") as f:
         f.write(TABLE_SVC)
     nat_bin = os.path.join(tmp, "table_nat")
-    build(zepto, src, nat_bin, native=True)
+    build(zepto, src, nat_bin)
     srvs = [("nat", Srv(nat_bin, os.path.join(tmp, "table_nat_d")))]
-    if not native_only:
-        ref_bin = os.path.join(tmp, "table_ref")
-        build(zepto, src, ref_bin, native=False)
-        srvs.insert(0, ("ref", Srv(ref_bin, os.path.join(tmp, "table_ref_d"))))
+    ref_bin = os.path.join(tmp, "table_ref")
+    build(None, src, ref_bin)
+    srvs.insert(0, ("ref", Srv(ref_bin, os.path.join(tmp, "table_ref_d"))))
 
     steps = [
         ("add group 1", "POST", "/groups", {"slug": "g-1", "title": "First"}, 201),
@@ -505,7 +500,7 @@ fn main() { serve(port=int(args()[0]), data=args()[1]) }
 '''
 
 
-def test_schema_migration(zepto, native_only, tmp, c):
+def test_schema_migration(zepto, tmp, c):
     v1_src = os.path.join(tmp, "v1.zepto")
     v2_src = os.path.join(tmp, "v2.zepto")
     open(v1_src, "w").write(SCHEMA_V1)
@@ -513,8 +508,8 @@ def test_schema_migration(zepto, native_only, tmp, c):
 
     v1_nat = os.path.join(tmp, "v1_nat")
     v2_nat = os.path.join(tmp, "v2_nat")
-    build(zepto, v1_src, v1_nat, native=True)
-    build(zepto, v2_src, v2_nat, native=True)
+    build(zepto, v1_src, v1_nat)
+    build(zepto, v2_src, v2_nat)
 
     want = [
         {"id": 1, "title": "alpha", "hours": 0.5, "tags": ["migrated"]},
@@ -539,28 +534,27 @@ def test_schema_migration(zepto, native_only, tmp, c):
     c.check(st == 200 and json.loads(b) == want, "schema nat v2 restart idempotent", (st, b))
     s.stop()
 
-    if not native_only:
-        v1_ref = os.path.join(tmp, "v1_ref")
-        v2_ref = os.path.join(tmp, "v2_ref")
-        build(zepto, v1_src, v1_ref, native=False)
-        build(zepto, v2_src, v2_ref, native=False)
+    v1_ref = os.path.join(tmp, "v1_ref")
+    v2_ref = os.path.join(tmp, "v2_ref")
+    build(None, v1_src, v1_ref)
+    build(None, v2_src, v2_ref)
 
-        # Go v1 -> Native v2 -> Go v2 (full cross-engine migration & reload!)
-        d_cross = os.path.join(tmp, "mig_cross_d")
-        s = Srv(v1_ref, d_cross)
-        st, _ = http_req(s.port, "GET", "/seed")
-        c.check(st == 200, "schema Go v1 seed", st)
-        s.stop()
+    # Go v1 -> Native v2 -> Go v2 (full cross-engine migration & reload!)
+    d_cross = os.path.join(tmp, "mig_cross_d")
+    s = Srv(v1_ref, d_cross)
+    st, _ = http_req(s.port, "GET", "/seed")
+    c.check(st == 200, "schema Go v1 seed", st)
+    s.stop()
 
-        s = Srv(v2_nat, d_cross)
-        st, b = http_req(s.port, "GET", "/all")
-        c.check(st == 200 and json.loads(b) == want, "schema Go v1 -> Native v2", (st, b))
-        s.stop()
+    s = Srv(v2_nat, d_cross)
+    st, b = http_req(s.port, "GET", "/all")
+    c.check(st == 200 and json.loads(b) == want, "schema Go v1 -> Native v2", (st, b))
+    s.stop()
 
-        s = Srv(v2_ref, d_cross)
-        st, b = http_req(s.port, "GET", "/all")
-        c.check(st == 200 and json.loads(b) == want, "schema Native v2 -> Go v2", (st, b))
-        s.stop()
+    s = Srv(v2_ref, d_cross)
+    st, b = http_req(s.port, "GET", "/all")
+    c.check(st == 200 and json.loads(b) == want, "schema Native v2 -> Go v2", (st, b))
+    s.stop()
 
 
 # ---------------------------------------------------------------------------
@@ -593,24 +587,23 @@ fn main() {
 '''
 
 
-def test_cli_and_preserve(zepto, native_only, tmp, c):
+def test_cli_and_preserve(zepto, tmp, c):
     cli_src = os.path.join(tmp, "cli.zepto")
     open(cli_src, "w").write(CLI_TABLES)
     cli_nat = os.path.join(tmp, "cli_nat")
-    build(zepto, cli_src, cli_nat, native=True)
+    build(zepto, cli_src, cli_nat)
     rn = subprocess.run([cli_nat], capture_output=True, text=True)
     want_out = "2 1 world ['x', 'y']\ndup: this title is already taken\n['hello']\n"
     c.check(rn.returncode == 0 and rn.stdout == want_out, "CLI in-memory tables", (rn.returncode, rn.stdout, rn.stderr))
-    if not native_only:
-        cli_ref = os.path.join(tmp, "cli_ref")
-        build(zepto, cli_src, cli_ref, native=False)
-        rr = subprocess.run([cli_ref], capture_output=True, text=True)
-        c.check(rn.stdout == rr.stdout and rn.returncode == rr.returncode, "CLI tables diff vs Go", (rn.stdout, rr.stdout))
+    cli_ref = os.path.join(tmp, "cli_ref")
+    build(None, cli_src, cli_ref)
+    rr = subprocess.run([cli_ref], capture_output=True, text=True)
+    c.check(rn.stdout == rr.stdout and rn.returncode == rr.returncode, "CLI tables diff vs Go", (rn.stdout, rr.stdout))
 
     pre_src = os.path.join(tmp, "preserve.zepto")
     open(pre_src, "w").write(PRE_SERVE_BAD)
     pre_nat = os.path.join(tmp, "pre_nat")
-    build(zepto, pre_src, pre_nat, native=True)
+    build(zepto, pre_src, pre_nat)
     rp = subprocess.run([pre_nat, "0", os.path.join(tmp, "pre_d")], capture_output=True, text=True)
     c.check(rp.returncode != 0 and "used before serve() has read the stored rows" in rp.stderr,
             "table used before serve() refused", (rp.returncode, rp.stderr))
@@ -619,7 +612,7 @@ def test_cli_and_preserve(zepto, native_only, tmp, c):
 # ---------------------------------------------------------------------------
 # 5. Test-helper reachability regressions (F1 & F2 from review-tables-int)
 # ---------------------------------------------------------------------------
-def test_helper_reachability(zepto, native_only, tmp, c):
+def test_helper_reachability(zepto, tmp, c):
     # F1: multi-file project with transitive test-only helpers (direct + fn value) and test-only struct method calling call()
     f1_dir = os.path.join(tmp, "f1_pkg")
     os.makedirs(f1_dir, exist_ok=True)
@@ -658,14 +651,13 @@ test "t" {
 }
 ''')
     f1_nat = os.path.join(tmp, "f1_nat")
-    build(zepto, f1_dir, f1_nat, native=True)
+    build(zepto, f1_dir, f1_nat)
     rn = subprocess.run([f1_nat], capture_output=True, text=True)
     c.check(rn.returncode == 0 and rn.stdout == "ran 42\n", "F1 transitive test helpers & methods + F2 ok default", (rn.returncode, rn.stdout, rn.stderr))
-    if not native_only:
-        f1_ref = os.path.join(tmp, "f1_ref")
-        build(zepto, f1_dir, f1_ref, native=False)
-        rr = subprocess.run([f1_ref], capture_output=True, text=True)
-        c.check(rn.stdout == rr.stdout and rn.returncode == rr.returncode, "F1 diff vs Go", (rn.stdout, rr.stdout))
+    f1_ref = os.path.join(tmp, "f1_ref")
+    build(None, f1_dir, f1_ref)
+    rr = subprocess.run([f1_ref], capture_output=True, text=True)
+    c.check(rn.stdout == rr.stdout and rn.returncode == rr.returncode, "F1 diff vs Go", (rn.stdout, rr.stdout))
 
     # F2a: reachable function default param calling call(...) builds and matches Go
     f2a_src = os.path.join(tmp, "f2a.zepto")
@@ -676,14 +668,13 @@ route GET "/x" () -> str { return "ok" }
 fn main() { print(use_def()) }
 ''')
     f2a_nat = os.path.join(tmp, "f2a_nat")
-    build(zepto, f2a_src, f2a_nat, native=True)
+    build(zepto, f2a_src, f2a_nat)
     r2a = subprocess.run([f2a_nat], capture_output=True, text=True)
     c.check(r2a.returncode == 0 and r2a.stdout == "200\n", "F2a reachable fn default param calling call() runs", (r2a.returncode, r2a.stdout, r2a.stderr))
-    if not native_only:
-        f2a_ref = os.path.join(tmp, "f2a_ref")
-        build(zepto, f2a_src, f2a_ref, native=False)
-        r2a_ref = subprocess.run([f2a_ref], capture_output=True, text=True)
-        c.check(r2a.stdout == r2a_ref.stdout and r2a.returncode == r2a_ref.returncode, "F2a diff vs Go", (r2a.stdout, r2a_ref.stdout))
+    f2a_ref = os.path.join(tmp, "f2a_ref")
+    build(None, f2a_src, f2a_ref)
+    r2a_ref = subprocess.run([f2a_ref], capture_output=True, text=True)
+    c.check(r2a.stdout == r2a_ref.stdout and r2a.returncode == r2a_ref.returncode, "F2a diff vs Go", (r2a.stdout, r2a_ref.stdout))
 
     # F2b: reachable method default param calling call(...) builds and matches Go
     f2b_src = os.path.join(tmp, "f2b.zepto")
@@ -700,33 +691,31 @@ fn main() {
 }
 ''')
     f2b_nat = os.path.join(tmp, "f2b_nat")
-    build(zepto, f2b_src, f2b_nat, native=True)
+    build(zepto, f2b_src, f2b_nat)
     r2b = subprocess.run([f2b_nat], capture_output=True, text=True)
     c.check(r2b.returncode == 0 and r2b.stdout == "201\n", "F2b reachable method default param calling call() runs", (r2b.returncode, r2b.stdout, r2b.stderr))
-    if not native_only:
-        f2b_ref = os.path.join(tmp, "f2b_ref")
-        build(zepto, f2b_src, f2b_ref, native=False)
-        r2b_ref = subprocess.run([f2b_ref], capture_output=True, text=True)
-        c.check(r2b.stdout == r2b_ref.stdout and r2b.returncode == r2b_ref.returncode, "F2b diff vs Go", (r2b.stdout, r2b_ref.stdout))
+    f2b_ref = os.path.join(tmp, "f2b_ref")
+    build(None, f2b_src, f2b_ref)
+    r2b_ref = subprocess.run([f2b_ref], capture_output=True, text=True)
+    c.check(r2b.stdout == r2b_ref.stdout and r2b.returncode == r2b_ref.returncode, "F2b diff vs Go", (r2b.stdout, r2b_ref.stdout))
 
 
 def main():
     if len(sys.argv) < 2:
-        print("usage: webtables.py path/to/zepto [--native-only]")
+        print("usage: ZEPTO_REF=path/to/zepto-026 webtables.py path/to/zepto")
         sys.exit(2)
     zepto = os.path.abspath(sys.argv[1])
-    native_only = "--native-only" in sys.argv[2:]
     c = Checker()
-    tmp = tempfile.mkdtemp(prefix="webtables-")
+    tmp = reference.temp()
     try:
-        test_polls(zepto, native_only, tmp, c)
-        test_table_ops(zepto, native_only, tmp, c)
-        test_schema_migration(zepto, native_only, tmp, c)
-        test_cli_and_preserve(zepto, native_only, tmp, c)
-        test_helper_reachability(zepto, native_only, tmp, c)
+        test_polls(zepto, tmp, c)
+        test_table_ops(zepto, tmp, c)
+        test_schema_migration(zepto, tmp, c)
+        test_cli_and_preserve(zepto, tmp, c)
+        test_helper_reachability(zepto, tmp, c)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    print(f"webtables ({'native-only' if native_only else 'diff vs Go'}): {c.ok} passed, {c.bad} failed")
+    print(f"webtables: {c.ok} passed, {c.bad} failed")
     print("WEBTABLES OK" if c.bad == 0 else "WEBTABLES FAILED")
     sys.exit(0 if c.bad == 0 else 1)
 

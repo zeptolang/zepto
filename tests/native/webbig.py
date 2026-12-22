@@ -1,13 +1,14 @@
 """A body far over max_body (dev container, from the working copy):
 
-    python3 tests/native/webbig.py ZEPTO
+    ZEPTO_REF=path/to/zepto-026 python3 tests/native/webbig.py ZEPTO
 
-Builds tests/native/web/bodies.zepto (max_body 4,000) natively and through Go, and sends each 200 MB to
-POST /names, with Content-Length and chunked, 64 KB at a time. Both must answer 413; the native server
+Builds tests/native/web/bodies.zepto (max_body 4,000) with ZEPTO (nat) and with the frozen reference (ref), and sends each
+200 MB to POST /names, with Content-Length and chunked, 64 KB at a time. Both must answer 413; the server of ZEPTO
 must hold less than 64 MB meanwhile (net/http keeps none of it), and the answers must be the same, also
 for 20 MB and 1 MB (when the answer comes depends on the buffers of the network: not compared). The
 last line is BIG OK or BIG FAILED."""
-import os, re, socket, subprocess, sys, tempfile, threading, time, signal, shutil
+import os, re, socket, subprocess, sys, threading, time, signal, shutil
+import reference
 
 def probe(exe, total, chunked, work):
     """Sends whole pieces (a piece cut by a short send would break the chunks) and reads the answer meanwhile."""
@@ -94,11 +95,10 @@ def send_exact(c, total, chunked):
 
 zepto = os.path.abspath(sys.argv[1])
 svc = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web", "bodies.zepto")
-t = tempfile.mkdtemp(dir=os.path.dirname(zepto))
+t = reference.temp()
 ok = True
 try:
-    subprocess.run([zepto, "build", "--native", svc, "-o", t + "/nat"], check=True)
-    subprocess.run([zepto, "build", svc, "-o", t + "/ref"], check=True, stdout=subprocess.DEVNULL)
+    reference.both(zepto, svc, t + "/nat", t + "/ref")
     for total in (200 << 20, 20 << 20, 1 << 20):
         for chunked in (False, True):
             got = {}

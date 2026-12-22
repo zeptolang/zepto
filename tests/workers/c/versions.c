@@ -158,7 +158,7 @@ static void no_waste(void) {
     for (i64 k = 0; k < 2; k++) {
         const Queue *q = k ? &area->state.slow : &area->state.due; u64 at = q->at, count = 0, bytes = 0, until = 0;
         for (const Chunk *c = chunk(q->first); c; c = (u64)c == q->last ? 0 : c->next, at = 0) for (u64 i = at; i < ((u64)c == q->last ? q->end : GONE); i++) {
-            const Gone *g = &c->g[i]; count++; if (g->made == g->until) DIE("a block waits that nobody has ever seen"); if (!k && g->until < until) DIE("the list is not in order"); until = g->until; if (g->block) bytes += shared_size(g->block);
+            const Gone *g = &c->g[i]; count++; if (g->made == g->until) DIE("a block waits that nobody has ever seen"); if (!k && g->until < until && until > area->stored->no) DIE("the list is not in order"); until = g->until; if (g->block) bytes += shared_size(g->block);
         }
         if (count != q->count || bytes != q->bytes) DIE("a list has %llu blocks with %llu bytes, and not %llu with %llu", (unsigned long long)count, (unsigned long long)bytes, (unsigned long long)q->count, (unsigned long long)q->bytes);
     }

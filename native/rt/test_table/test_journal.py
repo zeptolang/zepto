@@ -276,7 +276,8 @@ def outcome(b, raw, program="ref"):
     d = folder("d"); put(d, raw); b.d = d
     e = b.start(program)
     if e is None: rows = b.run(DUMP); more = b.run(b'[{"k": "key", "s": "new", "n": 0, "x": "new", "try_": true}, {"k": "appi", "id": 1, "n": 5, "try_": true}, {"k": "dump"}]'); b.kill(); e = ("starts", rows, more)
-    return e, b.stderr(), same_file(data(d)), sorted(os.listdir(d))
+    when = lambda s: re.sub(r"\.before-\d+", ".before-T", s) # the seconds of the clock are in the name of the old file
+    return e, when(b.stderr()), same_file(data(d)), [when(f) for f in sorted(os.listdir(d))]
 
 
 CHANGE = "native: changing stored tables is not supported yet\n"

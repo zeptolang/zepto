@@ -54,7 +54,7 @@ fn x86_module(m: Module, rt: RtImage, darwin: bool) -> MachProgram {
 }
 
 # build_x86 is build of selfnative/main.zepto for linux/amd64 and darwin/amd64.
-fn build_x86(m: Module, rt: RtImage, tls: TlsImage? = none) -> [int] {
+fn build_x86(m: Module, rt: RtImage, tls: TlsImage? = none) -> str {
     if m.target != "linux/amd64" and m.target != "darwin/amd64" { fail(f"native: target {m.target} is not supported yet") }
     check_images(m, rt, tls, 62)
     let darwin = m.target == "darwin/amd64"

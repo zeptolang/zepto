@@ -4,6 +4,12 @@ import Zepto.Statement
 namespace Zepto
 open Std (HashMap HashSet)
 
+/-- Where a block goes on for the allocation of registers: also there where a constant in its text says it does not. So the target keeps at least what
+`Needs` says that the program needs, even if the optimizer has moved a constant into the block. -/
+def Block.all (b : Block) : List Nat := match b.exit with
+  | .br .. => { b with ops := b.ops.map fun | Op.set d (.cst _) => Op.set d (.res 0) | op => op }.next
+  | x => x.next
+
 /-- The locations that each block needs at its start; what an error inside a try needs is not among them. -/
 def liveIn (p : Prog) : Array (HashSet Nat) := Id.run do
   let n := p.blocks.size
@@ -19,7 +25,7 @@ def liveIn (p : Prog) : Array (HashSet Nat) := Id.run do
     gen := gen.push g
     kill := kill.push k
   let mut pred : Array (List Nat) := Array.replicate n []
-  for j in [0:n] do for s in p.blocks[j]!.next do pred := pred.modify s (j :: ·)
+  for j in [0:n] do for s in p.blocks[j]!.all do pred := pred.modify s (j :: ·)
   let mut live := gen
   let mut todo : Array Nat := Array.range n
   let mut queued : Array Bool := Array.replicate n true
@@ -188,20 +194,22 @@ def findCuts (w : Pair) (places : Array (Option (Nat × Nat))) (liveS liveT : Na
 
 /-! ### What the collector must find -/
 
-/-- What is needed before an operation (`Needs`), if l is what is needed behind it, and `caught` what blocks need that catch errors. -/
-def Op.need (caught : HashSet Nat) (op : Op) (l : HashSet Nat) : HashSet Nat := match op with
-  | .set d e => if e.reads.isEmpty && !l.contains d && !caught.contains d then l else (l.erase d).insertMany e.regs
+/-- What is needed before an operation (`Needs`), if l is what is needed behind it, and `caught` what blocks need that catch errors. `loose`: what the
+allocation of registers keeps, `Block.all` and every register that is read at all. The search for places in the target looks at these. -/
+def Op.need (caught : HashSet Nat) (op : Op) (l : HashSet Nat) (loose := false) : HashSet Nat := match op with
+  | .set d e => if !loose && e.reads.isEmpty && !l.contains d && !caught.contains d then l else (l.erase d).insertMany e.regs
   | op => (match op.dst? with | some d => l.erase d | none => l).insertMany op.uses
 
 /-- What is needed behind the operations of a block, if `needs` is what the blocks need. -/
-def Block.need (b : Block) (needs : Array (HashSet Nat)) : HashSet Nat := HashSet.ofList (b.exit.uses ++ b.next.flatMap fun t => needs[t]!.toList)
+def Block.need (b : Block) (needs : Array (HashSet Nat)) (loose := false) : HashSet Nat :=
+  HashSet.ofList (b.exit.uses ++ (if loose then b.all else b.next).flatMap fun t => needs[t]!.toList)
 
 /-- What each block needs, and what blocks need that catch errors. -/
-def needsOf (P : Prog) : Array (HashSet Nat) × HashSet Nat := Id.run do
+def needsOf (P : Prog) (loose := false) : Array (HashSet Nat) × HashSet Nat := Id.run do
   let n := P.blocks.size
   let handlers := P.handlers
   let mut pred : Array (List Nat) := Array.replicate n []
-  for j in [0:n] do for t in P.blocks[j]!.next do pred := pred.modify t (j :: ·)
+  for j in [0:n] do for t in P.blocks[j]!.all do pred := pred.modify t (j :: ·)
   let mut needs : Array (HashSet Nat) := Array.replicate n {}
   let mut caught : HashSet Nat := {}
   let mut more := true
@@ -212,7 +220,7 @@ def needsOf (P : Prog) : Array (HashSet Nat) × HashSet Nat := Id.run do
       let j := todo.back!
       todo := todo.pop
       queued := queued.set! j false
-      let l := P.blocks[j]!.ops.foldr (Op.need caught) (P.blocks[j]!.need needs)
+      let l := P.blocks[j]!.ops.foldr (Op.need caught · · loose) (P.blocks[j]!.need needs loose)
       if l.size > needs[j]!.size then
         needs := needs.set! j l
         for p in pred[j]! do if !queued[p]! then todo := todo.push p; queued := queued.set! p true
@@ -239,16 +247,17 @@ def constantsOf (P : Prog) (params : List Nat) : HashSet Nat := Id.run do
   return good.filter (!bad.contains ·)
 
 /-- For every call of P what is needed behind it, for the blocks that catch errors what they need, without what is `apart`; and always `callers`. -/
-def listsOf (P : Prog) (apart : Nat → Bool) (needs : Array (HashSet Nat)) (caught : HashSet Nat) (callers : List Nat) : Lists := Id.run do
+def listsOf (P : Prog) (apart : Nat → Bool) (needs : Array (HashSet Nat)) (caught : HashSet Nat) (callers : List Nat)
+    (loose := false) : Lists := Id.run do
   let names (l : HashSet Nat) : List Nat := l.toList.filter (!apart ·) ++ callers
   let mut calls := #[]
   let mut wanted : Array (List Nat) := Array.replicate P.blocks.size []
   for b in P.blocks do
-    let mut need := b.need needs
+    let mut need := b.need needs loose
     let mut l := []
     for op in b.ops.reverse do
       if let .call f _ d pos _ := op then l := (if looksUp f pos then [] else names (match d with | some d => need.erase d | none => need)) :: l
-      need := op.need caught need
+      need := op.need caught need loose
     calls := calls.push l
     if let .enter _ _ _ h := b.exit then wanted := wanted.set! h (names needs[h]!)
   return { calls, wanted }
@@ -258,8 +267,9 @@ has a number that is no register; there the walk stops, and says what is known. 
 def namesOf (w : Pair) (l : Lists) (T : Prog) (float : Nat → Bool) (cs : Cuts) : Except String Lists := do
   let mark := 4000000
   let S := w.S.show l
-  let (needs, caught) := needsOf T
-  let live := listsOf T (fun _ => false) needs caught []  -- registers of T that hold something at the call
+  -- registers of T that hold something at the call
+  let (needs, caught) := needsOf T true
+  let live := listsOf T (fun _ => false) needs caught [] true
   let mut marks : Array (List (List Nat)) := #[]
   let mut own : Array (Nat × List Nat) := #[]  -- for each number the block, and `live`
   for h : b in [0:live.calls.size] do

@@ -226,8 +226,13 @@ class Fn:
             self.ins(op, d, x, -1 if op == 'negv' else y)
 
     def text(self):
+        noregs = any(i[11] == 'rt_try_enter' for b in self.blocks for i in b)
+        if noregs:  # words of the frame are read and written by a number there, never by an index: `framesOk`
+            for b in self.blocks:
+                for i in b:
+                    if i[0] == 'frame' and i[1] == self.base: i[0], i[11] = 'addr', 'bss'
         out = [f'func {self.name}', 'regs ' + (''.join(self.cls) or '-'), 'params ' + ' '.join(map(str, self.params)), f'frame {self.words}',
-               f'noregs {int(any(i[11] == "rt_try_enter" for b in self.blocks for i in b))}', 'where ' + self.name[2:]]
+               f'noregs {int(noregs)}', 'where ' + self.name[2:]]
         for k, b in enumerate(self.blocks): out += [f'block {k}'] + [' '.join(map(str, i)) for i in b]
         return '\n'.join(out + ['end'])
 
@@ -261,6 +266,19 @@ class Wild(Fn):
         super().body()
         self.pairs = [p for p in self.pairs if p in before]  # as with `once`
 
+    def text(self):
+        """Nothing is read for nothing: `optimize` drops a header, or the default of a map, whose register is never read, and the checker refuses
+        a function if the program keeps something over a call only for that (`let n = len(xs)` behind a call, and n is never used)."""
+        ins = [i for b in self.blocks for i in b]
+        while True:
+            read, size = {x for i in ins for x in (*i[2:5], *i[14:])}, len(ins)
+            for i in ins:
+                if i[1] >= 0 and i[1] not in read:
+                    if i[0] == 'load': i[8] = 0  # now it stays
+                    if i[11] == 'map_getOr': i[11] = 'map_at'; i.pop()
+            ins = [i for i in ins if not (i[0] == 'mov' and i[1] not in read)]
+            if len(ins) == size: return super().text()
+
     def base_(self): return self.r.choice(self.lists)  # a register that holds a list
 
     def new_list(self, l):  # an address from memory: a list never stands at a constant
@@ -291,6 +309,7 @@ class Wild(Fn):
     def call(self):
         if self.quiet or not self.later: return self.int_op()
         super().call()
+        self.pairs = []  # as in `map_`
 
     def cond_jump(self, t, e):  # a comparison and a branch on its result, which may become one
         r = self.r
@@ -308,6 +327,7 @@ class Wild(Fn):
         for k in range(2):
             self.ins('load', self.d(), l, imm=8, size=8); self.blocks[self.cur][-1][8] = 1
             if k == 0: self.ins('callr', self.d(), p)
+        self.pairs = []
 
     def far(self):  # offsets at the end of what an instruction holds
         size = self.r.choice([1, 8]); off = size * self.r.choice([4094, 4095, 4096, 4097, 8191])

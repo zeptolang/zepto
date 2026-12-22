@@ -408,7 +408,7 @@ theorem mem_need {op : Op} {ct l : Std.HashSet Nat} {r : Nat} : (r ∈ op.uses �
     · rename_i hc
       simp only [Bool.and_eq_true, List.isEmpty_iff, Bool.not_eq_true', Std.HashSet.contains_eq_false_iff_not_mem] at hc
       rcases h with ⟨_, h⟩ | ⟨h, _⟩
-      · rcases h d e rfl hc.1.1 with h | h
+      · rcases h d e rfl hc.1.1.2 with h | h
         · exact absurd h hc.1.2
         · exact absurd h hc.2
       · exact h

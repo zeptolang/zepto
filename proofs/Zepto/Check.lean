@@ -109,7 +109,7 @@ def liveAt (S : Prog) (live : Array (HashSet Nat)) (k p : Nat) : List Nat :=
   let b := S.blocks[k]!
   if p = 0 then live[k]!.toList else
     ((b.ops.drop p).foldr (fun o l => (o.dst?.elim l l.erase).insertMany o.uses)
-      ((HashSet.ofList b.exit.uses).insertMany (b.next.flatMap fun t => live[t]!.toList))).toList
+      ((HashSet.ofList b.exit.uses).insertMany (b.all.flatMap fun t => live[t]!.toList))).toList
 
 /-- Where the target's blocks begin in the source. Block k is block `place[k]`; of those that `fuse_map_updates` made, the one behind
 an update stands behind the `map_set` that became a store or stayed: they are counted on the way there. -/
@@ -156,7 +156,7 @@ def stepCuts (f : Fn) (before after : Code) (callers : List Nat) (w : Pair) (at_
   -- in a try the blocks that catch may need more: it does no harm to look at too much
   let more := (S.handlers.flatMap fun h => ls[h]!.toList) ++ T.handlers.flatMap fun h => lt[h]!.toList
   let with_ (l : List Nat) : List Nat := if more.isEmpty then l else ((HashSet.ofList l).insertMany more).toList
-  let entry := (HashSet.ofList (lt[0]!.toList ++ f.params)).toList.map fun p => (p, Term.reg p)  -- both start from the same registers
+  let entry := (HashSet.ofList (with_ lt[0]!.toList ++ f.params)).toList.map fun p => (p, Term.reg p)  -- both start from the same registers
   let cs ← findCuts { w with cut := fun j => (places[j]?).join } places (fun j => match places[j]! with | some (k, p) => with_ (liveAt S ls k p) | none => []) (fun j => with_ lt[j]!.toList)
     one oneT before.float.size entryT entry
   return cs.map (·.map fun c => { c with rel := callers.map (fun r => (r, .reg r)) ++ c.rel })

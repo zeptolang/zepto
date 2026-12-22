@@ -88,6 +88,9 @@ RULES = [
     (C, "readings: the second keeps registers over calls", "P.killed.isEmpty && Q.killed.isEmpty &&", "P.killed.isEmpty &&"),
     (C, "readings: the place of the message is not kept", "!kept.contains excLoc &&", ""),
     (C, "readings: as many blocks", "P.blocks.size == Q.blocks.size &&\n", "\n"),
+    (C, "headers: read through registers of the source", "return (bases f.after).all known.contains", "return true"),
+    (C, "headers: a marked copy is no copy", 'if i.op == "mov" && !i.hdr && d ≠ a', 'if i.op == "mov" && d ≠ a'),
+    (C, "headers: asked by zcheck", 'if !basesOk f then throw "a header is read through a register that may be null"\n', "\n"),
     (C, "readings: kept registers are not written", "&& p.ops.all (fun o => o.dst?.all fun d => !kept.contains d) &&\n", "&&\n"),
 ]
 # Without these two the theorem would still be true (the registers of the source can be given the values that the claims compute), but

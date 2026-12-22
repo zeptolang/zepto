@@ -251,4 +251,22 @@ def goes (t : Nat) (kept : List Term) := prog [([], .ret (n 1 :: kept)), ([], .r
 #guard apart (prog [([], .ret []), ([], .ret [])]) (prog [([], .ret [r 50]), ([], .ret [r 50]), ([], .ret [])])
 #guard !bridge (plain [] (.ret [])) (plain [] (.ret [r excLoc])) [excLoc]
 
+/-! ## Headers that could be read through null (`basesOk`, a test) -/
+
+/-- Reads a length through register 1, a copy of the parameter 0, before `optimize` in block 1 or 0, and after it in block 0 through `by_`. -/
+def lengthOf (marked : Bool) (early : Bool) (by_ : Nat) : Fn :=
+  let i : Ins := { op := "", dst := none, a := none, b := none, c := none, imm := 0, cond := .eq, size := 0, hdr := false, pos := (1, 0), sym := "", t := 0, e := 0, args := [] }
+  let copy := { i with op := "mov", dst := some 1, a := some 0, hdr := marked }
+  let len (r : Nat) := { i with op := "load", dst := some 2, a := some r, size := 8, hdr := true }
+  let go := { i with op := "jmp", t := 1 }
+  let out := { i with op := "ret", a := some 2 }
+  { params := [0]
+    before := { blocks := if early then #[#[copy, len 1, go], #[out]] else #[#[copy, go], #[len 1, out]] }
+    after := { blocks := #[#[copy, len by_, go], #[out]] } }
+
+#guard basesOk (lengthOf false true 0) && basesOk (lengthOf false false 0) && basesOk (lengthOf true false 1)
+#guard !basesOk (lengthOf true false 0)  -- the copy is marked: 0 may be none
+#guard !basesOk (lengthOf false false 5)
+#guard (match checkFn (lengthOf true false 0) with | .error m => m == "a header is read through a register that may be null" | .ok _ => false)
+
 end Zepto.Cases

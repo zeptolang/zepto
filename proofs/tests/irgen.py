@@ -403,9 +403,9 @@ def text(fns, opt, target):
                       'sym d.0 0', 'rel 8 d.0 16', 'func f_init', 'regs -', 'params', 'frame 0', 'noregs 0', 'where init', 'block 0', 'ret -1 -1 -1 -1 0 eq 0 0 0 0 - -1 -1', 'end']
                      + [f.text() for f in fns]) + '\n'
 
-def table(target='darwin/arm64'):
+def table(part=0, parts=1, target='darwin/arm64'):
     """Every operation as a function of its own, called with all pairs of INTS or FLOATS; those with a number in the instruction once for
-    every number in INTS. An overflow or a bad index is caught and gives 77 777."""
+    every number in INTS. An overflow or a bad index is caught and gives 77 777. Every parts-th of these functions, from `part`."""
     fns = []
     def fn(cls, ret, body):
         g = Fn(random.Random(0), f'f_t{len(fns)}', []); g.cls, g.params, g.np, g.ret, g.words = list(cls), list(range(len(cls))), len(cls), ret, 0
@@ -449,9 +449,23 @@ def table(target='darwin/arm64'):
     for o in ['fmadd', 'fmsub', 'fnmsub', 'fnmadd']:
         def fused(g, o=o): r = g.reg('f'); g.ins(o, r, 0, 1, 2); x = g.reg('i'); g.bits(x, r); g.ins('ret', a=x)
         fn('fff', 'i', fused)
+    def many(g):  # more values at a time than one instruction reaches in the frame (32 KB)
+        vs = []
+        for k in range(4300):
+            v = g.reg('i'); g.ins('mul', v, 0, imm=2 * k + 1)
+            if k % 3 == 0: x = v; v = g.reg('f'); g.ins('itof', v, x)
+            vs.append(v)
+        h, t = g.reg('i'), g.reg('i'); g.ins('const', h, imm=17)
+        for v in vs:
+            if g.cls[v] == 'f': g.ins('fbits', t, v)
+            g.ins('mul', h, h, imm=1000003); g.ins('xor', h, h, t if g.cls[v] == 'f' else v)
+        g.ins('ret', a=h)
+    fn('i', 'i', many)
+    big = fns.pop(); fns = fns[part::parts] + [big] * (part == 0)
     # the callers: 25 calls each
     calls = []
     for g in fns:
+        if len(g.cls) > 4300: calls.append((g, (-12345678901,))); continue
         vals = [INTS if c == 'i' else FLOATS for c in g.cls[:g.np]]
         if g.np == 1: calls += [(g, (x,)) for x in vals[0]]
         elif g.np == 2: calls += [(g, (x, y)) for x in vals[0] for y in vals[1]]

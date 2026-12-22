@@ -58,6 +58,13 @@ def Ctx.slot (c : Ctx) (off : Nat) : Except String Nat :=
   let k := off / 8
   if off % 8 = 0 ∧ (k < c.slotEnd ∨ (c.saveAt ≤ k ∧ k < c.words)) then .ok (slotLoc k) else .error s!"sp + {off} is no place for a value"
 
+/-- The condition codes that generated code uses; the meaning of the others was never compared with the processor
+(tests/meaning.py), so they are refused. -/
+def condCodes : List Nat := [0, 1, 2, 3, 4, 6, 9, 10, 11, 12, 13]
+
+def flagTest (code : Nat) : Except String Term :=
+  if condCodes.contains code then .ok (.op1 (.flag code) (.reg flagsLoc)) else .error s!"condition code {code}"
+
 /-- One instruction that is no jump and no call. -/
 def Ctx.word (c : Ctx) (i : Nat) : Except String (List Op) := do
   let w := c.code[i]!
@@ -121,8 +128,8 @@ def Ctx.word (c : Ctx) (i : Nat) : Except String (List Op) := do
   | 0xB1000000 => if n < 29 then return ← flagged .nzcvAdd .add (.reg n) imm12
   | 0xF1000000 => if n < 29 then return ← flagged .nzcvSub .sub (.reg n) imm12
   | _ => pure ()
-  if w &&& 0xFFE00C00 = 0x9A800000 then return ← setX (.op3 .sel (.op1 (.flag (bits w 12 4)) (.reg flagsLoc)) (x n) (x m))
-  if w &&& 0xFFFF0FE0 = 0x9A9F07E0 then return ← setX (.op1 (.flag (bits w 12 4 ^^^ 1)) (.reg flagsLoc))
+  if w &&& 0xFFE00C00 = 0x9A800000 then return ← setX (.op3 .sel (← flagTest (bits w 12 4)) (x n) (x m))
+  if w &&& 0xFFFF0FE0 = 0x9A9F07E0 then return ← setX (← flagTest (bits w 12 4 ^^^ 1))
   if w &&& 0xFFC00000 = 0xD3400000 then
     let r := bits w 16 6
     let s := bits w 10 6
@@ -278,9 +285,9 @@ def armProg (f : Fn) : Except String (Prog × Nat × List (Nat × Nat)) := do
     let w := c[i]!
     if let some (t, cnd) := target i w then
       if (rel[i]?).isSome then throw "a jump with an address"
-      let exit : Exit := if !cnd then .jmp t else
-        if w >>> 24 = 0x54 then .br (.op1 (.flag (bits w 0 4)) (.reg flagsLoc)) t (i + 1)
-        else .br (.op2 (.cmp (if bits w 24 1 = 0 then .eq else .ne)) (if bits w 0 5 = 31 then .cst 0 else .reg (bits w 0 5)) (.cst 0)) t (i + 1)
+      let exit : Exit ← if !cnd then pure (.jmp t) else
+        if w >>> 24 = 0x54 then pure (.br (← flagTest (bits w 0 4)) t (i + 1))
+        else pure <| .br (.op2 (.cmp (if bits w 24 1 = 0 then .eq else .ne)) (if bits w 0 5 = 31 then .cst 0 else .reg (bits w 0 5)) (.cst 0)) t (i + 1)
       blocks := close blocks cur ops exit
       cur := none; ops := []; i := i + 1
     else if is i up && (words = 0 || c[i]? ≠ some 0xD65F03C0) then

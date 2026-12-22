@@ -1,0 +1,84 @@
+# expect: ERROR  PUT /files/{name} answers 413, but a file is there
+# expect: ERROR  POST /pages/{id}/publish refuses after a restart of the program what it takes without one
+# expect: CHECK  POST /pages/{id}/rename changes a row of Page while `locked` is true
+# expect: CHECK  GET /pages shows the title of a Page that is not public to anybody
+# expect: CHECK  POST /pages/{id}/publish changes a row of Page while `locked` is true
+# expect: CHECK  the program reads Page.views and never sets it: it always has its default (pages.zepto:14)
+# expect: CHECK  PUT /pages/{id} takes the key of one Page for another Page
+table Page {
+    title: str
+    text: str
+    locked: bool = false
+    private: bool
+    key: str
+    views: int = 0
+}
+
+struct PageIn { title: str(8..40), text: str(1..200), private: bool }
+struct Title { title: str(8..40) }
+struct PageOut { id: int, title: str, text: str, views: int }
+struct PageNew { id: int, key: str }
+
+let drafts: {int: str} = {}
+
+fn find_page(id: int) -> Page {
+    return Page.get(id) ?? fail(404, "no such page")
+}
+
+fn check_key(req: Request) {
+    if req.bearer() == "" { fail(401, "send the key of the page") }
+    if Page.find(key=sha256(req.bearer())) == none { fail(401, "unknown key") }
+}
+
+fn out(p: Page) -> PageOut {
+    return PageOut(p.id, p.title, p.text, p.views)
+}
+
+route POST "/pages" (body: PageIn) -> 201 PageNew {
+    let key = random_token()
+    let p = Page.add(title=body.title, text="", private=body.private, key=sha256(key))
+    drafts[p.id] = body.text
+    return PageNew(p.id, key)
+}
+
+route POST "/pages/{id}/publish" (req: Request, p: Page = find_page) -> PageOut {
+    if req.bearer() == "" { fail(401, "send the key of the page") }
+    if p.key != sha256(req.bearer()) { fail(403, "this is the key of another page") }
+    p.text = drafts.get(p.id) ?? fail(409, "nothing to publish")
+    return out(p)
+}
+
+route PUT "/pages/{id}" (req: Request, p: Page = find_page, body: PageIn) -> PageOut {
+    check_key(req)
+    if p.locked { fail(423, "the page is locked") }
+    p.title = body.title
+    p.text = body.text
+    p.private = body.private
+    return out(p)
+}
+
+route POST "/pages/{id}/rename" (req: Request, p: Page = find_page, body: Title) -> PageOut {
+    check_key(req)
+    p.title = body.title
+    return out(p)
+}
+
+route POST "/pages/{id}/lock" (req: Request, p: Page = find_page) -> PageOut {
+    check_key(req)
+    p.locked = true
+    return out(p)
+}
+
+route GET "/pages" () -> [PageOut] {
+    return [out(p) for p in Page.all()]
+}
+
+route PUT "/files/{name}" (req: Request, name: str(1..20, "[a-z]+")) -> {str: int} {
+    write_file(f"data/{name}", req.body)
+    if len(req.body) > 3000 { fail(413, "the file is too long") }
+    return {"size": len(req.body)}
+}
+
+fn main() {
+    serve(port=8080, data="data")
+}

@@ -1,0 +1,57 @@
+# Every way to write a login: the first four tell by the time who has an account, and check warns. The others do not.
+table User { name: str unique, password: str, pin: str? }
+struct Login { name: str, password: str }
+
+route POST "/one" (body: Login) -> str {
+    let u = User.find(name=body.name)
+    if u == none or not check_password(body.password, u.password) {
+        fail(401, "wrong name or password")
+    }
+    return u.name
+}
+
+route POST "/two" (body: Login) -> str {
+    let u = User.find(name=body.name)
+    if u != none and check_password(body.password, u.password) { return u.name }
+    fail(401, "wrong name or password")
+}
+
+route POST "/three" (body: Login) -> str {
+    let u = User.find(name=body.name) ?? fail(401, "wrong name or password")
+    if not check_password(body.password, u.password) { fail(401, "wrong name or password") }
+    return u.name
+}
+
+fn login(name: str, password: str) -> User? {
+    let u = User.find(name=name)
+    if u == none { return none }
+    if not check_password(password, u.password) { return none }
+    return u
+}
+
+# takes the same time
+route POST "/good" (body: Login) -> str {
+    let u = User.find(name=body.name)
+    let hash = if u != none { u.password } else { none }
+    if not check_password(body.password, hash) or u == none { fail(401, "wrong name or password") }
+    return u.name
+}
+
+# tells on purpose who exists
+route POST "/open" (body: Login) -> str {
+    let u = User.find(name=body.name) ?? fail(404, "no such user")
+    if not check_password(body.password, u.password) { fail(401, "wrong password") }
+    return u.name
+}
+
+# no user is looked up: who is logged in is known, and a pin that is not set is no secret of its name
+route POST "/change" (id: int, body: Login) -> str {
+    let u = User.get(id) ?? fail(404, "no such user")
+    if not check_password(body.password, u.password) or u.name == "" { fail(403, "wrong password") }
+    if u.pin != none and not check_password(body.name, u.pin!) { fail(403, "wrong pin") }
+    return login(body.name, body.password)!.name
+}
+
+fn main() {
+    serve(port=8000, data="data")
+}

@@ -965,7 +965,7 @@ static Table *alive(TableDecl *d, Row r) {
 }
 
 static Row row_new(Table *t) {
-    u64 *b = store_alloc(8 * (ROW_HEAD + (u64)t->d->ncols));
+    u64 *b = store_alloc(8 * (ROW_HEAD + (u64)t->d->ncols + (u64)t->d->nmoves));
     if (!b) return 0;
     *b = 0;
     return b + ROW_HEAD;

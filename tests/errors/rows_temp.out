@@ -1,24 +1,40 @@
-rows_temp.zepto:14:5: error: `sorted` gives a copy of what is in the row, so this change is lost
+rows_temp.zepto:15:5: error: `sorted` gives a copy of what is in the row, so this change is lost
         sorted(b.parts, key=p => p.qty)[0].qty += 1
         ^
     help: change the part through the row, as in `row.parts[i].qty += 1`, or keep the copy in a variable, change it and put it back
-rows_temp.zepto:15:5: error: `min` gives a copy of what is in the row, so this change is lost
+rows_temp.zepto:16:5: error: `min` gives a copy of what is in the row, so this change is lost
         min(b.parts, key=p => p.qty).qty += 10
         ^
     help: change the part through the row, as in `row.parts[i].qty += 1`, or keep the copy in a variable, change it and put it back
-rows_temp.zepto:16:5: error: `get` gives a copy of what is in the row, so this change is lost
+rows_temp.zepto:17:5: error: `get` gives a copy of what is in the row, so this change is lost
         b.by.get("a")!.qty = 5
         ^
     help: change the part through the row, as in `row.parts[i].qty += 1`, or keep the copy in a variable, change it and put it back
-rows_temp.zepto:17:5: error: `get` gives a copy of what is in the row, so this change is lost
+rows_temp.zepto:18:5: error: `get` gives a copy of what is in the row, so this change is lost
         b.by.get("a")!.tags.append("t")
         ^
     help: change the part through the row, as in `row.parts[i].qty += 1`, or keep the copy in a variable, change it and put it back
-rows_temp.zepto:18:5: error: `values` gives a copy of what is in the row, so this change is lost
+rows_temp.zepto:19:5: error: `values` gives a copy of what is in the row, so this change is lost
         b.by.values()[0].qty = 1
         ^
     help: change the part through the row, as in `row.parts[i].qty += 1`, or keep the copy in a variable, change it and put it back
-rows_temp.zepto:20:9: error: `p` is a copy of a part of a row, so this change is lost
+rows_temp.zepto:21:9: error: `p` is a copy of a part of a row, so this change is lost
             p.qty += i
             ^
     help: change the part through the row, as in `row.parts[i].qty += 1` or `row.tags.append(x)`, or put the changed copy back: `row.part = p`
+rows_temp.zepto:23:5: error: `get` gives a copy of what is in the row, so this change is lost
+        b.prefs.get("got", []).append(1)
+        ^
+    help: change it through the row: `if k not in row.prefs { row.prefs[k] = [] }`, then `row.prefs[k].append(x)`
+rows_temp.zepto:24:5: error: `setdefault` gives a copy of what is in the row, so this change is lost
+        b.prefs.setdefault("got", []).append(1)
+        ^
+    help: change it through the row: `if k not in row.prefs { row.prefs[k] = [] }`, then `row.prefs[k].append(x)`
+rows_temp.zepto:25:5: error: `setdefault` gives a copy of what is in the row, so this change is lost
+        b.meta.setdefault("sold", {})["x"] = 1
+        ^
+    help: change it through the row: `if k not in row.meta { row.meta[k] = {} }`, then `row.meta[k][j] = x`
+rows_temp.zepto:26:5: error: `get` gives a copy of what is in the row, so this change is lost
+        b.deep.get("a", {}).get("b", []).append(1)
+        ^
+    help: change the part through the row, as in `row.parts[i].qty += 1`, or keep the copy in a variable, change it and put it back

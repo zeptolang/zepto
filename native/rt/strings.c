@@ -49,6 +49,60 @@ static inline Str *one_byte(u8 c) {
     return &rt_str_tab.one[c];
 }
 
+// The characters of two bytes (Latin with accents, Greek, Cyrillic, Hebrew, Arabic ...) as strings, made when first
+// needed: like the one-byte strings they are never allocated again.
+static struct {
+    Str h[0x800];
+    u8 b[0x800][2];
+} two_tab;
+
+static inline bool is_two(const u8 *p) { return p[0] >= 0xC2 && p[0] < 0xE0 && (p[1] & 0xC0) == 0x80; }
+
+static inline Str *two_byte(const u8 *p) {
+    u32 c = (u32)(p[0] & 0x1F) << 6 | (p[1] & 0x3F);
+    Str *h = &two_tab.h[c];
+    if (__builtin_expect(!h->len, 0)) {
+        two_tab.b[c][0] = p[0], two_tab.b[c][1] = p[1];
+        h->p = two_tab.b[c];
+        h->len = 2;
+    }
+    return h;
+}
+
+static inline void copy_bytes(u8 *d, const u8 *s, i64 n) {
+    if (n <= 8) {
+        if (n >= 4) {
+            u32 a, b;
+            __builtin_memcpy(&a, s, 4);
+            __builtin_memcpy(&b, s + n - 4, 4);
+            __builtin_memcpy(d, &a, 4);
+            __builtin_memcpy(d + n - 4, &b, 4);
+        } else if (n > 0) {
+            d[0] = s[0];
+            d[n >> 1] = s[n >> 1];
+            d[n - 1] = s[n - 1];
+        }
+        return;
+    }
+    if (n <= 32) {
+        u64 a, b;
+        __builtin_memcpy(&a, s, 8);
+        __builtin_memcpy(&b, s + n - 8, 8);
+        __builtin_memcpy(d, &a, 8);
+        __builtin_memcpy(d + n - 8, &b, 8);
+        if (n > 16) {
+            __builtin_memcpy(&a, s + 8, 8);
+            __builtin_memcpy(&b, s + n - 16, 8);
+            __builtin_memcpy(d + 8, &a, 8);
+            __builtin_memcpy(d + n - 16, &b, 8);
+        }
+        return;
+    }
+    memcpy(d, s, (size_t)n);
+}
+
+// A slice of n bytes. (A copy of the short ones, behind their headers, was not faster and took 12% more memory where a
+// program keeps many: the compiler's own names.)
 static inline Str *view_alloc(const u8 *p, i64 n) {
     Str *s = rt_alloc(sizeof(Str), SCAN);
     s->len = n;
@@ -59,6 +113,7 @@ static inline Str *view_alloc(const u8 *p, i64 n) {
 static inline Str *view(const u8 *p, i64 n) {
     if (n == 0) return empty();
     if (n == 1) return one_byte(p[0]);
+    if (n == 2 && is_two(p)) return two_byte(p);
     return view_alloc(p, n);
 }
 
@@ -94,38 +149,6 @@ static inline Str *pool_slice(StrPool *pool, const u8 *base, i64 a, i64 b, i64 t
     r->len = n;
     r->p = base + a;
     return r;
-}
-
-static inline void copy_bytes(u8 *d, const u8 *s, i64 n) {
-    if (n <= 8) {
-        if (n >= 4) {
-            u32 a, b;
-            __builtin_memcpy(&a, s, 4);
-            __builtin_memcpy(&b, s + n - 4, 4);
-            __builtin_memcpy(d, &a, 4);
-            __builtin_memcpy(d + n - 4, &b, 4);
-        } else if (n > 0) {
-            d[0] = s[0];
-            d[n >> 1] = s[n >> 1];
-            d[n - 1] = s[n - 1];
-        }
-        return;
-    }
-    if (n <= 32) {
-        u64 a, b;
-        __builtin_memcpy(&a, s, 8);
-        __builtin_memcpy(&b, s + n - 8, 8);
-        __builtin_memcpy(d, &a, 8);
-        __builtin_memcpy(d + n - 8, &b, 8);
-        if (n > 16) {
-            __builtin_memcpy(&a, s + 8, 8);
-            __builtin_memcpy(&b, s + n - 16, 8);
-            __builtin_memcpy(d + 8, &a, 8);
-            __builtin_memcpy(d + n - 16, &b, 8);
-        }
-        return;
-    }
-    memcpy(d, s, (size_t)n);
 }
 
 static inline int eq_bytes(const u8 *p, const u8 *q, i64 n) {
@@ -304,6 +327,15 @@ bad:
     return 1;
 }
 
+// The width decode gives, for a byte p[0] >= 0x80, without the character itself.
+static inline i64 wide_len(const u8 *p, i64 n) {
+    u8 b = p[0];
+    if (n >= 2 && is_two(p)) return 2;
+    if (n >= 3 && b > 0xE0 && b < 0xF0 && b != 0xED && (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80) return 3;
+    i32 r;
+    return decode(p, n, &r);
+}
+
 // DecodeLastRuneInString for n > 0.
 static i64 decode_last(const u8 *p, i64 n, i32 *r) {
     i64 end = n, start = end - 1;
@@ -371,8 +403,7 @@ i64 rt_runecount(Str *s) {
         if (p[i] >= 0x80) break;
     if (i == n) return n;
     i64 c = i;
-    i32 r;
-    for (; i < n; c++) i += p[i] < 0x80 ? 1 : decode(p + i, n - i, &r);
+    for (; i < n; c++) i += p[i] < 0x80 ? 1 : wide_len(p + i, n - i);
     return c;
 }
 
@@ -626,8 +657,7 @@ Str *strSlice(Str *s, i64 a, i64 ka, i64 b, i64 kb, i64 step) {
 i64 strRuneLen(Str *s, i64 i) {
     if (i >= s->len) return 0;
     if (s->p[i] < 0x80) return 1;
-    i32 r;
-    return decode(s->p + i, s->len - i, &r);
+    return wide_len(s->p + i, s->len - i);
 }
 
 Str *strSub(Str *s, i64 i, i64 n) { return view(s->p + i, n); }
@@ -643,25 +673,42 @@ List *strChars(Str *s) {
         for (i64 i = 0; i < n; i++) a[i] = &rt_str_tab.one[p[i]];
         return l;
     }
-    StrPool pool = {0, 0};
-    i32 r;
+    // Longer characters: blocks of headers with their bytes behind them, ATOMIC as in small_split.
+    struct wide { Str h; u8 b[8]; } *w = 0;
+    i64 room = 0;
     for (i64 i = 0, k = 0; i < n; k++) {
-        i64 w = p[i] < 0x80 ? 1 : decode(p + i, n - i, &r);
-        a[k] = w == 1 ? one_byte(p[i]) : pool_slice(&pool, p, i, i + w, rc - k);
-        i += w;
+        i64 m = p[i] < 0x80 ? 1 : wide_len(p + i, n - i);
+        if (m == 1) {
+            a[k] = one_byte(p[i]);
+        } else if (m == 2) {
+            a[k] = two_byte(p + i);
+        } else {
+            if (room == 0) {
+                room = rc - k < 170 ? rc - k : 170;
+                w = rt_alloc((u64)room * sizeof(struct wide), ATOMIC);
+            }
+            for (i64 j = 0; j < m; j++) w->b[j] = p[i + j];
+            w->h.len = m;
+            w->h.p = w->b;
+            a[k] = &w->h;
+            w++, room--;
+        }
+        i += m;
     }
     return l;
 }
 
 // --- s + x ---
 
-// Building a string with s += x in a loop is linear, as in rt.go: buffers of recent results are
-// kept, and a string that still ends where its buffer's used part ends is extended in place.
-// Only bytes that no string refers to yet are written.
+// Building a string with s += x in a loop is linear: a result with a first part of 256 bytes or more gets a buffer of twice
+// its size, and a string that still ends where the used part of its buffer ends is extended in place. Only bytes that no
+// string refers to yet are written. There are 8 buffers, and the one that was not used for the longest time goes first: a
+// text stays linear while fewer than 8 others are extended between two of its own steps. Only + comes here. An f-string
+// is a plain copy of its parts (strConcatN) and takes no buffer from a text that grows.
 #define NCAT 8
 static u8 *cat_p[NCAT];
 static i64 cat_len[NCAT], cat_cap[NCAT];
-static i64 cat_next;
+static u64 cat_used[NCAT], cat_clock;
 
 // The collector (gc.c) takes these pointers away while it marks, and brings back those that something else points to.
 void rt_cat_swap(u64 hold[NCAT]) {
@@ -676,9 +723,36 @@ void rt_cat_swap(u64 hold[NCAT]) {
 // The memory of a request (gc.c) is given back: buffers in it are forgotten.
 void rt_cat_forget(u8 *lo, u8 *hi) {
     for (i64 i = 0; i < NCAT; i++)
-        if (cat_p[i] >= lo && cat_p[i] < hi) cat_p[i] = 0, cat_len[i] = cat_cap[i] = 0;
+        if (cat_p[i] >= lo && cat_p[i] < hi) cat_p[i] = 0, cat_len[i] = cat_cap[i] = 0, cat_used[i] = 0;
 }
 
+static Str *cat_grow(Str **parts, i64 n, i64 len) { // the first part is long, len is the length of all
+    Str *a = parts[0];
+    i64 al = a->len, i = -1, old = 0;
+    for (i64 j = 0; j < NCAT; j++) {
+        if (cat_p[j] == a->p && cat_len[j] == al) {
+            i = j;
+            break;
+        }
+        if (cat_used[j] < cat_used[old]) old = j;
+    }
+    if (i < 0 || len > cat_cap[i]) { // as Go's append: a bigger buffer
+        if (i < 0) i = old;
+        u8 *p = rt_alloc((u64)(2 * len), ATOMIC);
+        memcpy(p, a->p, (size_t)al);
+        cat_p[i] = p, cat_cap[i] = 2 * len;
+    }
+    u8 *q = cat_p[i] + al;
+    for (i64 k = 1; k < n; k++) {
+        copy_bytes(q, parts[k]->p, parts[k]->len);
+        q += parts[k]->len;
+    }
+    cat_len[i] = len;
+    cat_used[i] = ++cat_clock;
+    return view_alloc(cat_p[i], len);
+}
+
+// a + b
 Str *strCat(Str *a, Str *b) {
     i64 al = a->len, bl = b->len;
     if (bl == 0) return a;
@@ -690,30 +764,31 @@ Str *strCat(Str *a, Str *b) {
         copy_bytes(p + al, b->p, bl);
         return r;
     }
-    for (i64 i = 0; i < NCAT; i++) {
-        if (cat_p[i] == a->p && cat_len[i] == al && cat_p[i]) {
-            i64 n = al + bl;
-            if (n > cat_cap[i]) { // as Go's append: a bigger buffer
-                i64 c = 2 * n;
-                u8 *p = rt_alloc(c, ATOMIC);
-                memcpy(p, cat_p[i], cat_len[i]);
-                cat_p[i] = p;
-                cat_cap[i] = c;
-            }
-            copy_bytes(cat_p[i] + cat_len[i], b->p, bl);
-            cat_len[i] = n;
-            return view_alloc(cat_p[i], n);
-        }
+    Str *parts[2] = {a, b};
+    return cat_grow(parts, 2, al + bl);
+}
+
+// strConcatN joins the parts of an f-string.
+Str *strConcatN(Str **parts, i64 n) {
+    i64 len = 0;
+    for (i64 i = 0; i < n; i++) len += parts[i]->len;
+    u8 *b;
+    Str *s = str_buf(len, &b);
+    for (i64 i = 0; i < n; i++) {
+        i64 k = parts[i]->len;
+        copy_bytes(b, parts[i]->p, k);
+        b += k;
     }
-    i64 n = al + bl, c = 2 * n;
-    u8 *p = rt_alloc(c, ATOMIC);
-    memcpy(p, a->p, al);
-    copy_bytes(p + al, b->p, bl);
-    cat_p[cat_next] = p;
-    cat_len[cat_next] = n;
-    cat_cap[cat_next] = c;
-    cat_next = (cat_next + 1) % NCAT;
-    return view_alloc(p, n);
+    return s;
+}
+
+// strCatN is a + b + c + ...: one new text instead of one per +.
+Str *strCatN(Str **parts, i64 n) {
+    while (n > 1 && parts[0]->len == 0) parts++, n--;
+    if (parts[0]->len < 256) return strConcatN(parts, n);
+    i64 len = 0;
+    for (i64 i = 0; i < n; i++) len += parts[i]->len;
+    return len == parts[0]->len ? parts[0] : cat_grow(parts, n, len);
 }
 
 // strings.Repeat's checks: the length of count copies of a string of len bytes.
@@ -822,6 +897,7 @@ i64 strHasLower(Str *s, Str *sub) {
             i64 j = 1;
             for (; j < sub->len; j++) {
                 u8 d = s->p[i + j];
+                if (d >= 0x80) return has_lower_slow(s, sub);
                 if (d >= 'A' && d <= 'Z') d += 'a' - 'A';
                 if (d != sub->p[j]) break;
             }
@@ -846,7 +922,15 @@ i64 str_count(Str *s, Str *x) {
     return count_of(s->p, s->len, x->p, x->len);
 }
 
-i64 str_startswith(Str *s, Str *x) { return s->len >= x->len && eq_bytes(s->p, x->p, x->len); }
+static __attribute__((noinline)) i64 eq_text(const u8 *p, const u8 *q, i64 n) { return eq_bytes(p, q, n); }
+
+// Small enough to be compiled into its callers (LTO): most tests end at the first byte.
+i64 str_startswith(Str *s, Str *x) {
+    i64 n = x->len;
+    if (s->len < n) return 0;
+    if (n == 0) return 1;
+    return s->p[0] == x->p[0] && (n == 1 || eq_text(s->p, x->p, n));
+}
 i64 str_endswith(Str *s, Str *x) {
     return s->len >= x->len && eq_bytes(s->p + s->len - x->len, x->p, x->len);
 }
@@ -912,137 +996,182 @@ static inline List *split_single(Str *s) {
     return l;
 }
 
-static List *split_make_small_ranges(const u8 *p, const i64 *st, const i64 *en, i64 cnt) {
+// The list of a small split: its elements point to `cnt` headers. The bytes of short texts are copied behind the
+// headers into one ATOMIC block, so that a collection marks the strings and never reads them, and a kept word keeps
+// its line alive, not the whole input. The pieces of a longer text stay slices of it.
+#define SPLIT_COPY 1024
+typedef struct {
     List *l;
-    Str **a;
     Str *strs;
-    if (cnt <= 3) {
-        u8 *mem = rt_alloc(sizeof(List) + (u64)cnt * (sizeof(Str *) + sizeof(Str)), SCAN);
-        l = (List *)mem;
-        a = (Str **)(mem + sizeof(List));
-        strs = (Str *)(a + cnt);
+    const u8 *p; // where the byte that was at p[0] of the text is now
+} SmallSplit;
+
+static inline SmallSplit small_split(const u8 *p, i64 from, i64 to, i64 cnt) {
+    SmallSplit r;
+    i64 bytes = to - from;
+    if (__builtin_expect(bytes <= SPLIT_COPY, 1)) {
+        r.l = rt_alloc(sizeof(List) + (u64)cnt * sizeof(Str *), SCAN);
+        r.strs = rt_alloc((u64)cnt * sizeof(Str) + (u64)bytes, ATOMIC);
+        u8 *b = (u8 *)(r.strs + cnt);
+        copy_bytes(b, p + from, bytes);
+        r.p = b - from;
     } else {
-        l = rt_alloc(sizeof(List), SCAN);
-        u8 *mem = rt_alloc((u64)cnt * (sizeof(Str *) + sizeof(Str)), SCAN);
-        a = (Str **)mem;
-        strs = (Str *)(a + cnt);
+        r.l = rt_alloc(sizeof(List) + (u64)cnt * (sizeof(Str *) + sizeof(Str)), SCAN);
+        r.strs = (Str *)((Str **)(r.l + 1) + cnt);
+        r.p = p;
     }
-    l->len = l->cap = cnt;
-    l->esz = 8;
-    l->kind = SCAN;
-    l->data = a;
-    for (i64 i = 0; i < cnt; i++) {
-        i64 len = en[i] - st[i];
-        if (len == 0) {
-            a[i] = empty();
-        } else if (len == 1) {
-            a[i] = one_byte(p[st[i]]);
-        } else {
-            strs[i].len = len;
-            strs[i].p = p + st[i];
-            a[i] = &strs[i];
-        }
-    }
-    return l;
+    r.l->len = r.l->cap = cnt;
+    r.l->esz = 8;
+    r.l->kind = SCAN;
+    r.l->data = (Str **)(r.l + 1);
+    return r;
+}
+
+static inline Str *small_piece(Str *h, const u8 *p, i64 n) {
+    if (n == 0) return empty();
+    if (n == 1) return one_byte(p[0]);
+    h->len = n;
+    h->p = p;
+    return h;
+}
+
+static List *split_make_small_ranges(const u8 *p, const i64 *st, const i64 *en, i64 cnt) {
+    SmallSplit r = small_split(p, st[0], en[cnt - 1], cnt);
+    Str **a = r.l->data;
+    for (i64 i = 0; i < cnt; i++) a[i] = small_piece(&r.strs[i], r.p + st[i], en[i] - st[i]);
+    return r.l;
 }
 
 static List *split_make_small_pos(const u8 *p, i64 slen, const i64 *pos, i64 k) {
-    i64 cnt = k + 1;
-    List *l;
-    Str **a;
-    Str *strs;
-    if (cnt <= 3) {
-        u8 *mem = rt_alloc(sizeof(List) + (u64)cnt * (sizeof(Str *) + sizeof(Str)), SCAN);
-        l = (List *)mem;
-        a = (Str **)(mem + sizeof(List));
-        strs = (Str *)(a + cnt);
-    } else {
-        l = rt_alloc(sizeof(List), SCAN);
-        u8 *mem = rt_alloc((u64)cnt * (sizeof(Str *) + sizeof(Str)), SCAN);
-        a = (Str **)mem;
-        strs = (Str *)(a + cnt);
-    }
-    l->len = l->cap = cnt;
-    l->esz = 8;
-    l->kind = SCAN;
-    l->data = a;
+    SmallSplit r = small_split(p, 0, slen, k + 1);
+    Str **a = r.l->data;
     i64 prev = 0;
     for (i64 i = 0; i < k; i++) {
-        i64 len = pos[i] - prev;
-        if (len == 0) {
-            a[i] = empty();
-        } else if (len == 1) {
-            a[i] = one_byte(p[prev]);
-        } else {
-            strs[i].len = len;
-            strs[i].p = p + prev;
-            a[i] = &strs[i];
-        }
+        a[i] = small_piece(&r.strs[i], r.p + prev, pos[i] - prev);
         prev = pos[i] + 1;
     }
-    i64 len = slen - prev;
-    if (len == 0) {
-        a[k] = empty();
-    } else if (len == 1) {
-        a[k] = one_byte(p[prev]);
-    } else {
-        strs[k].len = len;
-        strs[k].p = p + prev;
-        a[k] = &strs[k];
-    }
-    return l;
+    a[k] = small_piece(&r.strs[k], r.p + prev, slen - prev);
+    return r.l;
 }
 
-// Single-pass chunked list builder for large splits (> 64 tokens):
-// stores Str headers in 256-entry (4 KB P_SMALL) chunks while scanning once,
-// then builds the exact-sized List in one allocation.
+// Single-pass chunked list builder for large splits (> 64 tokens). The pieces of a chunk get one block of up to 8 KB
+// that holds their headers and, behind them, a copy of their bytes. Such a block points nowhere outside of itself, so
+// it is ATOMIC: the lines of the input, which most programs keep for their whole run, cost every collection one word
+// each (the list) instead of three, and a piece that is kept keeps its chunk alive, not the whole text. A piece of
+// more than half a chunk stays a slice of the text.
+// Of a text of more than SB_COPY all pieces stay slices (headers in a SCAN block): copies beside a large text that lives
+// on would be felt as memory, while up to there a split costs at most that much more. Measured on both sides: with an
+// input of 20 MB copies save the collector 5-10% of a program's instructions, with a text of 150 MB they cost 40% memory.
+#ifndef SB_COPY // (the test sets a small one)
+#define SB_COPY (64 << 20)
+#endif
+#define SB_BLOCK 8192
+#define SB_SLICES 256 // headers in a chunk of slices
+#define SB_MAX (SB_BLOCK / (i64)(sizeof(Str) + 1) + 1) // headers in a chunk: every further piece adds at least one byte
 typedef struct {
-    Str *stack[64];
-    Str **chunks;
-    i64 nchunks, ccap;
-    Str *cur;
-    i64 cur_n;
+    Str *hs;
+    i64 n;
+} SplitChunk;
+typedef struct {
+    SplitChunk stack[64];
+    SplitChunk *chunks;
+    i64 nchunks, ccap, total;
+    const u8 *from, *to; // the bytes of the pieces collected for the next chunk
+    i64 n;
+    bool copy;
+    Str *cur; // without copies: the headers of the next chunk, written at once
+    u32 at[SB_MAX], len[SB_MAX]; // and where they lie, from `from`
 } SplitBuf;
 
-static void sb_init(SplitBuf *sb) {
+static void sb_init(SplitBuf *sb, i64 text) {
+    sb->copy = text <= SB_COPY;
     sb->chunks = sb->stack;
     sb->nchunks = 0;
     sb->ccap = 64;
-    sb->cur = rt_alloc(256 * sizeof(Str), SCAN);
-    sb->cur_n = 0;
+    sb->total = 0;
+    sb->from = sb->to = 0;
+    sb->n = 0;
+    sb->cur = 0;
+    // Most of this frame may stay unused for the whole split, and the collector would find in it what stood there before:
+    // the list that a join just read, for example, and with it all its texts.
+    memset(sb->stack, 0, sizeof sb->stack);
+    memset(sb->at, 0, sizeof sb->at);
+    memset(sb->len, 0, sizeof sb->len);
 }
 
-static __attribute__((noinline)) void sb_next_chunk(SplitBuf *sb) {
+static void sb_add(SplitBuf *sb, Str *hs, i64 n) {
     if (sb->nchunks == sb->ccap) {
         i64 nc = sb->ccap * 2;
-        Str **p = rt_alloc((u64)nc * sizeof(Str *), SCAN);
-        memcpy(p, sb->chunks, (size_t)sb->nchunks * sizeof(Str *));
-        sb->chunks = p;
+        SplitChunk *c = rt_alloc((u64)nc * sizeof(SplitChunk), SCAN);
+        memcpy(c, sb->chunks, (size_t)sb->nchunks * sizeof(SplitChunk));
+        sb->chunks = c;
         sb->ccap = nc;
     }
-    sb->chunks[sb->nchunks++] = sb->cur;
-    sb->cur = rt_alloc(256 * sizeof(Str), SCAN);
-    sb->cur_n = 0;
+    sb->chunks[sb->nchunks++] = (SplitChunk){hs, n};
+    sb->total += n;
 }
 
+static __attribute__((noinline)) void sb_flush(SplitBuf *sb) {
+    i64 n = sb->n, bytes = sb->to - sb->from;
+    if (n == 0) return;
+    sb->n = 0;
+    if (!sb->copy) {
+        sb_add(sb, sb->cur, n);
+        return;
+    }
+    Str *hs = rt_alloc((u64)n * sizeof(Str) + (u64)bytes, ATOMIC);
+    u8 *b = (u8 *)(hs + n);
+    if (bytes > 0) memcpy(b, sb->from, (size_t)bytes);
+    for (i64 i = 0; i < n; i++) hs[i].len = sb->len[i], hs[i].p = b + sb->at[i];
+    sb_add(sb, hs, n);
+}
+
+static __attribute__((noinline)) void sb_push_slow(SplitBuf *sb, const u8 *p, i64 len) {
+    sb_flush(sb);
+    if (!sb->copy) {
+        sb->cur = rt_alloc(SB_SLICES * sizeof(Str), SCAN);
+        sb->cur[0] = (Str){len, p};
+        sb->n = 1;
+        return;
+    }
+    if (len > SB_BLOCK / 2) {
+        Str *s = rt_alloc(sizeof(Str), SCAN);
+        s->len = len, s->p = p;
+        sb_add(sb, s, 1);
+        return;
+    }
+    sb->from = p, sb->to = p + len;
+    sb->at[0] = 0, sb->len[0] = (u32)len;
+    sb->n = 1;
+}
+
+// The pieces come in the order of the text.
 static inline void sb_push(SplitBuf *sb, const u8 *p, i64 len) {
-    if (__builtin_expect(sb->cur_n == 256, 0)) sb_next_chunk(sb);
-    Str *s = &sb->cur[sb->cur_n++];
-    s->len = len;
-    s->p = p;
+    i64 n = sb->n;
+    if (!sb->copy) {
+        if (n == 0 || n == SB_SLICES) sb_push_slow(sb, p, len);
+        else sb->cur[n] = (Str){len, p}, sb->n = n + 1;
+        return;
+    }
+    if (__builtin_expect(n == 0 || p + len - sb->from + (n + 1) * (i64)sizeof(Str) > SB_BLOCK, 0)) {
+        sb_push_slow(sb, p, len);
+        return;
+    }
+    sb->at[n] = (u32)(p - sb->from), sb->len[n] = (u32)len;
+    sb->to = p + len;
+    sb->n = n + 1;
 }
 
 static List *sb_finish(SplitBuf *sb) {
-    i64 total = sb->nchunks * 256 + sb->cur_n;
-    List *l = list_new(total, 8, SCAN);
+    sb_flush(sb);
+    List *l = list_new(sb->total, 8, SCAN);
     Str **dst = l->data;
     for (i64 c = 0; c < sb->nchunks; c++) {
-        Str *ch = sb->chunks[c];
-        for (i64 j = 0; j < 256; j++) dst[j] = &ch[j];
-        dst += 256;
+        Str *hs = sb->chunks[c].hs;
+        i64 n = sb->chunks[c].n;
+        for (i64 j = 0; j < n; j++) dst[j] = &hs[j];
+        dst += n;
     }
-    Str *ch = sb->cur;
-    for (i64 j = 0; j < sb->cur_n; j++) dst[j] = &ch[j];
     return l;
 }
 
@@ -1068,9 +1197,9 @@ static List *split_byte(Str *s, u8 sep, i64 n) {
         if (k == 0) return split_single(s);
         return split_make_small_pos(p, slen, pos, k);
     }
-    // > 64 splits: continue in a single pass using 256-entry Str chunks.
+    // > 64 splits: continue in a single pass, with the pieces in chunks.
     SplitBuf sb;
-    sb_init(&sb);
+    sb_init(&sb, slen);
     i64 prev = 0;
     for (i64 i = 0; i < k; i++) {
         sb_push(&sb, p + prev, pos[i] - prev);
@@ -1172,7 +1301,7 @@ List *str_split(Str *s) {
             if (i < n && p[i] == ' ') i++;
         } else {
             SplitBuf sb;
-            sb_init(&sb);
+            sb_init(&sb, n);
             for (i64 t = 0; t < 64; t++) sb_push(&sb, p + st[t], en[t] - st[t]);
             sb_push(&sb, p + start, i - start);
             if (i < n && p[i] == ' ') i++;
@@ -1227,6 +1356,20 @@ List *str_split(Str *s) {
 }
 
 // A line ends with \n, \r\n or \r.
+// The bytes before the first \n or \r, or all n.
+static inline i64 line_len(const u8 *s, i64 n) {
+    i64 i = 0;
+    for (; i + 8 <= n; i += 8) {
+        u64 w;
+        __builtin_memcpy(&w, s + i, 8);
+        u64 a = w ^ 0x0A0A0A0A0A0A0A0Aull, b = w ^ 0x0D0D0D0D0D0D0D0Dull;
+        u64 z = (((a - 0x0101010101010101ull) & ~a) | ((b - 0x0101010101010101ull) & ~b)) & 0x8080808080808080ull;
+        if (z) break; // one of these eight bytes
+    }
+    while (i < n && s[i] != '\n' && s[i] != '\r') i++;
+    return i;
+}
+
 List *str_splitlines(Str *s) {
     const u8 *p = s->p;
     i64 n = s->len;
@@ -1234,8 +1377,7 @@ List *str_splitlines(Str *s) {
     i64 st[64], en[64];
     i64 k = 0, at = 0;
     while (at < n) {
-        i64 i = at;
-        while (i < n && p[i] != '\n' && p[i] != '\r') i++;
+        i64 i = at + line_len(p + at, n - at);
         i64 next = i == n ? n : (p[i] == '\r' && i + 1 < n && p[i + 1] == '\n' ? i + 2 : i + 1);
         if (k < 64) {
             st[k] = at;
@@ -1244,13 +1386,12 @@ List *str_splitlines(Str *s) {
             at = next;
         } else {
             SplitBuf sb;
-            sb_init(&sb);
+            sb_init(&sb, n);
             for (i64 t = 0; t < 64; t++) sb_push(&sb, p + st[t], en[t] - st[t]);
             sb_push(&sb, p + at, i - at);
             at = next;
             while (at < n) {
-                i64 e = at;
-                while (e < n && p[e] != '\n' && p[e] != '\r') e++;
+                i64 e = at + line_len(p + at, n - at);
                 sb_push(&sb, p + at, e - at);
                 if (e == n) break;
                 if (p[e] == '\r' && e + 1 < n && p[e + 1] == '\n') e++;
@@ -1261,6 +1402,16 @@ List *str_splitlines(Str *s) {
     }
     if (k == 1 && st[0] == 0 && en[0] == n) return split_single(s);
     return split_make_small_ranges(p, st, en, k);
+}
+
+// The line of s that starts at byte *at, and *at moves to the next one; 0 at the end. `for line in read_lines()` takes
+// its lines from here one by one, so they need not all exist at once.
+Str *str_next_line(Str *s, i64 *at) {
+    i64 a = *at, n = s->len;
+    if (a >= n) return 0;
+    i64 e = a + line_len(s->p + a, n - a);
+    *at = e + 1 < n && s->p[e] == '\r' && s->p[e + 1] == '\n' ? e + 2 : e + 1;
+    return slice(s, a, e);
 }
 
 // --- stripping ---

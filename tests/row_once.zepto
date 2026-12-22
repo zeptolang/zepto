@@ -1,0 +1,51 @@
+# What gives the row that is changed runs one time, also when it is a call: next_job() gives another job every time.
+table Job {
+    name: str
+    log: [str] = []
+    seen: {str} = set()
+    by: {str: [int]} = {}
+    n: int = 0
+}
+
+let asked = 0
+
+fn next_job() -> Job {
+    asked += 1
+    return Job.get(asked) ?? fail("no job left")
+}
+
+fn show(title: str) {
+    print(f"{title}: asked {asked}")
+    for j in Job { print(f"  {j.name} {j.log} {j.seen} {j.by} {j.n}") }
+    asked = 0
+}
+
+fn main() {
+    for i in range(3) { Job.add(name=f"job {i + 1}", log=["made"], by={"a": [1]}) }
+    next_job().log.append("append")
+    show("append")
+    next_job().log += ["plus"]
+    show("+=")
+    next_job().log[0] = "changed"
+    show("log[0] =")
+    next_job().log[0] += "!"
+    show("log[0] +=")
+    next_job().by["b"] = [2]
+    show("by[b] =")
+    next_job().by["a"].append(3)
+    show("by[a].append")
+    next_job().seen |= {"x"}
+    show("|=")
+    next_job().seen.add("y")
+    show("add")
+    next_job().n += 5
+    show("n +=")
+    next_job().name = next_job().name + " and"
+    show("name =")
+    next_job().log.append(next_job().name)
+    show("append of another")
+    print(next_job().log.pop())
+    show("pop")
+    Job.add(name="new").log.append("at once")
+    show("add")
+}

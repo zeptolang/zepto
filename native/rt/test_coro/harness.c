@@ -22,6 +22,10 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
+
 #ifdef __APPLE__
 #include <mach-o/getsect.h>
 #include <mach-o/ldsyms.h>
@@ -610,13 +614,17 @@ static Answer *route_ev_sleep_reload(Req *q) {
     return web_answer(200, S("text/event-stream"), S(""), 0);
 }
 
-// F3b: 4 MB SSE send blocked in stream_flush (wait_write) when data_sync() == -1 -> must abort immediately!
-static Answer *route_ev_flood_4m(Req *q) {
+// F3b: a long SSE send blocked in stream_flush (wait_write) when data_sync() == -1 -> must abort immediately!
+// More than the kernel keeps for a client that does not read: Linux takes up to 4 MB (net.ipv4.tcp_wmem), so 4 MB were
+// sometimes gone at once and nothing waited.
+enum { FLOOD = 16 * 1024 * 1024 };
+
+static Answer *route_ev_flood(Req *q) {
     web_inside(q, 1);
     if (web_events_begin(q)) return web_answer(200, S("text/event-stream"), S(""), 0);
     u8 *p = 0;
-    Str *big = str_buf(4 * 1024 * 1024, &p);
-    memset(p, 'A', 4 * 1024 * 1024);
+    Str *big = str_buf(FLOOD, &p);
+    memset(p, 'A', FLOOD);
     send_(big, S(""));
     return web_answer(200, S("text/event-stream"), S(""), 0);
 }
@@ -678,9 +686,13 @@ static void add_route(Routes *rs, const char *m, const char *p, Bind b, i64 flag
 }
 
 static pid_t start_server_child(int port, bool use_mocks, bool install_guard, int rep_wfd) {
-    pid_t pid = fork();
+    pid_t test = getpid(), pid = fork();
     CHECK(pid >= 0, "fork");
     if (pid > 0) return pid;
+#ifdef __linux__
+    prctl(PR_SET_PDEATHSIG, SIGKILL); // a check that fails ends the test at once: its server must not stay behind
+#endif
+    if (getppid() != test) _exit(1);
 
     volatile int stack_anchor = 0;
     init_runtime_gc((void *)&stack_anchor);
@@ -726,7 +738,7 @@ static pid_t start_server_child(int port, bool use_mocks, bool install_guard, in
     add_route(&rs, "GET", "/cpu_ms", route_cpu_ms, ROUTE_READS);
     add_route(&rs, "GET", "/ev_first_lost", route_ev_first_lost, ROUTE_EVENTS);
     add_route(&rs, "GET", "/ev_sleep_reload", route_ev_sleep_reload, ROUTE_EVENTS);
-    add_route(&rs, "GET", "/ev_flood_4m", route_ev_flood_4m, ROUTE_EVENTS);
+    add_route(&rs, "GET", "/ev_flood", route_ev_flood, ROUTE_EVENTS);
     add_route(&rs, "GET", "/trigger_sync_fail", route_trigger_sync_fail, 0);
 
     static Everys es;
@@ -1255,11 +1267,11 @@ static void test_pipeline_and_stream_reload(void) {
         }
     }
 
-    // F3b: 4 MB SSE send blocked in stream_flush (wait_write) aborted immediately on data_sync() == -1!
+    // F3b: a long SSE send blocked in stream_flush (wait_write) aborted immediately on data_sync() == -1!
     {
         int s = tcp_connect_rcv(port, 65536);
         CHECK(s >= 0, "f3b connect");
-        const char *req = "GET /ev_flood_4m HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+        const char *req = "GET /ev_flood HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
         write_full(s, req, strlen(req));
         usleep(120000);
         http_get_close(port, "/trigger_sync_fail", buf, sizeof buf);
@@ -1274,7 +1286,7 @@ static void test_pipeline_and_stream_reload(void) {
             total += (size_t)n;
         }
         close(s);
-        if (total >= 4 * 1024 * 1024) {
+        if (total >= FLOOD) {
             fprintf(stderr, "CORO FAIL F3b: stream_flush pumped all %zu bytes after data_sync==-1\n", total);
             _exit(1);
         }

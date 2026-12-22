@@ -1,8 +1,8 @@
-"""The web services that models wrote in zepto-bench as more targets: each is built with the race
-detector and runs its task's functional tests and attacks (as zepto-bench does), then generic
-malformed requests against every route. Counts data races, 5xx answers, and dead services.
+"""The web services that models wrote in zepto-bench as more targets: each is built
+and runs its task's functional tests and attacks (as zepto-bench does), then generic
+malformed requests against every route. Counts 5xx answers, and dead services.
 
-    python3 tests/web/hunt_bench.py path/to/zepto path/to/zepto-bench [--only=w1,y3] [--norace] [--nofuzz]
+    python3 tests/web/hunt_bench.py path/to/zepto path/to/zepto-bench [--only=w1,y3] [--nofuzz]
 
 Not part of tests/run.sh: it needs zepto-bench, and its 500s can be bugs of the programs, not of
 Zepto. Every 500 is printed with the route and the line of the program, to tell which it is.
@@ -19,12 +19,11 @@ only = [x for x in str(opt.get("only", "")).split(",") if x]
 c = Checks("hunt_bench")
 
 # webtest.run makes a Server per test and deletes its log; keep what matters from the log first
-seen = {"races": 0, "errors": []}
+seen = {"errors": []}
 _close = webtest.Server.close
 def close(self):
     try:
         text = log_text(self)
-        seen["races"] += text.count("WARNING: DATA RACE")
         seen["errors"] += [l for l in text.splitlines() if re.match(r"(GET|POST|PUT|PATCH|DELETE) /", l)]
     except Exception: pass
     _close(self)
@@ -48,17 +47,16 @@ for run, task, sample, src in services:
     name = f"{run[16:]}/{task}/{sample}"
     tmp = Path(tempfile.mkdtemp()); (tmp / "main.zepto").write_text(src.read_text())
     try:
-        prog = build(zepto, str(tmp / "main.zepto"), race="norace" not in opt)
+        prog = build(zepto, str(tmp / "main.zepto"))
     except BuildError as e:
         print(f"{name}: does not build: {str(e).strip().splitlines()[0][:150]}"); shutil.rmtree(tmp); continue
     total["built"] += 1
-    seen["races"], seen["errors"] = 0, []
+    seen["errors"] = []
     rows = list(webtest.run(tasks[task], [prog])) if task in tasks else []
     f_ok = sum(r["kind"] == "functional" and r["result"] == "ok" for r in rows)
     f_all = sum(r["kind"] == "functional" for r in rows)
     holes = [r for r in rows if r["result"] == "hole"]
     total["functional"] += f_all; total["functional_ok"] += f_ok; total["holes"] += len(holes)
-    races_tests = seen["races"]
     fuzz5, dead = [], False
     if "nofuzz" not in opt:
         s = start(prog)
@@ -79,17 +77,15 @@ for run, task, sample, src in services:
                 if dead: break
             if dead: break
         errs = [l for l in log_text(s).splitlines() if re.match(r"(GET|POST|PUT|PATCH|DELETE) /", l)]
-        races_fuzz = log_text(s).count("WARNING: DATA RACE")
         s.close()
     else:
-        errs, races_fuzz = [], 0
+        errs = []
     total["5xx"] += len(fuzz5); total["dead"] += dead
-    print(f"{name}: functional {f_ok}/{f_all}, holes {len(holes)}, races {races_tests}+{races_fuzz}, fuzz 5xx {len(fuzz5)}{', DIED' if dead else ''}", flush=True)
+    print(f"{name}: functional {f_ok}/{f_all}, holes {len(holes)}, fuzz 5xx {len(fuzz5)}{', DIED' if dead else ''}", flush=True)
     for x in fuzz5[:3] + sorted(set(errs + seen["errors"]))[:3]:
         print("    ", x[:200])
     for h in holes[:3]:
         print("     hole:", h["class"], h["name"], h["message"][:150])
-    c(races_tests + races_fuzz == 0, f"{name}: no data race", races_tests + races_fuzz)
     c(not dead, f"{name}: the service survives malformed requests", fuzz5[-1:] if fuzz5 else "")
     shutil.rmtree(tmp)
 print(json.dumps(total))

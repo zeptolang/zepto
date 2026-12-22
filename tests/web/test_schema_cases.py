@@ -4,10 +4,12 @@
 
 With a compiler of Zepto 0.1 as the second argument it also checks that a program of 0.1 stops at a
 file of 0.2 without changing it, and that 0.2 reads what that compiler's programs wrote.
+The kill at a named point needs the runtime of tests/test_runtime.sh (ZEPTO_TEST_RT).
 """
 import json, os, random, shutil, signal, subprocess, sys, tempfile, time
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from hunt_lib import hooks
 from webtest import Server
 
 zepto = os.path.abspath(sys.argv[1])
@@ -24,13 +26,13 @@ def stop(*what):
     print("FAILED:", *what); shutil.rmtree(work, ignore_errors=True); sys.exit(1)
 
 built = {}
-def build(src, compiler=None):
+def build(src, compiler=None, env=None):
     """Compiles TAIL + src once, as p.zepto, and returns the binary. The table starts on line 4."""
-    key = (src, compiler)
+    key = (src, "for the tests" if env else compiler)
     if key not in built:
         d = os.path.join(work, f"b{len(built)}"); os.mkdir(d)
         Path(d, "p.zepto").write_text(TAIL + src)
-        p = subprocess.run([compiler or zepto, "build", "p.zepto", "-o", "p"], capture_output=True, text=True, cwd=d)
+        p = subprocess.run([compiler or zepto, "build", "p.zepto", "-o", "p"], capture_output=True, text=True, cwd=d, env=env)
         if p.returncode: stop("does not compile:\n" + src + p.stderr)
         built[key] = os.path.join(d, "p")
     return built[key]
@@ -446,12 +448,12 @@ tasks = [{"id": i, "title": f"t{i}", "seconds": round(i / 4 * 60)} for i in rang
 comments, k = [], 0
 for i in range(1, n + 1):
     if i % 3: k += 1; comments.append({"id": k, "task_id": i, "text": "n" * (i % 3)})
-new_binary = build(new_src)
+new_binary, hooked = build(new_src), hooks()
 
 def killed(point=None, delay=None):
     d = tempfile.mkdtemp(prefix="k", dir=work); shutil.copy(Path(base, "tables.jsonl"), d)
     if point:
-        p = subprocess.run([new_binary, "1", d], capture_output=True, text=True, timeout=60, env={**os.environ, "ZEPTO_TEST_KILL": point})
+        p = subprocess.run([build(new_src, env=hooked), "1", d], capture_output=True, text=True, timeout=60, env={**os.environ, "ZEPTO_TEST_KILL": point})
         if p.returncode != -signal.SIGKILL: stop(f"was not killed at `{point}`:", p.returncode, p.stderr)
     else:
         p = subprocess.Popen([new_binary, "1", d], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -467,7 +469,8 @@ def killed(point=None, delay=None):
     if len(after) != 2 or len(olds) != 1 or after[olds[0]] != old_bytes: stop(f"killed at {point or delay}: expected the new file and the old one, kept once:", list(after))
     return is_new
 
-for point in ["planned", "migrating", "half-written", "written", "kept", "renamed"]: killed(point)
+points = ["planned", "migrating", "half-written", "written", "kept", "renamed"] if hooked else []
+for point in points: killed(point)
 r, new = random.Random(1), 0
 for i in range(12): new += killed(delay=r.random() * .03)
 
@@ -532,4 +535,4 @@ if zepto01:
     s.close(); done += 3
 
 shutil.rmtree(work, ignore_errors=True)
-print(f"schema cases: {done} starts as expected; killed at 6 points and 12 random moments ({new} after the new file was in place)" + ("" if zepto01 else "; no compiler of 0.1 given"))
+print(f"schema cases: {done} starts as expected; killed at {len(points)} points and 12 random moments ({new} after the new file was in place)" + ("" if zepto01 else "; no compiler of 0.1 given"))

@@ -69,16 +69,9 @@ Str *str_c(const char *c) {
     return str_new((const u8 *)c, n);
 }
 
-i64 strEq(Str *a, Str *b) {
-    if (a == b) return 1;
-    // Fast zero-load reject when both operands are distinct canonical 1-byte strings.
-    u64 base = (u64)rt_str_tab.one;
-    if (__builtin_expect((((u64)a - base) | ((u64)b - base)) < sizeof(rt_str_tab.one), 1)) return 0;
-    i64 n = a->len;
-    if (n != b->len) return 0;
-    if (n == 0) return 1;
+// Two texts of the same length, more than one byte.
+static __attribute__((noinline)) i64 eq_same_len(Str *a, Str *b, i64 n) {
     const u8 *p = a->p, *q = b->p;
-    if (n == 1) return p[0] == q[0];
     if (p == q) return 1;
     if (n >= 8) {
         u64 x, y;
@@ -112,6 +105,15 @@ i64 strEq(Str *a, Str *b) {
     __builtin_memcpy(&x, p, 2);
     __builtin_memcpy(&y, q, 2);
     return x == y && p[n - 1] == q[n - 1];
+}
+
+// Small enough to be compiled into its callers (LTO): most comparisons end at the length or at the only byte.
+i64 strEq(Str *a, Str *b) {
+    if (a == b) return 1;
+    i64 n = a->len;
+    if (n != b->len) return 0;
+    if (n == 1) return a->p[0] == b->p[0];
+    return n == 0 || eq_same_len(a, b, n);
 }
 
 static inline i64 cmp_u64_be(u64 x, u64 y) {

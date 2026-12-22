@@ -1,0 +1,38 @@
+# A conditional branch of ARM64 reaches 1 MB, 1 << 18 words. Each one that goes to a shared exit at the end of a
+# function (stack overflow, an int that overflows, an index out of range) or to a far block is checked, never cut.
+
+fn reach_try(first: Ins, fill: int) -> (str, int) {
+    # first, fill constants of 4 words each, ret: what the compiler refuses, or how far the first b.cond goes
+    let ins = [first]
+    for k in range(fill) {
+        ins.append(Ins("const", dst=2, imm=0x1111222233334444))
+    }
+    ins.append(Ins("ret", a=0))
+    let f = Func("f_wide", [0, 1], [IrBlock(0, ins)], [0, 0, 0], where_name="wide")
+    try {
+        let w = compile_arm64(f).w
+        for at, x in enumerate(w) {
+            if x >> 24 == 0x54 { return "", at + ((x >> 5) & 0x7ffff) - len(w) }
+        }
+        return "no branch", 0
+    } catch e {
+        return e, 0
+    }
+}
+
+test "far exits are refused, near ones end where they should" {
+    let too_large = "native: function wide is too large: a conditional branch reaches 1 MB of code"
+    let cases = [
+        (Ins("call", sym="g"), -1),  # the exit is the call of rt_stack_overflow
+        (Ins("addv", dst=2, a=0, b=1, line=3), -1),  # the call of overflow
+        (Ins("mulv", dst=2, a=0, b=1, line=3), -1),
+        (Ins("negv", dst=2, a=0, line=3), -1),
+        (Ins("bound", a=0, b=1, line=3), -3),  # two moves before the call of badIndex
+    ]
+    for ins, exit in cases {
+        assert reach_try(ins, 10) == ("", exit)
+        assert reach_try(ins, 65000) == ("", exit)  # the sign bit of the field is still free
+        assert reach_try(ins, 65600) == (too_large, 0)
+        assert reach_try(ins, 131100) == (too_large, 0)  # cut to 19 bits this would be a short way forward
+    }
+}

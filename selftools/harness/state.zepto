@@ -1,0 +1,199 @@
+# What the harness knows while it runs.
+
+struct ZxLook {
+    d: int
+    col: int
+    num: int
+    text: str
+    found: bool
+    alone: bool = true
+}  # the program asked a table for a value
+
+struct ZxTouch { what: str, d: int, id: int, was: str }  # it added, changed or deleted a row
+
+struct ZxArg { from: str, name: str, v: ZxJ }  # from: path query body field raw file
+struct ZxCred { kind: str, name: str, v: ZxJ }  # kind: bearer cookie header
+
+# One request. Values in args and creds may refer to earlier steps by their uid.
+struct ZxStep {
+    uid: int
+    route: int
+    args: [ZxArg]
+    creds: [ZxCred]
+    net: int = 0  # how another server answers: 0 well, 1 not at all, 2 with an error, 3 with nonsense
+    wait: int = 0  # so many seconds pass before it
+}
+
+struct ZxRes {
+    uid: int
+    status: int
+    body: str
+    kind: str
+    headers: {str: str}
+    log: str  # the lines about an internal error
+    inside: bool  # all parameters were read, so the route itself ran
+    touched: [ZxTouch]
+    notes: [(int, int)]
+    fetched: int
+    path: str  # with the query, as it was sent
+    sent: str  # the body
+    json: ZxJ? = none
+    parsed: bool = false
+
+    fn data(self) -> ZxJ? {
+        if not self.parsed {
+            self.parsed = true
+            if self.body != "" and self.kind.startswith("application/json") {
+                self.json = zx_json(self.body)
+            }
+        }
+        return self.json
+    }
+
+    fn ok(self) -> bool {
+        return self.status < 400
+    }
+}
+
+struct ZxToken {
+    v: ZxJ
+    kind: str
+    name: str
+    text: str
+    by: int  # the route that gave it
+    flavor: str = ""  # the role that was asked for with it, or "first" for the first user
+    good: int = 0
+    bad: int = 0
+}  # kind: answer cookie env
+
+struct ZxEntry { steps: [ZxStep], uses: int = 0 }
+
+# A sequence that is worth keeping, once what does not matter in it is left out.
+struct ZxKeep {
+    steps: [ZxStep]
+    fresh: [int]
+    status: int
+    body: str
+    front: ZxFront?
+}
+
+# A refusal, to go on from the state in which it came.
+struct ZxFront { steps: [ZxStep], depth: int, uses: int = 0 }
+
+struct ZxFind {
+    level: int  # 0 must never happen, 1 looks wrong compared with the rest of the program
+    kind: str
+    key: str
+    title: str
+    more: [str]
+    steps: [ZxStep]
+    want: str  # what the test asserts about the last answer
+    again: fn(Zx, [ZxStep], [ZxRes]) -> bool  # whether the steps still show it
+    shown: str = ""  # as a test
+}
+
+struct Zx {
+    m: ZxModel
+    clock: int = 0
+    tokens: int = 0
+    secrets: [str] = []  # random tokens of this sequence
+    asked_env: {str} = set()  # variables of the environment that the program has got a made-up value for
+    hashes: [str] = []
+    hash_of: {str: str} = {}
+    busy: bool = false  # a request runs
+    compared: [(str, str)] = []
+    looked: [ZxLook] = []
+    touched: [ZxTouch] = []
+    notes: [(int, int)] = []
+    inside: bool = false
+    log: str = ""
+    ticks: int = 0
+    endless: bool = false  # the route of this request has a loop that does not end: no need to wait as long again
+    most_ticks: int = 3000000
+    files: {str: str} = {}
+    gone: {str} = set()
+    dirs: {str} = set()
+    net: int = 0
+    net_body: str = ""
+    fetched: int = 0
+
+    seed: int = 1
+    uid: int = 0
+    decls: [int] = []  # the address of each table
+    table_no: {int: int} = {}
+    tables: {str: int} = {}
+    steps: [ZxStep] = []  # the sequence that runs, and its answers
+    res: [ZxRes] = []
+    toks: [ZxToken] = []  # tokens that answers of this sequence gave
+    made: {int: [(int, int)]} = {}  # by step: the table and id of each row it added
+    mine: {str: {int}} = {}  # by login: the tables to which it added rows
+    steps_that_add: [ZxStep] = []
+    waits: bool = false  # some route looks at the clock
+    who: {str: (int, int)} = {}  # (table, id) of the row that added it: "table:id" -> (step, nth)
+
+    requests: int = 0
+    limit: int = 0
+    corpus: [ZxEntry] = []
+    finds: [ZxFind] = []
+    found: {str} = set()
+    ok_count: [int] = []
+    try_count: [int] = []
+    links: {str: {int: int}} = {}  # slot of a value -> table * 1000 + column -> how often seen
+    sent_as: {str: [ZxJ]} = {}  # name of a field -> values that were sent and accepted
+    classes: {str: (int, int)} = {}  # route and kind of token -> taken, refused
+    good: [[ZxEntry]] = []  # for each route, sequences that end with a request it accepted
+    statuses: [{int: int}] = []
+    seen: [bool] = []  # the parts of the program that were reached
+    places: [str] = []
+    refused: [{str: str}] = []  # for each route the answers that refuse, with an example
+    served: bool = false  # main came to `serve`
+    main_said: str = ""  # "serve", or why the main of the program stopped before it
+    givers: {int} = set()  # routes that gave a token
+    needs: [[str]] = []  # for each route the slots of the values that it cannot do without
+    about: [{str}] = []  # for each route the tables that it needs or adds to
+    tally: {str: (int, int)} = {}  # route, field and kind of value -> accepted, refused
+    first: {str: ZxEntry} = {}  # the first sequence in which it was accepted
+    stored: {str: ZxField2} = {}  # route, table and column -> whether what was sent is what is stored
+    todo: [ZxKeep] = []
+    front: [{str: ZxFront}] = []  # for each route the ways in which it refused
+    watching: bool = false  # whether the facts of the tables are looked at in this walk
+    facts: ZxFacts = ZxFacts()
+    more: ZxMore = ZxMore()
+    wide: ZxWide = ZxWide()
+    detail: ZxDetail = ZxDetail()
+    body_ticks: int = 0  # a long body may take longer
+    wrote: {str: str?} = {}  # files that this request changed, with what was in them
+    uses_files: bool = false
+    escaped: str = ""  # a path of a file with .. in it that this request used
+    emails: [(int, int)] = []  # table and column of e-mail addresses
+    adds_login: {int} = set()  # routes that add to the table in which a login looks
+    login_keys: {str} = set()  # table and column by which it looks
+    roles: {str: (int, int)} = {}  # route, column and value of who asks -> accepted, answered 403
+    roles_at: {str: ZxEntry} = {}
+    stale: {str: (int, int)} = {}  # route, table and column -> the answer shows the new value, the old one
+    stale_at: {str: ZxEntry} = {}
+    deletes: {int: (int, int)} = {}  # route -> accepted with a row in the path, of them with any change
+    deletes_at: {int: ZxEntry} = {}
+    notes_end: [str] = []
+    slow: {int: int} = {}  # route: milliseconds of its slow requests
+    left_out: {int} = set()  # routes with too many of them: the search goes on without these
+    search_until: int = 0  # milliseconds since 1970
+    stop_at: int = 0  # for everything
+    time_up: bool = false
+    reporting: bool = false  # what was found is still shown
+    trouble: str = ""  # why a request could not be sent, for the tests of this tool
+
+    fn rnd(self, n: int) -> int {
+        self.seed = self.seed * 48271 % 2147483647
+        return self.seed // 11 % max(n, 1)
+    }
+
+    fn chance(self, percent: int) -> bool {
+        return self.rnd(100) < percent
+    }
+
+    fn next_uid(self) -> int {
+        self.uid += 1
+        return self.uid
+    }
+}

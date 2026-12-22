@@ -358,9 +358,16 @@ static Str *lit_word(int w) {
     return &cache[w];
 }
 
+static void pfill(Parser *p, JNode *n);
+
 static JNode *pvalue(Parser *p, JNode *parent, Str *at) {
     JNode *n = rt_alloc(sizeof(JNode), SCAN);
-    n->parent = parent, n->at = at;
+    n->parent = parent, n->at = at, n->request = parent && parent->request;
+    pfill(p, n);
+    return n;
+}
+
+static void pfill(Parser *p, JNode *n) {
     u8 c = peek(p);
     if (++p->depth > DEPTH) pfail(p, "nested too deeply", 0);
     if (c == '{' || c == '[') {
@@ -370,7 +377,7 @@ static JNode *pvalue(Parser *p, JNode *parent, Str *at) {
         if (peek(p) == end) {
             p->i++;
             p->depth--;
-            return n;
+            return;
         }
         for (;;) {
             Str *k = 0;
@@ -386,7 +393,7 @@ static JNode *pvalue(Parser *p, JNode *parent, Str *at) {
             p->i++;
             if (d == end) {
                 p->depth--;
-                return n;
+                return;
             }
         }
     } else if (c == '"') {
@@ -416,13 +423,12 @@ static JNode *pvalue(Parser *p, JNode *parent, Str *at) {
                 n->kind = w == 2 ? 'n' : 'b';
                 n->text = lit_word(w);
                 p->depth--;
-                return n;
+                return;
             }
         }
         pfail(p, "unexpected ", quote(sub(p, p->i, p->i + rune_width(p->s + p->i, p->n - p->i))));
     }
     p->depth--;
-    return n;
 }
 
 // --- conversion into the type that is asked for ---
@@ -440,15 +446,14 @@ static Str *node_at(JNode *m) {
     return S("");
 }
 
-static Str *path(JNode *n) {
-    Str *s = S("");
-    for (JNode *m = n; m; m = m->parent) s = rt_cat(node_at(m), s);
-    return s;
-}
-
-static bool from_request(JNode *n) {
-    while (n->parent) n = n->parent;
-    return n->request;
+static Str *path(JNode *n) { // of at most DEPTH parts, each perhaps long: put together at once
+    i64 k = 0;
+    for (JNode *m = n; m; m = m->parent) k++;
+    Str **parts = rt_alloc((u64)k * 8, SCAN);
+    for (JNode *m = n; m; m = m->parent) parts[--k] = node_at(m);
+    Buf b = {0};
+    for (JNode *m = n; m; m = m->parent) buf_str(&b, parts[k++]);
+    return buf_done(&b);
 }
 
 static _Noreturn void bad(JNode *n, Str *want) {
@@ -570,7 +575,7 @@ static u64 conv(JNode *n, Desc *d) {
         if (n->kind != 'i') bad(n, S("an int")); // also 5.0 and 1e3: as in Python, they are floats
         i64 v;
         if (!atoi_(n->text, &v)) bad(n, S("an int of at most 64 bits"));
-        if (from_request(n) && (v > ((i64)1 << 53) - 1 || v < -(((i64)1 << 53) - 1))) {
+        if (n->request && (v > ((i64)1 << 53) - 1 || v < -(((i64)1 << 53) - 1))) {
             Str *p = path(n);
             failf("JSON: %s is too large: whole numbers in requests must be between -2^53 and 2^53", p->len ? p : S("the value"));
         }
@@ -1775,14 +1780,14 @@ void *json_request(Str *body, bool form, List *keys, List *values) {
             List *vs = ((List **)values->data)[i];
             if (vs->len == 0) continue;
             JNode *n = rt_alloc(sizeof(JNode), SCAN);
-            n->parent = root, n->at = rt_cat(S("."), k);
+            n->parent = root, n->request = true, n->at = rt_cat(S("."), k);
             if (vs->len == 1) {
                 n->kind = '"', n->text = ((Str **)vs->data)[0], n->form = true;
             } else {
                 n->kind = '[';
                 for (i64 j = 0; j < vs->len; j++) {
                     JNode *c = rt_alloc(sizeof(JNode), SCAN);
-                    c->kind = '"', c->text = ((Str **)vs->data)[j], c->form = true, c->parent = n, c->at = rt_sprintf("[%d]", j);
+                    c->kind = '"', c->text = ((Str **)vs->data)[j], c->form = c->request = true, c->parent = n, c->at = rt_sprintf("[%d]", j);
                     push(n, c, 0);
                 }
             }
@@ -1792,11 +1797,10 @@ void *json_request(Str *body, bool form, List *keys, List *values) {
     }
     if (!body) return root;
     Parser p = {body->p, body->len, 0, 0};
-    JNode *n = pvalue(&p, 0, S(""));
+    pfill(&p, root);
     space(&p);
     if (p.i < p.n) pfail(&p, "unexpected text after the value", 0);
-    n->request = true;
-    return n;
+    return root;
 }
 
 void *json_object(JNode *n) {

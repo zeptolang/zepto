@@ -1,0 +1,59 @@
+# expect: CHECK  PATCH /employees/{id} lets rows of Employee name each other in a circle by manager_id
+# expect: CHECK  PATCH /employees/{id} takes null for `room`, but the old value stays
+# expect: CHECK  POST /trips takes a `start` that is later than `end`
+# expect: CHECK  PUT /trips/{id}/cost refuses the same request when it comes again
+# expect: CHECK  POST /employees/{id}/notes answers 409 for an id in the path that does not exist
+table Employee { name: str(1..20), manager_id: int?, room: str? }
+table Note { employee_id: Employee.id cascade, text: str(1..50) }
+table Trip { start: str, end: str, cost: int }
+
+struct EmployeeIn { name: str(1..20), room: str(1..10)? }
+struct EmployeePatch { manager_id: int?, room: str(1..10)? }
+struct NoteIn { text: str(1..50) }
+struct TripIn { start: str(date), end: str(date) }
+struct Cost { cost: int(1..1000) }
+
+let BUDGET = 1000
+
+fn find_employee(id: int) -> Employee {
+    return Employee.get(id) ?? fail(404, "no such employee")
+}
+
+fn find_trip(id: int) -> Trip {
+    return Trip.get(id) ?? fail(404, "no such trip")
+}
+
+route POST "/employees" (body: EmployeeIn) -> 201 Employee {
+    return Employee.add(name=body.name, room=body.room)
+}
+
+route PATCH "/employees/{id}" (e: Employee = find_employee, body: partial EmployeePatch) -> Employee {
+    if body.has("manager_id") {
+        let m = body.manager_id
+        if m != none {
+            if Employee.get(m) == none { fail(400, "no such manager") }
+            if m == e.id { fail(409, "nobody is their own manager") }
+        }
+        e.manager_id = m
+    }
+    if body.room != none { e.room = body.room }
+    return e
+}
+
+route POST "/employees/{id}/notes" (id: int, body: NoteIn) -> 201 Note {
+    return Note.add(employee_id=id, text=body.text)
+}
+
+route POST "/trips" (body: TripIn) -> 201 Trip {
+    return Trip.add(start=body.start, end=body.end, cost=0)
+}
+
+route PUT "/trips/{id}/cost" (t: Trip = find_trip, body: Cost) -> Trip {
+    if sum([x.cost for x in Trip.all()]) + body.cost > BUDGET { fail(409, "over the budget") }
+    t.cost = body.cost
+    return t
+}
+
+fn main() {
+    serve(port=8080, data="data")
+}

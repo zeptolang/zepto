@@ -1,10 +1,10 @@
-"""HTML forms, cookies and uploads over HTTP, as a browser sends them; also with the race detector.
+"""HTML forms, cookies and uploads over HTTP, as a browser sends them.
 
     python3 tests/web/test_forms.py path/to/zepto
 """
 import os, threading, uuid
 from urllib.parse import urlencode
-from hunt_lib import Checks, args, build, log_text, races, start
+from hunt_lib import Checks, args, build, log_text, start
 
 PROGRAM = r'''
 table User { name: str unique, password: str }
@@ -86,14 +86,14 @@ def multipart(fields, files):
     return out + f"--{b}--\r\n".encode(), {"Content-Type": f"multipart/form-data; boundary={b}"}
 
 
-def check(c, s, tag):
+def check(c, s):
     form = lambda path, pairs, h=None: s.post(path, data=urlencode(pairs), headers={**FORM, **(h or {})})
     # forms into structs
     r = form("/items", [("title", "Tea ü"), ("hours", "3"), ("rate", ""), ("done", "on"), ("tags", "a"), ("tags", "b"), ("due", "2026-05-01")])
     c(r.status == 200 and r.json() == {"title": "Tea ü", "hours": 3, "rate": None, "done": True, "tags": ["a", "b"], "due": "2026-05-01"},
-      "a form fills a struct" + tag, r.text)
+      "a form fills a struct", r.text)
     r = form("/items", [("title", "x"), ("tags", "one"), ("rate", "1.5"), ("unknown", "z")])
-    c(r.json() == {"title": "x", "hours": 0, "rate": 1.5, "done": False, "tags": ["one"], "due": None}, "defaults, one value in a list" + tag, r.text)
+    c(r.json() == {"title": "x", "hours": 0, "rate": 1.5, "done": False, "tags": ["one"], "due": None}, "defaults, one value in a list", r.text)
     for pairs, err in [([("title", "x"), ("hours", "many")], "hours should be an int, but it is 'many'"),
                        ([("hours", "1")], "title is missing"),
                        ([("title", "")], "title must have 1 to 20 characters"),
@@ -101,19 +101,19 @@ def check(c, s, tag):
                        ([("title", "x"), ("rate", "inf")], "rate should be a number, but it is 'inf'"),
                        ([("title", "x"), ("done", "maybe")], "done should be a bool, but it is 'maybe'")]:
         r = form("/items", pairs)
-        c(r.status == 400 and r.json().get("error") == err, f"a bad form: {err}" + tag, r.text)
+        c(r.status == 400 and r.json().get("error") == err, f"a bad form: {err}", r.text)
     r = s.post("/items", data=b"title=%FF", headers=FORM)
-    c(r.status == 400, "a form that is not UTF-8 is refused" + tag, r.text)
+    c(r.status == 400, "a form that is not UTF-8 is refused", r.text)
     r = form("/title", [("title", "one field")])
-    c(r.text == "one field", "a field of a form with = body" + tag, r.text)
+    c(r.text == "one field", "a field of a form with = body", r.text)
     body, h = multipart([("title", "from multipart"), ("hours", "2")], [])
     r = s.post("/items", data=body, headers=h)
-    c(r.status == 200 and r.json()["title"] == "from multipart" and r.json()["hours"] == 2, "a multipart form fills a struct" + tag, r.text)
+    c(r.status == 200 and r.json()["title"] == "from multipart" and r.json()["hours"] == 2, "a multipart form fills a struct", r.text)
     r = s.post("/items", json={"title": "json", "hours": 1})
-    c(r.status == 200 and r.json()["hours"] == 1, "JSON still works" + tag, r.text)
+    c(r.status == 200 and r.json()["hours"] == 1, "JSON still works", r.text)
 
     # cookies
-    c(form("/register", [("name", "ann"), ("password", "password1")]).status == 201, "register with a form" + tag)
+    c(form("/register", [("name", "ann"), ("password", "password1")]).status == 201, "register with a form")
     def login(host):
         raw = s.raw(b"POST /login HTTP/1.1\r\nHost: " + host + b"\r\nContent-Type: application/x-www-form-urlencoded\r\n"
                     b"Content-Length: 27\r\nConnection: close\r\n\r\nname=ann&password=password1")
@@ -121,68 +121,64 @@ def check(c, s, tag):
     raw, lines = login(f"127.0.0.1:{s.port}".encode())
     sc = lines[0] if lines else ""
     c(raw.startswith(b"HTTP/1.1 302") and len(lines) == 2 and sc.startswith("Set-Cookie: session=") and "HttpOnly" in sc
-      and "SameSite=Lax" in sc and "Max-Age=3600" in sc and lines[1].startswith("Set-Cookie: seen=1"), "login sets two cookies" + tag, lines)
-    c(all(l.endswith("; Secure") for l in lines), "Secure also on plain http to 127.0.0.1" + tag, lines)
+      and "SameSite=Lax" in sc and "Max-Age=3600" in sc and lines[1].startswith("Set-Cookie: seen=1"), "login sets two cookies", lines)
+    c(all(l.endswith("; Secure") for l in lines), "Secure also on plain http to 127.0.0.1", lines)
     token = sc.split("session=")[1].split(";")[0] if sc else ""
     _, other = login(b"shop.example")
-    c(len(other) == 2 and all(l.endswith("; Secure") for l in other), "Secure for another host" + tag, other)
+    c(len(other) == 2 and all(l.endswith("; Secure") for l in other), "Secure for another host", other)
     r = s.get("/me", headers={"Cookie": f'theme=dark; bad cookie=1; session="{token}"'})
-    c(r.status == 200 and r.text == "ann", "the session cookie is read back, also in quotes and next to a bad one" + tag, (r.status, r.text))
-    c(s.get("/me").status == 401 and s.get("/me", headers={"Cookie": "session=nothing"}).status == 401, "no or a wrong cookie: 401" + tag)
+    c(r.status == 200 and r.text == "ann", "the session cookie is read back, also in quotes and next to a bad one", (r.status, r.text))
+    c(s.get("/me").status == 401 and s.get("/me", headers={"Cookie": "session=nothing"}).status == 401, "no or a wrong cookie: 401")
     r = s.post("/bad-cookie?v=a%3Bb")
-    c(r.status == 500 and "set-cookie" not in r.headers, "a value with ; is refused" + tag, r.status)
-    c("set_cookie: the value of a may not hold" in log_text(s), "and the log says why" + tag)
+    c(r.status == 500 and "set-cookie" not in r.headers, "a value with ; is refused", r.status)
+    c("set_cookie: the value of a may not hold" in log_text(s), "and the log says why")
 
     # uploads
     auth = {"Cookie": f"session={token}"}
     data = os.urandom(3000)
     body, h = multipart([("title", "cat")], [("photo", "../../etc/cat.png", "image/png", data)])
     r = s.post("/photos", data=body, headers={**h, **auth})
-    c(r.status == 201 and r.json() == {"id": "1", "name": "cat.png", "type": "image/png"}, "a file is stored, its name without folders" + tag, r.text)
+    c(r.status == 201 and r.json() == {"id": "1", "name": "cat.png", "type": "image/png"}, "a file is stored, its name without folders", r.text)
     got = s.get("/photos/1")
-    c(got.body == data and got.headers.get("content-type") == "image/png", "the same bytes come back" + tag, len(got.body))
+    c(got.body == data and got.headers.get("content-type") == "image/png", "the same bytes come back", len(got.body))
     body, h = multipart([("title", "x")], [("photo", "a.bin", "", b"\x00\xff")])
     r = s.post("/photos", data=body, headers={**h, **auth})
-    c(r.status == 201 and r.json()["type"] == "application/octet-stream", "a file without a type" + tag, r.text)
+    c(r.status == 201 and r.json()["type"] == "application/octet-stream", "a file without a type", r.text)
     for (fields, files), err in [(([("title", "x"), ("photo", "text")], []), "photo must be a file"),
                                  (([("title", "x")], []), "photo is missing"),
                                  (([], [("photo", "a.png", "image/png", b"x")]), "title is missing")]:
         body, h = multipart(fields, files)
         r = s.post("/photos", data=body, headers={**h, **auth})
-        c(r.status == 400 and r.json().get("error") == err, f"upload: {err}" + tag, r.text)
+        c(r.status == 400 and r.json().get("error") == err, f"upload: {err}", r.text)
     r = s.post("/photos", json={"title": "x"}, headers=auth)
-    c(r.status == 400 and r.json().get("error") == "photo must be sent as multipart/form-data", "upload as JSON" + tag, r.text)
+    c(r.status == 400 and r.json().get("error") == "photo must be sent as multipart/form-data", "upload as JSON", r.text)
     body, h = multipart([("title", "big")], [("photo", "big.png", "image/png", os.urandom(200000))])
     r = s.post("/photos", data=body, headers={**h, **auth})
-    c(r.status == 413, "a file over max_body: 413" + tag, r.status)
-    c(s.post("/maybe?note=n").text == "none n", "Upload? without a file" + tag)
+    c(r.status == 413, "a file over max_body: 413", r.status)
+    c(s.post("/maybe?note=n").text == "none n", "Upload? without a file")
     body, h = multipart([], [("photo", "", "application/octet-stream", b"")])
     r = s.post("/maybe?note=n", data=body, headers=h)
-    c(r.text == "none n", "Upload? with a file field left empty, as a browser sends it" + tag, r.text)
+    c(r.text == "none n", "Upload? with a file field left empty, as a browser sends it", r.text)
     body, h = multipart([], [("photo", "a.txt", "text/plain", b"hi")])
-    c(s.post("/maybe?note=n", data=body, headers=h).text == "a.txt n", "Upload? with a file" + tag)
+    c(s.post("/maybe?note=n", data=body, headers=h).text == "a.txt n", "Upload? with a file")
     r = s.post("/maybe", data=body, headers=h)
-    c(r.status == 400 and "a field of the form is read with `note: T = body`" in r.text, "a missing query parameter next to a file says how to read the form" + tag, r.text)
+    c(r.status == 400 and "a field of the form is read with `note: T = body`" in r.text, "a missing query parameter next to a file says how to read the form", r.text)
 
     # many at once
     def many(i):
         return form("/items", [("title", f"t{i}"), ("hours", str(i))]).json()["hours"]
     got = s.parallel([lambda i=i: many(i) for i in range(30)])
-    c(got == list(range(30)), "30 forms at once" + tag, got)
+    c(got == list(range(30)), "30 forms at once", got)
 
 
 def main():
     zepto, _ = args()
     c = Checks("test_forms")
-    for race in (False, True):
-        tag = " (race detector)" if race else ""
-        s = start(build(zepto, PROGRAM, race=race))
-        try:
-            check(c, s, tag)
-        finally:
-            if race:
-                c(races(s) == 0, "the race detector finds nothing", log_text(s)[-2000:])
-            s.close()
+    s = start(build(zepto, PROGRAM))
+    try:
+        check(c, s)
+    finally:
+        s.close()
     c.done()
 
 

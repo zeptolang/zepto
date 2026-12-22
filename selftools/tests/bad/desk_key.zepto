@@ -1,0 +1,60 @@
+# What is around a program: a key from the environment, lines on the terminal, large numbers, an `every` block.
+# expect: ERROR  GET /share answers 500
+# expect: ERROR  every (desk_key.zepto:40) answers 500
+struct Closing { till: int(0..500), by: str(1..30) }
+
+table Sale { cents: int, hash: int }
+
+let average = 0
+let hours = int(env("TOKEN_HOURS") ?? "12")
+
+fn staff(req: Request) -> str {
+    let key = env("DESK_KEY")
+    if key == none { fail(503, "DESK_KEY is not set") }
+    if req.header("X-Key") != key { fail(403, "only for the staff") }
+    return key
+}
+
+route POST "/sales" (cents: int(1..100000) = body) -> 201 {str: int} {
+    print("sold for", cents)
+    eprint("one more")
+    return {"id": Sale.add(cents=cents, hash=2 ** 60 + cents).id}
+}
+
+# two fields and a struct from one body
+route POST "/closing" (day: str(date) = body, body: Closing) {
+    if hours < 1 { fail(409, "closed") }
+    print(day, body.till, body.by)
+}
+
+route GET "/sales" () -> [int] {
+    return [s.cents for s in Sale]
+}
+
+# mistake 1: nothing may be sold yet
+route GET "/share" (k: str = staff) -> int {
+    return 100 // len(Sale)
+}
+
+# mistake 2: the same
+every 3600 {
+    average = sum([s.cents for s in Sale]) // len(Sale)
+    print("average", average)
+}
+
+fn main() {
+    serve(port=8080, data="data")
+}
+
+# correct: numbers from the environment, by way of a variable
+let seats = number_of("USER_SEATS")
+
+fn number_of(name: str) -> int {
+    let s = env(name)
+    return if s == none { 5 } else { int(s) }
+}
+
+route GET "/seats" () -> [int] {
+    let gates = env("PASS_GATES")
+    return [seats, if gates == none { 1 } else { int(gates) }]
+}

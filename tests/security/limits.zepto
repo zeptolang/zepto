@@ -1,0 +1,68 @@
+# A service whose routes run into every limit there is: limits.py asks for each of them and then whether it still lives.
+# Its arguments are the port and the folder of its data.
+
+table Item { name: str }
+
+struct Node { v: int, next: Node? }
+struct Tree { kids: [Tree] }
+
+fn down(n: int) -> int { return down(n + 1) + 1 }
+
+fn even(n: int) -> int { return odd(n + 1) + 1 }
+fn odd(n: int) -> int { return even(n + 1) + 1 }
+
+fn grow(n: int, s: str) -> str { return grow(n + 1, s + "x") + s }
+
+fn wide(a: float, b: float, c: float, n: int) -> float {
+    let x = [a, b, c, a + b, b * c]
+    let y = f"{a} {b} {c} {n} {x}"
+    return wide(b, c, a, n + len(y)) + x[n % 5]
+}
+
+fn chain(n: int) -> Node {
+    let last = Node(v=0, next=none)
+    for i in range(1, n) { last = Node(v=i, next=last) }
+    return last
+}
+
+fn nested(n: int) -> Tree {
+    let t = Tree(kids=[])
+    for i in range(n) { t = Tree(kids=[t]) }
+    return t
+}
+
+route GET "/health" -> str { return "ok" }
+route GET "/items" -> int { return Item.count() }
+route GET "/down" -> int { return down(0) }
+route GET "/even" -> int { return even(0) }
+route GET "/grow" -> int { return len(grow(0, "")) }
+route GET "/wide" -> float { return wide(1.0, 2.0, 3.0, 0) }
+route GET "/in_try" -> str {
+    try { return f"{down(0)}" } catch e { return "a try must not catch it" }
+}
+route GET "/in_sort" -> int {
+    let l = sorted([3, 1, 2], key=x => down(x))
+    return len(l)
+}
+route POST "/after_change" () -> int {
+    Item.add(name="must not stay")
+    return down(0)
+}
+route GET "/chain_json" (n: int = 1000000) -> Node { return chain(n) }
+route GET "/chain_text" (n: int = 1000000) -> int { return len(f"{chain(n)}") }
+route GET "/chain_equal" (n: int = 1000000) -> bool { return chain(n) == chain(n) }
+route GET "/nested_json" (n: int = 1000000) -> Tree { return nested(n) }
+route GET "/nested_text" (n: int = 1000000) -> int { return len(f"{nested(n)}") }
+route GET "/nested_equal" (n: int = 1000000) -> bool { return nested(n) == nested(n) }
+route GET "/repeat" (n: int = 9007199254740991) -> int { return len("x" * n) }
+route GET "/list" (n: int = 9007199254740991) -> int { return len([0] * n) }
+route GET "/empty_list" (n: int = 9007199254740991) -> int {
+    let none_yet: [int] = []
+    return len(none_yet * n)
+}
+route GET "/pad" (n: int = 9007199254740991) -> int { return len("x".center(n)) }
+route GET "/range" (n: int = 9007199254740991) -> int { return len(list(range(n))) }
+route GET "/power" (n: int = 9007199254740991) -> int { return len(f"{big(3) ** n}") }
+route GET "/shift" (n: int = 9007199254740991) -> int { return len(f"{big(1) << n}") }
+
+fn main() { serve(port=int(args()[0]), data=args()[1]) }

@@ -1,0 +1,30 @@
+# What is read out of a row is a copy: in every way a value can leave a row.
+struct Sub { n: int, xs: [int] = [] }
+struct Hold { name: str, sub: Sub, subs: [Sub] = [] }
+table Row { name: str, xs: [int] = [], m: {str: [int]} = {}, sub: Sub = Sub(0), subs: [Sub] = [], opt: Sub?, pair: ([int], str) = ([], ""), st: {int} = set() }
+fn give(r: Row) -> [int] { return r.xs }
+fn late(f: fn([int])) { f([]) }
+test "copies" {
+    let r = Row.add(name="a", xs=[1, 2], m={"k": [1]}, sub=Sub(1, [1]), subs=[Sub(2, [2])], opt=Sub(3, [3]), pair=([1], "p"), st={1})
+    # copies kept in other values, changed there
+    let h = Hold("h", r.sub, r.subs); h.sub.n = 50; h.sub.xs.append(5); h.subs[0].n = 51; h.subs[0].xs.append(5); h.subs.append(Sub(1)); print(to_json(h))
+    let bag = [r.xs, r.xs, give(r)]; bag[0].append(3); bag[1][0] = 9; bag[2].clear()
+    let keep = {"a": r.xs, "b": r.pair[0]}; keep["a"].append(4); keep["b"].append(4)
+    let opts: [Sub?] = [r.opt]; opts[0]!.n = 9; opts[0]!.xs.append(1)
+    let all = [q for q in r.subs]; all[0].n = 77; all[0].xs.append(7); print(to_json(all))
+    let maps = [r.m]; maps[0]["z"] = [1]; maps[0]["k"].append(8)
+    let hs = [Hold("i", r.sub)]; hs[0].sub.n = 1000; hs[0].sub.xs[0] = 1000
+    let e = r.xs + [1]; e.append(2); e[0] = 5; print(e)
+    let sets = [r.st]; sets[0].add(2)
+    let tup = (r.xs, r.sub); let boxes = [tup]; boxes[0][0].append(6); boxes[0][1].n = 44
+    print(to_json(r)); assert to_json(r) == to_json(Row.get(r.id)!)
+    r.xs.append(3); r.m["k"].append(2); r.sub.n += 1; r.sub.xs.append(2); r.subs[0].xs.append(5); r.subs.append(Sub(8)); r.opt!.n += 1; r.st.add(5)
+    print(to_json(r)); assert to_json(r) == to_json(Row.get(r.id)!)
+    let mine = [7]; r.xs = mine; mine.append(8); let sb = Sub(6, [6]); r.sub = sb; sb.n = 0; sb.xs.append(0); r.subs = [sb, sb]; r.subs[0].n = 41
+    r.xs = r.xs; r.xs, r.name = [1, 2, 3], "b"; let t = r; t.name = "c"; r.subs[1] = r.subs[0]; r.subs[1].n = 3; r.m["n"] = r.xs; r.m["n"].append(4)
+    print(to_json(r)); assert to_json(r) == to_json(Row.get(r.id)!)
+    let r2 = Row.add(name="d", xs=r.xs, subs=r.subs, sub=r.sub); r2.xs.append(1); r2.subs[0].n = -1; r2.sub.xs.clear(); r.xs.pop()
+    for q in Row { print(to_json(q)) }
+    try { r.xs.append(5); r.xs[50] = 1 } catch e { print(e, r.xs) }
+}
+fn main() { print("tests only") }

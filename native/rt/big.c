@@ -410,7 +410,21 @@ static Big *fromnat(const u64 *d, i64 n, i64 neg) {
     return z;
 }
 
-static Big *fromu64(u64 x, i64 neg) { return fromnat(&x, 1, neg); }
+// A result of at most two limbs. Most big integers of a program fit into one or two, so the operations below look for
+// operands of one limb first.
+static Big *small(u64 lo, u64 hi, i64 neg) {
+    i64 n = hi != 0 ? 2 : lo != 0;
+    Big *z = rt_alloc(sizeof(Big) + (u64)n * 8, ATOMIC);
+    z->n = n;
+    if (n == 0) return z;
+    z->neg = neg;
+    z->d[0] = lo;
+    if (n == 2) z->d[1] = hi;
+    return z;
+}
+static inline u64 limb0(const u64 *d, i64 n) { return n == 0 ? 0 : d[0]; } // for n <= 1
+
+static Big *fromu64(u64 x, i64 neg) { return small(x, 0, neg); }
 
 Big *bigOf(i64 a) {
     if (a < 0) return fromu64(0 - (u64)a, 1);
@@ -421,6 +435,11 @@ static bool isone(Big *a) { return a->n == 1 && a->d[0] == 1; }
 
 // a + b with explicit signs.
 static Big *addsigned(const u64 *a, i64 an, i64 aneg, const u64 *b, i64 bn, i64 bneg) {
+    if (an <= 1 && bn <= 1) {
+        u64 x = limb0(a, an), y = limb0(b, bn), t = x + y;
+        if (aneg == bneg) return small(t, t < x, aneg);
+        return x >= y ? small(x - y, 0, aneg) : small(y - x, 0, bneg);
+    }
     if (aneg == bneg) {
         if (an < bn) {
             const u64 *t = a;
@@ -456,6 +475,10 @@ Big *bigAdd(Big *a, Big *b) { return addsigned(a->d, a->n, a->neg, b->d, b->n, b
 Big *bigSub(Big *a, Big *b) { return addsigned(a->d, a->n, a->neg, b->d, b->n, !b->neg); }
 
 Big *bigMul(Big *a, Big *b) {
+    if (a->n <= 1 && b->n <= 1) {
+        u128 t = (u128)limb0(a->d, a->n) * limb0(b->d, b->n);
+        return small((u64)t, (u64)(t >> 64), a->neg ^ b->neg);
+    }
     if (a->n == 0 || b->n == 0) return bnew(0);
     Big *z = bnew(a->n + b->n);
     nmul(z->d, a->d, a->n, b->d, b->n);
@@ -470,7 +493,11 @@ Big *bigAbs(Big *a) { return fromnat(a->d, a->n, 0); }
 static void quorem(Big *a, Big *b, Big **q, Big **r) {
     if (b->n == 0) failc("division by zero");
     Big *qq = NULL, *rr = NULL;
-    if (a->n < b->n) {
+    if (a->n <= 1 && b->n == 1) {
+        u64 x = limb0(a->d, a->n), y = b->d[0];
+        if (q) qq = small(x / y, 0, a->neg ^ b->neg);
+        if (r) rr = small(x % y, 0, a->neg);
+    } else if (a->n < b->n) {
         if (q) qq = bnew(0);
         if (r) rr = fromnat(a->d, a->n, a->neg);
     } else {
@@ -493,6 +520,13 @@ static void quorem(Big *a, Big *b, Big **q, Big **r) {
 // Floor division as bigDivMod in rt.go: the remainder takes the sign of b.
 static void divmod(Big *a, Big *b, Big **q, Big **m) {
     Big *qq, *rr;
+    if (a->n <= 1 && b->n == 1) {
+        u64 x = limb0(a->d, a->n), y = b->d[0], d = x / y, r = x % y;
+        bool up = r != 0 && a->neg != b->neg; // rounded toward zero: one more away from it
+        if (q) *q = small(d + up, 0, a->neg ^ b->neg);
+        if (m) *m = small(up ? y - r : r, 0, b->neg);
+        return;
+    }
     quorem(a, b, &qq, &rr);
     if (rr->n != 0 && rr->neg != b->neg) {
         u64 one = 1;

@@ -55,7 +55,8 @@ else
     [ -f "$cpu" ] || echo 'void f(void) {}' | clang -target $triple -O2 -S -emit-llvm -x c - -o - | grep -o '"target-[a-z]*"="[^"]*"' | tr '\n' ' ' > "$cpu"
     sed -i '' "s/ \"disable-tail-calls\"/ $(cat "$cpu")&/" "$out.ll"
     # splitting cold code would move the failing parts of a function into one of their own, without their places
-    clang -target $triple -O2 -Wno-override-module -Xclang -fno-split-cold-code $lto -c "$out.ll" -o "$out.o"
+    # -ffp-contract=off: the .ll asks for no fusing, and nothing may add any (the same objects as without it today)
+    clang -target $triple -O2 -Wno-override-module -Xclang -fno-split-cold-code -ffp-contract=off $lto -c "$out.ll" -o "$out.o"
 fi
 lines=yes
 [ "$VIA" != c ] && [ "$ZEPTO_LL_LINES" != 0 ] || lines=

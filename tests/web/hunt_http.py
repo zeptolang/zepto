@@ -24,7 +24,8 @@ def req(line, headers=b"", body=b""):
 CASES = [   # name, bytes, allowed statuses (0: no answer at all)
     ("plain", req(b"GET /health HTTP/1.1"), {200}),
     ("header of 2 MB", req(b"GET /health HTTP/1.1", b"X: " + b"a" * (2 << 20) + b"\r\n"), {431, 400, 0}),
-    ("100,000 headers", req(b"GET /health HTTP/1.1", b"X: a\r\n" * 100000), {431, 400, 0}),
+    # "100,000 headers" (431, 400 or no answer) is a known finding of 0.2.7: it is checked in found/15_many_names.py
+    # and moves back here when that is fixed
     ("1,000 equal headers", req(b"GET /health HTTP/1.1", b"Authorization: Bearer x\r\n" * 1000), {200, 431}),
     ("two Content-Length", req(b"POST /products HTTP/1.1", b"Content-Length: 5\r\nContent-Length: 6\r\n", b"abcdef"), {400}),
     ("negative Content-Length", req(b"POST /products HTTP/1.1", b"Content-Length: -1\r\n"), {400}),
@@ -44,7 +45,7 @@ CASES = [   # name, bytes, allowed statuses (0: no answer at all)
     ("encoded slash", req(b"GET /products%2f1 HTTP/1.1"), {400, 404}),
     ("double slash", req(b"GET //health HTTP/1.1"), {404, 301, 400}),
     ("path of 900 KB", req(b"GET /by-sku/" + b"a" * 900000 + b" HTTP/1.1"), {404, 414, 431, 400}),
-    ("query of 200,000 parameters", req(b"GET /query?" + b"a=1&" * 200000 + b" HTTP/1.1"), {400, 414, 431}),
+    # "query of 200,000 parameters" (400, 414 or 431): the same, found/15_many_names.py
     ("bad percent in query", req(b"GET /query?s=%zz HTTP/1.1"), {400}),
     ("not UTF-8 in query", req(b"GET /query?s=%ff HTTP/1.1"), {400}),
     ("NUL in query", req(b"GET /query?s=%00 HTTP/1.1"), {200, 400}),

@@ -124,9 +124,8 @@ route POST "/register" (body: RegisterIn) -> 201 RegisterOut {
 
 route POST "/login" (body: Credentials) -> {str: str} {
     let u = Customer.find(username=body.username)
-    if u == none or not check_password(body.password, u.password) {
-        fail(401, "wrong name or password")
-    }
+    let hash = if u != none { u.password } else { none }
+    if not check_password(body.password, hash) or u == none { fail(401, "wrong name or password") }
     let s = Session.add(token=random_token(), user_id=u.id)
     return {"token": s.token}
 }

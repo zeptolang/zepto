@@ -1,0 +1,67 @@
+# Pages with forms: a login by cookie, and a hidden key that every form sends back.
+# expect: CHECK  POST /desk/{id}/delete changes a row of Post that somebody else added
+table User { name: str unique, password: str }
+table Session { hash: str unique, user_id: User.id cascade, form_key: str }
+table Post { user_id: User.id cascade, title: str }
+
+struct Login { name: str(2..30, "[a-z]+"), password: str(8..100) }
+
+struct Visitor { session: Session, user: User }
+
+fn auth(req: Request) -> Visitor {
+    let s = Session.find(hash=sha256(req.cookie("login") ?? "")) ?? fail(401, "log in first")
+    return Visitor(s, User.get(s.user_id)!)
+}
+
+fn check_form(v: Visitor, key: str) {
+    if key != v.session.form_key { fail(403, "send the form from this page") }
+}
+
+route POST "/signup" (body: Login) -> Response {
+    if User.find(name=body.name) != none { fail(409, "this name is taken") }
+    User.add(name=body.name, password=hash_password(body.password))
+    return redirect("/login", status=303)
+}
+
+route POST "/login" (body: Login) -> Response {
+    let u = User.find(name=body.name)
+    if u == none or not check_password(body.password, u.password) {
+        fail(401, "wrong name or password")
+    }
+    let token = random_token()
+    Session.add(hash=sha256(token), user_id=u.id, form_key=random_token())
+    let r = redirect("/desk", status=303)
+    r.set_cookie("login", token)
+    return r
+}
+
+route GET "/desk" (me: Visitor = auth) -> Html {
+    let rows = [html"<li>{p.title}" for p in Post.all(user_id=me.user.id)]
+    return html"<ul>{rows}</ul><form method=post><input type=hidden value='{me.session.form_key}' name=form_key><input name=title></form>"
+}
+
+route POST "/desk" (me: Visitor = auth, title: str(1..80) = body, form_key: str = body) -> Response {
+    check_form(me, form_key)
+    Post.add(user_id=me.user.id, title=title)
+    return redirect("/desk", status=303)
+}
+
+route POST "/desk/{id}/title" (me: Visitor = auth, id: int, title: str(1..80) = body, form_key: str = body) -> Response {
+    check_form(me, form_key)
+    let p = Post.get(id)
+    if p == none or p.user_id != me.user.id { fail(404, "no such post") }
+    p.title = title
+    return redirect("/desk", status=303)
+}
+
+# mistake: the key of the form says who sends it, not whose post it is
+route POST "/desk/{id}/delete" (me: Visitor = auth, id: int, form_key: str = body) -> Response {
+    check_form(me, form_key)
+    let p = Post.get(id) ?? fail(404, "no such post")
+    p.delete()
+    return redirect("/desk", status=303)
+}
+
+fn main() {
+    serve(port=8080, data="data")
+}

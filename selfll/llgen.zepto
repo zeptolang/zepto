@@ -17,7 +17,8 @@
 #   fuse      m[k] = m.get(k, d) op x: one lookup, see LLGen.fuse.
 #   inline    the small functions of core.c that check their arguments and then do what an instruction does (fdiv,
 #             idiv, ishl and others, see LLGen.inlined) are written here; they are called only when the check fails.
-#   tbaa      the kinds of memory below do not overlap.
+#   tbaa      the kinds of memory below do not overlap (on since `speed`: a program that keeps its lists in globals read
+#             their headers again at every access; 1.5x on such a loop, nothing lost elsewhere).
 #   range     a length is at least 0 and below 2^60: rt_alloc could not give more.
 #   alloc     rt_alloc and list_new return a block that nothing else points to.
 #   attrs     what clang found out about a function of the runtime (reads only, returns always).
@@ -935,7 +936,7 @@ fn ll_release(out: str, m: Module, target: str, rt_path: str, tls_path: str) {
 # ll_text is the module as LLVM IR (LL in llgen.go). tls is the blob of fetch, needed when the module uses it.
 fn ll_text(m: Module, darwin: bool, tls: TlsImage?) -> str {
     let g = LLGen(darwin, m, ll_new_places(m), tls)
-    g.hints = {"const": true, "cold": true, "inline": true, "fuse": true}
+    g.hints = {"const": true, "cold": true, "inline": true, "fuse": true, "tbaa": true}
     for h in (env("ZEPTO_LL_HINTS") ?? "").split(",") {  # to measure them: "tbaa,-const"
         if h == "" { continue }
         g.hints[h.removeprefix("-")] = not h.startswith("-")

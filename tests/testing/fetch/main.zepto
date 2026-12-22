@@ -34,7 +34,7 @@ test "the longest prefix wins, and a status is a result" {
 
 test "fetch outside a route uses the fakes too" {
     fake_fetch("https://x.test/", Response("hello", headers={"X-A": "1"}))
-    let r = fetch("https://x.test/a", method="POST", body="{}")
+    let r = fetch("https://x.test/a", method="POST", body="{}", public=true)
     assert r.body == "hello" and r.status == 200 and r.headers["X-A"] == "1", "names of headers are canonical, as in a real answer"
 }
 

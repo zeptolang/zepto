@@ -1,14 +1,16 @@
 """fetch: a request to another service. While a route waits in it, other requests run; it is allowed only
 before the first change to a table; a network error or a timeout is a fail that try catches; any status
-is a result. A route that hashes a password also gives up the lock, and runs once more if others wrote
-meanwhile, so a check before the hash still holds. Run with the race detector too.
+is a result. A route that hashes a password still runs alone and once: a check before the hash holds.
 
     python3 tests/web/test_fetch.py path/to/zepto
 """
-import json, os, subprocess, sys, threading, time
+import json, os, sys, tempfile, threading, time
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
-from hunt_lib import Checks, args, build, log_text, races, start
+from hunt_lib import Checks, args, build, log_text, start
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import ir
 
 PROGRAM = r'''
 table Note { text: str }
@@ -42,6 +44,26 @@ fn helper() -> str { return fetch(up("/sleep?secs=0")).body }
 route POST "/add-then-helper" () -> str {
     Note.add(text="must be undone too")
     return helper()
+}
+
+table Chat {
+    log: [str] = []
+    seen: int = 0
+}
+
+route POST "/chats" () -> 201 int { return Chat.add().id }
+
+route POST "/chats/{id}/ask" (id: int) -> [str] {
+    let chat = Chat.get(id)!
+    chat.log.append(fetch(up("/sleep?secs=0.7")).body)
+    return chat.log
+}
+
+route POST "/chats/{id}/see" (id: int) -> int {
+    let chat = Chat.get(id)!
+    chat.seen += 1
+    chat.log.append("seen")
+    return chat.seen
 }
 
 route POST "/timeout" () -> str {
@@ -135,8 +157,8 @@ fn main() {
 LOCK, COUNT = threading.Lock(), [0]
 
 
-# A default value of a field that changes a global: every route of such a program neither runs twice nor
-# reads alongside others (readOnly and mayRepeat look at all defaults).
+# A default value of a field that changes a global: no route of such a program is one that only reads
+# (ReadCheck of selfgen/web.zepto looks at all defaults), and each runs once per request.
 TICKETS = r'''
 table Note { text: str }
 
@@ -177,7 +199,7 @@ fn main() {
 '''
 
 
-def tickets(c, s, tag):
+def tickets(c, s):
     start = int(s.get("/t").text)
     stop = [False]
     def writer():
@@ -189,13 +211,13 @@ def tickets(c, s, tag):
     seq += [int(s.post("/ticket-body", json={"who": "y"}, timeout=120).text) for _ in range(2)]
     stop[0] = True
     W.join()
-    c(seq == list(range(start + 1, start + 7)), "a default that counts runs once per request" + tag, (start, seq))
+    c(seq == list(range(start + 1, start + 7)), "a default that counts runs once per request", (start, seq))
     got = s.parallel([lambda: int(s.get("/t").text) for _ in range(20)])
-    c(sorted(got) == list(range(start + 7, start + 27)), "a GET whose default changes a global runs alone" + tag, sorted(got))
+    c(sorted(got) == list(range(start + 7, start + 27)), "a GET whose default changes a global runs alone", sorted(got))
 
 
 # Every place of the language with a default value, each alone in a program: a default that changes a
-# global makes both routes neither repeat nor read alongside others.
+# global makes no route one that only reads, and a route that hashes a password still runs once per request.
 DEFAULTS = {
     "field of a struct": ("struct D { no: int = next_no() }", "D().no"),
     "field of an enum variant": ("enum D {\n    Numbered(no: int = next_no())\n    Plain\n}\n\nfn no_of(d: D) -> int {\n    return match d {\n        Numbered(n) => n\n        Plain => 0\n    }\n}", "no_of(Numbered())"),
@@ -234,28 +256,42 @@ route GET "/r" ({params}) -> int {{
 
 route GET "/q" (limit: int = next_no()) -> int {{ return limit }}
 
+route GET "/counter" () -> int {{ return counter }}
+
+route GET "/health" () -> str {{ return "ok" }}
+
 fn main() {{
-    serve(port=8000, data="d")
+    serve(port=int(args()[0]), data=args()[1])
 }}
 """
 
 
 def defaults(c, zepto):
-    import re, tempfile
     for what, (decl, use) in DEFAULTS.items():
         with tempfile.TemporaryDirectory() as d:
             p = os.path.join(d, "p.zepto")
             open(p, "w").write(defaults_program(decl, use))
-            r = subprocess.run([zepto, "emit", p], capture_output=True, text=True, timeout=300)
-            flags = re.findall(r'splitPath\("(/\w)"\), run: bind_\d+, reads: (\w+), repeat: (\w+)\}', r.stdout)
-            c(r.returncode == 0 and flags == [("/w", "false", "false"), ("/r", "false", "false"), ("/q", "false", "false")],
-              f"a {what} that changes a global: no repeat, no reading alongside", (r.stderr[-300:], flags))
+            kinds = ir.emit(zepto, p).routes()
+            c([kinds.get(r) for r in ("POST /w", "GET /r", "GET /q")] == ["", "", ""], f"a {what} that changes a global: no route only reads", kinds)
+            s = start(build(zepto, p))
+            try:
+                counter = lambda: int(s.get("/counter").text)
+                body = {"json": {}} if use == "PARTIAL" else {}
+                at = [counter()]
+                c(s.post("/w", timeout=60, **body).status == 200, f"a {what}: the route answers")
+                at.append(counter())
+                got = s.parallel([lambda: s.post("/w", timeout=60, **body).status for _ in range(8)])
+                at.append(counter())
+                c(got == [200] * 8 and at[1] - at[0] == (use != "PARTIAL") and at[2] - at[1] == 8 * (at[1] - at[0]),
+                  f"a {what} that changes a global: a route that hashes a password runs once per request", (got, at))
+            finally:
+                s.close()
 
 
 ENUM = defaults_program(*DEFAULTS["field of an enum variant"])
 
 
-def enum(c, s, tag):
+def enum(c, s):
     start_n = s.get("/r").text
     stop = [False]
     def writer():
@@ -267,9 +303,9 @@ def enum(c, s, tag):
     seq = [int(s.get("/r", timeout=120).text) for _ in range(4)]
     stop[0] = True
     W.join()
-    c(all(b - a >= 1 for a, b in zip(seq, seq[1:])) and int(start_n) >= 1, "the enum default runs alone" + tag, seq)
+    c(all(b - a >= 1 for a, b in zip(seq, seq[1:])) and int(start_n) >= 1, "the enum default runs alone", seq)
     got = s.parallel([lambda: int(s.get("/r").text) for _ in range(20)])
-    c(len(set(got)) == 20, "a GET whose enum default changes a global runs alone" + tag, sorted(got))
+    c(len(set(got)) == 20, "a GET whose enum default changes a global runs alone", sorted(got))
 
 
 class Upstream(BaseHTTPRequestHandler):
@@ -312,34 +348,21 @@ class Upstream(BaseHTTPRequestHandler):
     do_GET = do_POST = do_PUT = do_DELETE = any
 
 
+class Queue(ThreadingHTTPServer):
+    request_queue_size = 128    # with the 5 of Python, macOS resets connections when six routes fetch at once
+
+
 def main():
     zepto, opts = args()
-    up = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+    up = Queue(("127.0.0.1", 0), Upstream)
     threading.Thread(target=up.serve_forever, daemon=True).start()
     os.environ["UPSTREAM"] = str(up.server_address[1])
     c = Checks("test_fetch")
-    for race in (False, True):
-        s = start(build(zepto, PROGRAM, race=race))
+    for program, checks in ((PROGRAM, check), (TICKETS, tickets), (ENUM, enum)):
+        s = start(build(zepto, program))
         try:
-            check(c, s, race)
+            checks(c, s)
         finally:
-            if race:
-                c(races(s) == 0, "the race detector finds nothing", log_text(s)[-2000:])
-            s.close()
-        s = start(build(zepto, TICKETS, race=race))
-        try:
-            tickets(c, s, " (race detector)" if race else "")
-        finally:
-            if race:
-                c(races(s) == 0, "the race detector finds nothing (tickets)", log_text(s)[-2000:])
-            s.close()
-        s = start(build(zepto, ENUM.replace('serve(port=8000, data="d")', "serve(port=int(args()[0]), data=args()[1])")
-                        .replace('route GET "/q"', 'route GET "/health" () -> str { return "ok" }\n\nroute GET "/q"'), race=race))
-        try:
-            enum(c, s, " (race detector)" if race else "")
-        finally:
-            if race:
-                c(races(s) == 0, "the race detector finds nothing (enum)", log_text(s)[-2000:])
             s.close()
     defaults(c, os.path.abspath(zepto))
     up.shutdown()
@@ -352,8 +375,7 @@ def timed(f):
     return r, time.time() - t
 
 
-def check(c, s, race):
-    tag = " (race detector)" if race else ""
+def check(c, s):
     # other requests run while a route waits in fetch, also ones that change tables
     out = {}
     slow = threading.Thread(target=lambda: out.update(a=s.get("/slow?secs=2", timeout=10)))
@@ -361,53 +383,62 @@ def check(c, s, race):
     slow.start(); slow2.start()
     time.sleep(0.3)
     r, t = timed(lambda: s.post("/notes", json={"text": "while waiting"}))
-    c(r.status == 201 and t < 1.0, "a change runs while two routes wait in fetch" + tag, (r.status, round(t, 2)))
+    c(r.status == 201 and t < 1.0, "a change runs while two routes wait in fetch", (r.status, round(t, 2)))
     r, t = timed(lambda: s.get("/health"))
-    c(r.status == 200 and t < 1.0, "a read runs while two routes wait in fetch" + tag, round(t, 2))
+    c(r.status == 200 and t < 1.0, "a read runs while two routes wait in fetch", round(t, 2))
     slow.join(); slow2.join()
-    c(out["a"].status == 200 and out["a"].text == "200 slept", "the slow fetch gives the answer" + tag, (out["a"].status, out["a"].text))
-    c(out["b"].status == 201, "a change after fetch is stored" + tag, out["b"].status)
-    c(s.get("/notes/count").text == "2", "both notes are stored" + tag, s.get("/notes/count").text)
+    c(out["a"].status == 200 and out["a"].text == "200 slept", "the slow fetch gives the answer", (out["a"].status, out["a"].text))
+    c(out["b"].status == 201, "a change after fetch is stored", out["b"].status)
+    c(s.get("/notes/count").text == "2", "both notes are stored", s.get("/notes/count").text)
+
+    # the row whose list gets the answer is changed by somebody else while the route waits for it
+    s.post("/chats")
+    ask = threading.Thread(target=lambda: out.update(ask=s.post("/chats/1/ask", timeout=10)))
+    ask.start()
+    time.sleep(0.3)
+    r = s.post("/chats/1/see")
+    ask.join()
+    c(r.text == "1" and out["ask"].json() == ["seen", "slept"], "an answer goes into the list that the row has by then", (r.text, out["ask"].text))
 
     # fetch after a change: a runtime error, and the change is undone
     for path in ("/add-then-fetch", "/add-then-helper"):
         r = s.post(path)
-        c(r.status == 500, f"{path}: fetch after a change is an error" + tag, (r.status, r.text))
-    c(s.get("/notes/count").text == "2", "the changes before the fetch are undone" + tag, s.get("/notes/count").text)
-    c("fetch must come before the first change to a table" in log_text(s), "the log says to fetch first" + tag)
+        c(r.status == 500, f"{path}: fetch after a change is an error", (r.status, r.text))
+    c(s.get("/notes/count").text == "2", "the changes before the fetch are undone", s.get("/notes/count").text)
+    c("fetch must come before the first change to a table" in log_text(s), "the log says to fetch first")
 
     # a timeout and a bad address are fails that try catches
     r, t = timed(lambda: s.post("/timeout"))
     c(r.text.startswith("caught: fetch http://127.0.0.1:") and "no answer within 0.3 seconds" in r.text and t < 2,
-      "a timeout is caught" + tag, (r.text, round(t, 2)))
+      "a timeout is caught", (r.text, round(t, 2)))
     for bad in ("ftp://x.test/", "nonsense", "http://127.0.0.1:1/"):
         r = s.get("/bad-address?url=" + bad)
-        c(r.status == 200 and r.text.startswith(f"caught: fetch {bad}: "), f"a bad address {bad} is caught" + tag, r.text)
+        c(r.status == 200 and r.text.startswith(f"caught: fetch {bad}: "), f"a bad address {bad} is caught", r.text)
 
     # any status is a result
     for n in (200, 201, 404, 500):
         r = s.get(f"/status/{n}")
         want = {"status": str(n), "body": "from upstream", "type": "application/json", "x": "yes"}
-        c(r.status == 200 and r.json() == want, f"status {n} of the other service is a result" + tag, r.text)
+        c(r.status == 200 and r.json() == want, f"status {n} of the other service is a result", r.text)
 
     # what is sent
     e = json.loads(s.post("/echo?how=json").text)
     c(e == {"method": "POST", "path": "/echo", "body": '{"a": 1}', "type": "application/json", "key": ""},
-      "a body is sent as JSON" + tag, e)
+      "a body is sent as JSON", e)
     e = json.loads(s.post("/echo?how=text").text)
     c(e["method"] == "PUT" and e["body"] == "hi" and e["type"] == "text/plain" and e["key"] == "k1",
-      "headers are sent, a Content-Type of the program wins" + tag, e)
+      "headers are sent, a Content-Type of the program wins", e)
     e = json.loads(s.post("/echo?how=delete").text)
-    c(e["method"] == "DELETE" and e["path"] == "/echo?q=1" and e["type"] == "", "a method as second argument" + tag, e)
+    c(e["method"] == "DELETE" and e["path"] == "/echo?q=1" and e["type"] == "", "a method as second argument", e)
 
-    # a check before hash_password holds although the lock is given up while it hashes
-    name = "same" + tag.strip(" ()").replace(" ", "")
+    # a check before hash_password holds while others ask for the same
+    name = "same"
     got = s.parallel([lambda: s.post("/register", json={"name": name, "password": "password1"}, timeout=60).status for _ in range(12)])
-    c(sorted(got) == [201] + [409] * 11, "of 12 registrations of one name one succeeds" + tag, sorted(got))
-    c(s.get(f"/users/count?name={name}").text == "1", "one user is stored" + tag, s.get(f"/users/count?name={name}").text)
+    c(sorted(got) == [201] + [409] * 11, "of 12 registrations of one name one succeeds", sorted(got))
+    c(s.get(f"/users/count?name={name}").text == "1", "one user is stored", s.get(f"/users/count?name={name}").text)
 
     # a route that hashes while others write: all succeed, a check before the hash holds (above), no
-    # one starves; a route that touches more than tables hashes under the lock and runs once
+    # one starves; a route that changes more than tables runs once
     start_users, start_count = s.get("/signup/stats").json()["users"], COUNT[0]
     stop = time.time() + 1e9
     def writer():
@@ -418,7 +449,7 @@ def check(c, s, race):
     n = 24
     took = []
     def signup(i):
-        r, t = timed(lambda: s.post("/signup", json={"name": f"su{i}{tag}"}, timeout=60))
+        r, t = timed(lambda: s.post("/signup", json={"name": f"su{i}"}, timeout=60))
         took.append(t)
         return r.status
     got = s.parallel([lambda i=i: signup(i) for i in range(n)])
@@ -427,34 +458,33 @@ def check(c, s, race):
     pays = s.parallel([lambda: s.post("/pay-then-hash", timeout=120).status for _ in range(6)])
     stop = 0
     [w.join() for w in W]
-    c(got == [201] * n and users == n, "every signup succeeds while others write" + tag, (got, users))
-    if not race:   # the race detector is too slow under load to time anything
-        c(max(took) < 10, "no signup starves while others write", round(max(took), 2))
-    c(busy == ["1"] * 8, "a route that changes a global hashes under the lock: no 409, each counted once" + tag, busy)
-    c(pays == [200] * 6 and COUNT[0] - start_count == 6, "a fetch before a hash is sent once per request" + tag, (pays, COUNT[0] - start_count))
+    c(got == [201] * n and users == n, "every signup succeeds while others write", (got, users))
+    c(max(took) < 10, "no signup starves while others write", round(max(took), 2))
+    c(busy == ["1"] * 8, "a route that changes a global and hashes: no 409, each counted once", busy)
+    c(pays == [200] * 6 and COUNT[0] - start_count == 6, "a fetch before a hash is sent once per request", (pays, COUNT[0] - start_count))
     r = s.post("/salts", timeout=120)
-    c(r.text == "5", "five hashes of one password in a route have five salts" + tag, (r.status, r.text))
+    c(r.text == "5", "five hashes of one password in a route have five salts", (r.status, r.text))
 
     r = s.get("/redirect")
-    c(r.text == "307 http://example.invalid/", "fetch does not follow a redirect: the 3xx is the answer" + tag, r.text)
+    c(r.text == "307 http://example.invalid/", "fetch does not follow a redirect: the 3xx is the answer", r.text)
 
     # a status that HTTP has not is a 500, and the route changes nothing
     before = s.get("/notes/count").text
     for n in (0, 99, 100, 999):
         r = s.post(f"/bad-status?n={n}")
-        c(r.status == 500, f"Response(status={n}) is a 500" + tag, r.status)
-    c(s.get("/notes/count").text == before, "and its change is undone" + tag, s.get("/notes/count").text)
+        c(r.status == 500, f"Response(status={n}) is a 500", r.status)
+    c(s.get("/notes/count").text == before, "and its change is undone", s.get("/notes/count").text)
 
     # a whole number that is too large says so
     r = s.post("/hours", json={"hours": 2 ** 60})
     c(r.status == 400 and r.json().get("error") == "hours is too large: whole numbers in requests must be between -2^53 and 2^53",
-      "a too large number says so" + tag, r.text)
+      "a too large number says so", r.text)
 
     # 405 names the allowed methods
     r = s.request("DELETE", "/notes")
-    c(r.status == 405 and r.headers.get("allow") == "POST", "405 has Allow" + tag, (r.status, r.headers.get("allow")))
+    c(r.status == 405 and r.headers.get("allow") == "POST", "405 has Allow", (r.status, r.headers.get("allow")))
     r = s.request("PUT", "/health")
-    c(r.status == 405 and r.headers.get("allow") == "GET, HEAD", "405 of a GET route allows HEAD too" + tag, r.headers.get("allow"))
+    c(r.status == 405 and r.headers.get("allow") == "GET, HEAD", "405 of a GET route allows HEAD too", r.headers.get("allow"))
 
 
 main()

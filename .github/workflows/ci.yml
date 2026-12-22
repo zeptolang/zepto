@@ -1,7 +1,10 @@
 name: CI
 
+# Every job starts from the published files that release/SEED names: a branch with a new SEED is pushed after its release.
+
 on:
   push:
+    branches: ["**"] # not for tags: the files of a release are published after its tag
   pull_request:
 
 permissions:
@@ -12,29 +15,106 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15] # x86-64, ARM64, Apple
         part: [language, web]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6
-        with:
-          go-version: "1.27"
-          cache: false
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - run: test -z "$(gofmt -l *.go runtime)"
-      - run: go vet .
-      - run: go build -o build/zepto .
-      - run: tests/run.sh build/zepto ${{ matrix.part }}
+      - name: clang and lld, for the release build and on x86-64 for the runtime of the tests
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y clang lld llvm
+      - name: The compiler, built by the published one and then by itself (fixed point)
+        run: release/bootstrap.sh
+      - run: tests/run.sh build/zepto/bin/zepto ${{ matrix.part }}
+      - name: Unit tests of the compiler
+        if: matrix.part == 'language'
+        run: build/zepto/bin/zepto test self && build/zepto/bin/zepto test selfnative
       - name: Examples compile and are formatted
         if: matrix.part == 'language'
         run: |
-          for f in examples/*.zepto examples/polls; do build/zepto check "$f" && build/zepto fmt --check "$f" || exit 1; done
-      - name: Parallel requests under the race detector
-        if: matrix.part == 'web'
+          for f in examples/*.zepto examples/polls; do build/zepto/bin/zepto check "$f" && build/zepto/bin/zepto fmt --check "$f" || exit 1; done
+      - name: The release build, through LLVM
+        if: matrix.part == 'language'
         run: |
-          ZEPTO_RACE=1 build/zepto build tests/web/store.zepto -o build/store_race
-          python3 tests/web/test_parallel.py build/store_race
+          build/zepto/bin/zepto build --release tests/example.zepto -o build/example
+          build/example < tests/example.in | cmp - tests/example.out
+
+  # The archives have the same bytes wherever they are made: each system makes all of them, and `same` compares.
+  files:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, name: x64 }
+          - { os: ubuntu-24.04-arm, name: arm64 }
+          - { os: macos-15, name: mac }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    outputs:
+      x64: ${{ steps.sums.outputs.x64 }}
+      arm64: ${{ steps.sums.outputs.arm64 }}
+      mac: ${{ steps.sums.outputs.mac }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: release/bootstrap.sh all
+      - name: The installer, with the files just made
+        run: |
+          export ZEPTO_FROM="$PWD/build/release" ZEPTO_HOME="$PWD/build/home"
+          sh install.sh
+          build/home/bin/zepto test examples/polls
+      - id: sums
+        run: echo "${{ matrix.name }}=$(tr '\n' ' ' < build/release/SHA256SUMS)" >> "$GITHUB_OUTPUT"
+  same:
+    needs: files
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          X64: ${{ needs.files.outputs.x64 }}
+          ARM64: ${{ needs.files.outputs.arm64 }}
+          MAC: ${{ needs.files.outputs.mac }}
+        run: printf '%s\n' "$X64" "$ARM64" "$MAC"; [ -n "$X64" ] && [ "$X64" = "$ARM64" ] && [ "$ARM64" = "$MAC" ]
+
+  # The same programs on real processors of both kinds, built with and without --release: what they say has to be the same.
+  # The logs of the step "processor" tell whether the instructions for SHA-256 and fma were there, and how long a login takes.
+  outputs:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y clang lld
+      - run: release/bootstrap.sh
+      - name: processor
+        run: tests/both/processor.sh build/zepto/bin/zepto
+      - name: The programs
+        if: always()
+        run: ulimit -c 0; tests/both/both.py run build/zepto/bin/zepto "${{ matrix.os }}.gz"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: outputs-${{ matrix.os }}
+          path: ${{ matrix.os }}.gz
+          retention-days: 14
+  same-outputs:
+    needs: outputs
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: outputs-*
+          merge-multiple: true
+      - run: tests/both/both.py compare ubuntu-24.04-arm.gz ubuntu-24.04.gz

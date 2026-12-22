@@ -314,6 +314,21 @@ def two():  # the logs of two processes that take turns: those of one follow eac
         a.ask("GET", "/bug")
     code, out = tool("replay", a.rec, a.main); assert code == 0, out; has(out, "2 processes are recorded", "GET /bug  (route"); lacks(out, "NOT ALL")
 
+def overtaken():  # a service that still records deletes every log of the list before the first one is copied: the list is taken again
+    s = Service("overtaken", NOTES)
+    with s: s.ask("POST", "/n?text=a")
+    log, away, bin = s.rec + "/000001.zrec", s.w + "/away", s.w + "/bin"; os.mkdir(bin)
+    def program(name, first):  # does something first
+        open(f"{bin}/{name}", "w").write(f'#!/bin/sh\n{first}\nexec {shutil.which(name)} "$@"\n'); os.chmod(f"{bin}/{name}", 0o755)
+    program("dd", f'[ -f "{away}.was" ] || {{ mv "{log}" "{away}"; : > "{away}.was"; }}')
+    program("ls", f'[ ! -f "{away}" ] || mv "{away}" "{log}"')  # the service has gone on, and there is a log again
+    code, out = tool("replay", s.rec, s.main, PATH=bin + ":" + os.environ["PATH"]); assert code == 0, out; has(out, "1 x 200", "Every answer")
+    os.remove(away + ".was"); open(s.rec + "/000002.zrec", "wb").write(open(log, "rb").read(32))  # the same with a log that has only a head
+    code, out = tool("replay", s.rec, s.main, PATH=bin + ":" + os.environ["PATH"]); assert code == 0, out; has(out, "1 x 200")
+    os.remove(s.rec + "/000002.zrec")
+    program("dd", f'rm -f "{log}"'); program("ls", f'[ -f "{log}" ] || cp "{s.w}/kept" "{log}"'); shutil.copy(log, s.w + "/kept")  # and so on for ever
+    code, out = tool("replay", s.rec, s.main, PATH=bin + ":" + os.environ["PATH"]); assert code == 2, out; has(out, "faster than"); lacks(out, "holds no recording")
+
 def live():  # the tools beside a service that records on: they see a beginning of the run, and nothing is missing in it
     s = Service("live", 'table N { v: str }\nroute POST "/n" (req: Request) -> int { return N.add(v=req.body[:20]).id }\n' + MAIN, mb=4); end = False
     def load():
@@ -744,7 +759,7 @@ def interrupted():  # Ctrl-C and TERM at any moment: no folder with a copy of th
     while running() and time.time() < end: time.sleep(0.2)
     assert not running(), running()
 
-ALL = [near, cuts, interrupted, rows, killed, tests, secrets, passwords, bodies, files, limit, folder, endless, later, everys, exported, itself, pauses, pruned, places, open_stream, kept, forms, holes, two, live, first_env, asked, chain, nested, shapes, letters, ends, more, bounded, unread, unlisted, memory, unwritten, filling, crowded, hashed, refused]
+ALL = [near, cuts, interrupted, rows, killed, tests, secrets, passwords, bodies, files, limit, folder, endless, later, everys, exported, itself, pauses, pruned, places, open_stream, kept, forms, holes, two, overtaken, live, first_env, asked, chain, nested, shapes, letters, ends, more, bounded, unread, unlisted, memory, unwritten, filling, crowded, hashed, refused]
 def one(f):
     for k in range(8):
         try: f(); return None

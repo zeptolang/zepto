@@ -68,18 +68,28 @@ snapshot() {
     [ -d "$dir" ] || { only=$(basename "$recording") dir=$(dirname "$recording"); }
     [ -f "$dir.key" ] || say "there is no $dir.key; without it the recording cannot be read"
     mkdir "$tmp/rec"
-    names=$(ls "$dir" | sed -n 's/^\([0-9]*\)\.zrec$/\1/p' | reversed) # the newest first: what is deleted meanwhile leaves no hole
-    for n in $names; do
-        # the log before its state: the service makes the state first and names it in the log then
-        # dd, not cp, which may clone the file: then a record can have its length already and not yet all of its text.
-        dd if="$dir/$n.zrec" of="$tmp/rec/$n.zrec" bs=262144 2> /dev/null || {
-            rm -f "$tmp/rec/$n.zrec"
-            [ ! -f "$dir/$n.zrec" ] || { : > "$tmp/unread"; echo "zepto $cmd: $dir/$n.zrec is not played: it cannot be read" >&2; }
-            continue # deleted meanwhile
-        }
-        t=$dir/$n.tables
-        [ ! -f "$t" ] || ln "$t" "$tmp/rec/" 2> /dev/null || ln -s "$(cd "$dir" && pwd)/$n.tables" "$tmp/rec/"
-        [ -f "$dir/$n.zrec" ] || rm -f "$tmp/rec/$n".* # deleted while it was copied
+    tries=0
+    while :; do
+        gone= full=
+        names=$(ls "$dir" | sed -n 's/^\([0-9]*\)\.zrec$/\1/p' | reversed) # the newest first: what is deleted meanwhile leaves no hole
+        for n in $names; do
+            # the log before its state: the service makes the state first and names it in the log then
+            # dd, not cp, which may clone the file: then a record can have its length already and not yet all of its text.
+            dd if="$dir/$n.zrec" of="$tmp/rec/$n.zrec" bs=262144 2> /dev/null || {
+                rm -f "$tmp/rec/$n.zrec"
+                if [ -f "$dir/$n.zrec" ]; then : > "$tmp/unread"; echo "zepto $cmd: $dir/$n.zrec is not played: it cannot be read" >&2; else gone=1; fi
+                continue
+            }
+            t=$dir/$n.tables
+            [ ! -f "$t" ] || ln "$t" "$tmp/rec/" 2> /dev/null || ln -s "$(cd "$dir" && pwd)/$n.tables" "$tmp/rec/"
+            [ -f "$dir/$n.zrec" ] || { rm -f "$tmp/rec/$n".*; gone=1; continue; } # deleted while it was copied
+            [ -z "$(first "$tmp/rec/$n.zrec")" ] || full=1
+        done
+        # On a busy machine all that hold something can be gone before they are copied: then the list is taken again.
+        [ -n "$gone" ] && [ -z "$full" ] || break
+        rm -f "$tmp/rec/"*
+        tries=$((tries + 1))
+        [ $tries -lt 20 ] || say "the service deletes its logs in $dir faster than they can be copied; give it more room (ZEPTO_RECORD_MB), or stop it first"
     done
     # A log begun meanwhile, or caught by cp in the moment in which its first record was written: its head alone says that the
     # one before it is whole.

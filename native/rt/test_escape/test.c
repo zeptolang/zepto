@@ -169,11 +169,24 @@ static void bigs(Frame *f, Big **cur) {
     }
 }
 
+// Where the functions of the heap give an argument itself, those with a place must too: who keeps it needs no new block then.
+// (`words` with 15 million texts, a third of them "" + "ka", took 942 MB instead of 648 without this.)
+static void themselves(Frame *f) {
+    Str *none = str_new((const u8 *)"", 0), *s = str_new((const u8 *)"kept", 4), *pad = str_new((const u8 *)" ", 1), *parts[3] = {none, s, none};
+    TextPlace *to = &f->t[0];
+    CHECK(strCat_at(to, none, s) == s && strCat_at(to, s, none) == s && rt_cat_at(to, none, s) == s);
+    CHECK(strCatN_at(to, parts, 3) == s && strConcatN_at(to, parts, 3) == s);
+    CHECK(strSub_at(to, s, 0, 4) == s && strSlice_at(to, s, 0, NO_BOUND, 0, NO_BOUND, 1) == s && str_strip_at(to, s) == s);
+    CHECK(str_ljust_at(to, s, 4) == s && str_rjust_at(to, s, 3) == s && strRepeat_at(to, s, 1) == s);
+    CHECK(fmtStr_at(to, s, pad, 0, 3, -1) == s && text_own(s) == s);
+}
+
 int main(int argc, char **argv) {
     i64 ops = argc > 1 ? atoll(argv[1]) : 1000000;
     rnd_s = argc > 2 ? (u64)atoll(argv[2]) : 1;
     host_init(__builtin_frame_address(0));
     Frame f = {.before = 0x1111, .between = 0x2222, .after = 0x3333};
+    themselves(&f);
     Str *ct[N] = {0};
     Big *cb[N] = {0};
     for (step = 0; step < ops; step++) {

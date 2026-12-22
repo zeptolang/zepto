@@ -94,7 +94,7 @@ These look for mistakes, or tell a model what it has to know:
 | `zepto spec PATH` | what a service offers: routes, input, answers, tables, who may do what; without `PATH` the language, [SPEC.md](SPEC.md) |
 | `zepto context PATH` | the program in few tokens (`--budget N`), the most important parts first |
 | `zepto diff OLD NEW` | what a new version means for stored data, rights and clients |
-| `zepto mcp FOLDER` | `check`, `test`, `run`, `fmt`, `spec`, `context`, `explore` and `diff` as tools for an agent, which see only `FOLDER` (Model Context Protocol, on stdin and stdout) |
+| `zepto mcp FOLDER` | `check`, `test`, `run`, `fmt`, `spec`, `context`, `explore` and `diff` as tools for an agent (Model Context Protocol, on stdin and stdout). They take only paths in `FOLDER`; a program that they run may do all that you may |
 
 They do not replace a review. Of 30 mistakes that somebody else had planted in 15 real programs `explore` found 12: most crashes, some missing rights and checks, and hardly ever a wrong calculation, because the program does not contradict itself there.
 

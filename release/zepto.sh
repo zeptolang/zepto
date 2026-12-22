@@ -38,7 +38,8 @@ usage:
   zepto fmt --check PATH ...      list files that are not in the standard style
   zepto spec [--json] PATH        what a service offers: routes, input, answers, tables, who may do what
   zepto spec                      the language in one sheet (SPEC.md)
-  zepto context PATH              a program in few tokens, for a model; --budget N at most N, --focus NAME around NAME
+  zepto context PATH              a program in few tokens, for a model; --budget N at most N (300 or more),
+                                  --focus NAME the parts around NAME
   zepto diff [--json] OLD NEW     what a new version of a program means for its data, rights and clients
   zepto mcp [FOLDER]              most of these commands as tools for an agent (Model Context Protocol, on stdin and stdout)
   zepto backup DATA DEST          copy the data folder of a service, also while it runs
@@ -55,11 +56,13 @@ bad() {
     exit 2
 }
 
+notemp() {
+    printf 'zepto: cannot make a folder for temporary files in %s\n    help: set TMPDIR to a folder that can be written\n' "${TMPDIR:-/tmp}" >&2
+    exit 2
+}
+
 temp() {
-    tmp=$(mktemp -d "${TMPDIR:-/tmp}/zepto-XXXXXX" 2> /dev/null) || {
-        printf 'zepto: cannot make a folder for temporary files in %s\n    help: set TMPDIR to a folder that can be written\n' "${TMPDIR:-/tmp}" >&2
-        exit 2
-    }
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/zepto-XXXXXX" 2> /dev/null) || notemp
     trap 'rm -rf "$tmp"; [ -z "$new" ] || rm -f "$new"' EXIT
     trap 'exit 129' HUP
     trap 'exit 130' INT
@@ -76,6 +79,7 @@ compile() {
 # tool SCRIPT ARGS: a script of selftools/, which finds the compiler and its runtime by these variables
 tool() {
     script=$lib/$1; shift
+    [ -d "${TMPDIR:-/tmp}" ] && [ -w "${TMPDIR:-/tmp}" ] || notemp
     ZEPTO_ZC=$lib/zc ZEPTO_TARGET=$host ZEPTO_RT=${ZEPTO_RT:-$lib/rt_${host#*/}.elf} ZEPTO_TLS=$lib/tls_${host#*/}.elf
     export ZEPTO_ZC ZEPTO_TARGET ZEPTO_RT ZEPTO_TLS
     exec sh "$script" "$@"
@@ -83,6 +87,7 @@ tool() {
 
 # number OPTION VALUE
 number() { case $2 in '' | *[!0-9]*) bad "\`$1\` needs a number" ;; esac; }
+positive() { number "$@"; [ "$2" -gt 0 ] 2> /dev/null || bad "\`$1\` needs a number above 0"; }
 
 # program FILE ARGS: runs it, passes on the signals that end it, and ends with its status.
 program() {
@@ -167,12 +172,14 @@ check | build | run)
 test) # the path may be left out: one argument that is no file or folder is the filter
     how=
     case ${1-} in --hostile | --mutate) how=" $1"; shift ;; esac
+    case $#${1-} in 1--help | 1-h) usage; exit ;; esac
     if [ "$how" = " --mutate" ]; then
         keep=
         while [ $# -gt 0 ]; do
             case $1 in
             --all | --json) keep="$keep $1" ;;
-            --seed | --max) number "$1" "${2-}"; keep="$keep $1 $2"; shift ;;
+            --seed) number "$1" "${2-}"; keep="$keep $1 $2"; shift ;;
+            --max) positive "$1" "${2-}"; keep="$keep $1 $2"; shift ;;
             -?*) bad "\`zepto test --mutate\` has no option $1" ;;
             *) [ -z "$file" ] || bad "\`zepto test --mutate\` takes one PATH (a file or a folder), not also $1"; file=$1 ;;
             esac
@@ -248,7 +255,8 @@ explore)
     keep=
     while [ $# -gt 0 ]; do
         case $1 in
-        --seed | --requests) number "$1" "${2-}"; keep="$keep $1 $2"; shift ;;
+        --seed) number "$1" "${2-}"; keep="$keep $1 $2"; shift ;;
+        --requests) positive "$1" "${2-}"; keep="$keep $1 $2"; shift ;;
         -?*) bad "\`zepto explore\` has no option $1" ;;
         *) [ -z "$file" ] || bad "\`zepto explore\` takes one PATH (a file or a folder), not also $1"; file=$1 ;;
         esac
@@ -257,8 +265,16 @@ explore)
     [ -n "$file" ] || bad '`zepto explore` needs a PATH: a file FILE.zepto or a folder'
     tool zt explore "$file" $keep ;;
 spec | context) exec "$lib/zc" "$cmd" "$@" ;;
-diff) tool changes.sh "$@" ;;
-mcp) tool mcp.sh "$@" ;;
+diff)
+    json=
+    for a in "$@"; do # the option may stand anywhere
+        shift
+        case $a in --json) json=--json ;; *) set -- "$@" "$a" ;; esac
+    done
+    tool changes.sh $json "$@" ;;
+mcp)
+    [ $# -le 1 ] || bad '`zepto mcp` takes one FOLDER'
+    tool mcp.sh "$@" ;;
 emit) echo 'zepto: `emit` printed the Go code of a program; since 0.2.7 the compiler makes machine code and there is none' >&2; exit 2 ;;
 '') bad ;;
 *) bad "there is no command \`$cmd\`" ;;

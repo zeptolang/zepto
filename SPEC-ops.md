@@ -10,6 +10,12 @@ An addition to [SPEC.md](SPEC.md): details that most programs do not need.
 
 **`--target linux/arm64`, `linux/amd64` or `darwin/arm64`** builds for another system. Together with `--release`, `darwin/arm64` needs a Mac.
 
+## Checking
+
+**Exit codes**, for scripts and CI. 0: nothing is wrong. 1: the program has an error, or the command found what it looks for: a test fails (`test`, also `--hostile`), a mistake is noticed by no test (`test --mutate`), a request goes wrong (`explore`: a finding marked ERROR; one marked CHECK, which may be meant so, leaves 0), two versions differ (`diff`), a file is not in the standard style (`fmt --check`). 2: the command line, a file or the system. `diff` gives 2 also when one of the two programs does not compile.
+
+**`zepto mcp FOLDER`** refuses paths that lead out of the folder, also through links. But `run` and `test` start the program, and a program can read and write all that you can: an agent that you do not trust needs a container.
+
 ## Data
 
 **The data folder** (`serve(data="DIR")`) holds `tables.jsonl`: a header line with the tables, then one line per request that changed something. One program at a time works on a folder; a second one does not start.

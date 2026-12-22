@@ -377,6 +377,7 @@ rt_eq	i64	ptr,i64,i64	nounwind
 rt_err_str	void	ptr	nounwind
 rt_errno_text	ptr	i64	nounwind
 rt_fetch_test	void		nofree norecurse nosync nounwind willreturn memory(write, argmem: none, inaccessiblemem: none)
+rt_free_block	void	ptr,i64	nounwind
 rt_gc_from	void	ptr	nounwind
 rt_gc_init	void	ptr,ptr,ptr,ptr,ptr	nounwind
 rt_gc_owe	void	i64	nofree norecurse nosync nounwind willreturn memory(readwrite, argmem: none, inaccessiblemem: none)
@@ -411,6 +412,7 @@ rt_out_int	void	i64	nounwind
 rt_out_str	void	ptr	nounwind
 rt_pad	ptr	ptr,ptr,i64,i64	nounwind
 rt_parse_float	i64	ptr,i64,ptr	nofree norecurse nosync nounwind memory(argmem: readwrite)
+rt_read_to_end	ptr	i64,i64,ptr	nounwind
 rt_regex	i64	ptr,ptr	nounwind
 rt_reserve	i1	i1	nofree norecurse nosync nounwind willreturn memory(readwrite, argmem: none, inaccessiblemem: none)
 rt_room	i1	i64	nounwind

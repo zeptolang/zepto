@@ -253,6 +253,11 @@ fn ch_atoms(f: int, out: {str}) {
 
 let ch_many = "a condition with many parts holds"
 
+# ch_words are the words of a condition in any order: `a or (b and c)` has those of `(c and b) or a`.
+fn ch_words(s: str) -> [str] {
+    return sorted([w.strip("()") for w in s.split(" ")])
+}
+
 # ch_only leaves the atoms on who asks: the result holds where f does for some value of the others.
 fn ch_only(f: int) -> int {
     let atoms: {str} = set()
@@ -2690,6 +2695,10 @@ struct ChCompare {
                     []
                 } else {
                     [x for x in ch_needs(n, ch_and(lost, ch_not(still))) if x not in usual and x not in d.show]
+                }
+                if not right and len(like) > 0 and like[0].show != d.show and ch_words(like[0].show) == ch_words(d.show) {
+                    self.count("refusals that are calculated in another way")  # in words the same: another way to the row
+                    continue
                 }
                 let text = f"no longer refuses with {name(d)} if {ch_cut(d.show)}"
                 if len(like) > 0 and like[0].show != d.show {

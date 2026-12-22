@@ -5,9 +5,20 @@
 #include "rt.h"
 
 i64 rt_os = 0;
+i64 rt_now(void) { return 0; }
 _Noreturn void failc(const char *m) { fprintf(stderr, "%s\n", m); __builtin_trap(); }
 Str *rt_sprintf(const char *f, ...) { (void)f; return 0; }
 void rt_cat_forget(u8 *lo, u8 *hi) { (void)lo, (void)hi; }
+_Noreturn void fail(Str *s) { (void)s; __builtin_trap(); }
+// the limit for memory (limit.h): none here
+u64 rt_limit = (u64)1 << 60, rt_limit_one = (u64)1 << 60, rt_limit_grow = (u64)1 << 60;
+bool rt_in_route = false;
+void rt_limit_init(void) {}
+bool rt_limit_look(void) { return false; }
+Str *rt_limit_text(void) { return 0; }
+Str *rt_size_text(u64 bytes) { (void)bytes; return 0; }
+void rt_cat_swap(u64 hold[]) { (void)hold; }
+Str *str_new(const u8 *p, i64 n) { (void)p, (void)n; return 0; }
 
 static int bad;
 #define CHECK(c, ...) do { if (!(c)) { bad = 1; printf("FAILED: " __VA_ARGS__); printf("\n"); } } while (0)

@@ -1,0 +1,72 @@
+# The service of tests/memory/bench.py: one large table under a mixed load of reads and writes.
+
+table Item {
+    sku: str unique
+    owner_id: int
+    name: str
+    note: str
+    status: str
+    price: float
+    qty: int
+    updated: int
+}
+
+struct NewItem { sku: str(1..40), owner_id: int, name: str(1..200), note: str(..2000) = "", status: str = "new", price: float, qty: int }
+struct Edit { name: str(1..200), status: str, qty: int }
+struct ItemOut { id: int, sku: str, owner_id: int, name: str, note: str, status: str, price: float, qty: int, updated: int }
+
+fn out(i: Item) -> ItemOut {
+    return ItemOut(i.id, i.sku, i.owner_id, i.name, i.note, i.status, i.price, i.qty, i.updated)
+}
+
+fn item(id: int) -> Item {
+    return Item.get(id) ?? fail(404, "no such item")
+}
+
+route GET "/health" () -> str {
+    return "ok"
+}
+
+route GET "/count" () -> int {
+    return len(Item)
+}
+
+route GET "/items/{id}" (i: Item = item) -> ItemOut {
+    return out(i)
+}
+
+route GET "/sku/{sku}" (sku: str) -> ItemOut {
+    return out(Item.find(sku=sku) ?? fail(404, "no such item"))
+}
+
+route GET "/owners/{owner}" (owner: int) -> [ItemOut] {
+    return [out(i) for i in Item.all(owner_id=owner)]
+}
+
+route POST "/items" (body: NewItem) -> 201 {str: int} {
+    let i = Item.add(sku=body.sku, owner_id=body.owner_id, name=body.name, note=body.note, status=body.status, price=body.price, qty=body.qty, updated=now_ms())
+    return {"id": i.id}
+}
+
+route PATCH "/items/{id}" (i: Item = item, body: Edit) -> ItemOut {
+    i.name = body.name
+    i.status = body.status
+    i.qty = body.qty
+    i.updated = now_ms()
+    return out(i)
+}
+
+# Changes the row and fails: everything is put back.
+route POST "/items/{id}/refuse" (i: Item = item) {
+    i.name = i.name + "!"
+    i.qty += 1
+    fail(409, "refused")
+}
+
+route DELETE "/items/{id}" (i: Item = item) {
+    i.delete()
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

@@ -710,6 +710,16 @@ static u8 *cat_p[NCAT];
 static i64 cat_len[NCAT], cat_cap[NCAT];
 static u64 cat_used[NCAT], cat_clock;
 
+// The collector (gc.c) takes these pointers away while it marks, and brings back those that something else points to.
+void rt_cat_swap(u64 hold[NCAT]) {
+    static bool away;
+    for (i64 i = 0; i < NCAT; i++) {
+        if (away) cat_p[i] = (u8 *)hold[i];
+        else hold[i] = (u64)cat_p[i], cat_p[i] = 0;
+    }
+    away = !away;
+}
+
 // The memory of a request (gc.c) is given back: buffers in it are forgotten.
 void rt_cat_forget(u8 *lo, u8 *hi) {
     for (i64 i = 0; i < NCAT; i++)

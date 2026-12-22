@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""The limit for memory (native/rt/limit.c), with the service of limit/main.zepto: every request that wants too much gets 500 and
+leaves nothing behind, all others go on, the process stays below its limit, and data that is too large is refused at the start.
+  limit.py SERVICE [--port 8650] [--mb 256] [--dir D] [--only NAME]
+The last line is LIMIT OK or LIMIT FAILED."""
+import argparse, http.client, json, os, re, shutil, subprocess, sys, tempfile, threading, time, urllib.parse
+
+ap = argparse.ArgumentParser(); ap.add_argument("service"); ap.add_argument("--port", type=int, default=8650); ap.add_argument("--mb", type=int, default=256); ap.add_argument("--dir"); ap.add_argument("--only")
+a = ap.parse_args(); bad = 0; MB = 1 << 20
+one, tables = a.mb // 4, a.mb - a.mb // 8 # what one request and what the tables may have
+
+def check(ok, what, *seen):
+    global bad
+    if not ok: bad += 1; print("FOUND:", what, *(str(x)[:400] for x in seen), flush=True)
+    return ok
+
+running = []
+class Service:
+    def __init__(self, folder, **env):
+        self.log = tempfile.TemporaryFile(dir=a.dir)
+        self.p = subprocess.Popen([os.path.abspath(a.service), str(a.port), folder], stderr=self.log, env={**os.environ, "ZEPTO_MEMORY": f"{a.mb}M", **env})
+        self.most = 0; running.append(self.p)
+        for _ in range(2000):
+            if self.p.poll() is not None: return
+            try: self.ask("/health", method="GET"); return
+            except OSError: time.sleep(.01)
+    def ask(self, path, method="POST", timeout=120, **query):
+        c = http.client.HTTPConnection("127.0.0.1", a.port, timeout=timeout)
+        c.request(method, path + ("?" + urllib.parse.urlencode(query) if query else "")); r = c.getresponse(); b = r.read(); c.close()
+        return r.status, json.loads(b) if r.status == 200 and b[:1] in b"{[0123456789-" else b.decode()
+    def said(self): self.log.seek(0); return self.log.read().decode("utf8", "replace")
+    def memory(self): # megabytes, as the system counts them
+        if sys.platform == "darwin":
+            m = re.search(r"Footprint:\s*([\d.]+)\s*(KB|MB|GB)", subprocess.run(["footprint", "-p", str(self.p.pid)], capture_output=True, text=True).stdout)
+            return float(m[1]) * {"KB": 1 / 1024, "MB": 1, "GB": 1024}[m[2]] if m else 0
+        return int(re.search(r"RssAnon:\s*(\d+)", open(f"/proc/{self.p.pid}/status").read())[1]) / 1024
+    def watch(self):
+        while self.p.poll() is None and not self.stopped: self.most = max(self.most, self.memory()); time.sleep(.02)
+    def watched(self, f):
+        self.stopped = False; t = threading.Thread(target=self.watch); t.start()
+        try: return f()
+        finally: self.stopped = True; t.join()
+    def end(self):
+        self.p.terminate()
+        try: return self.p.wait(20)
+        except subprocess.TimeoutExpired: self.p.kill(); return "killed"
+
+def whole(s, rows=None): # the table is whole: every way to count it says the same
+    st, x = s.ask("/seen", "GET")
+    if check(st == 200, "the table cannot be read", st, x, s.said()[-300:]):
+        check(x["rows"] == x["items"] == x["by_group"] == x["by_key"] and x["notes"] == x["counted"], "the table is not whole", x)
+        if rows is not None: check(x["rows"] == rows, "rows of a request that failed", x["rows"], "not", rows)
+
+def requests(d):
+    """Every way to want too much: 500 with a line in the log, soon, and the service goes on."""
+    s = Service(d); s.ask("/begin")
+    ways = [("/much", "POST", w) for w in ("huge", "large", "zeros", "double", "plus", "list", "ints", "map", "nodes", "global")] + [("/read", "GET", w) for w in ("list", "nodes")]
+    def run():
+        for path, method, w in ways:
+            t = time.time(); st, x = s.ask(path, method, way=w); took = time.time() - t; said = s.said()
+            check(st == 500 and "internal error" in x, f"{path} {w}", st, x)
+            check(f"{path}: out of memory: " in said and f"ZEPTO_MEMORY={a.mb}M" in said and "main.zepto:" in said, f"{path} {w}: the log", said[-300:])
+            check(("one request may hold" in said) == (w != "global"), f"{path} {w}: which limit", said[-300:])
+            check(s.ask("/health", "GET")[0] == 200 and s.p.poll() is None, f"the service after {w}")
+            st, x = s.ask("/garbage", "GET", mb=20); check(st == 200 or w == "global", f"an ordinary request after {w}", st, x, s.said()[-300:])
+            if w == "global": check(s.ask("/forget")[1] > 1000, "the global list"); check(s.ask("/garbage", "GET", mb=20)[0] == 200, "after the global list is empty")
+            print(f"  {path} {w}: 500 after {took*1000:.0f} ms, {s.most:.0f} MB at most so far", flush=True)
+            s.log.seek(0); s.log.truncate()
+        check(s.ask("/much", way="caught") == (200, 3), "a route that catches the error goes on")
+    s.watched(run)
+    check(s.most < a.mb * 1.125 + 24, f"more than the limit of {a.mb} MB", s.most)
+    s.end()
+
+def garbage(d):
+    """What a request throws away does not count, nor what others hold: long streams and waiting requests beside large ones."""
+    s = Service(d); got = {}
+    def ask(name, *q, **k): got[name] = s.ask(*q, **k)
+    def run():
+        ts = [threading.Thread(target=ask, args=("stream", "/stream", "GET"), kwargs=dict(turns=400))]
+        ts += [threading.Thread(target=ask, args=(f"hold {i}", "/hold", "GET"), kwargs=dict(mb=one * 6 // 10, seconds=1.5)) for i in range(3)]
+        for t in ts: t.start()
+        for i in range(8): check(s.ask("/garbage", "GET", mb=2 * a.mb)[0] == 200, "a request with much garbage", s.said()[-300:])
+        for t in ts: t.join()
+    s.watched(run)
+    check(got["stream"][0] == 200 and got["stream"][1].count("data: ") == 400, "a stream that lives long", got["stream"], s.said()[-300:])
+    for i in range(3): check(got[f"hold {i}"] == (200, f"data: {one * 6 // 10 * MB}\n\n"), "a request that holds less than it may", got[f"hold {i}"], s.said()[-300:])
+    st, x = s.ask("/hold", "GET", mb=one * 5 // 4, seconds=0); check(st == 500, "a request that holds a quarter more than it may", st, x)
+    # many at once, more than the limit together: some get 500, nobody dies
+    ts = [threading.Thread(target=ask, args=(f"many {i}", "/hold", "GET"), kwargs=dict(mb=one * 7 // 10, seconds=1)) for i in range(12)]
+    s.watched(lambda: ([t.start() for t in ts], [t.join() for t in ts])); st = [got[f"many {i}"][0] for i in range(12)]
+    check(set(st) == {200, 500} and st.count(200) >= 2, "twelve that together want twice the limit", st)
+    check(s.ask("/health", "GET")[0] == 200, "after them"); check(s.most < a.mb * 1.125 + 24, f"more than the limit of {a.mb} MB", s.most)
+    print(f"  twelve at once: {st.count(200)} answers, {st.count(500)} times 500; {s.most:.0f} MB at most"); s.end()
+
+def fill(d):
+    """A table that grows up to the limit: the request that does not fit is undone, reading goes on, deleting makes room."""
+    s = Service(d); s.ask("/begin"); rows = 0
+    def run():
+        nonlocal rows
+        for size, n in ((3000, 5000), (20, 20000), (200000, 40)):
+            before = s.ask("/seen", "GET")[1]["rows"]; k = 0
+            while True:
+                st, x = s.ask("/fill", n=n, size=size); k += 1
+                if st != 200: break
+                rows = x
+            check(st == 500 and k > 1, f"a table that is full, rows of {size}", st, x)
+            check("out of memory" in s.said(), "the log", s.said()[-300:]); whole(s, rows)
+            st, x = s.ask("/fill", n=0, size=size); check(st == 500, "adding without end", st, x); whole(s, rows)
+            st, x = s.ask("/grow", size=size * 2 + 500); check(st == 500, "all rows grow", st, x); whole(s, rows)
+            check(s.ask("/garbage", "GET", mb=one)[0] == 200, "reading while the tables are full", s.said()[-300:])
+            print(f"  rows of {size}: {rows} rows, then 500; {s.most:.0f} MB at most", flush=True)
+            st, x = s.ask("/drop", n=rows // 2); check(st == 200, "deleting makes room", st, x, s.said()[-300:]); rows = x; whole(s, rows)
+            st, x = s.ask("/fill", n=n, size=size); check(st == 200, "and then there is room", st, x, s.said()[-300:]); rows = x
+        while s.ask("/fill", n=300, size=3000)[0] == 200: pass
+        rows = s.ask("/seen", "GET")[1]["rows"]
+    s.watched(run); whole(s, rows)
+    check(s.most < a.mb * 1.125 + 24, f"more than the limit of {a.mb} MB", s.most); s.end()
+    s = Service(d); check(s.p.poll() is None, "a start with full tables", s.said()); whole(s, rows); check("soon nothing can be added" in s.said(), "a start with full tables says so", s.said()); s.end() # what was accepted can be loaded again
+    before = open(d + "/tables.jsonl", "rb").read()
+    s = Service(d, ZEPTO_MEMORY=f"{a.mb // 2}M"); said = s.said(); print("  " + said.replace("\n", "\n  ").rstrip())
+    m = re.search(r"ZEPTO_MEMORY=(\d+)M or more", said)
+    if check(s.p.poll() == 1 and m and "needs more memory than the program may use, ZEPTO_MEMORY=" in said and "The program did not start and the data was not changed." in said, "a start with too much data", s.p.poll(), said):
+        check(open(d + "/tables.jsonl", "rb").read() == before, "the data after a refused start")
+        s = Service(d, ZEPTO_MEMORY=m[1] + "M"); check(s.p.poll() is None, "a start with the memory that was asked for", s.said()); whole(s, rows); check(s.ask("/fill", n=100, size=100)[0] == 200, "and there is room", s.said())
+    s.end()
+
+def after(d):
+    """What requests have left behind, answered or failed, takes nothing from the tables: they grow as far as in a new process."""
+    rows = {}
+    for steps in ("", "double", "list", "map global forget", "hold nodes", "double plus list global forget hold"):
+        os.mkdir(d + "/" + (steps or "new")); s = Service(d + "/" + (steps or "new")); s.ask("/begin"); n = 0
+        for w in steps.split():
+            if w == "hold":
+                ts = [threading.Thread(target=s.ask, args=("/hold", "GET"), kwargs=dict(mb=one * 6 // 10, seconds=.3)) for _ in range(10)]
+                for t in ts: t.start()
+                for t in ts: t.join()
+            elif w == "forget": s.ask("/forget")
+            else: s.ask("/much", way=w)
+        while s.ask("/fill", n=1000, size=3000)[0] == 200: n += 1000
+        rows[steps or "new"] = n; s.end()
+    print("  rows that fit after:", rows); check(min(rows.values()) >= rows["new"] * .93, "less room for tables after large requests", rows)
+
+def settings(d):
+    for v in ("12", "31M", "5x", "64MB", "-1", "1e9", "M", " 64M", "99999999999999999999G", "OFF"):
+        s = Service(d, ZEPTO_MEMORY=v); check(s.p.poll() == 2 and f"ZEPTO_MEMORY={v} is not a size of at least 32M" in s.said(), f"ZEPTO_MEMORY={v}", s.p.poll(), s.said()); s.end()
+    for v, text in (("32M", "ZEPTO_MEMORY=32M;"), ("33554432", "ZEPTO_MEMORY=33554432;"), ("1g", "ZEPTO_MEMORY=1g;"), ("off", "ZEPTO_MEMORY=off;"), ("", ": 75% of the ")):
+        s = Service(d, ZEPTO_MEMORY=v, ZEPTO_GC_STATS="1"); check(s.ask("/garbage", "GET", mb=30)[0] == 200, f"ZEPTO_MEMORY={v}", s.said()); s.end(); check(text in s.said(), f"ZEPTO_MEMORY={v}: the statistics", s.said())
+
+for f in (settings, requests, garbage, after, fill):
+    if a.only and f.__name__ != a.only: continue
+    d = tempfile.mkdtemp(dir=a.dir); t = time.time(); n = bad
+    try: f(d)
+    except Exception as e: check(False, f"{f.__name__}: {e!r}")
+    finally:
+        for p in running: p.kill(); p.wait()
+        running.clear(); shutil.rmtree(d, ignore_errors=True)
+    print(f"{f.__name__}: {'as it should be' if bad == n else 'FAILED'} ({time.time() - t:.0f} s)", flush=True)
+print("LIMIT FAILED" if bad else "LIMIT OK"); sys.exit(bad > 0)

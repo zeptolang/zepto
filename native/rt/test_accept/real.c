@@ -23,9 +23,9 @@ static Str *arg(i64 i) { return i < rt_argc ? str_c(rt_argv[i]) : S(""); }
 static void tables_as_go(void) {
     for (i64 i = 0; i < 4; i++) {
         Buf b = {0};
-        i64 pos = 0;
+        i64 pos = 0, n = 0;
         buf_c(&b, "[");
-        for (Row r; (r = table_next(acc_table(i), &pos));) buf_c(&b, pos > 1 ? ", " : ""), json_add(&b, acc_table(i)->row, (u64)r, false);
+        for (Row r; (r = table_next(acc_table(i), &pos));) buf_c(&b, n++ ? ", " : ""), json_add(&b, acc_table(i)->row, (u64)r, false);
         buf_c(&b, "]\n");
         rt_out_str(buf_done(&b));
     }

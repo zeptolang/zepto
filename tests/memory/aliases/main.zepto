@@ -1,0 +1,172 @@
+# Every way to take a part out of a row into a global variable, and then to change it there: the row must not change, and with
+# the runtime that overwrites freed blocks nothing may be damaged. Run by tests/memory/aliases.py. Two more ways are refused
+# by the checker: poke(r.by.get("k", [])) and r.by.get("k", []).append(3).
+struct P {
+    name: str
+    l: [int] = []
+}
+table Item { by: {str: [int]} = {}, ps: [P] = [], o: [int]? = none, ll: [[int]] = [], t: (int, [int]) = (0, []), sm: {str: {int}} = {}, mm: {str: {str: int}} = {} }
+let g: [[int]] = []
+let g3: [[int]] = []
+let gp: [P] = []
+let gs: [{int}] = []
+let gmm: [{str: int}] = []
+let gm: [{str: [int]}] = []
+fn g2() -> [[int]] {
+    g3.append([1])
+    return g3
+}
+fn inner(r: Item) -> [int] { return r.ll[0] }
+fn innerp(r: Item) -> P { return r.ps[0] }
+fn poke(l: [int]) { for i in range(50) { l.append(i) } }
+fn junk() -> int {
+    let x = [[i] for i in range(20000)]
+    return len(x)
+}
+fn show(r: Item) -> str { return f"{r.by} {r.ps} {r.o} {r.ll} {r.t} {r.sm} {r.mm}" }
+route GET "/health" () -> str { return "ok" }
+route POST "/make" () { Item.add(by={"k": [1]}, ps=[P("a", [1])], o=[1], ll=[[1]], t=(1, [1]), sm={"s": {1}}, mm={"m": {"a": 1}}) }
+route POST "/way" (way: str) -> str {
+    let r = Item.get(1)!
+    if way == "get" {
+        g.append(r.by.get("k", []))
+    }
+    if way == "get miss" {
+        g.append(r.by.get("zz", r.ll[0]))
+    }
+    if way == "index" {
+        g.append(r.by["k"])
+    }
+    if way == "values" {
+        for l in r.by.values() { g.append(l) }
+    }
+    if way == "valuesx" {
+        g.extend(r.by.values())
+    }
+    if way == "ll" {
+        g.append(r.ll[0])
+    }
+    if way == "llx" {
+        g.extend(r.ll)
+    }
+    if way == "lls" {
+        g.extend(r.ll[0:1])
+    }
+    if way == "comp" {
+        g.extend([x for x in r.ll])
+    }
+    if way == "opt" {
+        g.append(r.o ?? [])
+    }
+    if way == "opt!" {
+        g.append(r.o!)
+    }
+    if way == "tuple" {
+        g.append(r.t.1)
+    }
+    if way == "struct" {
+        gp.append(r.ps[0])
+    }
+    if way == "structs" {
+        gp.extend(r.ps)
+    }
+    if way == "field" {
+        g.append(r.ps[0].l)
+    }
+    if way == "sorted" {
+        gp.extend(sorted(r.ps, key=p => p.name))
+    }
+    if way == "if" {
+        g.append(if len(r.ll) > 0 { r.ll[0] } else { [] })
+    }
+    if way == "for" {
+        for p in r.ps { gp.append(p) }
+    }
+    if way == "new" {
+        gp.append(P("x", r.ll[0]))
+    }
+    if way == "ret" {
+        g.append(inner(r))
+    }
+    if way == "retp" {
+        gp.append(innerp(r))
+    }
+    if way == "map" {
+        gm.append(r.by)
+    }
+    if way == "all" {
+        g.append(Item.all()[0].ll[0])
+    }
+    if way == "find" {
+        g.append(Item.find(id=1)!.by["k"])
+    }
+    if way == "some" {
+        if r.o != none { g.append(r.o!) }
+    }
+    if way == "lambda" {
+        g.extend(map(x => x.ll[0], [r]))
+    }
+    if way == "zip" {
+        for a, b in zip(r.ll, r.ll) { g.append(a) }
+    }
+    if way == "plus" {
+        g.extend(r.ll + r.ll)
+    }
+    if way == "popped" {
+        g.append(r.ll.pop())
+        r.ll.append([1])
+    }
+    if way == "poppedm" {
+        g.append(r.by.pop("k"))
+        r.by["k"] = [1]
+    }
+    if way == "in" {
+        r.ll = g2()
+        poke(g3[0])
+        r.ll = [[1]]
+    }
+    if way == "put" {
+        let x = r.ll
+        g.append(x[0])
+        r.ll = x
+    }
+    if way == "sd old" {
+        g.append(r.by.setdefault("k", []))
+    }
+    if way == "sd new" {
+        g.append(r.by.setdefault("fresh", []))
+    }
+    if way == "get none" {
+        g.append(r.by.get("k") ?? [])
+    }
+    if way == "set" {
+        gs.append(r.sm.get("s", set()))
+    }
+    if way == "mm" {
+        gmm.append(r.mm.get("m", {}))
+    }
+    if way == "copy" {
+        gm.append(r.by.copy())
+    }
+    if way == "listget" {
+        g.append(r.ll.copy()[0])
+    }
+    for x in gs { x.add(9) }
+    for x in gmm { x["new"] = 9 }
+    for l in g { poke(l) }
+    for p in gp {
+        p.name = "changed"
+        poke(p.l)
+    }
+    for m in gm {
+        poke(m["k"])
+        m["new"] = [1]
+    }
+    junk()
+    return show(r)
+}
+route GET "/show" () -> str {
+    junk()
+    return show(Item.get(1)!)
+}
+fn main() { serve(port=int(args()[0]), data=args()[1]) }

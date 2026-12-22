@@ -29,7 +29,23 @@ def path_values(s):
     return bad
 
 
-CASES = [path_values]
+def long_numbers(s):
+    """a `big` in a request has at most 10,000 digits; a program may still read longer ones itself"""
+    bad = []
+    for name, path, body, want in [
+        ("10,000 digits", "/digits", b'{"n":' + b"9" * 10000 + b"}", ("200", b"10000")),
+        ("and a sign", "/digits", b'{"n":-' + b"9" * 10000 + b"}", ("200", b"10001")),
+        ("10,001 digits", "/digits", b'{"n":' + b"9" * 10001 + b"}", ("400", b'{"error": "n is too large: whole numbers in requests may have at most 10000 digits"}')),
+        ("in a list", "/digits", b'{"n":1,"of":[1,-' + b"9" * 900000 + b"]}", ("400", b'{"error": "of[1] is too large: whole numbers in requests may have at most 10000 digits"}')),
+        ("read by the program", "/text", b'{"n":' + b"9" * 10001 + b"}", ("200", b"10001")),
+    ]:
+        got = answer(s, "POST", path, body, [("Content-Type", "application/json")])
+        if got != want:
+            bad.append(f"{name}: {got[0]} {got[1][:90]}")
+    return bad
+
+
+CASES = [path_values, long_numbers]
 
 
 def main():

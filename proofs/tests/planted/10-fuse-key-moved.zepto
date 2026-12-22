@@ -1,0 +1,12 @@
+# the key changes between reading and writing
+fn shift(m: {int: int}, k: int) {
+    let v = m.get(k, 0)
+    k = k + 1
+    m[k] = v + 1
+}
+
+fn main() {
+    let m = {1: 10}
+    shift(m, 1)
+    print(m)
+}

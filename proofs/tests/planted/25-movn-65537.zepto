@@ -1,0 +1,6 @@
+fn below(x: int) -> bool { return x < -65537 }
+
+fn main() {
+    let edge = [-65535, -65536, -65537, -65538]
+    print(edge, below(-65537), below(-65538))
+}

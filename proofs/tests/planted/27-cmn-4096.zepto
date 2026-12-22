@@ -1,0 +1,5 @@
+fn is_edge(x: int) -> bool { return x == -4096 }
+
+fn main() {
+    print(is_edge(-4096), is_edge(0), is_edge(-4095))
+}

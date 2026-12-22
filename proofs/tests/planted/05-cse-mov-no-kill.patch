@@ -1,0 +1,10 @@
+--- a/selfnative/opt.zepto
++++ b/selfnative/opt.zepto
+@@ -55,7 +55,6 @@
+             continue
+         } elif ins.op == "mov" {
+             let a = canon(ins.a)
+-            kill(ins.dst)
+             if a != ins.dst { alias[ins.dst] = a }
+             continue
+         } elif ins.op == "bound" and ins.b != -1 {

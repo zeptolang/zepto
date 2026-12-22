@@ -1,0 +1,10 @@
+--- a/selfnative/opt.zepto
++++ b/selfnative/opt.zepto
+@@ -298,7 +298,6 @@
+                         } else {
+                             m_eq.discard(u.dst)
+                             k_eq.discard(u.dst)
+-                            if u.dst == k_flt { k_flt = -1 }
+                         }
+                         if len(m_eq) == 0 or (len(k_eq) == 0 and k_flt == -1) { break }
+                     }

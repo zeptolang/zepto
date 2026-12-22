@@ -1,0 +1,9 @@
+fn pick(xs: [int], i: int) -> int {
+    let k = i * 2
+    return xs[k]
+}
+
+fn main() {
+    print(pick([5, 6, 7], 1))
+    print(pick([5, 6, 7], 4))
+}

@@ -1,0 +1,11 @@
+--- a/selfnative/opt.zepto
++++ b/selfnative/opt.zepto
+@@ -256,7 +256,7 @@
+     let n = len(ins)
+     if n == 0 or ins[n - 1].op != "jmp" { return -1 }
+     for i in range(n - 1) {
+-        if ins[i].op != "nop" { return -1 }
++        if ins[i].op != "nop" and ins[i].op != "const" { return -1 }
+     }
+     return ins[n - 1].t
+ }

@@ -1,0 +1,16 @@
+--- a/selfnative/arm64.zepto
++++ b/selfnative/arm64.zepto
+@@ -324,12 +324,12 @@
+     }
+     for s in c.bounds {
+         reach(c, s.at, len(c.w), f)
+-        mov(c, 0, s.a)  # first: the index may live in x1
+         if s.b >= 0 {
+             mov(c, 1, s.b)
+         } else {
+             mov_imm(c, 1, s.imm)
+         }
++        mov(c, 0, s.a)
+         call_sym(c, "badIndex")
+         where_at(c, s.line, s.file)
+     }

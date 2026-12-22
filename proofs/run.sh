@@ -30,7 +30,7 @@ part theorems theorems
 part dump env ZC="$zc" OUT=build/irdump sh proofs/dump/build.sh
 mkdir "$work/ir" "$work/ir86" && python3 proofs/tests/irgen.py "$work/ir" --numbers && python3 proofs/tests/irgen.py --wild "$work/ir" 1 200 || exit 1
 c="python3 proofs/tests/check.py --zc $zc --jobs 1"
-part programs $c tests examples self --random 300 & 
+part programs $c tests examples self proofs/tests/planted proofs/tests/planted/*.ir --random 300 &
 part numbers $c "$work"/ir/*.ir &
 part laws python3 proofs/tests/laws.py --zc "$zc" --random 50 &
 wait
@@ -39,7 +39,7 @@ if [ -d selfx86 ]; then src=.; elif git rev-parse -q --verify self-x86 > /dev/nu
 if [ "$src" = none ]; then echo "--  x86-64: no generator here"; else
     for f in "$work"/ir/*.ir; do sed 's|^target .*|target linux/amd64|' "$f" > "$work/ir86/$(basename "$f")"; done
     part dump86 env ZC="$zc" SRC="$src" OUT=build/irdump-x86 sh proofs/dump/build-x86.sh
-    part programs86 $c --x86 tests examples self &
+    part programs86 $c --x86 tests examples self proofs/tests/planted &
     part numbers86 $c --x86 "$work"/ir86/*.ir &
 fi
 wait

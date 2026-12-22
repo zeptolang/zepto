@@ -1,0 +1,17 @@
+# what the body changed is read only at the top of the loop, which stands before the catch
+fn rounds(xs: [int]) {
+    let n = 0
+    for i in range(4) {
+        print(i, n)
+        try {
+            n += 1
+            xs[n + 5] = 1
+        } catch e {
+            print(e)
+        }
+    }
+}
+
+fn main() {
+    rounds([1, 2])
+}

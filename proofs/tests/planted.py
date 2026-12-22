@@ -5,7 +5,10 @@ usage: planted.py [--zc build/zc] [--jobs 2] [--wild 400] [--only wild] [--more 
 Each patch (default: proofs/tests/planted/*.patch) goes into a copy of selfnative/; `irdump` is built from the copy and runs over IR,
 `zcheck` looks at the result. A mistake is found if a function is not accepted (without the patch all are). First --wild modules that
 irgen.py makes for the optimizer; if they do not show it, tests/, examples/, the compiler itself and 600 random programs (--more PATH:
-these programs besides; --only wild: no programs). Exit status 1 if a mistake is not found, or if a patch does not fit the code any more."""
+these programs besides; --only wild: no programs). What none of these shows is tried with the program that its author wrote to show it, the
+"witness" beside the patch (NAME.zepto, a folder NAME, or NAME.ir where the front end never writes such code). A mistake that only its witness
+shows is found by the checker, but only when a program like it comes by. Exit status 1 if a mistake is not found, or if a patch does not
+fit the code any more."""
 import concurrent.futures, glob, os, shutil, subprocess, sys, tempfile, threading
 
 here = os.path.dirname(os.path.abspath(__file__))
@@ -71,19 +74,29 @@ def main():
         for where in ("wild", "programs") if not opt["only"] else (opt["only"],):
             n, first = look(dir, sorted(glob.glob(os.path.join(wild, "*.ir"))) if where == "wild" else the_programs())
             if n: break
+        if not n:
+            where, w = "witness", next((p for p in (patch[:-6] + e for e in (".ir", ".zepto", "")) if os.path.exists(p)), None)
+            if w:
+                ir = os.path.join(dir, "witness.ir")
+                if w.endswith(".ir"): shutil.copy(w, ir)
+                else: subprocess.run([zc, "emit-ir", w, "-o", ir], check=True)
+                good, _ = look(tmp, [ir])
+                n, first = look(dir, [ir])
+                if good: n, first = 0, "the witness is refused without the mistake as well"
         shutil.rmtree(dir)
         return name, "found" if n else "NOT FOUND", where, n, first
 
     shutil.copy(os.path.join(root, "build", "irdump"), os.path.join(tmp, "irdump"))
     n, first = look(tmp, sorted(glob.glob(os.path.join(wild, "*.ir"))))
     if n: sys.exit(f"without a mistake: {n} functions of the wild modules are refused, the first: {first}")
-    missed = 0
+    missed, by = 0, {}
     with concurrent.futures.ThreadPoolExecutor(int(opt["jobs"])) as ex:
         for name, what, where, n, first in ex.map(one, patches):
             if what != "found": missed += 1
+            by[where] = by.get(where, 0) + (what == "found")
             print(f"{name}: {what}" + (f" ({where}: {n} functions; {first[:200]})" if n else ""), flush=True)
     shutil.rmtree(tmp)
-    print(f"{len(patches)} mistakes, {len(patches) - missed} found")
+    print(f"{len(patches)} mistakes, {len(patches) - missed} found (" + ", ".join(f"{k}: {n}" for k, n in by.items() if k) + ")")
     sys.exit(1 if missed else 0)
 
 

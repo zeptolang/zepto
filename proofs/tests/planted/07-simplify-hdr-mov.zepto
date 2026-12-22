@@ -1,0 +1,12 @@
+# the length of an optional list, read only after the check, in a loop without calls
+fn total(xs: [int]?, n: int) -> int {
+    let t = 0
+    for i in range(n) {
+        if xs != none { t += len(xs) }
+    }
+    return t
+}
+
+fn main() {
+    print(total([1, 2], 3), total(none, 3))
+}

@@ -1,0 +1,11 @@
+--- a/selfnative/regalloc.zepto
++++ b/selfnative/regalloc.zepto
+@@ -160,7 +160,7 @@
+                         bw[w] = bw[w] | wk[w]
+                     }
+                 }
+-                if r_blocks[k] {
++                if r_blocks[k] and k >= catch_id {
+                     let rk = read[k]
+                     for w in range(words) {
+                         cr[w] = cr[w] | rk[w]

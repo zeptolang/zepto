@@ -1,0 +1,14 @@
+# a loop whose only calls go through a function value, which makes the list longer
+fn sum_growing(xs: [int], more: fn(int)) -> int {
+    let t = 0
+    for i in range(4) {
+        more(i)
+        t = t * 10 + len(xs)
+    }
+    return t
+}
+
+fn main() {
+    let xs = [1]
+    print(sum_growing(xs, i => xs.append(i)))
+}

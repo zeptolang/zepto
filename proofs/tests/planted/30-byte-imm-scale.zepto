@@ -1,0 +1,5 @@
+# a list of bools written out keeps one byte for each
+fn main() {
+    let seen = [true, false, false, false, false, false, false, false, true, false]
+    print(seen)
+}

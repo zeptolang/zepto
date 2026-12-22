@@ -1,0 +1,21 @@
+--- a/selfnative/regalloc.zepto
++++ b/selfnative/regalloc.zepto
+@@ -91,7 +91,9 @@
+         let wr = written[b.id]
+         let rd = read[b.id]
+         let ended = false
++        let entered = false  # after rt_try_enter: the catch is reached by unwinding, not by this br
+         for ins in b.ins {
++            if ins.sym == "rt_try_enter" { entered = true }
+             if ins.dst != -1 { bit_add(wr, ins.dst) }
+             for r in ins_uses(ins) {
+                 bit_add(rd, r)
+@@ -103,7 +105,7 @@
+                     ended = true
+                 } elif ins.op == "br" or ins.op == "fbr" {
+                     if ins.t < 0 or ins.t >= nb or ins.e < 0 or ins.e >= nb { return none }
+-                    succ[b.id].append(ins.t)
++                    if not entered { succ[b.id].append(ins.t) }
+                     succ[b.id].append(ins.e)
+                     ended = true
+                 } elif is_term(ins.op) {

@@ -1,0 +1,14 @@
+# values needed after the call of a function value
+fn twice(f: fn(int) -> int, a: int, b: int) -> int {
+    let c = a * b
+    let d = f(a)
+    return c * 100 + d + b
+}
+
+fn main() {
+    print(twice(x => {
+        let p, q, r, s, t = (1, 2, 3, 4, 5)
+        for i in range(x) { p, q, r, s, t = (q + r, r + s, s + t, t + p, p + q) }
+        return p + q + r + s + t
+    }, 3, 4))
+}

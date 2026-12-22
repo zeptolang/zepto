@@ -1,0 +1,11 @@
+--- a/selfnative/regalloc.zepto
++++ b/selfnative/regalloc.zepto
+@@ -101,7 +101,7 @@
+                     if ins.t < 0 or ins.t >= nb { return none }
+                     succ[b.id].append(ins.t)
+                     ended = true
+-                } elif ins.op == "br" or ins.op == "fbr" {
++                } elif ins.op == "br" {
+                     if ins.t < 0 or ins.t >= nb or ins.e < 0 or ins.e >= nb { return none }
+                     succ[b.id].append(ins.t)
+                     succ[b.id].append(ins.e)

@@ -1,0 +1,11 @@
+--- a/selfnative/arm64.zepto
++++ b/selfnative/arm64.zepto
+@@ -162,7 +162,7 @@
+         emit(c, x_cmp(a, b))
+     } elif imm >= 0 and imm < 4096 {
+         emit(c, x_cmp_imm(a, imm))
+-    } elif imm < 0 and imm > -4096 {
++    } elif imm < 0 and imm >= -4096 {
+         emit(c, x_cmn_imm(a, -imm))
+     } else {
+         mov_imm(c, 9, imm)

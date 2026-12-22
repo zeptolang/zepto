@@ -1,0 +1,11 @@
+--- a/selfnative/regalloc.zepto
++++ b/selfnative/regalloc.zepto
+@@ -207,7 +207,7 @@
+         for i in range(len(b.ins)) {
+             # A call right before dead does not come back, so it destroys nothing that is used later.
+             let returns = i + 1 >= len(b.ins) or b.ins[i + 1].op != "dead"
+-            if returns and is_call(b.ins[i].op) { calls.append(pos) }
++            if returns and b.ins[i].op == "call" { calls.append(pos) }
+             pos += 1
+         }
+         last[b.id] = pos - 1

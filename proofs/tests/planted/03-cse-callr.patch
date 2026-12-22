@@ -1,0 +1,11 @@
+--- a/selfnative/opt.zepto
++++ b/selfnative/opt.zepto
+@@ -35,7 +35,7 @@
+     }
+     for i in range(len(b.ins)) {
+         let ins = b.ins[i]
+-        if is_call(ins.op) {
++        if ins.op == "call" {
+             avail.clear()
+         } elif ins.op == "load" and ins.hdr {
+             let k = (canon(ins.a), ins.imm)

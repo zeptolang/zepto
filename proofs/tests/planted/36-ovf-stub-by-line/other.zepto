@@ -1,0 +1,2 @@
+# The globals of all files are set by one function: line 2 of main.zepto and of this file both can overflow.
+let second = big_one() + big_one()

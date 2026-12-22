@@ -1,0 +1,11 @@
+--- a/selfnative/regalloc.zepto
++++ b/selfnative/regalloc.zepto
+@@ -174,7 +174,7 @@
+     }
+     let forced = [false] * n
+     for r in bit_members(forced_bits) {
+-        forced[r] = true
++        forced[r] = f.cls[r] == 0  # d8-d15 keep their values
+     }
+     return TryInfo(forced, enter_blocks)
+ }

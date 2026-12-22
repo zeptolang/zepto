@@ -1,0 +1,6 @@
+# floor division by a large power of two is a shift
+fn high(x: int) -> int { return x // 4294967296 }
+
+fn main() {
+    print(high(12884901889), high(-1), high(4294967295))
+}

@@ -1200,7 +1200,7 @@ define available_externally hidden ptr @list_for(i64 %0, i64 %1, i32 %2, i64 %3)
 ;;@list_insert
 declare hidden void @list_insert(ptr, i64, i64) nounwind
 ;;@list_more
-declare hidden void @list_more(ptr, i64) nounwind
+declare hidden void @list_more(ptr, i64, i64) nounwind
 ;;@list_new @rt_alloc
 define available_externally hidden ptr @list_new(i64 %0, i64 %1, i32 %2) #0 {
   %4 = call ptr @rt_alloc(i64 40, i32 0) nobuiltin nomerge nounwind

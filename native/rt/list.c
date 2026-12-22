@@ -18,9 +18,11 @@ List *list_new(i64 len, i64 esz, int kind) {
     return l;
 }
 
+// The room goes to the next power of two, not to twice the old one: a list that was made with exactly its size, 30 elements or
+// 4,000,000, then needs 32 or 4,194,304, not 60 or 8,000,000.
 static __attribute__((noinline)) void grow(List *l, i64 need) {
     if (need <= l->cap) return;
-    i64 cap = l->cap < 8 ? 8 : l->cap * 2;
+    i64 cap = l->cap < 8 ? 8 : (i64)2 << (63 - __builtin_clzll(l->cap));
     if (cap < need) cap = need;
     void *d = rt_alloc(cap * l->esz, l->kind);
     if (l->len > 0) memcpy(d, l->data, l->len * l->esz);
@@ -29,15 +31,15 @@ static __attribute__((noinline)) void grow(List *l, i64 need) {
 }
 
 // A comprehension that knows how many elements it makes, n: its list has room for them, and its length, from the start,
-// since nobody sees it before it is full. If they need more than `first` bytes, that is its first room, and it is doubled
-// when the elements have come so far, as for append (list_more). list_cut: fewer came than expected.
+// since nobody sees it before it is full. If they need more than `first` bytes, that is its first room, and it grows to so many
+// times its size when the elements have come so far (list_more). list_cut: fewer came than expected.
 List *list_for(u64 n, i64 esz, int kind, u64 first) {
     u64 most = first / esz;
     return list_new(n < most ? n : most, esz, kind);
 }
 
-void list_more(List *l, u64 n) {
-    u64 old = l->len, len = old * 2;
+void list_more(List *l, u64 n, u64 times) {
+    u64 old = l->len, len = old * times;
     if (len == 0 || len > n) len = n;
     void *d = rt_alloc(len * l->esz, l->kind);
     if (old > 0) {

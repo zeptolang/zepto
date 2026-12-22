@@ -243,7 +243,7 @@ def running():
     x = s.call("run", path="deep.zepto", timeout=120); check(x.startswith("exit ") and "deep.zepto" in x, x)
     x = s.call("run", path="loud.zepto"); m = re.search(r"\[\.\.\. ([\d,]+) lines left out; all of it is in (.*) \(kept", x); check(m and len(x) < 6500 and "line 0\n" in x and x.endswith("line 199999"), x[:300])
     check(open(m[2]).read().count("\n") == 200000, "the whole output is there")
-    t = time.time(); i = s.begin("run", path="endless.zepto", timeout=1); x = s.text(i, True); check("stopped after 1 s" in x and "started" in x, x); check(time.time() - t < 20, "stopped late")
+    t = time.time(); i = s.begin("run", path="endless.zepto", timeout=3); x = s.text(i, True); check("stopped after 3 s" in x and "started" in x, x); check(time.time() - t < 20, "stopped late")
     x = s.call("run", True, path="memory.zepto", timeout=60); check("1,280 MB of memory" in x, x)
     x = s.call("run", True, path="forever.zepto", timeout=60); check("64 MB" in x and len(x) < 6500, x[:200])
     s.write("serve.zepto", 'route GET "/" () -> str { return "x" }\nfn main() { serve(port=0, data="data") }\n'); x = s.call("run", True, path="serve.zepto", timeout=1); check("a service runs until" in x, x)

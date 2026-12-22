@@ -175,6 +175,7 @@ struct Checker {
     last_field_tuple: bool = false  # it was an element of a tuple
     files: [str] = []  # the names of the files, for messages
     types_at: {str: Type} = {}  # the types of names, fields, indexes, ! and calls, by expr_key
+    maybe_void: [(Pos, Type)] = []  # values whose type was not known yet (`g => [g(1)]`): it may turn out that there is none
     target_key: str = ""  # expr_key of the element that an assignment changes
     ident_syms: {str: Sym} = {}  # what each name in the program means, by its place (for the order of globals)
     calls: {str: CallInfo} = {}  # what each call turned out to be, by its place and number of arguments
@@ -1157,6 +1158,7 @@ struct Checker {
                     xt = self.check(x, none)
                     t = xt
                     if t.k == KVoid { t = self.err(x.pos(), "", "this expression has no value") }
+                    self.may_be_void(x, t)
                     if t.k == KNever { t = new_var() }
                 }
                 self.bind(pat, t)
@@ -1305,7 +1307,13 @@ struct Checker {
     # check_to checks e and converts it to `to`; it returns the kind of conversion (see conv).
     fn check_to(self, e: Expr, to: Type, what: str) -> str {
         let t = self.check(e, to)
+        self.may_be_void(e, t)
         return self.conv(e, t, to, what)
+    }
+
+    # may_be_void notes a value that must be there, if its type is not known yet.
+    fn may_be_void(self, e: Expr, t: Type) {
+        if t.k == KVar { self.maybe_void.append((e.pos(), t)) }
     }
 
     # conv makes e (of type from) a value of type to: it unifies the types, or reports the conversion
@@ -1402,6 +1410,7 @@ struct Checker {
             ts.append(xt)
             if fixed { continue }
             if xt.k == KVoid { return self.err(x.pos(), "", "this expression has no value") }
+            self.may_be_void(x, xt)
             if t == none {
                 t = xt
             } else {

@@ -1,0 +1,7 @@
+void_later.zepto:4:22: error: this expression has no value
+        let list = g => [g(1)]
+                         ^
+void_later.zepto:5:22: error: this expression has no value
+        let pair = g => (g(1), 2)
+                         ^
+... and 8 more "this expression has no value" (lines 6, 6, 9, 10, 11, 11, 13, 14)

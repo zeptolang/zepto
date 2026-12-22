@@ -34,10 +34,14 @@ typedef struct ById {
 const void *byid_get(const ById *x, i64 id); // or 0
 void byid_set(Space *s, ById *x, i64 id, const void *row); // 0 takes it out: its place stays until byid_trim
 void byid_room(Space *s, ById *x, i64 id); // after this byid_set needs no node, if the space changes all nodes in place
+// The leaf with this id, which is in the tree: its row is leaf[id % BYID_FAN], and those of the ids next to it are there too.
+const void *const *byid_leaf(const ById *x, i64 id);
+void byid_all(const ById *x, const void **out); // all rows, in the order of ids
 bool byid_place(const ById *x, i64 id);    // whether there is such a place
 void byid_trim(Space *s, ById *x, i64 id);
 void byid_free(Space *s, ById *x, void (*row)(void *arg, const void *row), void *arg); // drops all nodes; row may be 0
 
+#define BYID_FAN 64
 #define BYID_TALL 11
 typedef struct ByIdScan {
     const void *node[BYID_TALL];
@@ -71,6 +75,8 @@ typedef struct ByValScan {
 } ByValScan;
 void byval_scan(ByValScan *c, ByVal x, Pair from);
 bool byval_next(ByValScan *c, Pair *k);
+// The pairs with this hash that are next and lie side by side: how many, 0 at the end.
+u32 byval_run(ByValScan *c, u64 h, const Pair **k);
 
 // What is wrong with a tree, or 0; for tests.
 const char *byid_check(const ById *x, i64 *rows, i64 *nodes);

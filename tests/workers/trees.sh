@@ -44,4 +44,9 @@ try "other pairs in the next leaf" 'i == w->n || w->k[i - 1].h == k.h || w->k[i]
 try "other pairs in the leaf before" 'mates = i == 0 || i == w->n || w->k[i - 1].h == k.h' 'mates = i == w->n || (i && w->k[i - 1].h == k.h)'
 try "the highest hash" 'h == ~(u64)0 ? byval_all(x) : ' ''
 try "a root with one child stays" '!(b = *x)->leaf && b->n == 1' '!(b = *x)->leaf && b->n == 0'
+try "a run goes on into the next value" 'if (b->k[n - 1].h != h)' 'if (b->k[n - 1].h != h && i)'
+try "a run ends with its leaf" 'if (i >= n) c->d--;
+        else if (!b->leaf) c->at' 'if (i >= n) c->d = -1;
+        else if (!b->leaf) c->at'
+try "a leaf with a gap is copied whole" 'if (!b && n->n == FAN)' 'if (!b && n->n >= FAN - 1)'
 [ $bad = 0 ] && echo "TREES OK, ALL FOUND" || { echo "TREES FAILED"; exit 1; }

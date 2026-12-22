@@ -40,8 +40,10 @@ static void compare(const ById *ids, ByVal val, const Row *rows, i64 n, const ch
     if (k != n && !bad) DIE("%s: %lld rows and not %lld", what, (long long)k, (long long)n);
     bad = byval_check(val, &k, &nodes);
     if (bad || k != n || byval_all(val) != n) DIE("%s: ids by value: %s, %lld of %lld", what, bad ? bad : "", (long long)k, (long long)n);
+    const void **all = malloc(8 * (u64)n + 8); all[n] = "end"; byid_all(ids, all);
+    if (strcmp(all[n], "end")) DIE("%s: too many rows at once", what);
     ByIdScan c; byid_scan(&c, ids, INT64_MIN);
-    for (i64 i = 0; i < n; i++) { const Row *r = byid_next(&c); if (!r || r->id != rows[i].id || r->h != rows[i].h) DIE("%s: row %lld of the scan", what, (long long)i); if (byid_get(ids, r->id) != r) DIE("%s: get", what); }
+    for (i64 i = 0; i < n; i++) { const Row *r = byid_next(&c); if (!r || r->id != rows[i].id || r->h != rows[i].h) DIE("%s: row %lld of the scan", what, (long long)i); if (all[i] != r) DIE("%s: row %lld of all at once", what, (long long)i); if (byid_leaf(ids, r->id)[(u64)r->id % BYID_FAN] != r) DIE("%s: leaf", what); if (byid_get(ids, r->id) != r) DIE("%s: get", what); }
     if (byid_next(&c)) DIE("%s: the scan does not end", what);
     for (int t = 0; t < 5; t++) { // from an id in the middle, which may be missing
         i64 from = n && rnd() % 4 ? rows[rnd() % (u64)n].id + (i64)(rnd() % 3) - 1 : (i64)rnd(), i = 0;
@@ -59,9 +61,13 @@ static void compare(const ById *ids, ByVal val, const Row *rows, i64 n, const ch
         if (count != j - i) DIE("%s: count of a value: %lld and not %lld", what, (long long)count, (long long)(j - i));
         if (first != b[i].id) DIE("%s: the first id of a value", what);
         byval_scan(&v, val, (Pair){b[i].h, INT64_MIN}); if (!byval_next(&v, &p) || p.id != b[i].id || p.h != b[i].h) DIE("%s: first of a value", what);
+        byval_scan(&v, val, (Pair){b[i].h, INT64_MIN}); const Pair *run; i64 at = i;
+        for (u32 m; (m = byval_run(&v, b[i].h, &run)); at += m) for (u32 q = 0; q < m; q++) if (at + q >= j || run[q].id != b[at + q].id || run[q].h != b[i].h) DIE("%s: a run", what);
+        if (at != j) DIE("%s: runs of a value: %lld pairs and not %lld", what, (long long)(at - i), (long long)(j - i));
+        if (byval_run(&v, b[i].h, &run)) DIE("%s: a run after the end", what);
         if (b[i].h + 1 != (j < n ? b[j].h : 0) && byval_count(val, b[i].h + 1, 0)) DIE("%s: a value that is not there", what);
     }
-    free(b);
+    free(b); free(all);
 }
 
 int main(int argc, char **argv) {

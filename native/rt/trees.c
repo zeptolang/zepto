@@ -15,7 +15,7 @@ static inline void *own(Space *s, const void **slot, u64 size) {
 
 // --- by id ---
 
-#define FAN 64
+#define FAN BYID_FAN
 #define BITS 6
 
 typedef struct INode {
@@ -35,6 +35,27 @@ const void *byid_get(const ById *x, i64 id) {
     for (i64 b = x->shift; b; b -= BITS)
         if (!(n = n->p[k >> b & (FAN - 1)])) return 0;
     return n->p[k & (FAN - 1)];
+}
+
+const void *const *byid_leaf(const ById *x, i64 id) {
+    u64 k = key(id);
+    const INode *n = x->top;
+    for (i64 b = x->shift; b; b -= BITS) n = n->p[k >> b & (FAN - 1)];
+    return n->p;
+}
+
+static const void **all_below(const INode *n, i64 b, const void **out) {
+    if (!b && n->n == FAN) return (const void **)memcpy(out, n->p, sizeof(n->p)) + FAN;
+    for (u64 i = 0; i < FAN; i++) {
+        if (!n->p[i]) continue;
+        if (b) out = all_below(n->p[i], b - BITS, out);
+        else *out++ = n->p[i];
+    }
+    return out;
+}
+
+void byid_all(const ById *x, const void **out) {
+    if (x->top) all_below(x->top, x->shift, out);
 }
 
 static INode *fresh(Space *s, const void **slot) {
@@ -360,6 +381,22 @@ bool byval_next(ByValScan *c, Pair *k) {
         else c->node[++c->d] = KID(b, i), c->at[c->d] = 0;
     }
     return false;
+}
+
+u32 byval_run(ByValScan *c, u64 h, const Pair **k) {
+    while (c->d >= 0) {
+        const BNode *b = c->node[c->d];
+        u32 i = c->at[c->d], n = b->n;
+        if (i >= n) c->d--;
+        else if (!b->leaf) c->at[c->d]++, c->node[++c->d] = KID(b, i), c->at[c->d] = 0;
+        else {
+            if (b->k[n - 1].h != h)
+                for (n = i; b->k[n].h == h;) n++;
+            c->at[c->d] = n, *k = b->k + i;
+            return n - i;
+        }
+    }
+    return 0;
 }
 
 void byval_free(Space *s, ByVal *x) {

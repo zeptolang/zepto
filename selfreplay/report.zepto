@@ -312,7 +312,7 @@ fn rp_name(name: str) -> str {
 # rp_secret says whether a value of this name is not shown.
 fn rp_secret(name: str) -> bool {
     let n = rp_name(name)
-    if n.endswith("_id") { return false }
+    if any([n.endswith(w) for w in ["_id", "_at", "_state", "_status", "_type", "_kind", "_count", "_length", "_name", "_expires", "_ttl", "_days", "_hours", "_minutes", "_seconds"]]) { return false }
     if any([w in n for w in ["passw", "passphrase", "passcode", "pwd", "secret", "token", "hash", "authorization", "cookie", "api_key", "apikey", "access_key", "accesskey", "private_key", "session", "credential", "signature", "csrf", "xsrf"]]) {
         return true
     }
@@ -329,12 +329,19 @@ fn rp_secret_number(name: str) -> bool {
 
 fn rp_hide(name: str, j: Json) -> Json {
     return match j {
-        JStr(s) => if rp_secret(name) and s != "" { JStr("(hidden)") } else { j }
+        JStr(s) => if rp_secret(name) and s != "" { JStr("(hidden)") } elif s[:1] in ["{", "["] { JStr(rp_hide_text(s)) } else { j }
         JInt(_) => if rp_secret_number(name) { JStr("(hidden)") } else { j }
         JList(xs) => JList([rp_hide(name, x) for x in xs])
         JMap(m) => JMap({k: rp_hide(k, v) for k, v in m.items()})
         _ => j
     }
+}
+
+fn rp_hide_text(s: str) -> str {
+    try {
+        let j: Json = parse_json(s)
+        return to_json(rp_hide("", j))
+    } catch _ { return s }
 }
 
 fn rp_cut(s: str, n: int) -> str {
@@ -379,15 +386,20 @@ fn rp_words(s: str) -> [(int, int)] {
 }
 
 # rp_swap puts b in the place of a. A short text or a number counts only as a word of its own.
+# (A short one only where it is a word of its own: not in main.zepto, not in 2026-12-22.)
 fn rp_swap(t: str, a: str, b: str) -> str {
     if a == "" or a not in t { return t }
     if len(a) >= 8 and not a.isdigit() { return t.replace(a, b) }
     let out: [str] = []
-    let last = ""
-    for i, part in enumerate(t.split(a)) {
-        if i > 0 { out.append(if last.isalnum() or part[:1].isalnum() { a } else { b }) }
+    let parts = t.split(a)
+    let joined = (c: str, next: str) => c.isalnum() or c in ["-", ".", "_"] and next.isalnum()
+    for i, part in enumerate(parts) {
+        if i > 0 {
+            let was = parts[i - 1]
+            let n = len(was)
+            out.append(if joined(was[max(0, n - 1):], was[max(0, n - 2):max(0, n - 1)]) or joined(part[:1], part[1:2]) { a } else { b })
+        }
         out.append(part)
-        last = if part != "" { part[len(part) - 1:] } else { "" }
     }
     return "".join(out)
 }
@@ -619,7 +631,7 @@ struct RpSecrets {
     fn headers(self, head: str) {
         for k, v in rp_headers(head) {
             let n = k.lower()
-            self.addresses(v)
+            self.url(v)
             if n == "cookie" or n == "set-cookie" {
                 for i, c in enumerate(v.split(";")) {
                     if "=" in c and (n == "cookie" or i == 0) { self.add("cookie", c[c.find("=") + 1:].strip()) }
@@ -637,7 +649,9 @@ struct RpSecrets {
 }
 
 fn rp_secrets(x: RpRun) -> {str} {
-    return rp_all_secrets(x).found
+    let out = rp_all_secrets(x)
+    for l in x.lines { out.json("", rp_json(l)) }
+    return out.found
 }
 
 fn rp_all_secrets(x: RpRun) -> RpSecrets {

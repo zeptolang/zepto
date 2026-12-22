@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """zepto replay and zepto diff from the outside: what they say about small services, one case for each fault that a review
 found. ZEPTO_ZC and ZEPTO_RT name the compiler and the runtime.  cases.py [NAME...]"""
-import concurrent.futures, http.client, http.server, json, os, re, shutil, signal, socket, subprocess, sys, tempfile, threading, time
+import concurrent.futures, http.client, http.server, json, os, re, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
 
 zc, rt = os.environ["ZEPTO_ZC"], os.environ["ZEPTO_RT"]
 sh = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "replay.sh")
@@ -256,6 +256,16 @@ def forms():  # secrets in other forms than whole JSON: not printed, and not in 
         t = f"{s.w}/{i}_test.zepto"; code, out = tool("replay", "--at", str(i + 1), "--test", t, s.rec, s.main); assert code == 0, out; lacks(out + open(t).read(), *words)
     code, out = tool("diff", s.main, s.other(('fail(f"no {token}")', 'fail(400, f"nope {token}")'), ('"cannot read "', '"cannot use "'), ('fail(f"wrong', 'fail(400, f"wrong'), ('fail(f"postgres', 'fail(400, f"postgres')), s.rec); assert code == 1, out; lacks(out, *[w for _, ws in A for w in ws])
 
+def whole(s, path):  # the length of the first record of a log. Its length is encrypted: the first word of the key stream comes from the file key
+    def block(key, ctr, nonce):
+        v = [*struct.unpack("<4I", b"expand 32-byte k"), *struct.unpack("<8I", key), ctr, *struct.unpack("<3I", nonce)]; w = v[:]
+        def q(a, b, c, d):
+            for x, y, z, r in ((a, b, d, 16), (c, d, b, 12), (a, b, d, 8), (c, d, b, 7)): w[x] = (w[x] + w[y]) & 0xffffffff; t = w[z] ^ w[x]; w[z] = (t << r | t >> 32 - r) & 0xffffffff
+        for _ in range(10): q(0, 4, 8, 12); q(1, 5, 9, 13); q(2, 6, 10, 14); q(3, 7, 11, 15); q(0, 5, 10, 15); q(1, 6, 11, 12); q(2, 7, 8, 13); q(3, 4, 9, 14)
+        return struct.pack("<16I", *[(a + b) & 0xffffffff for a, b in zip(v, w)])
+    f = open(path, "rb").read(200); n = struct.unpack("<I", bytes(a ^ b for a, b in zip(f[32:36], block(bytes.fromhex(open(s.rec + ".key").read().strip()), 0, f[8:20])[32:36])))[0]
+    assert 0 < n < 100, n; return (8 + n + 7) // 8 * 8
+
 def holes():  # a log in the middle is missing, empty or damaged: never "all is well"; and one that was killed before it wrote anything
     s = Service("holes", 'route POST "/n" (req: Request) -> int { return len(req.body) }\nroute GET "/bug" () -> int { return [1][len(args())] }\n' + MAIN, mb=4)
     with s: [s.ask("POST", "/n", os.urandom(4000).hex().encode()) for _ in range(250)]; s.ask("GET", "/bug")
@@ -268,7 +278,13 @@ def holes():  # a log in the middle is missing, empty or damaged: never "all is 
         code, out = tool("replay", s.rec, s.main); has(out, "NOT ALL OF THE RECORDING WAS PLAYED", "is missing or cannot be read"); lacks(out, "Every answer and every stored row is the one")
         code, out = tool("diff", s.main, other, s.rec); assert code == 3, out; has(out, "NOT ALL OF THE RECORDING WAS PLAYED")
         code, out = tool("replay", f"{s.rec}/{logs[2]}", s.main); has(out, "GET /bug  (route")
-    open(second, "wb").write(keep); last = f"{s.rec}/{logs[-1]}"; keep = open(last, "rb").read(); os.remove(last)
+    open(second, "wb").write(keep); n = 32 + whole(s, second)
+    for cut in (keep[:n], keep[:n] + bytes(len(keep) - n)):  # its end is lost, exactly behind a record
+        open(second, "wb").write(cut); code, out = tool("diff", s.main, other, s.rec); assert code == 3, out; has(out, "the end of log 2 is missing")
+    open(second, "wb").write(keep); first = f"{s.rec}/{logs[0]}"; keep = open(first, "rb").read(); open(first, "wb").write(b"ZREC0001" + keep[8:])  # of another version
+    code, out = tool("diff", s.main, other, s.rec); assert code == 1, out; has(out, "000001.zrec is not played", "GET /bug: 1 answer of 1 differs")
+    code, out = tool("diff", s.main, s.main, s.rec); assert code == 3, out
+    open(first, "wb").write(keep); last = f"{s.rec}/{logs[-1]}"; keep = open(last, "rb").read(); os.remove(last)
     code, out = tool("diff", s.main, other, s.rec); assert code == 3, out; has(out, f"the log that followed {int(logs[-2][:6])} is missing")
     for what in (keep[:32], keep[:32] + bytes((256 << 10) - 32)):  # killed when it had just begun this log: nothing is missing
         open(last, "wb").write(what); code, out = tool("diff", s.main, other, s.rec); assert code == 0, out; lacks(out, "NOT ALL")
@@ -344,6 +360,14 @@ def nested():  # secrets inside of columns, answers of fetch, forms, headers and
     code, out = tool("replay", "--at", "8", s.rec, s.main); lacks(out, *words)
     code, out = tool("diff", s.main, s.other(('"name": c.name}', '"name": c.name + "!"}'), ('"cannot read this"', '400, "cannot"')), s.rec); assert code == 1, out; has(out, "GET /live"); lacks(out, *words)
 
+def shapes():  # what the tools put in the place of a secret fits: an enum stays, a date stays, a PIN keeps its length; places and times are not hidden
+    s = Service("shapes", 'enum State { Open, Shut }\ntable Talk { session: str, session_state: State = State.Open, day: str, pin: str }\nroute POST "/talk" (session: str, day: str, pin: str) -> int { return Talk.add(session=session, day=day, pin=pin).id }\nroute GET "/day" (id: int) -> int {\n    let t = Talk.get(id)!\n    let year = int(t.day.split("-")[0])\n    if t.session_state != State.Open or len(t.pin) != 4 { fail(400, "no") }\n    return [1][year - 2000]\n}\n' + MAIN)
+    with s: s.ask("POST", "/talk?session=2026&day=2026-12-22&pin=7391"); s.ask("POST", "/talk?session=main&day=2026-12-23&pin=7392"); s.ask("GET", "/day?id=1"); s.ask("GET", "/day?id=2")
+    made = set()
+    for run in (3, 4, 4):
+        t = f"{s.w}/{run}_test.zepto"; code, out = tool("replay", "--at", str(run), "--test", t, s.rec, s.main); test = open(t).read(); has(out, "with the same error at the same place (tried)", "at main.zepto:", f"{time.gmtime().tm_year}-"); has(test, "2026-12-2"); lacks(test, "739"); made.add(re.search(r'pin="(\d{4})"', test)[1])
+    assert len(made) > 1, "a made-up PIN is always the same: it can be found by trying"
+
 VAULT = {"db_password": "kT7-vault-pw", "passphrase": "Horse-9-staple", "api_key": "AKq83nxJ20fKz81LmQpe77Yt"}
 class Up(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -353,7 +377,7 @@ class Up(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 up = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Up); upstream = up.server_address[1]; threading.Thread(target=up.serve_forever, daemon=True).start()
 
-ALL = [rows, killed, tests, secrets, passwords, bodies, files, limit, folder, endless, later, everys, exported, itself, pauses, pruned, places, open_stream, kept, forms, holes, two, live, first_env, asked, chain, nested]
+ALL = [rows, killed, tests, secrets, passwords, bodies, files, limit, folder, endless, later, everys, exported, itself, pauses, pruned, places, open_stream, kept, forms, holes, two, live, first_env, asked, chain, nested, shapes]
 def one(f):
     for k in range(8):
         try: f(); return None

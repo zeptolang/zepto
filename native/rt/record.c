@@ -992,6 +992,18 @@ static bool only_begun(const u8 *f, i64 n) {
     return true;
 }
 
+// Does the log end by saying that another one follows? If not, and there is one, it has lost its end.
+static bool has_next(const u8 *f, i64 n) {
+    int kind = 0;
+    for (i64 at = PLAIN; at + 8 <= n; at = (at + 7) & ~(i64)7) {
+        i64 len = (i64)(u32)word(f + at);
+        if (len == 0 || at + 8 + len > n) break;
+        kind = f[at + 8];
+        at += 8 + len;
+    }
+    return kind == K_NEXT;
+}
+
 static void read_log(const u8 *f, i64 n, bool follows) {
     static i64 cur;
     pl.full = false;
@@ -1119,7 +1131,7 @@ static void play_start(Str *log) {
     u64 process = 0;
     pl.nos = sys_mmap(8 * MAX_LOGS);
     i64 top = highest(pl.dir), lost = 0;
-    bool begun = false; // the last log of this process is only begun
+    bool cut = false, begun = false; // the last log of this process is only begun
     if (top < pl.log) top = pl.log;
     for (i64 no = pl.log; nfiles < MAX_LOGS && no <= top; no++) { // this log, and those that the same process wrote after it
         Str *path = numbered(pl.dir, no, ".zrec");
@@ -1137,8 +1149,8 @@ static void play_start(Str *log) {
         if (nfiles && (begun = only_begun(f, n))) continue;
         memcpy(c.nonce, f + 8, 12), c.at = -1;
         i64 damaged = decrypt(f, n, &c);
-        if (nfiles && log_before(f, n) != pl.nos[nfiles - 1]) { // a hole: what is behind it does not follow from what is known
-            lost = no;
+        if (nfiles && (log_before(f, n) != pl.nos[nfiles - 1] || !has_next(files[nfiles - 1], sizes[nfiles - 1]))) { // a hole: what is behind it does not follow from what is known
+            lost = no, cut = log_before(f, n) == pl.nos[nfiles - 1];
             break;
         }
         files[nfiles] = f, sizes[nfiles] = n, pl.nos[nfiles++] = no;
@@ -1152,7 +1164,8 @@ static void play_start(Str *log) {
         if (pass == 0 && pl.nev == 1) play_die(rt_sprintf("%s: nothing can be read with the key in %s", log, k));
         if (pass == 0) pl.ev = sys_mmap((u64)(pl.nev + 1) * sizeof(Ev));
     }
-    if (lost) pl.hole = rt_sprintf("a log between %d and %d is missing or cannot be read; log %d by itself, given instead of the folder, plays what is behind it", pl.nos[nfiles - 1], lost, lost);
+    if (lost && cut) pl.hole = rt_sprintf("the end of log %d is missing; log %d by itself, given instead of the folder, plays what is behind it", pl.nos[nfiles - 1], lost);
+    else if (lost) pl.hole = rt_sprintf("a log between %d and %d is missing or cannot be read; log %d by itself, given instead of the folder, plays what is behind it", pl.nos[nfiles - 1], lost, lost);
     else if (pl.full && !begun && !pl.damaged) pl.hole = rt_sprintf("the log that followed %d is missing or cannot be read", pl.nos[nfiles - 1]);
     i64 nr = pl.nruns + 2;
     pl.head = sys_mmap(8 * (u64)nr), pl.ans = sys_mmap(8 * (u64)nr), pl.made = sys_mmap(8 * (u64)nr), pl.answered = sys_mmap((u64)nr), pl.finished = sys_mmap((u64)nr), pl.held = sys_mmap((u64)nr), pl.want = sys_mmap((u64)nr);

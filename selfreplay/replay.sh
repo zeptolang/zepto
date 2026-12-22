@@ -44,6 +44,8 @@ logs() {
     seen=
     for f in "$recording"/*.zrec; do
         [ -f "$f" ] || continue
+        # (The name of the format, as in native/rt/record.c.)
+        [ "$(head -c 8 "$f" | LC_ALL=C tr -d '\000')" = ZREC0004 ] || { : > "$tmp/unread"; echo "zepto $cmd: $shown/${f##*/} is not played: its head is damaged, or another version of Zepto recorded it" >&2; continue; }
         [ "$(tail -c +33 "$f" | head -c 4096 | LC_ALL=C tr -d '\000' | wc -c)" -gt 0 ] || continue # killed before it wrote anything
         who=$(od -An -tx1 -j24 -N8 "$f" | tr -d ' \n')
         case " $seen " in *" $who "*) ;; *) printf '%s\n' "$f" ;; esac
@@ -164,6 +166,7 @@ if [ "$cmd" = diff ]; then
         code=$?
         case $code in 0) ;; 1) result=1 ;; 3) [ $result = 1 ] || result=3 ;; *) exit 2 ;; esac
     done 3< "$tmp/sorted"
+    [ $result = 1 ] || [ ! -f "$tmp/unread" ] || result=3
     exit $result
 fi
 

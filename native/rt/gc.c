@@ -482,7 +482,7 @@ void *rt_alloc(u64 size, int kind) {
     Bump *b = &bump[c][k];
     u64 p = b->cur;
     u64 next = p + sz;
-    if (__builtin_expect(next <= b->end, 1)) {
+    if (__builtin_expect(next <= LONE(b->end), 1)) {
         b->cur = next;
         return (void *)p;
     }

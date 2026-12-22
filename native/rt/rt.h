@@ -41,6 +41,11 @@ typedef struct List {
     i64 kind; // of the data: SCAN or ATOMIC
 } List;
 
+// Reads a word with a load of its own. Compilers join the loads of two neighbours into one of 16 bytes (ldp). If one of the two
+// was written a moment ago, the pair gets it from that store later than a load of this word alone would: after 7 cycles instead of
+// 3 on an Apple M5, so an append took 1.6 ns, now 0.5. For a word beside one that the same loop writes at every turn.
+#define LONE(x) (*(volatile __typeof__(x) *)&(x))
+
 // A big integer: sign and magnitude, least significant limb first, no leading zero limbs; zero has n == 0.
 typedef struct Big {
     i64 n;    // number of limbs

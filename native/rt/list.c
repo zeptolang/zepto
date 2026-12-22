@@ -40,7 +40,7 @@ __attribute__((always_inline))
 #endif
 void list_push(List *l, u64 w) {
     i64 len = l->len;
-    if (__builtin_expect(len == l->cap, 0)) {
+    if (__builtin_expect(len == LONE(l->cap), 0)) {
         list_push_grow(l, w);
         return;
     }
@@ -780,7 +780,7 @@ static __attribute__((noinline)) void heappush_grow(List *h, u64 x, Desc *d) {
 
 void heappush(List *h, u64 x, Desc *d) {
     i64 i = h->len;
-    if (__builtin_expect(i == h->cap, 0)) {
+    if (__builtin_expect(i == LONE(h->cap), 0)) {
         heappush_grow(h, x, d);
         return;
     }

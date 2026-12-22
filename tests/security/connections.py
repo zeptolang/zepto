@@ -601,9 +601,10 @@ def many_unfinished_behind(s):
 
 def many_unfinished_idle(s):
     """2,200 clients that have their answer and have sent only the first byte of what comes next take no room from others"""
-    ks = [connect(s) for _ in range(2200)]
-    for k in ks:
-        push(k, b"GET /health HTTP/1.1\r\nHost: x\r\nX: %s\r\n\r\nG" % (b"a" * 3000))
+    ks = []
+    for _ in range(2200):  # each sends at once: a busy Mac may have no port for the next one for a while, and after 10 s without a word the service closes
+        ks.append(connect(s))
+        push(ks[-1], b"GET /health HTTP/1.1\r\nHost: x\r\nX: %s\r\n\r\nG" % (b"a" * 3000))
     if bad := [a for a in (answer(k) for k in ks) if a != "200"]:
         return None, f"{len(bad)} without an answer"
     bad = not_200(statuses(s, [20000, 900000]))

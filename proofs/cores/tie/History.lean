@@ -20,7 +20,8 @@ open Std (TreeMap HashMap HashSet)
 structure Row where
   name : String
   n : Nat
-  tags : Nat
+  tags : Nat := 0
+  note : String := ""
 
 structure D where
   rows : TreeMap Nat Row := {}
@@ -37,14 +38,14 @@ structure Rt where
 abbrev L := Nat × Nat -- the number of the section, and what the route remembers
 abbrev O := Nat × String -- the status (0: a request to another service), and the text if it is no error
 
-def D.show (d : D) (i : Nat) : String := match d.rows[i]? with | some r => s!"{i} {r.name} {r.n} {r.tags}" | none => "?"
+def D.show (d : D) (i : Nat) : String := match d.rows[i]? with | some r => s!"{i} {r.name} {r.n} {r.tags} {r.note}" | none => "?"
 def D.add (d : D) (name : String) (n : Nat) : Option D := -- none: the name is taken
-  if d.ids.contains name then none else some ⟨d.rows.insert (d.last + 1) ⟨name, n, 0⟩, d.ids.insert name (d.last + 1), d.last + 1⟩
+  if d.ids.contains name then none else some ⟨d.rows.insert (d.last + 1) { name, n }, d.ids.insert name (d.last + 1), d.last + 1⟩
 def D.put (d : D) (i : Nat) (r : Row) : Option D :=
   if (d.ids[r.name]?).any (· != i) then none
   else some { d with rows := d.rows.insert i r, ids := (d.ids.erase ((d.rows[i]?).elim "" (·.name))).insert r.name i }
 
-def D.sum (d : D) : Nat := d.rows.foldl (fun h i r => (h * 31 + i * 7 + r.n + r.name.length + r.tags) % 1000000007) 0
+def D.sum (d : D) : Nat := d.rows.foldl (fun h i r => (h * 31 + i * 7 + r.n + r.name.length + r.tags + r.note.length) % 1000000007) 0
 
 /-- service.zepto -/
 def service : Prog Rt D L O where
@@ -83,6 +84,8 @@ def service : Prog Rt D L O where
         | "get" => say (d.show r.id)
         | "set" => done (d.put r.id { x with name := r.name, n := r.n }) (·.show r.id)
         | "patch" => done (d.put r.id { x with name := r.name }) (·.show r.id)
+        | "copy" => match d.rows[r.to]? with | some y => done (d.put r.id { x with note := y.name }) (·.show r.id) | none => fail 404
+        | "torn" => fail (if (d.put r.id { x with name := r.name }).isSome then 400 else 409)
         | "tag" => done (d.put r.id { x with tags := x.tags + 1 }) (·.show r.id)
         | "del" => done (some { d with rows := d.rows.erase r.id, ids := d.ids.erase x.name }) fun d => s!"{d.rows.size}"
         | "move" =>

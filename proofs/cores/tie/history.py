@@ -52,7 +52,7 @@ def request(r, top, unique, known): # route, id, to, n, name
     i = lambda: r.randint(max(1, top - 12), top + 1) if r.random() < .5 else r.randint(1, 8)
     n = r.randint(0, 9); name = r.choice((unique, 'h%d' % r.randint(1, 30))); x = r.random()
     if known == 1 and x < .1: return 'patch', i(), 0, 0, name
-    for p, q in ((.14, ('add', 0, 0, n, name)), (.20, ('stamp', 0, 0, 0, unique)), (.28, ('set', i(), 0, n, name)), (.33, ('tag', i(), 0, 0, 't')),
+    for p, q in ((.14, ('add', 0, 0, n, name)), (.20, ('stamp', 0, 0, 0, unique)), (.28, ('set', i(), 0, n, name)), (.32, ('tag', i(), 0, 0, 't')), (.34, ('copy', i(), i(), 0, '-')), (.35, ('torn', i(), 0, 0, name)),
                  (.39, ('move', i(), i(), n, '-')), (.43, ('many', 0, 0, n, unique)), (.47, ('del', i(), 0, 0, '-')), (.56, ('once', 0, 0, 0, name)),
                  (.63, ('get', i(), 0, 0, '-')), (.69, ('find', 0, 0, 0, name)), (.74, ('sum', 0, 0, 0, '-')), (.77, ('slow', 0, 0, 0, '-')),
                  (.84, ('now', 0, 0, 0, '-')),
@@ -60,7 +60,7 @@ def request(r, top, unique, known): # route, id, to, n, name
         if x < p: return q
     return 'feed', 0, 0, 0, '-'
 
-KNOWS = dict(add='name n', stamp='name', set='id name n', tag='id name', move='id to n', many='name n', once='name', get='id', find='name', live='name',
+KNOWS = dict(add='name n', stamp='name', set='id name n', tag='id name', copy='id to', torn='id name', move='id to n', many='name n', once='name', get='id', find='name', live='name',
              patch='id name', pay='port name', ask='port name', **{'del': 'id'})
 def args(port, what, i, to, n, name): # only what the route knows
     v = dict(id=i, to=to, n=n, name=name, port=port); return '?' + '&'.join(f'{k}={v[k]}' for k in KNOWS.get(what, '').split())

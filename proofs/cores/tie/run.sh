@@ -18,6 +18,7 @@
 #      the clock of a reading route may be ahead of a change that it does not see (rule clockCapped)
 #      `fetch` does not wait for the disk (rule effectWaits; `send` does wait, the model has one rule for both)
 #      a section after a pause that looks at no table takes no lock, so its answer does not wait for what the route has seen before
+ulimit -c 0 # a store that dies would leave gigabytes
 here=$(cd "$(dirname "$0")" && pwd) wt=$(cd "$(dirname "$0")/../../../.." && pwd) bad=0
 rt=$(cd "${RUNTIME:-$wt/mc-proto/native/rt}" && pwd) || exit 2
 mkdir -p "${BUILD:-$here/../build/tie}" && b=$(cd "${BUILD:-$here/../build/tie}" && pwd) || exit 2

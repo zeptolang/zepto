@@ -2,7 +2,7 @@
 """Small mistakes put into the repaired store: does a test notice each?  mutants.py RUNTIME BUILDDIR [SECONDS=12] [NAME or FILE.patch ...]
 run.sh calls it on the Mac, where every mistake gets its folder in BUILDDIR/mutants; it calls itself in the container, where A (the store
 under a schedule) and B (histories of the server) run with it; and what they leave there is checked on the Mac."""
-import os, platform, shutil, subprocess, sys
+import os, platform, resource, shutil, subprocess, sys
 here = os.path.dirname(os.path.abspath(__file__)); rt, build = map(os.path.abspath, sys.argv[1:3]); secs = int((sys.argv[3:] or ['12'])[0])
 
 # --- what depends on the prototype: (what it does, flags of the compiler, old text, new text), in mc_store.h or table.c ---
@@ -34,7 +34,7 @@ M = {
  'moved': ('a changed value stays under the old one in the index', '', 'mc_index(t, w, c, from, false), ', ''),
 }
 FLAGS = '''-O2 -std=gnu11 -w -fPIC -fno-strict-aliasing -ffp-contract=off -fno-math-errno -fwrapv -ffreestanding -fvisibility=hidden
- -fno-stack-protector -fno-omit-frame-pointer -fno-asynchronous-unwind-tables -ffixed-x18'''.split() # as native/release_test/rt.sh
+ -fno-stack-protector -fno-omit-frame-pointer -fno-asynchronous-unwind-tables -ffixed-x18 -mno-outline-atomics'''.split() # as native/release_test/rt.sh, and no calls into libgcc
 LINES = '.section .zepto_lines,"aw"\n.p2align 3\n.globl zepto_lines\nzepto_lines: .quad 0\n' # a table of lines without a line
 
 def run(cmd, **k): return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, **k)
@@ -76,12 +76,15 @@ def first(text): # what the checker says first, without the number of the case
 
 names = sys.argv[4:]
 if platform.system() == 'Linux':
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0)) # a store that dies would leave gigabytes
     for name in names: store(name), server(name)
     sys.exit()
 bad = 0; names = [n if n in M else os.path.abspath(n) for n in names or M]
-for name in names:
-    d = folder(name); copy(name)
-    must(name, [f'{here}/../../../../bin/heavy', 'nice', '-n', '10', 'python3', here + '/mutants.py', rt, build, str(secs), name], cwd=here)
+for k, name in enumerate(names):
+    d = folder(name)
+    if k % 6 == 0: # one place in the queue of the container for six of them
+        some = names[k:k + 6]; [copy(n) for n in some]
+        must(name, [f'{here}/../../../../bin/heavy', 'nice', '-n', '10', 'python3', here + '/mutants.py', rt, build, str(secs), *some], cwd=here)
     with open(d + '/trace') as f: a = first(run([build + '/replay'], stdin=f).stdout)
     b = first(run([build + '/history', d + '/history']).stdout) if os.path.getsize(d + '/history') else 'it does not run'
     bad += not (a or b); shutil.rmtree(d) # made by copy

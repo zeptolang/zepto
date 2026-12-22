@@ -3,7 +3,7 @@
 Every case is one misbehaving client on this machine. The service must refuse it, or carry it at little cost: LIMIT
 seconds of CPU time and MEMORY megabytes, and it must still answer another client. --slow adds what takes minutes.
 """
-import http.client, os, resource, signal, socket, struct, sys, threading, time
+import http.client, os, resource, signal, socket, struct, subprocess, sys, threading, time
 from costs import ask, build, cpu, dial, guard, memory, request
 from webtest import Server
 
@@ -810,15 +810,29 @@ def many_unfinished_and_a_large_heap(s):
     ask(s.port, request("GET", "/grow?n=200000"), 20)
     with answering(None) as slow:
         ks = []
-        for n in [900000] * 60 + [15000] * 300:
+
+        def waits(n):
             ks.append(connect(s))
             push(ks[-1], b"POST /late?port=%d HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n" % (slow.port, n) + b"x" * n, 3)
-        before, got = cpu(s.proc.pid), []
-        for _ in range(300):
+
+        def head():
             k = connect(s)
             push(k, HEAD + b"Content-Length: 900000\r\n\r\n")
-            got.append(answer(k, 0.2))
+            said = answer(k, 0.2)
             k.close()
+            return said
+        for _ in range(60):
+            waits(900000)
+        for _ in range(30):  # the large ones leave some room: small ones take it, until a head is refused, and then a little more
+            for _ in range(30):
+                waits(15000)
+            if head() == "503" == head():
+                break
+        for _ in range(60):
+            waits(15000)
+        time.sleep(0.3)
+        before = cpu(s.proc.pid)
+        got = [head() for _ in range(300)]
         used = (cpu(s.proc.pid) - before) / len(got) * 1000
         for k in ks:
             k.close()
@@ -957,6 +971,14 @@ def files(soft, hard):
     return lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
 
 
+def ports_free():
+    """A Mac has 16,384 ports for clients and keeps a used one for 30 s. With none left, a route that should wait in `fetch` ends at once."""
+    for _ in range(32):
+        if sys.platform != "darwin" or subprocess.run(["netstat", "-anp", "tcp"], capture_output=True, text=True).stdout.count("TIME_WAIT") < 9000:
+            return
+        time.sleep(1)
+
+
 def main():
     opts = dict(a.lstrip("-").partition("=")[::2] for a in sys.argv[2:])
     binary = os.path.abspath(sys.argv[1] if opts.get("binary") is not None else build(os.path.abspath(sys.argv[1])))
@@ -968,6 +990,8 @@ def main():
     for case in CASES + [slow_download] * ("slow" in opts):
         if opts.get("only") and case.__name__ not in opts["only"].split(","):
             continue
+        if case.__name__.startswith("many_unfinished"):
+            ports_free()
         limits = {more_than_files: "ulimit -n 64; ", soft_limit_of_files: "ulimit -S -n 64; "}.get(case, "export ZEPTO_MEMORY=64M; " * case.__name__.startswith("many_unfinished"))
         more = " 40000000" * (case is many_unfinished_over_the_eighth)
         s = guard(Server(["sh", "-c", limits + 'exec "$0" "$@"' + more, binary]).start())

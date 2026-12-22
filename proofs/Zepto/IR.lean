@@ -44,16 +44,22 @@ structure Fn where
   out : Nat := 0
   slots : Nat := 0
   saved : List Nat := []
+  enter : Nat := 0  -- where the frame is made: the word (ARM64) or byte (x86-64); what stands before it runs without one
+  low : Nat := 0    -- words between the stack pointer and the first word of the function there
   at_ : Array Nat := #[]
   code : Array Nat := #[]
   rels : Array Rel := #[]
   lines : Array (Nat × Nat × Nat) := #[]  -- of the calls: the place behind it, line, file
-  -- only for x86-64: `after` is what `optimize` leaves, `tidy` what the code was made of
+  -- `after` is what `optimize` leaves, `tidy` what the code was made of
   tidy : Code := {}
   place2 : Array (Option Nat) := #[]  -- which block of `tidy` block k of `after` is, if it is one
-  insAt : Array Nat := #[]            -- where the code of each instruction of `tidy` begins
+  insAt : Array Nat := #[]            -- only for x86-64: where the code of each instruction of `tidy` begins
   low8 : List String := []            -- the functions of the runtime that give their result in al only
 deriving Inhabited
+
+/-- Whether block j of `tidy` runs before the frame is made, and the function then goes on with others: there the registers have other homes. (If all
+its blocks run without a frame, it has none.) -/
+def Fn.early (f : Fn) (j : Nat) : Bool := f.at_[j]?.any (· < f.enter) && f.at_.any (· > f.enter)
 
 def reg? (s : String) : Option Nat := s.toNat?
 
@@ -104,8 +110,11 @@ def parseDump (text : String) : Except String (Array Fn) := do
     | "tidy" => code := {}; inCode := true
     | "home" =>
       f := { f with home := ((nums rest).map String.toInt!).toArray }
-      f := if f.place2.isEmpty then { f with after := code } else { f with tidy := code }
+      f := if f.place2.isEmpty then { f with after := code, tidy := code, place2 := ((List.range code.blocks.size).map some).toArray }  -- a dump without `tidy`
+        else { f with tidy := code }
       inCode := false
+    | "low" => f := { f with low := rest.toNat! }
+    | "enter" => f := { f with enter := rest.toNat! }
     | "out" => f := { f with out := rest.toNat! }
     | "slots" => f := { f with slots := rest.toNat! }
     | "saved" => f := { f with saved := (nums rest).map String.toNat! }

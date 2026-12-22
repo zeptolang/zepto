@@ -1,0 +1,5 @@
+fn tell(n: int) -> int { return n + 1 }
+
+fn keeps(a: int, b: int) -> int { return tell(a) * tell(b) + a - b }
+
+fn main() { print(keeps(1, 2)) }

@@ -176,7 +176,7 @@ def main (args : List String) : IO UInt32 := do
   for f in fs do
     let r : Except String (Ready × Ready) := do
       let S ← f.before.prog false []
-      let arm := f.place2.isEmpty
+      let arm := f.insAt.isEmpty
       let (T, entry, _) ← if arm then armProg f else x86Prog f
       pure (⟨S, S.blocks.size - 1, f.params, []⟩, ⟨T, entry, (if arm then armStart f else x86Start f).map (·.1), if arm then keptLocs else xKept⟩)
     match r with

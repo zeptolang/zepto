@@ -99,6 +99,12 @@ def mapCuts : Claims := [(4, { at_ := (1, 0), rel := same [0] }), at_ 0 [0]]
 #guard good (mapS 4) (mapT id []) mapCuts
 #guard ok (mapS 4) (mapT id []) mapCuts && result (mapS 4) 8 == result (mapT id []) 8 && result (mapS 4) 8 == some ("ret", [0, 4], #[])
 
+-- the program asks the same question twice, the code once: on both ways the answer is known
+def asked := is .lt (r 0) (n 5)
+def twiceS := prog [([], ret [n 1]), ([], ret [n 2]), ([], .br asked 0 1), ([], .br asked 2 2)]
+def onceT := prog [([], ret [n 1]), ([], ret [n 2]), ([], .trap), ([], .br asked 0 1)]
+#guard good twiceS onceT [at_ 3 [0]] && result twiceS 9 == result onceT 9 && result twiceS != result twiceS 9
+
 /-! ## Wrong pairs -/
 
 /-- One block each, with the same registers 0 to 3 at the beginning. -/

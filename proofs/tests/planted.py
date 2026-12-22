@@ -8,7 +8,8 @@ irgen.py makes for the optimizer; if they do not show it, tests/, examples/, the
 these programs besides; --only wild: no programs). What none of these shows is tried with the program that its author wrote to show it, the
 "witness" beside the patch (NAME.zepto, a folder NAME, or NAME.ir where the front end never writes such code). A mistake that only its witness
 shows is found by the checker, but only when a program like it comes by. Exit status 1 if a mistake is not found, or if a patch does not
-fit the code any more."""
+fit the code any more. The programs 18, 19 and 24 have no patch any more: since no register is for arguments only, and a value from below
+counts from the start of its block, those lines of regalloc.zepto change nothing (the same goes for the former 14)."""
 import concurrent.futures, glob, os, shutil, subprocess, sys, tempfile, threading
 
 here = os.path.dirname(os.path.abspath(__file__))

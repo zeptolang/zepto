@@ -1,5 +1,5 @@
 # irdump-x86 IR OUT RT: as irdump (main.zepto), for x86-64: for every function the instructions before optimize, after it, and after what
-# compile_x86 makes of them before it writes code (x86_tidy, x86_lower), then the homes, the frame and the bytes. Every place
+# compile_x86 makes of them before it writes code (tidy, x86_lower), then the homes, the frame and the bytes. Every place
 # in the code is a byte. RT is the runtime (rt_amd64.elf), which names the functions whose result is only in al.
 
 struct DumpX86 {
@@ -19,8 +19,8 @@ fn dump_x86_function(out: [str], f: Func, opt: bool, low8: {str}) {
     out.append(f"place {dump_nums([b.id for b in old])}\nafter\n")
     dump_blocks(out, f)
     old = [b for b in f.blocks]
-    if opt { x86_tidy(f) }
-    # a block that x86_tidy dropped keeps a number that says nothing
+    if opt { tidy(f) }
+    # a block that tidy dropped keeps a number that says nothing
     out.append(f"place2 {dump_nums([if b.id < len(f.blocks) and f.blocks[b.id] == b { b.id } else { -1 } for b in old])}\n")
     dump_x86.clear()
     dump_ins.clear()

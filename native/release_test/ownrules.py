@@ -11,6 +11,7 @@ READ = {
     **{f'{n} result': NEW for n in ('enumerate', 'listConcat', 'listRepeat', 'listSlice', 'list_copy', 'list_new', 'mapItems', 'map_keys', 'map_values', 'rangeList', 'read_lines_',
                                     'reversed', 'sorted', 'strChars', 'str_bytes', 'str_split', 'str_split_', 'str_split__', 'str_splitlines', 'zip2', 'zip3')},
     **{f'{n} 0': 'calls itself, or another one that gives the elements more room; only the header is written' for n in ('heappush', 'list_push')},
+    'list_popFront 0': 'only the header is read and written; clang takes a volatile access (LONE) for a place that keeps the address',
     'sortList 0': 'its elements are copied and written back', 'sortByKeys 0': 'as sortList', 'sortByKeys 1': 'the keys are copied; the compiler made this list for the sort',
     **{f'{n}': 'reads the value along its description and keeps nothing' for n in ('json_write 1', 'rt_cmp 1', 'rt_cmp 2', 'rt_eq 1', 'rt_eq 2', 'rt_show 1')},
 }

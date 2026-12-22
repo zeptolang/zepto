@@ -1207,6 +1207,8 @@ declare hidden ptr @listSlice(ptr readonly, i64, i64, i64, i64, i64) nounwind
 declare hidden ptr @list_copy(ptr readonly) nounwind
 ;;@list_dir
 declare hidden ptr @list_dir(ptr) nounwind
+;;@list_drop
+declare hidden void @list_drop(ptr) nounwind
 ;;@list_extend
 declare hidden void @list_extend(ptr, ptr readonly) nounwind
 ;;@list_insert
@@ -1235,6 +1237,8 @@ define available_externally hidden ptr @list_new(i64 %0, i64 %1, i32 %2) #0 {
 14:                                               ; preds = %10, %3
   ret ptr %4
 }
+;;@list_new_at
+declare hidden ptr @list_new_at(ptr returned, i64, i64, i32) nounwind
 ;;@list_pop
 declare hidden i64 @list_pop(ptr) nounwind
 ;;@list_popAt
@@ -1361,6 +1365,8 @@ define available_externally hidden i64 @map_at(ptr readonly %0, i64 %1) #0 {
 declare hidden void @map_at_fail(ptr readonly, i64) noreturn nounwind
 ;;@map_copy
 declare hidden ptr @map_copy(ptr readonly) nounwind
+;;@map_drop
+declare hidden void @map_drop(ptr) nounwind
 ;;@map_find @map_find_other @map_find_str @map_find_word
 define available_externally hidden ptr @map_find(ptr readonly %0, i64 %1) #0 {
   %3 = getelementptr inbounds i8, ptr %0, i64 52
@@ -1493,6 +1499,8 @@ define available_externally hidden i64 @map_key(ptr readonly %0, i64 %1) nofree 
 declare hidden ptr @map_keys(ptr readonly) nounwind
 ;;@map_new
 declare hidden ptr @map_new(ptr, i64, i64) nounwind
+;;@map_new_at
+declare hidden ptr @map_new_at(ptr returned, ptr, i64, i64) nounwind
 ;;@map_next @map_next_live @rt.changed
 define available_externally hidden i64 @map_next(ptr readonly %0, i64 %1, i64 %2) #0 {
   %4 = load i64, ptr %0, align 8

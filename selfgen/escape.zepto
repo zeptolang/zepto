@@ -25,6 +25,12 @@
 let esc_rules_text = """
 strCat T.. | rt_cat T.. | strCatN T]. | strConcatN T]. | showInt T. | fmtInt T..... | fmtStr T..... | strSlice T...... | strSub T...
 strRepeat T.. | str_strip T. | str_next_line T.. | str_ljust T.. | str_rjust T..
+list_new L...
+map_new M... | map_next -... | map_next_live -.. | map_key -.. | map_val -.. | map_keys -. | map_values -.. | mapItems -. | map_update -.. | map_copy -. | eqMap -... | eqSet -.. | map_clear -.
+set_union -.. | set_intersection -.. | set_difference -.. | set_symmetric -.. | set_update -.. | set_copy -. | set_pop -. | set_issubset -.. | set_issuperset -..
+list_push -.k | list_pop -. | list_popAt -.. | list_popFront -. | list_insert -..k | list_extend -.. | list_clear -. | list_copy -. | list_reverse -. | reversed -.
+listSlice -...... | listConcat -.. | listRepeat -.. | sortList -... | sorted -... | sortByKeys -.... | bestByKeys -...
+rt_show -.. | setFrom -... | splitCheck -.. | heappush -.k. | heappop -.. | heapify -.. | sumInt -. | sumFloat -. | best -... | rt_eq -... | rt_cmp -...
 bigOf B. | bigAdd B.. | bigSub B.. | bigMul B.. | bigDiv B.. | bigMod B.. | bigNeg B.
 strEq -.. | strCmp -.. | strHas -.. | str_find -.. | str_find_ -... | str_rfind -.. | str_startswith -.. | str_endswith -..
 str_count -.. | str_isalpha -. | str_isdigit -. | str_isalnum -. | str_isspace -. | str_islower -. | str_isupper -.
@@ -33,13 +39,15 @@ strToInt -. | strToFloat -. | strToIntBase -. | intBase -.. | parse_int -. | par
 str_ljust_ ->.. | str_rjust_ ->.. | str_center ->. | str_center_ ->.. | str_zfill ->. | str_replace ->.. | str_removeprefix -k. | str_removesuffix -k.
 fmtBig -..... | bigAbs -. | showBig -. | cmpBig -.. | bigToInt -. | bigSign -. | bigToFloat -. | bigHash -. | bigQuo -.. | bigRem -.. | bigPow -..
 bigShl -.. | bigShr -.. | bigAnd -.. | bigOr -.. | bigXor -.. | rt_none_check -.
-map_set -..k | set_add -.. | map_setdefault -..k | map_at -.. | map_has -.. | map_find -.. | map_getOr -..> | map_pop -.. | map_popOr -..> | set_discard -.. | set_remove -..
+map_set -..k | set_add -.. | map_setdefault -..k | map_at -.. | map_has -.. | map_find ->. | map_getOr -..> | map_pop -.. | map_popOr -..> | set_discard -.. | set_remove -..
 listHas -... | listFind -... | listIndex -... | listCount -... | listRemove -...
 """
 
 let ESC_TEXT = 1
 let ESC_BIG = 2
-let ESC_WORDS = [0, 8, 6]  # of a place
+let ESC_LIST = 4   # and more than that: it can change, so it has no copies. If it is kept anywhere, it has no place at all
+let ESC_MAP = 8
+let ESC_WORDS = [0, 8, 6, 0, 13, 0, 0, 0, 20]  # of a place
 let ESC_FRAME_MAX = 256    # words for places in one frame
 let ESC_DEEP_MAX = 16      # in one that can call itself, and one more for 32 instructions: recursion must not get much shallower
 
@@ -93,7 +101,8 @@ struct EscFn {
     freq: [float] = []     # how often a block runs when the function is called once
     np: int = 0
     # what callers know, per parameter:
-    keeps: [float] = []    # how often it is kept (0 never, then it can lie in a frame)
+    keeps: [float] = []    # how often it is kept
+    kept: [bool] = []      # whether it ever is, if only on a way that ends in an error (keeps is 0 then): enough for a list or a map
     hard: [bool] = []      # a pointer into it is kept: nobody could move it
     back: [bool] = []      # it can be the result
     may: [int] = []        # a caller gives one that lies in a frame: 1 a text, 2 a big, 3 both
@@ -113,6 +122,7 @@ struct EscFn {
     gone: [int] = []       # objects that were dropped and are still in the sets (esc_sweep)
     texts: [int] = []      # the objects that may lie in a frame, by kind (esc_masks)
     bigs: [int] = []
+    lists: [int] = []
     leaks: [EscLeak] = []
     place: [int] = []      # per object: 0 none, 1 in the frame, 2 `to`
     slot: [int] = []       # per object: the first word in the frame
@@ -198,6 +208,7 @@ fn esc_calls(f: Func, known: {str: int}, taken: {str}) -> EscFn {
     s.used = not s.typed or any([x != 0 for x in f.texts])
     s.at = [-1] * (s.np + 1)
     s.keeps = [0.0] * s.np
+    s.kept = [false] * s.np
     s.hard = [false] * s.np
     s.back = [false] * s.np
     s.may = [0] * s.np
@@ -413,7 +424,7 @@ fn esc_order(fns: [EscFn]) -> [int] {
 fn esc_type(t: Type) -> int {
     let p = prune(t)
     if p.k == KOpt { p = prune(p.elem()) }
-    return if p.k == KStr or p.k == KHtml { ESC_TEXT } elif p.k == KBig { ESC_BIG } elif p.k == KVar { ESC_TEXT | ESC_BIG } else { 0 }
+    return if p.k == KStr or p.k == KHtml { ESC_TEXT } elif p.k == KBig { ESC_BIG } elif p.k == KList { ESC_LIST } elif p.k == KMap or p.k == KSet { ESC_MAP } elif p.k == KVar { ESC_TEXT | ESC_BIG | ESC_LIST | ESC_MAP } else { 0 }
 }
 
 # Whether parameter j can be a text or a big. (What is given for another one counts as kept.)
@@ -427,7 +438,7 @@ fn esc_kind_of(s: EscFn, k: int, fns: [EscFn]) -> int {
     if c >= 0 { return if fns[c].to { fns[c].kind } else { 0 } }
     let r = s.rule[k]
     if r == "" { return 0 }
-    return if r[0] == "T" { ESC_TEXT } elif r[0] == "B" { ESC_BIG } else { 0 }
+    return if r[0] == "T" { ESC_TEXT } elif r[0] == "B" { ESC_BIG } elif r[0] == "L" { ESC_LIST } elif r[0] == "M" { ESC_MAP } else { 0 }
 }
 
 # esc_sites lists the instructions of s that make a value which could lie in a place.
@@ -648,7 +659,7 @@ fn esc_leaks(s: EscFn, fns: [EscFn]) {
                         leak(k, j, r, ESC_KEPT, q)
                     } elif fns[g].hard[j] {
                         leak(k, j, r, ESC_INSIDE, q)
-                    } elif fns[g].keeps[j] > 0.0 {
+                    } elif fns[g].kept[j] {
                         leak(k, j, r, ESC_BELOW, q * min(fns[g].keeps[j], 1.0))
                     }
                     continue
@@ -688,7 +699,7 @@ fn esc_summary(s: EscFn, fns: [EscFn]) -> bool {
                 if bits == 0 { continue }
                 if o > s.np {
                     if l.what != ESC_BACK { break }
-                    if bits != 1 or kind != 0 and kind != s.kinds[o] { fits = false }
+                    if bits != 1 or kind != 0 and kind != s.kinds[o] or s.kinds[o] >= ESC_LIST { fits = false }
                     kind = s.kinds[o]
                     continue
                 }
@@ -705,6 +716,10 @@ fn esc_summary(s: EscFn, fns: [EscFn]) -> bool {
                     }
                 } else {
                     keeps[j] += l.often
+                    if not s.kept[j] {
+                        s.kept[j] = true
+                        new = true
+                    }
                 }
             }
         }
@@ -726,6 +741,41 @@ fn esc_summary(s: EscFn, fns: [EscFn]) -> bool {
 
 # What is alive after every site: `alive[o]` lists the registers of `want` that are read later.
 fn esc_live(s: EscFn, want: [bool]) -> [[int]] {
+    let alive: [[int]] = [[] for o in s.at]
+    let v = esc_flow(s, want)
+    let id = v.id
+    let regs = v.regs
+    let w = v.words
+    if w == 0 { return alive }
+    let k = len(s.ins)
+    for b in range(len(s.f.blocks) - 1, -1, -1) {
+        let l = v.exit[b * w:(b + 1) * w]
+        let ins = s.f.blocks[b].ins
+        for at in range(len(ins) - 1, -1, -1) {
+            k -= 1
+            let i = ins[at]
+            if i.dst != -1 and id[i.dst] >= 0 { l[id[i.dst] // 60] &= ~(1 << id[i.dst] % 60) }
+            if s.site[k] != 0 {
+                let o = s.site[k]
+                for j, r in enumerate(regs) {
+                    if l[j // 60] >> j % 60 & 1 != 0 { alive[o].append(r) }
+                }
+            }
+            if i.a != -1 and id[i.a] >= 0 { l[id[i.a] // 60] |= 1 << id[i.a] % 60 }
+            if i.b != -1 and id[i.b] >= 0 { l[id[i.b] // 60] |= 1 << id[i.b] % 60 }
+            if i.c != -1 and id[i.c] >= 0 { l[id[i.c] // 60] |= 1 << id[i.c] % 60 }
+            for r in i.args {
+                if id[r] >= 0 { l[id[r] // 60] |= 1 << id[r] % 60 }
+            }
+        }
+    }
+    return alive
+}
+
+# The registers of `want` that hold a value which is still read, at the end of every block: `words` words of bits for each.
+struct EscFlow { regs: [int], id: [int], words: int, exit: [int] }
+
+fn esc_flow(s: EscFn, want: [bool]) -> EscFlow {
     let f = s.f
     let id = [-1] * len(want)
     let regs: [int] = []
@@ -735,9 +785,8 @@ fn esc_live(s: EscFn, want: [bool]) -> [[int]] {
             regs.append(r)
         }
     }
-    let alive: [[int]] = [[] for o in s.at]
     let w = (len(regs) + 59) // 60
-    if w == 0 { return alive }
+    if w == 0 { return EscFlow(regs, id, 0, []) }
     let nb = len(f.blocks)
     let gen = [0] * (nb * w)
     let kill = [0] * (nb * w)
@@ -780,29 +829,7 @@ fn esc_live(s: EscFn, want: [bool]) -> [[int]] {
             }
         }
     }
-    let k = len(s.ins)
-    for b in range(nb - 1, -1, -1) {
-        let l = exit[b * w:(b + 1) * w]
-        let ins = f.blocks[b].ins
-        for at in range(len(ins) - 1, -1, -1) {
-            k -= 1
-            let i = ins[at]
-            if i.dst != -1 and id[i.dst] >= 0 { l[id[i.dst] // 60] &= ~(1 << id[i.dst] % 60) }
-            if s.site[k] != 0 {
-                let o = s.site[k]
-                for j, r in enumerate(regs) {
-                    if l[j // 60] >> j % 60 & 1 != 0 { alive[o].append(r) }
-                }
-            }
-            if i.a != -1 and id[i.a] >= 0 { l[id[i.a] // 60] |= 1 << id[i.a] % 60 }
-            if i.b != -1 and id[i.b] >= 0 { l[id[i.b] // 60] |= 1 << id[i.b] % 60 }
-            if i.c != -1 and id[i.c] >= 0 { l[id[i.c] // 60] |= 1 << id[i.c] % 60 }
-            for r in i.args {
-                if id[r] >= 0 { l[id[r] // 60] |= 1 << id[r] % 60 }
-            }
-        }
-    }
-    return alive
+    return EscFlow(regs, id, w, exit)
 }
 
 fn esc_drop(s: EscFn, o: int) {
@@ -870,7 +897,7 @@ fn esc_decide(s: EscFn, fns: [EscFn], again: bool) {
                     left >>= 2
                     o += 1
                     if bits == 0 or o <= s.np { continue }
-                    if bits != 1 or l.what == ESC_INSIDE {
+                    if bits != 1 or l.what == ESC_INSIDE or s.kinds[o] >= ESC_LIST {
                         esc_drop(s, o)
                         bad = true
                     } elif l.what == ESC_BACK {
@@ -927,7 +954,7 @@ fn esc_decide(s: EscFn, fns: [EscFn], again: bool) {
             let old = [r for r in alive[o] if esc_has(s, r, o)]
             if len(old) > 0 {
                 # An earlier value of this site is still needed. If it got there by a rare mov, it moves to the heap there.
-                if esc_split(s, o, old, 0.5 * often) { split = true } else { esc_drop(s, o) }
+                if s.kinds[o] < ESC_LIST and esc_split(s, o, old, 0.5 * often) { split = true } else { esc_drop(s, o) }
                 bad = true
                 continue
             }
@@ -1034,6 +1061,106 @@ fn esc_slots(s: EscFn, alive: [[int]]) {
     s.f.frame_words += used
 }
 
+# Where the lists and maps in the frame are read for the last time: what they hold goes back there. Waiting for the end of the function would
+# keep alive all that a list holds which was only needed at its beginning.
+struct EscEnds {
+    after: {int: [int]} = {}   # the places (numbers in `slots`) that nobody reads after this instruction
+    start: {int: [int]} = {}   # nor from the start of this block on, though the block before it had them for another way
+}
+
+fn esc_ends(s: EscFn, slots: [int]) -> EscEnds {
+    let ends = EscEnds()
+    let holds: [[int]] = [[] for r in range(len(s.pts) // s.words)]  # per register: the places it may point to
+    let made: {int: int} = {}
+    for o in range(s.np + 1, len(s.at)) {
+        if s.place[o] != 1 or s.kinds[o] < ESC_LIST { continue }
+        let p = slots.index(s.slot[o])
+        made[s.at[o]] = p
+        for r in range(len(holds)) {
+            if esc_has(s, r, o) and not (p in holds[r]) { holds[r].append(p) }
+        }
+    }
+    let v = esc_flow(s, [len(h) > 0 for h in holds])
+    let w = v.words
+    let nb = len(s.f.blocks)
+    let first: [[bool]] = [[] for b in range(nb)]
+    let last: [[bool]] = [[] for b in range(nb)]
+    let k = len(s.ins)
+    for b in range(nb - 1, -1, -1) {
+        let l = v.exit[b * w:(b + 1) * w]
+        let count = [0] * len(slots)  # the registers that are read later, per place
+        for j, r in enumerate(v.regs) {
+            if l[j // 60] >> j % 60 & 1 != 0 {
+                for p in holds[r] { count[p] += 1 }
+            }
+        }
+        last[b] = [c > 0 for c in count]
+        let ins = s.f.blocks[b].ins
+        for at in range(len(ins) - 1, -1, -1) {
+            k -= 1
+            let i = ins[at]
+            let seen: [int] = []
+            let was: [bool] = []
+            let look = (p: int) => {
+                if not (p in seen) {
+                    seen.append(p)
+                    was.append(count[p] > 0)
+                }
+            }
+            if k in made { look(made[k]) }
+            let read = [r for r in [i.a, i.b, i.c] + i.args if r != -1 and v.id[r] >= 0]
+            for r in read {
+                for p in holds[r] { look(p) }
+            }
+            if i.dst != -1 and v.id[i.dst] >= 0 {
+                let j = v.id[i.dst]
+                for p in holds[i.dst] { look(p) }
+                if l[j // 60] >> j % 60 & 1 != 0 {
+                    l[j // 60] &= ~(1 << j % 60)
+                    for p in holds[i.dst] { count[p] -= 1 }
+                }
+            }
+            for r in read {
+                let j = v.id[r]
+                if l[j // 60] >> j % 60 & 1 == 0 {
+                    l[j // 60] |= 1 << j % 60
+                    for p in holds[r] { count[p] += 1 }
+                }
+            }
+            for x, p in enumerate(seen) {
+                if not was[x] and (count[p] > 0 or made.get(k, -1) == p) { ends.after[k] = ends.after.get(k, []) + [p] }
+            }
+        }
+        first[b] = [c > 0 for c in count]
+    }
+    let filled = [[false] * len(slots) for b in range(nb)]  # at the end of a block: a way leads here from where something is made there
+    for k, p in made.items() { filled[s.blk[k]][p] = true }
+    let new = true
+    while new {
+        new = false
+        for b in range(nb) {
+            for y in [s.yes[b], s.no[b]] {
+                if y < 0 { continue }
+                for p, x in enumerate(filled[b]) {
+                    if x and not filled[y][p] {
+                        filled[y][p] = true
+                        new = true
+                    }
+                }
+            }
+        }
+    }
+    for b in range(nb) {
+        for y in [s.yes[b], s.no[b]] {
+            if y < 0 { continue }
+            for p, x in enumerate(last[b]) {
+                if x and filled[b][p] and not first[y][p] and not (p in ends.start.get(y, [])) { ends.start[y] = ends.start.get(y, []) + [p] }
+            }
+        }
+    }
+    return ends
+}
+
 fn esc_uses_to(s: EscFn) -> bool {
     for l in s.leaks {
         if l.what != ESC_BACK { continue }
@@ -1048,10 +1175,12 @@ fn esc_uses_to(s: EscFn) -> bool {
 fn esc_masks(s: EscFn) {
     s.texts = [0] * s.words
     s.bigs = [0] * s.words
+    s.lists = [0] * s.words
     for o in range(1, len(s.at)) {
         let k = if o <= s.np { s.may[o - 1] } else { s.kinds[o] }
         if k & ESC_TEXT != 0 { s.texts[o // ESC_PER] |= 3 << o % ESC_PER * 2 }
         if k & ESC_BIG != 0 { s.bigs[o // ESC_PER] |= 3 << o % ESC_PER * 2 }
+        if k & (ESC_LIST | ESC_MAP) != 0 { s.lists[o // ESC_PER] |= 3 << o % ESC_PER * 2 }
     }
 }
 
@@ -1062,6 +1191,7 @@ fn esc_framed(s: EscFn, r: int) -> int {
         let v = esc_word(s, r, x)
         if v & s.texts[x] != 0 { kinds |= ESC_TEXT }
         if v & s.bigs[x] != 0 { kinds |= ESC_BIG }
+        if v & s.lists[x] != 0 { kinds |= ESC_LIST }
     }
     return kinds
 }
@@ -1115,7 +1245,7 @@ fn esc_rewrite(s: EscFn, fns: [EscFn], check: bool) {
     let own = (like: Ins, r: int) => {
         let kinds = esc_framed(s, r)
         if kinds == 0 { return r }
-        if kinds == 3 { fail("escape: a text and a big in one register") }
+        if kinds != ESC_TEXT and kinds != ESC_BIG { fail(f"escape: {f.name}, line {like.line}: values of two kinds in one register, or a list that is kept") }
         return put(like, "call", true, 0, if kinds == ESC_TEXT { "text_own" } else { "big_own" }, [r])
     }
     let spoil = (like: Ins, from: int, n: int) => {
@@ -1128,10 +1258,38 @@ fn esc_rewrite(s: EscFn, fns: [EscFn], check: bool) {
             out.append(i)
         }
     }
+    let empty = (like: Ins, from: int) => {  # the word of a list or a map that says how much room it has
+        let i = Ins("store", a=put(like, "frame", true, from, "", []), c=put(like, "const", true, 0, "", []), imm=8, size=8)
+        i.line = like.line
+        i.file = like.file
+        out.append(i)
+    }
     let next = 0  # the next leak
     let k = -1
-    for b in f.blocks {
+    let drops: [str] = []
+    let lists: [int] = []  # the places for lists and maps: empty at first, and what they hold is given back when they are not needed any more
+    for o in sites {
+        if s.kinds[o] >= ESC_LIST and s.place[o] == 1 and not (s.slot[o] in lists) {
+            lists.append(s.slot[o])
+            drops.append(if s.kinds[o] == ESC_LIST { "list_drop" } else { "map_drop" })
+        }
+    }
+    let ends = if len(lists) > 0 { esc_ends(s, lists) } else { EscEnds() }
+    let give_back = (like: Ins, places: [int]) => {
+        for p in places {
+            put(like, "call", false, 0, drops[p], [put(like, "frame", true, lists[p], "", [])])
+            if check {
+                spoil(like, lists[p], ESC_WORDS[if drops[p] == "list_drop" { ESC_LIST } else { ESC_MAP }])
+                empty(like, lists[p])
+            }
+        }
+    }
+    for at, b in enumerate(f.blocks) {
         out = []
+        if at == 0 {
+            for w in lists { empty(b.ins[0], w) }
+        }
+        if at in ends.start { give_back(b.ins[0], ends.start[at]) }
         for i in b.ins {
             k += 1
             while next < len(s.leaks) and s.leaks[next].at == k {
@@ -1168,7 +1326,9 @@ fn esc_rewrite(s: EscFn, fns: [EscFn], check: bool) {
                 if g >= 0 or where != 0 or any([esc_framed(s, r) != 0 for r in i.args]) {
                     let at = to
                     if where == 1 {
-                        if check and not any([esc_framed(s, r) != 0 for r in i.args]) { spoil(i, s.slot[o], ESC_WORDS[s.kinds[o]]) }
+                        if check and s.kinds[o] < ESC_LIST and not any([esc_framed(s, r) != 0 for r in i.args]) {
+                            spoil(i, s.slot[o], ESC_WORDS[s.kinds[o]])
+                        }
                         at = put(i, "frame", true, s.slot[o], "", [])
                     } elif where == 0 {
                         at = put(i, "const", true, 0, "", [])
@@ -1181,7 +1341,13 @@ fn esc_rewrite(s: EscFn, fns: [EscFn], check: bool) {
                     }
                 }
             }
+            let done = k in ends.after
+            if done and i.op in ["jmp", "br", "fbr", "ret"] {
+                give_back(i, ends.after[k])
+                done = false
+            }
             out.append(i)
+            if done { give_back(i, ends.after[k]) }
         }
         b.ins = out
     }

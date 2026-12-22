@@ -2,7 +2,7 @@
 #ifndef ZEPTO_ESCAPE_H
 #define ZEPTO_ESCAPE_H
 #include "rt.h"
-enum { PLACE_TEXT = 48 }; // bytes
+enum { PLACE_TEXT = 48, PLACE_LIST = 8 }; // bytes, words
 typedef struct TextPlace { Str s; u8 bytes[PLACE_TEXT]; } TextPlace;
 typedef struct BigPlace { i64 n, neg; u64 d[4]; } BigPlace;
 // Whether p points into a frame of a caller. A yes for a block of the heap close above the stack does no harm: it is copied.

@@ -82,6 +82,9 @@ i64 imod(i64 a, i64 b) { i64 m = a % b; return m && (m < 0) != (b < 0) ? m + b :
 void rt_gc(void) {}
 bool rt_in_test;
 bool rt_in_route;
+bool rt_seen; // password.c, which is not linked here
+Str *pw_token(i64 n) { return (void)n, 0; }
+void pw_keep_token(Str *t) { (void)t; }
 _Noreturn void overflow(void) { failc("integer overflow (use big for larger values)"); }
 Str *env_(Str *name) { (void)name; return 0; }
 i64 valid_utf8_str(Str *s) { (void)s; abort(); }

@@ -21,8 +21,8 @@ sed -i '' 's/^static DescCache \*copy_cache;/DescCache *copy_cache;/; s/^static 
 sed -i '' 's/OUT_MAX = 1 << 20 /OUT_MAX = 2000 /' web.c
 # CROWD=1: 1,500 bytes of room for unfinished requests instead of an eighth of the memory, and small is up to 64
 if [ -n "$CROWD" ]; then
-    sed -i '' 's/SMALL_REQUEST = 16 << 10 /SMALL_REQUEST = 64 /; s/i64 all = eighth(),/i64 all = 1500,/; s/if (large < one) large = one;/(void)one;/' web.c
-    [ "$(grep -c 'SMALL_REQUEST = 64 \|i64 all = 1500,\|(void)one;' web.c)" = 3 ] || { echo "CROWD: web.c has changed"; exit 1; }
+    sed -i '' 's/SMALL_REQUEST = 16 << 10 /SMALL_REQUEST = 64 /; s/i64 all = eighth(),/i64 all = 1500,/; s/if (max_body > all \/ 4)/if (0)/' web.c
+    [ "$(grep -c 'SMALL_REQUEST = 64 \|i64 all = 1500,\|if (0)' web.c)" = 3 ] || { echo "CROWD: web.c has changed"; exit 1; }
 fi
 flags="-isysroot $sdk -std=gnu11 -g -O1 -DZEPTO_RT_VISIBLE -D_FORTIFY_SOURCE=0 -fno-omit-frame-pointer -fno-math-errno -ffp-contract=off ${CROWD:+-DCROWD} -Wno-everything -Werror=implicit-function-declaration
     -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-sanitize=nonnull-attribute,pointer-overflow"

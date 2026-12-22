@@ -1877,15 +1877,15 @@ typedef struct Body {
 // What the clients have sent of requests that have not come whole is kept in memory, and nobody has to log in for that. All
 // of it together may take an eighth of the memory of the program (limit.h), counted as the buffers it lies in: whoever goes
 // past that gets a 503. The last quarter of it is for requests of up to 16 KB, so that large ones do not keep the small
-// ones out; one that comes in one piece passes always. One request of the size that the program allows is always possible.
+// ones out; one that comes in one piece passes always. If the program allows larger requests than fit in there, the largest
+// one that is on its way comes on top.
 enum { SMALL_REQUEST = 16 << 10 };
 static i64 unfinished;
 static i64 behind; // what has come while the route of the request before it waits: past an eighth the reading pauses
 
-static void count_in(Conn *c) {
+static void count_in(Conn *c) { // up to 3 bytes are no request yet (serve_one), and work leaves them no large buffer
     if (c->kept_in) *c->kept_in -= c->kept;
-    c->kept = (c->in.n > c->at ? c->in.cap : 0) + (c->body ? c->body->b.cap : 0);
-    c->kept_in = c->active ? &behind : &unfinished;
+    c->kept = (c->in.n - c->at > 3 ? c->in.cap : 0) + (c->body ? c->body->b.cap : 0), c->kept_in = c->active ? &behind : &unfinished;
     *c->kept_in += c->kept;
 }
 
@@ -1896,9 +1896,12 @@ static bool small(Conn *c) { // as far as its size is known
 }
 
 static bool crowded(Conn *c) {
-    i64 all = eighth(), large = all - all / 4, one = (i64)(2 * ((u64)max_body + MAX_HEADER)); // twice, because a buffer that grows doubles
-    if (large < one) large = one;
-    return unfinished > (small(c) ? large + all / 4 : large);
+    i64 all = eighth(), room = small(c) ? all : all - all / 4, largest = 0;
+    if (unfinished <= room) return false;
+    if (max_body > all / 4) // else no single one matters
+        for (i64 i = 0; i < nconns; i++)
+            if (conns[i]->kept_in == &unfinished && conns[i]->kept > largest) largest = conns[i]->kept;
+    return unfinished - largest > room;
 }
 
 // The end of the trailer that begins at p: 0 if more has to come, -1 if it is none. As in net/http it ends with
@@ -2290,13 +2293,14 @@ static void too_many(Conn *c) { // more than all unfinished requests together ma
     }
 }
 
-// Before and after more of a request is read: true if there is no room for it.
+// Before and after more of a request is read: true if there is no room for it. A large one also has to leave an eighth of the
+// memory to the server, whatever holds the rest: tables, or requests whose routes wait.
 static bool no_room(Conn *c) {
     count_in(c);
-    if (!c->reading || c->drain) return false;
+    if (!c->kept || c->active || c->drain || c->closing || c->stop_read) return false;
     Buf *b = c->body ? &c->body->b : &c->in;
-    i64 more = b->cap >= 1 << 20 && b->cap - b->n < 1 << 16 ? 2 * b->cap : 0; // it grows with the next read
-    if (!crowded(c) && (!more || rt_room((u64)more))) return false;
+    i64 more = b->cap - b->n < 1 << 16 ? 2 * b->cap : 0; // it grows with the next read
+    if (!crowded(c) && (small(c) || rt_room((u64)(more + 2 * eighth())))) return false; // rt_room counts an eighth above the limit
     too_many(c);
     work(c);
     return true;
@@ -3126,20 +3130,19 @@ static void work(Conn *c) {
     else
         while (!full(c) && !c->closed && !c->closing && !c->stop_read && !c->drain && !c->active && serve_one(c)) {}
     if (c->closed) return;
-    if (c->at > 0 && (c->at == c->in.n || c->at > (1 << 16))) { // compact or drop what was used
-        i64 rest = c->in.n - c->at;
-        if (c->in.cap <= (256 << 10)) {
-            if (rest) memmove(c->in.p, c->in.p + c->at, (size_t)rest);
-            c->in.n = rest, c->at = 0;
-            if (!rest && c->in.cap > IN_KEEP) {
-                if (c->in.cap > in_spare.cap) in_spare = c->in;
-                c->in = (Buf){0};
-            }
-        } else {
+    i64 rest = c->in.n - c->at;
+    bool loose = c->in.cap > IN_KEEP && rest + c->body_need < c->in.cap / 4; // much more than the rest needs
+    if (c->at > 0 && (rest == 0 || c->at > (1 << 16) || loose)) { // compact or drop what was used
+        if (loose || c->in.cap > (256 << 10)) {
             Buf nb = {0};
-            if (rest) buf_add(&nb, c->in.p + c->at, rest);
-            c->in = nb, c->at = 0;
+            buf_add(&nb, c->in.p + c->at, rest);
+            if (c->in.cap <= (256 << 10) && c->in.cap > in_spare.cap) in_spare = c->in;
+            c->in = nb;
+        } else {
+            if (rest) memmove(c->in.p, c->in.p + c->at, (size_t)rest);
+            c->in.n = rest;
         }
+        c->at = 0;
     }
     count_in(c);
     // net/http: ReadHeaderTimeout 10 s and ReadTimeout 1 min from the start of a request (the first one
@@ -3313,7 +3316,14 @@ static void on_read(Conn *c) {
     }
     if (c->closed || c->active) return;
     no_room(c);
-    if (!c->closed && !c->qhead && !c->pending_work && c->eof && c->out.n == 0 && !c->linger) conn_close_ptr(c);
+    if (!c->closed && !c->active && !c->qhead && !c->pending_work && c->eof && c->out.n == 0 && !c->linger) conn_close_ptr(c);
+}
+
+// After a route or an answer that others had to wait for: the next request, and what else has come. If that is not whole, there
+// has to be room for it from now on.
+static void go_on(Conn *c) {
+    work(c);
+    if (!c->closed && !c->active && c->kept) on_read(c);
 }
 
 static void finish_coro(Coro *co, bool run_next) {
@@ -3324,7 +3334,7 @@ static void finish_coro(Coro *co, bool run_next) {
     if (!resume_c->eof && !resume_c->poll_r) poll_conn(resume_c, true, resume_c->poll_w, false);
     if (!flush_conn(resume_c)) return;
     if (ready(resume_c)) {
-        if (run_next) work(resume_c);
+        if (run_next) go_on(resume_c);
         else resume_c->pending_work = true;
     }
 }
@@ -3350,7 +3360,7 @@ static void flush_queued(Conn *c, i64 synced, bool lost_pass, bool run_next) {
         }
     }
     if (flush_conn(c) && ready(c)) {
-        if (run_next) work(c);
+        if (run_next) go_on(c);
         else c->pending_work = true;
     }
 }
@@ -3706,7 +3716,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
                         c->active->wait_write = false, c->active->wake_now = true;
                     }
                 } else {
-                    if (flush_conn(c) && c->out.n == 0 && ready(c)) work(c);
+                    if (flush_conn(c) && c->out.n == 0 && ready(c)) go_on(c);
                 }
             }
             if (rd && !c->closed) {
@@ -3720,7 +3730,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             Conn *c = conns[i];
             if (c->pending_work) {
                 c->pending_work = false;
-                if (ready(c)) work(c);
+                if (ready(c)) go_on(c);
             }
         }
         // Resume ready coroutines (ready fds, timers, stream write completions, disconnects, SIGTERM on Events)

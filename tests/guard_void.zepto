@@ -1,0 +1,12 @@
+# A function that gives nothing may fill a parameter of a route: it only refuses.
+fn staff(key: str) {
+    if key != "s" { fail(403, "no") }
+}
+
+route GET "/a" (key: str, k: void = staff) -> str {
+    return "x"
+}
+
+fn main() {
+    print(call("GET", "/a?key=s").body, call("GET", "/a?key=t").status)
+}

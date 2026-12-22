@@ -27,15 +27,22 @@ class Server:
     def __init__(self, exe, folder, workers, more=(), **env):
         self.folder, self.file, self.flag, self.workers = folder, folder + "/tables.jsonl", folder + ".flag", workers
         if os.path.exists(self.flag): os.remove(self.flag) # nothing had to be stored any more
-        self.port = free_port()
         self.out, self.err = open(folder + ".out", "ab"), open(folder + ".err", "ab")
+        for go in range(5): # another program may take the port before this one listens: that says nothing
+            before = os.path.getsize(folder + ".err")
+            if self.start(exe, folder, workers, more, env): return
+            if "address already in use" not in open(folder + ".err", errors="replace").read()[before:]: break
+        raise Different(f"workers {workers}: it does not start ({self.p.poll()}): {self.said()}")
+
+    def start(self, exe, folder, workers, more, env):
+        self.port = free_port()
         os.makedirs(folder, exist_ok=True); self.p = subprocess.Popen([BOX + "/" + exe, str(self.port), folder] + [*more], stdout=self.out, stderr=self.err,
                                   env={**os.environ, "ZEPTO_WORKERS": str(workers), "ZEPTO_TEST_FSYNC": self.flag, **{k: str(v) for k, v in env.items()}})
         running.add(self.p); self.c = None; end = time.time() + 60
         while self.p.poll() is None and time.time() < end:
-            try: self.c = self.conn(); self.c.connect(); return
+            try: self.c = self.conn(); self.c.connect(); return True
             except OSError: time.sleep(.004)
-        raise Different(f"workers {workers}: it does not start ({self.p.poll()}): {self.said()}")
+        return False
 
     def until(self, there): # until somebody listens, or nobody does
         end = time.time() + 30
@@ -162,6 +169,23 @@ def unwritable(): # serve() again, with folders that are taken and then have no 
     if said != ["500 503", "503 503", "503 503", "200 200"]: raise Different(f"unwritable: the changes were answered with {said}: {x[2]}")
     if names[1] != five or names[2] != five + ["from migrate", "new"] or names[0] != names[2]: raise Different(f"unwritable: there are {names}")
 
+def far_back(): # the disk loses several changes at once, and one of the later ones has changed a row that was stored long before: it must be there as it was
+    for go in range(8):
+        d = two("far")[1]; s = Server("new", d, 1, ZEPTO_TEST_SYNC_MS=250); s.run(*FIVE); before = s.rows(); got = [None] * 9; s.lose()
+        def call(i): time.sleep(.015 * i); got[i] = s.ask("POST", "/run", [o("name", 2, s="another name")] if i == 3 else [o("node", s=f"new{i}{k}") for k in range(1 if i < 3 else 12)], c=s.conn())
+        ts = [threading.Thread(target=call, args=(i,)) for i in range(9)]; [t.start() for t in ts]; [t.join() for t in ts]
+        after = s.rows(); more = s.run(o("node", s="C")); there = s.rows(); code = s.stop(); s = Server("new", d, 1); again = s.rows(); s.stop()
+        if 200 in [a[0] for a in got]: continue # it came too late, and the disk worked again
+        names = [r["name"] for r in json.loads(there[0][1])] if there[0][0] == 200 else there[0]
+        if after != before or again != there or more[0] != 200 or names != ["p1", "p2", "p3", "p4", "p5", "C"] or code: raise Different(f"far back: {got}\n    before: {before[0]}\n    after:  {after[0]}\n    {more}, {names}, exit code {code}\n    {s.said()}")
+        return
+    raise Different("far back: this is no test: the changes never met in one loss")
+
+def let_go(): # what a change replaces is given back as soon as the disk has the change: 120 MB of changes, one after the other
+    mb = []; text = "0123456789" * 7
+    both("120 MB of changes", two("let"), lambda s: [s.run(*FIVE, o("leaf", 1, 1))] + [s.run(o("big", 1, 17000 + i % 9, s=text)) for i in range(100)] + [setattr(s, "end", lambda: mb.append((s.workers, s.mb)))])
+    if len(mb) != 2 or max(mb)[1] > min(mb)[1] + 60: raise Different(f"120 MB of changes: with and without the switch it took so many MB: {mb}")
+
 def anew(): # at which change is the file written anew, if lines are lost before, or the new file cannot take the place?
     def fill(s, k):
         def some(i): c = s.conn(); return [s.ask("POST", f"/set?n={n}", c=c)[0] for n in range(i, k, 16)]
@@ -222,7 +246,7 @@ def main():
     text = open(HERE + "/same.zepto").read(); old = "\n".join(l for l in text.split("\n") if not l.startswith("migrate "))
     def build(name, t): os.mkdir(f"{BOX}/{name}.src"); open(f"{BOX}/{name}.src/main.zepto", "w").write(t); subprocess.run([ZC, "build", f"{BOX}/{name}.src", "-o", f"{BOX}/{name}", "--rt", RT, "--tls", TLS], check=True)
     for name, t in (("new", text), ("old", old)): build(name, t)
-    lo, hi = map(int, SEEDS.split("-")); cases = [(f.__name__, f) for f in (first_search, migrated, after_serve, second_folder, unwritable, half_stored, anew)] + [(f"seed {s}", lambda s=s: play(s)) for s in range(lo, hi + 1)]
+    lo, hi = map(int, SEEDS.split("-")); cases = [(f.__name__, f) for f in (first_search, migrated, after_serve, second_folder, unwritable, half_stored, far_back, let_go, anew)] + [(f"seed {s}", lambda s=s: play(s)) for s in range(lo, hi + 1)]
     cases = [c for c in cases if ONLY in c[0]]; bad = []
     def one(c):
         t = time.time()

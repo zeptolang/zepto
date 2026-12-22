@@ -1,7 +1,7 @@
 #!/bin/sh
 # view_broken.sh ZC [NAME]    in the container: can the tests of the shared tables (native/rt/view.c) fail at all? Builds the runtime of view.sh with
 # one mistake at a time, JOBS=3 side by side, and runs same.py, ../memory/model.py, the failing disk of server.py, and the model with memory that
-# fails at every place (--each). When a time limit ends a run, nothing has been found. NAME: only the mistakes with these words in their name.
+# fails at every place (--each). When a time limit ends a run, or a port was taken, nothing has been found. NAME: only the mistakes with these words in their name.
 zc=$(realpath "$1"); only=$2; cd "$(dirname "$0")/../.." || exit 1
 here=$(pwd); export ZEPTO_WORKERS=1; ulimit -c 0
 runs() { # RUNTIME FOLDER PORT: 0: nothing is found; 1: something is; 124: the time was up
@@ -15,7 +15,8 @@ if [ "$2" = one ]; then # FOLDER NUMBER: one of the mistakes
     d="$3/$4"; name=$(cat "$d/name")
     RT="$d/rt" sh tests/workers/view.sh rt "$d/check.elf" > "$d/build" 2>&1 || { echo "DOES NOT BUILD: $name: $(grep -m1 error "$d/build" | cut -c1-150)"; exit 0; }
     cp native/rt/tls_arm64.elf "$d"; runs "$d/check.elf" "$d" $((8000 + 20 * $4)); r=$?
-    case $r in 0) echo "NOT CAUGHT: $name" ;; 124) echo "TIME IS UP: $name" ;; *) echo "caught: $name: $(grep -a -m1 "VIEW:\|FOUND\|FAILED:\|DIFFERENT:" "$d/out" | cut -c1-150)" ;; esac
+    grep -a "FAILED:\|DIFFERENT:" "$d/out" | grep -q "\(does not start\|server ended\).*address already in use" && r=port
+    case $r in 0) echo "NOT CAUGHT: $name" ;; port) echo "NO RESULT, another program had the port: $name" ;; 124) echo "TIME IS UP: $name" ;; *) echo "caught: $name: $(grep -a -m1 "VIEW:\|FOUND\|FAILED:\|DIFFERENT:" "$d/out" | cut -c1-150)" ;; esac
     rm -rf "$d/rt" "$d/check.elf" "$d/model"; exit 0
 fi
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT; bad=0; n=0

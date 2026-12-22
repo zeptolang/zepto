@@ -30,11 +30,23 @@ def children(pid):
         except OSError: pass
     return out
 
+def free_port(): # not one of those that the system gives to connections: another program could get it before ours listens
+    while True:
+        p = random.SystemRandom().randrange(10000, 32000)
+        with socket.socket() as s:
+            try: s.bind(("127.0.0.1", p)); return p
+            except OSError: pass
+
 class Server:
     def __init__(self, exe, folder, workers, pre=(), **env):
-        self.folder, self.file = folder, folder + "/tables.jsonl"
-        with socket.socket() as s: s.bind(("127.0.0.1", 0)); self.port = s.getsockname()[1]
-        self.log = open(folder + ".log", "ab+"); self.log_from = self.log.tell()
+        for go in range(5):
+            try: return self.start(exe, folder, workers, pre, env)
+            except RuntimeError as e:
+                if "address already in use" not in str(e) or go == 4: raise # else another program took the port before this one listened
+
+    def start(self, exe, folder, workers, pre, env):
+        self.folder, self.file, self.port = folder, folder + "/tables.jsonl", free_port()
+        self.log = open(folder + ".log", "ab+"); self.log.seek(0, 2); self.log_from = self.log.tell()
         self.p = subprocess.Popen([*pre, exe, str(self.port), folder], env={**os.environ, "ZEPTO_WORKERS": str(workers), **{k: str(v) for k, v in env.items()}}, stdout=subprocess.DEVNULL, stderr=self.log)
         servers.append(self); end = time.time() + 60
         while True:

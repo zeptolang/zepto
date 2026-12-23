@@ -1083,6 +1083,137 @@ fn h11() {
     print("h11", n, (3, "a", "3") in m, len(m), ps[3].1)
 }
 
+# refuse A28: the next level gets the list, but needs it only at its beginning
+struct A28 { x: int, y: int = 0 }
+fn a28_make(n: int) -> [A28] { return [A28(i, n) for i in range(20)] }
+fn a28(depth: int, before: [A28]) -> int {
+    if depth == 0 { return 0 }
+    let t = before[depth % 9].x
+    let ms = a28_make(depth + t % 2)
+    let b = ms[depth % 7]
+    let r = a28(depth - 1, ms)
+    return (r * 7 + b.x * b.y + t) % 1000003
+}
+
+# flat A29: the same list on every level
+struct A29 { x: int, y: int = 0 }
+fn a29(ps: [A29], i: int) -> int {
+    if i == len(ps) { return 1 }
+    let p = ps[i]
+    return (a29(ps, i + 1) * p.x + p.y) % 1000003
+}
+
+# refuse A30: mostly the same list
+struct A30 { x: int, y: int = 0 }
+fn a30_make(n: int) -> [A30] { return [A30(i, n) for i in range(20)] }
+fn a30(ps: [A30], depth: int) -> int {
+    if depth == 0 { return 1 }
+    let p = ps[depth % 9]
+    let r = if depth % 2 == 0 { a30(ps, depth - 1) } else { a30(a30_make(depth), depth - 1) }
+    return (r * p.x + p.y) % 1000003
+}
+
+# refuse A31: it hands its list on, but whoever gets it comes back with another one
+struct A31 { x: int, y: int = 0 }
+fn a31_other(ps: [A31], depth: int) -> int {
+    let n = ps[0].y
+    return a31([A31(i, n) for i in range(20)], depth - 1)
+}
+fn a31(ps: [A31], depth: int) -> int {
+    if depth == 0 { return 1 }
+    let p = ps[depth % 9]
+    let r = a31_other(ps, depth)
+    return (r * p.x + p.y) % 1000003
+}
+
+# flat A32: a tree in a list, which lies in a struct
+struct A32 { key: int, left: int, right: int }
+struct Tree {
+    nodes: [A32]
+    fn add(self, i: int, key: int) -> int {
+        if i < 0 {
+            self.nodes.append(A32(key, -1, -1))
+            return len(self.nodes) - 1
+        }
+        if key < self.nodes[i].key {
+            let l = self.add(self.nodes[i].left, key)
+            self.nodes[i].left = l
+        } elif key > self.nodes[i].key {
+            let r = self.add(self.nodes[i].right, key)
+            self.nodes[i].right = r
+        }
+        return i
+    }
+    fn sum(self, i: int, depth: int) -> int {
+        if i < 0 { return 0 }
+        let n = self.nodes[i]
+        return n.key * depth + self.sum(n.left, depth + 1) + self.sum(n.right, depth + 1)
+    }
+}
+fn a32() {
+    let t = Tree([])
+    let root = -1
+    for i in range(200) { root = t.add(root, i * 7919 % 211) }
+    print("a32", t.sum(root, 1), len(t.nodes))
+}
+
+# refuse A33: a global variable gets another list on every level
+struct A33 { x: int, y: int = 0 }
+let a33_now = [A33(1), A33(2)]
+fn a33(depth: int) -> int {
+    if depth == 0 { return 1 }
+    let p = a33_now[depth % 2]
+    a33_now = [A33(depth, 3), A33(depth, 4), A33(depth, 5)]
+    let r = a33(depth - 1)
+    return (r * p.x + p.y) % 1000003
+}
+
+# flat A34: a global variable that gets its list once
+struct A34 { x: int, left: int, right: int }
+let a34_all: [A34] = []
+fn a34_make(d: int) -> int {
+    if d == 0 { return -1 }
+    let l = a34_make(d - 1)
+    let r = a34_make(d - 1)
+    a34_all.append(A34(d, l, r))
+    return len(a34_all) - 1
+}
+fn a34(i: int) -> int {
+    if i < 0 { return 1 }
+    let n = a34_all[i]
+    return (a34(n.left) * 3 + a34(n.right) * n.x) % 1000003
+}
+
+# flat A35: only main makes the list longer, and a function value cannot come to that
+struct A35 { x: int, y: int = 0 }
+fn a35(ps: [A35], f: fn(int) -> int) -> int {
+    let t = 0
+    for p in ps { t = (t * 3 + f(p.x) + p.y) % 1000003 }
+    return t
+}
+
+# refuse A36: the field of a struct gets another list
+struct A36 { x: int, y: int = 0 }
+struct Box36 { ps: [A36], n: int }
+fn a36_make(n: int) -> [A36] { return [A36(i, n) for i in range(20)] }
+fn a36() {
+    let b = Box36(a36_make(1), 1)
+    let first = b.ps[0]
+    b.ps = a36_make(2)
+    let second = b.ps[1]
+    b.ps = a36_make(3)
+    let r = work(3)
+    print("a36", first.y, second.y, len(b.ps), r)
+}
+
+# flat A37: an element is held over a call, and the list, too
+struct A37 { x: int, y: int = 0 }
+fn a37(ps: [A37]) -> int {
+    let p = ps[1]
+    let t = work(4)
+    return t + p.x + len(ps)
+}
+
 fn main() {
     a1()
     a2()
@@ -1167,4 +1298,17 @@ fn main() {
     a25()
     a26()
     print("a27", a27([a27_make(1), a27_make(2)], 4))
+    print("a28", a28(6, a28_make(0)))
+    print("a29", a29([A29(i + 2, i) for i in range(30)], 0))
+    print("a30", a30(a30_make(1), 9))
+    print("a31", a31([A31(i, i) for i in range(9)], 5))
+    a32()
+    print("a33", a33(9), a33_now[0].x)
+    print("a34", a34(a34_make(6)))
+    let ps35 = [A35(i, i * i) for i in range(5)]
+    for i in range(10) { ps35.append(A35(i)) }
+    let k35 = len(ps35)
+    print("a35", a35(ps35, x => x * k35))
+    a36()
+    print("a37", a37([A37(1), A37(2)]))
 }

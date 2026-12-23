@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Does selfgen/flat.zepto refuse every list whose elements must not lie side by side? tests/native/flat.zepto (lines `# refuse T: why` and
 `# flat T`) and flat_reader.zepto (the table in flat_reader.md) have a type of their own for each case. The programs must print the same with
-ZEPTO_FLAT=0, =all and =check, and with ZEPTO_ESCAPE=check, in both builds. flat_memory.zepto is like flat.zepto, and must do with little memory; flat_waits.zepto has routes.
+ZEPTO_FLAT=0, =all and =check, and with ZEPTO_ESCAPE=check, in both builds. flat_memory.zepto is like flat.zepto, and must do with little
+memory; flat_waits.zepto has routes, flat_frames.zepto short lists in frames; flat_long.zepto must not take more memory with the elements side by side.
 usage: flatcases.py ZEPTO [--release]        ZEPTO: bin/zepto of a package. Exit status 1 if something is wrong.
        flatcases.py --say ZC PROGRAM              only what the compiler ZC decides (flatplant.py)"""
 import os, re, subprocess, sys, tempfile
 here = os.path.dirname(os.path.abspath(__file__)); root = os.path.dirname(os.path.dirname(here))
-PROGRAMS = {'flat': '1g', 'flat_reader': '1g', 'flat_memory': '32m', 'flat_waits': '1g'}
+PROGRAMS = {'flat': '1g', 'flat_reader': '1g', 'flat_memory': '32m', 'flat_frames': '1g', 'flat_waits': '1g'}
 STEP = 40  # the compiler looks at 60 types of a program, so it is told to leave out the first 0, 40, 80, ...
 # Only a condition is named for these ("right if it is copied at once"), and the rule meets it.
 COPY = 'COPY'
@@ -56,6 +57,21 @@ def switches(mode):  # '+': also what the frames hold is spoiled when nobody sho
     return {**os.environ, 'ZEPTO_FLAT': mode.strip('+'), **({'ZEPTO_ESCAPE': 'check'} if mode[-1] == '+' else {})}
 
 
+def long_lists(zepto, release, tmp):
+    bad = 0
+    for mode in '01':
+        q = subprocess.run([zepto, 'build', *release, f'{root}/tests/native/flat_long.zepto', '-o', tmp + '/long' + mode], capture_output=True, text=True, env=switches(mode))
+        if q.returncode: print('flat_long: not built: ' + (q.stdout + q.stderr)[-300:]); return 1
+    for n in (1000, 30000, 100000, 140000, 300000, 1000000):
+        got = []
+        for mode in '01':
+            q = subprocess.Popen([tmp + '/long' + mode, str(n)], stdout=subprocess.PIPE); out = q.stdout.read(); _, status, use = os.wait4(q.pid, 0); q.returncode = status
+            got.append((out, status, use.ru_maxrss))
+        if got[0][:2] != got[1][:2] or got[0][1]: print(f'flat_long {n}: another output'); bad += 1
+        if got[1][2] > 1.1 * got[0][2]: print(f'flat_long {n}: {got[1][2] / got[0][2]:.2f} times the memory'); bad += 1
+    return bad
+
+
 def main():
     if sys.argv[1] == '--say':
         with tempfile.TemporaryDirectory() as tmp: sys.exit(table(sys.argv[3], os.path.abspath(sys.argv[2]), tmp)[0] > 0)
@@ -71,6 +87,7 @@ def main():
                 q = subprocess.run([tmp + '/p'], capture_output=True, timeout=120, env=memory(name, mode))
                 if first is None: first = q.stdout, q.returncode
                 elif (q.stdout, q.returncode) != first: print(f'{name}, ZEPTO_FLAT={mode}: another output {q.stderr[-200:]}'); bad += 1
+    with tempfile.TemporaryDirectory() as tmp: bad += long_lists(zepto, release, tmp)
     print('all right' if not bad else f'{bad} WRONG'); sys.exit(bad > 0)
 
 

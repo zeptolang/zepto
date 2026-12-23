@@ -58,10 +58,11 @@ List *flat_for_at(FlatPlace *to, u64 n, i64 esz, int kind, u64 first) {
 // with blocks.
 
 // moved_on: may pop(0) have moved the data on from the beginning of their block? A block of 64, 128, 256 ... 8192 bytes
-// begins at a multiple of its size, so most often the address says no. (It may say no for a rest that is half of its block, too: then the block
-// is left to the collector.)
+// begins at a multiple of its size, and one of 96 so far behind the beginning of its page, so most often the address says no. (It may say
+// no for a rest that is half of its block, too: then the block is left to the collector.)
 static inline bool moved_on(List *l) {
     u64 size = (u64)(l->cap * l->esz);
+    if (size == 96) return (u32)((u64)l->data & 16383) % 96 != 0;
     return size > 8192 || ((u64)l->data & (((u64)2 << (63 - __builtin_clzll(size - 1))) - 1)) != 0;
 }
 
@@ -103,7 +104,8 @@ __attribute__((noinline)) void flat_room_grow(List *l) {
     if (pages) rt_carry(d, from, full, had);
     else {
         if (full > 0) memcpy(d, from, full);
-        flat_leave(l);
+        if (had && !in_place(l)) rt_free(start, had + front);
+        else flat_leave(l);
     }
     l->data = d, l->cap = size / esz;
 }

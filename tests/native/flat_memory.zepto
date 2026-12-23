@@ -288,6 +288,51 @@ fn phases(n: int) {
     print("phases", first.n, second.n, third.n, fourth.n, len(recs))
 }
 
+# refuse Move28: the next level gets the list, but needs it only at its beginning
+struct Move28 { from_: int, to: int, gain: int }
+fn moves28(n: int) -> [Move28] { return [Move28(i, n, (i * 7919 + n) % 1009) for i in range(2000)] }
+fn search(depth: int, before: [Move28]) -> int {
+    if depth == 0 { return 0 }
+    let t = before[depth % 9].gain
+    let ms = moves28(depth + t % 2)
+    let b = ms[depth % 7]
+    let r = search(depth - 1, ms)
+    return (r + b.gain * b.from_ + t) % 1000003
+}
+
+# refuse Seq28: the same, by way of a function value
+struct Seq28 { from_: int, to: int, gain: int }
+fn seqs28(n: int) -> [Seq28] { return [Seq28(i, n, (i * 7919 + n) % 1009) for i in range(2000)] }
+fn seek(depth: int, next: fn(int, [Seq28]) -> int) -> int {
+    if depth == 0 { return 0 }
+    let ms = seqs28(depth)
+    let b = ms[depth % 7]
+    let r = next(depth - 1, ms)
+    return (r + b.gain * b.from_) % 1000003
+}
+fn seeking(n: int) {
+    let next = (depth: int, ms: [Seq28]) => depth
+    next = (depth: int, ms: [Seq28]) => seek(depth, next)
+    print("seek", seek(n, next), len(seqs28(1)))
+}
+
+# refuse Part: the field of a struct gets five lists one after the other
+struct Part { id: int, x: float, n: int }
+struct Parts { all_: [Part], n: int }
+fn parts_of(n: int, k: int) -> [Part] { return [Part(i, float(i), k) for i in range(n)] }
+fn fields(n: int) {
+    let b = Parts(parts_of(n, 1), 1)
+    let first = b.all_[0]
+    b.all_ = parts_of(n, 2)
+    let second = b.all_[1]
+    b.all_ = parts_of(n, 3)
+    let third = b.all_[2]
+    b.all_ = parts_of(n, 4)
+    let fourth = b.all_[3]
+    b.all_ = parts_of(n, 5)
+    print("fields", first.n, second.n, third.n, fourth.n, len(b.all_))
+}
+
 fn main() {
     popped()
     popped_front()
@@ -308,4 +353,7 @@ fn main() {
     print("mapped", mapped({"x": entries(1)}, 1500), len(entries(2)))
     print("tried", tried(1500), len(retries(1)))
     phases(300000)
+    print("search", search(1500, moves28(0)), len(moves28(1)))
+    seeking(1500)
+    fields(300000)
 }

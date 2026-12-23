@@ -1059,7 +1059,7 @@ fn flatten(g: NG) -> {int} {
     }
     if z.live != 0 {
         flat_prove(z)
-        if mode != "check" and mode != "all" { flat_pays(z) }
+        if z.live != 0 and mode != "check" and mode != "all" { flat_pays(z) }
         for k in z.fns.keys() {
             if any([z.live >> x.tid & 1 == 1 for x in z.fns[k].sites]) {
                 flat_change(z, k)
@@ -1162,8 +1162,10 @@ fn flat_pays(z: FlatWork) {
             }
         }
     }
-    for x in z.copies {
-        if z.fl.types[x.0].words > 2 or own_fn(z.o, x.1).ins[x.2].sym in ["listConcat", "listSlice", "list_copy"] {
+    for x in z.copies {  # once is no matter: ps.sort(), and then ps[:10]
+        if z.live >> x.0 & 1 == 0 { continue }
+        let s = own_fn(z.o, x.1)
+        if flat_loops(s, own_block(s, x.2)) or not z.alone[x.1] or any([i.op == "call" and i.sym == s.f.name for i in s.ins]) {
             flat_refuse(z, x.0, "does not pay: elements are copied from list to list", x.1, x.2)
         }
     }

@@ -54,6 +54,19 @@ route GET "/before" (n: int = 1) -> int {
     return t
 }
 
+# refuse Deep: every level hands the list on, and the last one waits
+struct Deep { id: int, score: int }
+fn deep_of(n: int) -> [Deep] { return [Deep(i, (i * 7919 + n) % 1009) for i in range(1000)] }
+fn deeper(ms: [Deep], i: int) -> int {
+    if i == 5 {
+        sleep(0.01)
+        return 0
+    }
+    let b = ms[i]
+    return deeper(ms, i + 1) + b.score
+}
+route GET "/deep" (n: int = 1) -> int { return deeper(deep_of(n), 0) }
+
 fn main() {
-    print(hits(1)[2].score, picked(3), events(4)[1].id, len(all_of(5)), before(6)[7].score)
+    print(hits(1)[2].score, picked(3), events(4)[1].id, len(all_of(5)), before(6)[7].score, deep_of(8)[9].score)
 }

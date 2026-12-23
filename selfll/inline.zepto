@@ -3,6 +3,12 @@
 # those that the module calls, and what they need, in the place of their declarations. Each is `available_externally`: it
 # is there to be inlined, and a call that stays goes to the same function in the ready runtime. Their attributes #0 are
 # those of the functions of the program (ll_tail in llgen.zepto).
+#
+# rt_alloc asks at every allocation whether a request has memory of its own (gc.c: rt_arena_on). Only web.c switches that on, for the
+# routes that web_serve runs. A program that calls nothing of web.c gets a constant instead.
+# (If that were ever wrong, the blocks of a route would come from the common heap, as they do when no such memory is free.)
+let ll_no_arena = "@rt_arena_on = internal constant [1 x i8] zeroinitializer, align 1"
+
 fn ll_inline(g: LLGen, text: str) {
     let blocks: {str: (str, str)} = {}
     for b in text.split("\n;;") {
@@ -10,6 +16,9 @@ fn ll_inline(g: LLGen, text: str) {
         if at < 0 { continue }
         let head = b[:at].removeprefix(";;")
         blocks[head.split(" ")[0]] = (head, b[at + 1:])
+    }
+    if not any([s.startswith("web_") for s in g.decl.keys()]) and "@rt_arena_on" in blocks {
+        blocks["@rt_arena_on"] = ("@rt_arena_on", ll_no_arena)
     }
     let todo: [str] = []
     for s in sorted(g.decl.keys()) {

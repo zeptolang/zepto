@@ -97,10 +97,8 @@ struct FlatWork {
     group: [int] = []  # flat_groups
     alone: [bool] = []  # by function: does nobody else belong to its group?
     stored: {int: int} = {}  # how often the program stores into each global variable; flat_globals
-    same: {int: int} = {}  # flat_same, by function and class
+    same: {int: bool} = {}  # flat_same, by function and class
     gives: {int} = set()  # functions that give an element back
-    many: bool = false  # there are routes: a function may wait and run many times at once
-    waits: {int} = set()  # functions that may wait, if there are routes
     work: int = 0  # places and blocks that flat_later looked at
 }
 
@@ -696,7 +694,7 @@ fn flat_held(z: FlatWork, k: int, any_: int) {
 # An element that lies in a block of its own can be all that is left of its list. Side by side it keeps the block of the whole list. That
 # is no matter as long as somebody else needs the list anyway. flat_kept refuses the types of which function k holds an element while
 # something else runs, if the list may be dead by then:
-# - if the call can come back to k, or wait while other requests run, there may be many such lists at a time. Then the list itself must be
+# - if the call can come back to k (as other requests do while one waits), there may be many such lists at a time. Then the list itself must be
 #   needed after the call, by a register that never holds another one (to give it to the call is not enough: that may need it only at its
 #   beginning), or it must be the same list every time (flat_same). A field, a map or a row may get a new list meanwhile.
 # - any other call, `ret`, and what may take much memory: that is one list for each variable, so only if the list was made in k, and what it
@@ -705,7 +703,7 @@ fn flat_kept(z: FlatWork, k: int) {
     let s = own_fn(z.o, k)
     let calls: [int] = []
     let b = 0
-    let back = z.many or z.group[k] == z.group[-1]  # can a function value come back to k, or wait?
+    let back = z.group[k] == z.group[-1]  # can a function value come back to k?
     for n, i in enumerate(s.ins) {
         while n == s.ends[b] { b += 1 }
         if i.op == "ret" and i.a != -1 or i.op == "callr" { calls.append(n) }
@@ -737,8 +735,7 @@ fn flat_kept(z: FlatWork, k: int) {
                 bad = lists == none
                 for x in lists ?? [] {
                     let l = needs[x]
-                    let same = flat_same(z, k, x)
-                    if not (l.one and l.late != none and l.late.behind(q)) and same != 2 and (same == 0 or flat_waits(z, s.ins[calls[q]])) { bad = true }
+                    if not (l.one and l.late != none and l.late.behind(q)) and not flat_same(z, k, x) { bad = true }
                 }
             } elif again and after {
                 bad = true
@@ -824,19 +821,12 @@ fn flat_lists(z: FlatWork, k: int, c: int, tid: int) -> [int]? {
     return out
 }
 
-# flat_many: can what instruction i calls come to call function k, or wait for something while other requests run?
+# flat_many: can what instruction i calls come to call function k? A request that waits while others run is such a case, too: whatever waits is
+# not in o.quiet and counts as a call of any function value, and that is what routes are.
 fn flat_many(z: FlatWork, i: Ins, k: int) -> bool {
     if i.op == "ret" { return false }
-    if flat_waits(z, i) { return true }
     if i.op == "call" and i.sym in z.o.known { return z.group[z.o.known[i.sym]] == z.group[k] }
     return (i.op == "callr" or i.sym not in z.o.quiet) and z.group[k] == z.group[-1]
-}
-
-# flat_waits: can what instruction i calls wait for something while other requests run?
-fn flat_waits(z: FlatWork, i: Ins) -> bool {
-    if not z.many or i.op == "ret" { return false }
-    if i.op == "call" and i.sym in z.o.known { return z.o.known[i.sym] in z.waits }
-    return i.op == "callr" or i.sym not in z.o.quiet
 }
 
 # flat_groups: functions that can come to call each other have the same number in z.group. The last place stands for any function value:
@@ -887,10 +877,10 @@ fn flat_groups(z: FlatWork) {
     }
 }
 
-# flat_same: is the list in class x of function k the same one, however often k calls itself? 2: there is only one in the whole program, in a
-# global variable that gets it once. 1: k gets it, or a struct in which it lies, as a parameter, and hands that on whenever it calls itself,
-# and nobody else comes back to k. 0: nobody knows.
-fn flat_same(z: FlatWork, k: int, x: int) -> int {
+# flat_same: is the list in class x of function k the same one, however often k is called while it runs? Yes, if it is
+# in a global variable that gets it once, or if k gets it, or a struct in which it lies, as a parameter, hands that on whenever it calls
+# itself, and nobody else comes back to k.
+fn flat_same(z: FlatWork, k: int, x: int) -> bool {
     let known = z.same.get(k << 32 | x)
     if known != none { return known }
     let s = own_fn(z.o, k)
@@ -901,14 +891,14 @@ fn flat_same(z: FlatWork, k: int, x: int) -> int {
         if s.slot[p] == OWN_DEF and s.ins[s.at[p]].op != "mov" { defs.append(s.ins[s.at[p]]) }
         p = s.next[p]
     }
-    let out = 0
+    let out = false
     if len(from_) == 1 and len(defs) == 0 {
-        out = if z.alone[k] and all([own_root(s, i.args[from_[0]]) == x for i in s.ins if i.op == "call" and i.sym == s.f.name]) { 1 } else { 0 }
+        out = z.alone[k] and all([own_root(s, i.args[from_[0]]) == x for i in s.ins if i.op == "call" and i.sym == s.f.name])
     } elif len(from_) == 0 and len(defs) == 1 {
         let i = defs[0]
         if i.op == "add" and i.b == -1 { out = flat_same(z, k, own_root(s, i.a)) } elif i.op == "loadg" and i.sym == "bss" {
             flat_globals(z)
-            out = if z.stored.get(i.imm) == 1 { 2 } else { 0 }
+            out = z.stored.get(i.imm) == 1
         }
     }
     z.same[k << 32 | x] = out
@@ -927,24 +917,6 @@ fn flat_globals(z: FlatWork) {
             }
         }
     }
-}
-
-# flat_above: the functions that can come to call one of those that `from_` begins with; -1: a function value may be one of them.
-fn flat_above(z: FlatWork, from_: [int]) -> {int} {
-    let o = z.o
-    let seen: {int} = set()
-    let todo = from_.copy()
-    while len(todo) > 0 {
-        let q = todo.pop()
-        if q in seen { continue }
-        seen.add(q)
-        todo.extend([x.0 for x in o.calls.get(q) ?? []])
-        if o.m.funcs[q].name in o.valued and -1 not in seen {
-            seen.add(-1)
-            todo.extend(list(o.wild))
-        }
-    }
-    return seen
 }
 
 # flat_holders: what was made in function k and holds the list that the elements in class c lie in: the list, or a struct with it, by way of
@@ -1119,8 +1091,6 @@ fn flat_prove(z: FlatWork) {
     }
     if z.live == 0 { return }
     let any_ = flat_moves(z)
-    z.many = len(g.c.prog.routes) > 0
-    if z.many { z.waits = flat_above(z, list(o.wild)) }
     flat_groups(z)
     for k in list(z.fns.keys()) {
         let f = z.fns[k]

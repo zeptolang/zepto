@@ -333,6 +333,19 @@ fn fields(n: int) {
     print("fields", first.n, second.n, third.n, fourth.n, len(b.all_))
 }
 
+# refuse Kept30: the same struct on every level, but another function puts a new list into it
+struct Kept30 { a: int, b: int, c: int }
+struct Set30 { nodes: [Kept30], n: int }
+fn kept30(n: int) -> [Kept30] { return [Kept30(i, n, i * n % 1009) for i in range(2000)] }
+fn set30(g: Set30, d: int) { g.nodes = kept30(d) }
+fn rec30(g: Set30, d: int) -> int {
+    if d == 0 { return 1 }
+    let p = g.nodes[d % 7]
+    set30(g, d)
+    let r = rec30(g, d - 1)
+    return (r * 3 + p.a + p.b) % 1000003
+}
+
 fn main() {
     popped()
     popped_front()
@@ -356,4 +369,5 @@ fn main() {
     print("search", search(1500, moves28(0)), len(moves28(1)))
     seeking(1500)
     fields(300000)
+    print("kept", rec30(Set30(kept30(0), 1), 1500), len(kept30(1)))
 }

@@ -111,8 +111,10 @@ i64 imod(i64 a, i64 b) { return a % b; }
 bool rt_arena_on; // strings.c switches it off for a text that stays; there are no requests here
 static u64 host_scan, host_atomic; // bytes asked for
 static u64 host_most = ~0ull; // a larger block: "out of memory"
+static i64 host_fail; // so many blocks from now, one is refused: "out of memory" too; 0: none is
 void *rt_alloc(u64 size, int kind) {
-    if (size > host_most) host_most = ~0ull, failc("out of memory"); // the message has room
+    bool no = host_fail && --host_fail == 0;
+    if (size > host_most || no) host_most = ~0ull, host_fail = 0, failc("out of memory"); // the message has room
     if (kind) host_atomic += size;
     else host_scan += size;
     return calloc(1, size ? size : 1);

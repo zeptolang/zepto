@@ -8,7 +8,7 @@ import os, re, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 here = os.path.dirname(os.path.abspath(__file__)); root = os.path.dirname(os.path.dirname(here))
 RANDOM = os.environ.get('RANDOM', '')
-RULE = 'ord -. |'
+RULE = 'byteAt -.. |'
 PLANTS = {
     'a list keeps nothing': [('list_push -.k', 'list_push -..')],
     'list_insert keeps nothing': [('list_insert -..k', 'list_insert -...')],

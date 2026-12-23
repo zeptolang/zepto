@@ -458,7 +458,7 @@ def large_waits(exe, test, w):
     """Large answers that wait for a slow disk while there is little memory: some are refused, but each request has an answer."""
     out = []
     for n in (MANY, 1) if w else ():
-        s = Server(test, folder("lw"), n, ZEPTO_MEMORY="64M", ZEPTO_TEST_SYNC_MS=200); at_once(30, lambda i: s.add(f"k{i}", text="t" * 1000000)); end = time.time() + 1.5
+        s = Server(test, folder("lw"), n, ZEPTO_MEMORY="64M", ZEPTO_TEST_SYNC_MS=200); a = [s.add(f"k{i}", text="t" * 1000000) for i in range(30)]; check(all_ok(a), "30 rows of 1 MB", a[:3]); end = time.time() + 1.5
         def one(k):
             c = s.conn(); got = []
             while time.time() < end: a = s.ask("POST", "/bump/1", {}, c) if k == 0 else s.ask("GET", f"/whole/{1 + k % 30}", None, c); got.append((k > 0, a[0], a[0] == 200 and k > 0 and a[1] != "t" * 1000000))

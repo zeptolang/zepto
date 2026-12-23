@@ -30,9 +30,9 @@ try "a reader holds its version between the requests" slow_holds web.c 'if (work
 try "a reader does not hold what it reads" slow_holds view.c '    at = version_hold(reader, false);
 ' '    at = version_hold(reader, false), version_leave(reader);
 '
-try "what a dead reader held is not taken back" readers_killed workers.c '    view_reader_gone(i);
-' ''
-try "without the template nobody takes it back" template_killed webwork.h 'if (peer_fd(k) < 0) view_reader_gone(k);' ';'
+try "what a dead reader held is not taken back" readers_killed workers.c '    reader_gone(i);
+    if (stops) return;' '    if (stops) return;'
+try "without the template nobody takes it back" template_killed webwork.h 'if (peer_fd(k) < 0) reader_gone(k);' ';'
 try "copies of rows stay when the version changes" same view.c '    forget_all(); // copies of rows of the version before' '    // copies of rows of the version before'
 try "a column has no index in the newer version" same view.c 'if (t->index[c] && !p->by[c].there) store_free(t->index[c]), t->index[c] = 0;' ''
 try "each process has its own hashes" same workers.c '    hash_seed(); // all' '    // all'

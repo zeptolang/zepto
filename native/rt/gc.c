@@ -102,6 +102,9 @@ static u8 *stack_top;
 static RtStack *gc_stacks;
 static i64 hint; // where the search for a free page starts
 u64 rt_held, st_most_held;
+// Other processes count in the limit, too: what they hold is in rt_held, and this brings it up to date. ask: they shall give back what they do not
+// need, and it waits a moment for that (workers.c).
+void (*rt_others)(bool ask);
 extern bool rt_in_route;     // web.c: true while a route runs
 static bool saying;          // an error is being written or a change taken back: that may go beyond the limit
 static u64 own, coming;      // what only the running route held at the last collection; a large block that is about to be made
@@ -154,8 +157,11 @@ void rt_gc_init(u8 *globals, u8 *globals_end, u8 *rtdata, u8 *rtdata_end, void *
 
 // --- the limit for memory (limit.c) ---
 
+void (*rt_not_here)(void); // workers.h
+
 static _Noreturn void oom(bool limit) { // because of the limit, or the system has no more
     static Str last;
+    if (rt_not_here && !saying) rt_not_here(); // main has the last word: the others give back what they can when it asks
     if (saying) { // not even for the text
         saying = false, last = (Str){13, (const u8 *)"out of memory"};
         fail(&last);
@@ -194,6 +200,7 @@ bool rt_reserve(bool on) { // gives what it was
 // May the heap and the requests have so much more from the system? The server itself may use an eighth more than a route.
 static bool fits(u64 bytes) {
     if (saying) return true;
+    if (rt_others) rt_others(false);
     do {
         if (rt_held + bytes <= (rt_in_route ? rt_limit : rt_limit + rt_limit / 8)) return true;
     } while (rt_limit_look());
@@ -225,6 +232,7 @@ static bool worn(void) { return since_gc < rt_limit / 32 && gc_debt - (rt_now() 
 static bool below(const u64 *limit, u64 over, u64 bytes) { // for the tables
     if (saying) return true;
     for (int tried = 0;;) {
+        if (rt_others) rt_others(false);
         if (rt_held + bytes <= *limit + *limit / 8 * over) return true;
         if (rt_limit_look()) continue;
         if (tried == 2) return false;
@@ -261,6 +269,7 @@ static bool too_little(void) {
     return left < rt_limit / 64;
 }
 
+u64 rt_since_gc(void) { return since_gc; }
 static void collect(u64 size) { // before a block of this size is made
     coming = size;
     rt_gc();
@@ -1031,6 +1040,7 @@ static void release(void) {
             rt_held -= ar_top[h], ar_top[h] = 0;
         }
     store_release();
+    if (rt_others) rt_others(true);
 }
 
 static void drain(void) {

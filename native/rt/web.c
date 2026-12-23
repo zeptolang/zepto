@@ -2542,17 +2542,23 @@ static void say_error(void *p) {
     if (rt_route_trace) rt_write_all(2, rt_route_trace->p, rt_route_trace->len);
 }
 
-static Str *lasting(Str *s) { return s && (is_shared(s) || is_shared(s->p)) ? str_new(s->p, s->len) : s; } // also a part of a text
+static bool ends(const void *p) { return is_shared(p) || rt_in_arena(p); }
+static Str *lasting(Str *s) { return s && (ends(s) || ends(s->p)) ? str_new(s->p, s->len) : s; } // also a part of a text
 
-// An answer that waits may not point into the shared rows: they are there only as long as the route runs.
-static void answer_lasts(Answer *a) {
+// With a journal process other requests run while an answer waits for the disk, so it may not point into the shared rows, which are there only
+// as long as the route runs, and it does not keep the memory of its request: with many that wait that would be a lot.
+static Answer *answer_lasts(Answer *was) {
+    Answer *a = rt_alloc(sizeof(Answer), SCAN);
+    *a = *was;
     a->kind = lasting(a->kind), a->body = lasting(a->body);
-    if (!a->headers) return;
+    if (ends(a->wire.p)) a->wire = (Buf){0};
+    if (!a->headers) return a;
     static const Desc sd = {K_STR, 0};
     void *m = map_new((Desc *)&sd, SCAN, SCAN);
     i64 n = *(i64 *)a->headers;
     for (i64 i = 0, j; (j = map_next(a->headers, i, n)) >= 0; i = j + 1) map_set(m, (u64)lasting((Str *)map_key(a->headers, j)), (u64)lasting((Str *)map_val(a->headers, j)));
     a->headers = m;
+    return a;
 }
 
 static void route_over(Coro *co, Answer *a, i64 arena) {
@@ -2585,7 +2591,11 @@ static void route_over(Coro *co, Answer *a, i64 arena) {
             rt_arena_end(arena);
             unread(c, co->req_waits);
         } else {
-            if (view_direct) answer_lasts(a);
+            if (view_on) {
+                rt_arena_on = false;
+                a = answer_lasts(a);
+                rt_arena_end(arena), arena = -1;
+            }
             queue_answer(c, a, a->wait, arena, co->req_head, co->req_http10, co->req_keep10, close, false, co->req_waits);
             rt_arena_on = false;
             rt_arena_cur = -1;
@@ -4156,7 +4166,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
         }
         if (n == 0) stack_pool_trim_idle();
         turn_events = n;
-        if (workers_n) workers_count(nconns);
+        if (workers_n) workers_count(nconns), memory_turn(n == 0 && wait_ns == 1000000000LL);
         for (i64 k = 0; k < n; k++) {
             u64 tag;
             bool rd = false, wr = false, err_hup = false;

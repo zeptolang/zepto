@@ -3,16 +3,18 @@
 #include "files.h"
 #include "gc.h"
 #include "jproc.h"
+#include "limit.h"
 #include "record.h"
 #include "strings.h"
 #include "view.h"
 #include <stdatomic.h>
 
 i64 worker_me, workers_n;
-void (*rt_not_here)(void);
 
 typedef struct Words { // of one process, to be read by all
     _Alignas(128) _Atomic i64 conns;
+    _Atomic u64 held; // what counts in the limit
+    _Atomic i64 gave; // the last time that main has asked, and this reader has given back what it did not need
     i64 did[DIDS];
     _Alignas(128) _Atomic i64 told; // of main: clock_told. INT64_MIN: it is about to look; INT64_MAX: nothing
 } Words;
@@ -93,6 +95,69 @@ void clock_done(void) {
     if (least == INT64_MAX) return;
     least = INT64_MAX, most = INT64_MIN;
     if (!worker_me) atomic_store_explicit(&words[0].told, INT64_MAX, memory_order_release);
+}
+
+// --- the limit for the memory ---
+
+extern void (*rt_others)(bool ask); // gc.c
+void rt_make_room(void);
+u64 rt_since_gc(void);
+static u64 others; // so much of rt_held is what the other processes hold
+static i64 asks;   // how often main has asked
+static void rest(i64 us);
+
+static u64 say_held(void) { // and what is left is what this process holds
+    rt_held -= others, others = 0;
+    if ((i64)rt_held < 0) rt_held = 0; // a reader has given back what it had from the fork: that was not counted
+    atomic_store_explicit(&words[worker_me].held, rt_held, memory_order_relaxed);
+    return rt_held;
+}
+
+static void add_others(void) {
+    for (i64 i = 0; i < workers_n; i++)
+        if (i != worker_me) others += atomic_load_explicit(&words[i].held, memory_order_relaxed);
+    rt_held += others;
+}
+
+static void ask_readers(void) {
+    static i64 not_before;
+    i64 now = rt_now(), want = 0;
+    if (now < not_before) return;
+    bool was = rt_reserve(true); // a message may need a few bytes
+    asks++;
+    for (i64 i = 1; i < workers_n; i++)
+        if (peer_fd(i) >= 0 && atomic_load_explicit(&words[i].held, memory_order_relaxed) > 1 << 19) want++, peer_send(i, &(Msg){.kind = MSG_ROOM, .who = asks}, -1, 0);
+    rt_reserve(was);
+    for (i64 k = 0; want && k < 50; k++) { // who is in a route does not hear it before that ends
+        rest(100);
+        i64 gave = 0;
+        for (i64 i = 1; i < workers_n; i++) gave += atomic_load_explicit(&words[i].gave, memory_order_acquire) == asks;
+        if (gave >= want) break;
+    }
+    not_before = rt_now() + (want ? 20000000 : 0); // main does nothing else meanwhile
+}
+
+static void memory_look(bool ask) {
+    if (!workers_n) return;
+    say_held();
+    if (ask && !worker_me) ask_readers();
+    add_others();
+}
+
+void memory_gave(i64 no) {
+    rt_make_room();
+    memory_look(false);
+    atomic_store_explicit(&words[worker_me].gave, no, memory_order_release);
+}
+
+void memory_turn(bool rests) {
+    static u64 made; // when it rested last
+    memory_look(false);
+    if (!worker_me) return;
+    if (rests ? rt_made() == made : rt_held <= rt_limit_grow || rt_since_gc() < rt_limit / 256) return;
+    rt_make_room();
+    memory_look(false);
+    made = rt_made();
 }
 
 // --- a message with a descriptor ---
@@ -298,6 +363,11 @@ bool peer_next(i64 i, Msg *m, i64 *fd, const u8 **p) {
     return false;
 }
 
+void reader_gone(i64 i) { // it has died, and the template cannot say so
+    view_reader_gone(i);
+    atomic_store_explicit(&words[i].conns, 0, memory_order_relaxed), atomic_store_explicit(&words[i].held, 0, memory_order_relaxed);
+}
+
 i64 workers_reader(void) {
     i64 best = 0;
     for (i64 i = 1; i < workers_n; i++)
@@ -353,6 +423,8 @@ static bool fork_reader(i64 i, i64 main_fd) { // true in the reader
         for (i64 k = 0; k < workers_n; k++) close_(&slots[k].life);
         fds_close(&ends), sys_close(main_fd), sys_close(pair[0]), sys_close(life[0]);
         worker_me = i;
+        rt_held = others = 0;
+        rt_others = memory_look;
         peers_make(1), peer_at(0, pair[1]);
         return true;
     }
@@ -372,8 +444,7 @@ static void reader_ended(i64 i, bool stops) {
     while (sys_call(260, 7, s->pid, (i64)&st, 0, 0, 0, 0) == -E_INTR) {} // wait4
     close_(&s->life);
     s->pid = 0;
-    view_reader_gone(i);
-    atomic_store_explicit(&words[i].conns, 0, memory_order_relaxed);
+    reader_gone(i);
     if (stops) return;
     s->quick = now - s->born < 1000000000 ? s->quick + 1 : 0;
     s->next = now + (s->quick < 3 ? 0 : s->quick < 6 ? 100000000 : 1000000000); // or a fault at the start would keep a core busy
@@ -418,13 +489,15 @@ void workers_start(void (*child)(void)) {
     workers_n = worker_me = template_pid = 0;
     i64 n = workers_wanted();
     i32 s[2];
+    rt_others = 0;
     if (n < 2) return;
     i64 m = rt_os == 0 ? sys_linux(222, 0, (i64)sizeof(Words) * n, 3, 0x21, -1, 0) : sys_darwin(197, 0, (i64)sizeof(Words) * n, 3, 0x1001, -1, 0);
     if ((m < 0 && m > -4096) || !two_sockets(s)) fail(S("the system refuses the memory or the descriptors for several workers"));
     words = (Words *)m, least = INT64_MAX, most = INT64_MIN;
     atomic_store_explicit(&words[0].told, INT64_MAX, memory_order_relaxed);
     hash_seed(); // all must find the same places in the shared trees
-    workers_n = n;
+    workers_n = n, others = 0;
+    rt_others = memory_look;
     i64 pid = rt_fork();
     if (pid < 0) fail(rt_sprintf("the system refuses another process: %s", rt_errno_text(-pid)));
     if (pid == 0) {
@@ -432,6 +505,8 @@ void workers_start(void (*child)(void)) {
         // They end with main and not before: what stops main (also Ctrl-C in a terminal) is not for them.
         ignore_signal(1), ignore_signal(2), ignore_signal(3), ignore_signal(15);
         child();
+        rt_others = 0; // it holds next to nothing, and speaks for nobody
+        rt_make_room(); // what reading the data has left behind would go into every reader
         template_runs(s[1]);
         return;
     }
@@ -440,8 +515,10 @@ void workers_start(void (*child)(void)) {
     peers_make(n), peer_at(0, s[0]);
 }
 
-void rest_a_moment(void) {
-    i64 t[2] = {0, rt_os == 0 ? 20000000 : 20000};
+void rest_a_moment(void) { rest(20000); }
+
+static void rest(i64 us) {
+    i64 t[2] = {0, rt_os == 0 ? us * 1000 : us};
     if (rt_os == 0) sys_linux(101, (i64)t, 0, 0, 0, 0, 0); // nanosleep
     else sys_darwin(93, 0, 0, 0, 0, (i64)t, 0);            // select
 }
@@ -463,8 +540,9 @@ void workers_end(void) {
     while (sys_call(260, 7, template_pid, (i64)&st, 0, 0, 0, 0) == -E_INTR) {}
 #ifdef ZEPTO_RUNTIME_TESTS
     if (env_(S("ZEPTO_TEST_COUNTS")))
-        for (i64 i = 0; i < workers_n; i++) rt_err_str(rt_sprintf("process %d: answered %d, passed on %d, left %d\n", i, words[i].did[DID_ANSWER], words[i].did[DID_PASS], words[i].did[DID_LEAVE]));
+        for (i64 i = 0; i < workers_n; i++) rt_err_str(rt_sprintf("process %d: answered %d, passed on %d, left %d, holds %d KB\n", i, words[i].did[DID_ANSWER], words[i].did[DID_PASS], words[i].did[DID_LEAVE], (i64)(words[i].held >> 10)));
 #endif
     sys_munmap(words, sizeof(Words) * (u64)workers_n);
     words = 0, workers_n = template_pid = 0;
+    rt_others = 0, rt_held -= others, others = 0;
 }

@@ -395,6 +395,31 @@ def first_ones(exe, test, w):
         a = at_once(6, one); check(kinds(a) == {200}, "the first requests of all", a); most = max([most] + [x[1] for x in a if isinstance(x, tuple)]); p.terminate(); check(p.wait(20) == 0, "the end")
     return f"{20 * ROUNDS} starts, the first answers after at most {most * 1000:.0f} ms"
 
+def memory_of(s): # MB of all processes together: what several have counts once (Linux)
+    kb = 0
+    for k in (s.p.pid, *s.kids, *readers(s)):
+        try: kb += int(re.search(r"Pss:\s*(\d+)", open(f"/proc/{k}/smaps_rollup").read())[1])
+        except OSError: pass
+    return kb / 1024
+
+def limited(exe, test, w):
+    """One limit for all processes: tables that fill 5/8 of it, and routes that need an eighth each. What one process can do, several can, too, and none gets more than the limit allows."""
+    out = []
+    for n in (MANY, 1, 0) if w else ():
+        s = Server(test, folder("limited"), n, ZEPTO_MEMORY="64M", ZEPTO_TEST_COUNTS=1); s.add("one")
+        for i in range(40): a = s.add(f"k{i}", text="t" * 1000000); assert a[0] == 201, a
+        end = time.time() + 2 * ROUNDS ** .5; most = [0]; good = [0, 0]; other = []
+        def one(k):
+            c = s.conn(); i = 0
+            while time.time() < end:
+                i += 1; a = s.ask("GET", f"/heap/1?mb=8", None, c) if k > 1 else s.ask("POST", f"/text/{2 + i % 40}?size={1000000 + i}", {}, c); good[k > 1] += a[0] == 200
+                if a[0] != 200: other.append((k > 1, a))
+        def look():
+            while LINUX and time.time() < end: most[0] = max(most[0], memory_of(s)); time.sleep(.02)
+        t = threading.Thread(target=look); t.start(); a = at_once(8, one); t.join(); check(a == [None] * 8, f"{n}: clients", a); check(most[0] < 64 * 20 / 16 + 8, f"{n}: more memory than the limit allows: {most[0]:.0f} MB")
+        check(len(other) * 100 < sum(good), f"{n}: {len(other)} of {sum(good)} refused", other[:2]); s.stop(); held = re.findall(r"holds (\d+) KB", s.said()); out.append(f"{n}: {good[0]} changes, {good[1]} reads, {len(other)} refused, {most[0]:.0f} MB, hold at the end {held}")
+    return "; ".join(out)
+
 def serve_twice(exe, test, w):
     """serve() again with another folder: new processes, that see what main has done in between."""
     cpu = "arm64" if platform.machine() in ("arm64", "aarch64") else "amd64"; two = f"{BOX}/twice"
@@ -489,7 +514,7 @@ try:
     cpu = "arm64" if platform.machine() in ("arm64", "aarch64") else "amd64"; exes = []
     for rt, name in ((RT, "service"), (RT_TEST, "service-test")):
         exes.append(f"{BOX}/{name}"); subprocess.run([ZC, "build", HERE + "/service.zepto", "-o", exes[-1], "--target", f"{'linux' if LINUX else 'darwin'}/{cpu}", "--rt", rt, "--tls", os.path.dirname(RT) + "/tls_arm64.elf"], check=True)
-    for f in (order, failing, once, twice, big_lines, piles, bell, gone, full, closed, mixed, rewritten, stopped, journal_killed, server_killed, in_turn, clocks, tokens, stop_slow, first_ones, serve_twice, slow_holds, main_killed, template_killed, readers_killed):
+    for f in (order, failing, once, twice, big_lines, piles, bell, gone, full, closed, mixed, rewritten, stopped, journal_killed, server_killed, in_turn, clocks, tokens, stop_slow, first_ones, limited, serve_twice, slow_holds, main_killed, template_killed, readers_killed):
         if ONLY and f.__name__ != ONLY: continue
         for w in (MANY, 0):
             t = time.time(); n = len(bad)

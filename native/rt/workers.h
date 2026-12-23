@@ -26,7 +26,7 @@ void workers_end(void);  // main: ends those that are left. Then all are gone, a
 void workers_hello(void); // a reader: waits until main knows it. Before that it holds no version: if the template died now, nobody would take that back
 
 // In a reader, while a route runs: throws the run away, and main runs the route. For what only one process can do right. Otherwise 0.
-extern void (*rt_not_here)(void);
+extern void (*rt_not_here)(void); // gc.c
 static inline void only_in_main(void) {
     if (rt_not_here) rt_not_here();
 }
@@ -45,6 +45,12 @@ void clock_done(void);                // main: the run has ended or waits, and w
 extern i64 clock_at; // in a reader: the moment of this run (rt_now), 0 if it has not looked
 #endif
 
+// Memory. The limit is for all of them together: each says what it holds, and rt_held has the sum of all. What a reader has got with the fork is
+// not counted: it is main's until somebody writes to it. A reader that finds no room leaves the route to main, and main asks the readers for
+// what they do not need before it refuses anything.
+void memory_gave(i64 no);     // a reader: main has asked
+void memory_turn(bool rests); // in each turn of the loop. rests: there was nothing to do for a whole second
+
 enum { DID_ANSWER, DID_PASS, DID_LEAVE, DIDS }; // requests that this process has answered, given to another one, and begun in vain
 void workers_did(i64 what);
 
@@ -54,7 +60,7 @@ bool workers_least(void); // nobody has less than this process
 i64 workers_reader(void); // main: the reader with the fewest, or 0 if there is none
 
 // Messages. For main, 0 is the template and 1 to workers_n - 1 are the readers; for a reader, 0 is main.
-enum { MSG_CONN = 1, MSG_STOP, MSG_READER, MSG_HELLO, MSG_TOOK };
+enum { MSG_CONN = 1, MSG_STOP, MSG_READER, MSG_HELLO, MSG_ROOM, MSG_TOOK };
 enum { CONN_POSTED = 1, CONN_MUST = 2 };
 typedef struct Msg {
     i64 kind, n; // n bytes come with it
@@ -71,5 +77,6 @@ bool peer_waits(i64 i);      // there is something left to send
 void peer_flush(i64 i);
 bool peer_read(i64 i);       // what there is. False: the other side has ended; what has come before can still be taken
 bool peer_next(i64 i, Msg *m, i64 *fd, const u8 **p); // the next whole message. p is good until the next call for a peer
+void reader_gone(i64 i);     // takes back what a dead reader held. No other one may have its number yet
 void peer_gone(i64 i);       // closes the socket and what was on its way
 #endif

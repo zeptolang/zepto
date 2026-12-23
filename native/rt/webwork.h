@@ -123,6 +123,7 @@ static void on_peer(i64 i, bool writes) {
     for (const u8 *p; peer_next(i, &m, &fd, &p);) {
         if (m.kind == MSG_CONN) conn_taken(&m, fd, p);
         else if (m.kind == MSG_STOP) stop_serving();
+        else if (m.kind == MSG_ROOM) memory_gave(m.who);
         else if (m.kind == MSG_READER) reader_new(m.who, fd);
     }
     if (there) return poll_peer(i, false);
@@ -130,7 +131,7 @@ static void on_peer(i64 i, bool writes) {
     peer_gone(i); // a reader: the template starts another one, and takes back what this one held
     if (i == 0 && !shutting) rt_err_str(S("the process that starts readers has ended: none of them is replaced from here on\n"));
     for (i64 k = 1; peer_fd(0) < 0 && k < workers_n; k++) // without it that is left to main
-        if (peer_fd(k) < 0) view_reader_gone(k);
+        if (peer_fd(k) < 0) reader_gone(k);
 }
 
 // In each process that serves beside main, first of all.

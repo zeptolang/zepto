@@ -543,6 +543,19 @@ void rt_arena_end(i64 h) {
     if (rt_arena_cur == h) rt_arena_cur = -1;
 }
 
+// For a block that only makes something faster: would rt_alloc(bytes) succeed? It asks for a little more than that and collects
+// nothing, so it says no before the memory is really full. A block below 1 MB is not worth the question.
+bool rt_plenty(u64 bytes) {
+    if (bytes < 1 << 20) return true;
+    i64 cur = rt_arena_on ? rt_arena_cur : -1;
+    do {
+        // what this request holds is at most all that was alive or has been made since
+        bool one = !rt_in_route || live_bytes + since_gc + (cur < 0 ? 0 : ar_used[cur]) + bytes <= rt_limit_one;
+        if (one && rt_held + bytes + ARENA_BYTES + rt_limit / 32 <= bound()) return true;
+    } while (rt_limit_look());
+    return false;
+}
+
 // The current request goes on beyond what its arena ever had: the system is asked in steps of 1 MB. An arena frees nothing,
 // so all of it counts as held, garbage too: it may be a quarter of what the request may have, then the heap goes on.
 static bool arena_grow(i64 h, u64 used) {

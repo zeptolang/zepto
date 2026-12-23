@@ -1,0 +1,6 @@
+# Two values of a variant named `chr` are compared as characters: "chr: 4308516864 is not a code point". New since 0.2.7.
+enum Key { chr(s: str, times: int), other }
+
+fn main() {
+    print(chr("a", 2) == chr("a", 2), chr("a", 2) == chr("b", 2), chr("a", 2) == other)
+}

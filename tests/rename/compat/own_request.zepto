@@ -1,0 +1,8 @@
+# An own Request as a parameter of a route: 0.2.7 filled its first part with "GET" without a word.
+struct Request { path: str, method: str }
+
+route GET "/a" (req: Request) -> str { return req.path }
+
+test "own" { print(call("GET", "/a").body) }
+
+fn main() {}

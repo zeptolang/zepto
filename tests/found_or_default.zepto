@@ -64,7 +64,33 @@ fn kept(m: {str: str}, d: str, out: [str]) -> str {
     return x + y
 }
 
+# The same, but the value is looked up by the caller and the pieces are made here.
+fn pieces(s: str) -> str {
+    let x = s
+    let y = x
+    while len(x) > 1 { x = x[1:] }
+    return x + y
+}
+
+fn grown(s: big) -> big {
+    let x = s
+    for i in range(3) {
+        let y = x
+        for j in range(2) { x = x * 3 + j }
+        if x < y { return y }
+    }
+    return x
+}
+
+fn hand_on(m: {str: str}, k: str) -> str { return pieces(m.get(k) ?? "none") }
+
 fn main() {
+    let m = {"k": "abcdefgh", "b": "xyz"}
+    let n = {"k": big(10) ** 20}
+    print(pieces(m["k"]), pieces(m.get("q") ?? "none"), hand_on(m, "b"), hand_on(m, "c"))
+    print(grown(n["k"]), grown(n.get("q") ?? big(7)))
+    fn inner(x: str) -> str { return pieces(x) + (m.get("b") ?? "") }
+    print(inner(m["k"]), inner(m.get("q") ?? "none"))
     print(trim({"path": "/a/b//"}), trim({"a": "b"}))
     print(count({"k": "abc"}), count({"a": "b"}))
     print(field({"home": Page("start", "///index")}), field({"a": Page("b", "/c")}))

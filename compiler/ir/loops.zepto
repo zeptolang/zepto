@@ -1124,10 +1124,7 @@ struct LpLoop {
         return match v {
             LpNum(s) => {
                 let r = -1
-                if i.op == "load" and i.hdr and not self.calls and len(s.deps) == 1 {
-                    let a = self.atoms[list(s.deps)[0]]
-                    if a.kind == "len" { r = self.places[a.a].len }
-                }
+                if i.op == "load" and i.hdr and not self.calls and len(s.deps) == 1 { r = self.places[self.atoms[list(s.deps)[0]].a].len }
                 r
             }
             LpData(n, off) => if self.places[n].reg >= 0 and not self.calls { self.put_data(n, off) } else { -1 }

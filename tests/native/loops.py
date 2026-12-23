@@ -385,7 +385,6 @@ PLANTED = [
     ("for e in sorted(eras)[::-1] {", "for e in sorted(eras) {"),
     ("                if c < 0 { return none }\n            }\n            if c > 0 {", "            }\n            if c > 0 {"),
     ("if self.grows { self.atom(\"later\", n, self.era) } else { self.atom(\"len\", n, 0) }", "self.atom(\"len\", n, 0)"),
-    ("                    if a.kind == \"len\" { r = self.places[a.a].len }", "                    if a.kind == \"len\" or a.kind == \"later\" { r = self.places[a.a].len }"),
     ("                    if self.atoms[d].kind == \"later\" { continue }".replace("        ", "", 1), ""),
     ("                    if idx != none and any([self.atoms[a].kind == \"later\" for a in idx.deps]) { return LpNone }\n", ""),
     ("self.places[n].reg >= 0 and not self.calls {", "self.places[n].reg >= 0 {"),

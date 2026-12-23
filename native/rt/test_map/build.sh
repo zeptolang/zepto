@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds one of the programs next to it with the runtime's map.c (or another version of it), without core.c.
 #   build.sh OUT SOURCE.c [MAP.c [flags]]         on Linux (gcc) and on a Mac (clang)
+#   OBJS=DIR                                      keeps the objects of all other files there, for many versions of map.c
 here=$(cd "$(dirname "$0")" && pwd)
 out=$1 src=$2 map=${3:-$here/../map.c}
 [ $# -gt 3 ] && shift 3 || shift $#
@@ -21,5 +22,16 @@ list=$(echo "$files" | sed 's/^|//')
 IFS=' '
 set -- $FLAGS "$@"
 IFS='|'
-exec_list=$list
-cc "$@" -I"$here/.." -I"$here" -o "$out" "$here/$src" "$t/map.c" ${gc:+"$gc"} ${gc:+"$here/../store.c"} $exec_list -lm
+if [ -n "$OBJS" ]; then # all but map.c is compiled once, into this folder
+    if [ ! -d "$OBJS" ]; then
+        mkdir "$OBJS"
+        for f in "$here/$src" ${gc:+"$gc"} ${gc:+"$here/../store.c"} $list; do
+            cc "$@" -I"$here/.." -I"$here" -c "$f" -o "$OBJS/$(basename "$f").o" || exit 1
+        done
+    fi
+    set +f
+    IFS=' '
+    cc "$@" -I"$here/.." -I"$here" -o "$out" "$t/map.c" "$OBJS"/*.o -lm
+    exit
+fi
+cc "$@" -I"$here/.." -I"$here" -o "$out" "$here/$src" "$t/map.c" ${gc:+"$gc"} ${gc:+"$here/../store.c"} $list -lm

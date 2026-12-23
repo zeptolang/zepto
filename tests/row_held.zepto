@@ -193,7 +193,7 @@ fn values() {
     b = fresh()
     same("field of an element", str(b.parts[poke(b, "parts") + 1].qty), "22")
     b = fresh()
-    same("slice", str(b.xs[poke(b):]), "[1, 2, 3]")
+    same("slice", str(b.xs[poke(b):]), "[50, 50, 1, 2, 3]")
     b = fresh()
     same("get", str(b.m.get("b", poke(b, "m"))), "22")
     b = fresh()

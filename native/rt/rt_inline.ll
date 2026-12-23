@@ -4694,13 +4694,13 @@ declare hidden i64 @sys_unlink(ptr) nounwind
 ;;@table_add
 declare hidden ptr @table_add(ptr readonly, ptr readonly) nounwind
 ;;@table_after
-declare hidden void @table_after(ptr readonly, ptr) nounwind
+declare hidden void @table_after(ptr readonly, ptr readnone) nounwind
 ;;@table_all
 declare hidden ptr @table_all(ptr readonly, i64, ptr readonly) nounwind
 ;;@table_before
 declare hidden void @table_before(ptr readonly, ptr) nounwind
 ;;@table_before_held
-declare hidden void @table_before_held(ptr readonly, ptr) nounwind
+declare hidden i1 @table_before_held(ptr readonly, ptr) nounwind
 ;;@table_broken
 declare hidden i1 @table_broken(ptr readonly, ptr writeonly, ptr writeonly, ptr writeonly) nounwind
 ;;@table_collisions
@@ -4727,7 +4727,7 @@ define available_externally hidden i64 @table_last(ptr readonly %0) nofree norec
   ret i64 %4
 }
 ;;@table_let_go
-declare hidden void @table_let_go(ptr readonly, ptr) nounwind
+declare hidden void @table_let_go(ptr readonly, ptr readnone) nounwind
 ;;@table_list
 declare hidden ptr @table_list(ptr readonly) nounwind
 ;;@table_load

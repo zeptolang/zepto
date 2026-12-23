@@ -125,15 +125,26 @@ fn let_go(g: NG) {
     g.rt("table_let_go", none, [table_addr(g, h.table), h.row])
 }
 
-# hold_ends_in_change: the change for which the row was held begins; table_after ends it.
-fn hold_ends_in_change(g: NG) {
+# hold_ends_in_change: the change for which the row was held begins; table_after ends it. The result is whether the parts are
+# still those of the row: if the route has waited meanwhile, the program looks for them again.
+fn hold_ends_in_change(g: NG) -> int {
     let h = g.holds.pop()
-    g.rt("table_before_held", none, [table_addr(g, h.table), h.row])
+    return g.rt("table_before_held", ty_bool, [table_addr(g, h.table), h.row])
+}
+
+# column_in is the column at which x, a part of a row, starts: row.grid in row.grid[i].n.
+fn column_in(g: NG, x: Expr) -> Expr {
+    return match x {
+        Index(_, inner, _) | Unwrap(_, inner) => column_in(g, inner)
+        Field(_, inner, _, _) => if expr_table(g, inner) != none { x } else { column_in(g, inner) }
+        _ => fail("native: internal error: column_in")
+    }
 }
 
 # of_held_row works out an element of x, a part of a row, while the row is held: the index may change it.
 fn of_held_row(g: NG, x: Expr, value: fn() -> NVal) -> NVal {
-    let held = row_of(g, x, [], x)!
+    let col = column_in(g, x)  # the indexes on the way to x may change it too
+    let held = row_of(g, col, [], col)!
     hold_row(g, held)
     let v = value()
     row_done(g, held)
@@ -367,14 +378,39 @@ fn in_row_call(g: NG, e: Expr, t: Type) -> NVal {
             let argv = g.argv(e)
             let row_changes = g.c.in_row_calls[expr_key(e)]
             let holds = hold_key(e, "") in g.c.row_holds  # the part is what it was before the arguments ran, also if they change the row
-            let held = if row_changes or holds { row_of(g, argv[0], if holds { [] } else { argv[1:] }, argv[0]) } else { none }
+            let waits = hold_key(e, "?") in g.c.row_holds
+            let held: RowHeld? = none
+            if holds and not row_changes {
+                let col = column_in(g, argv[0])  # the indexes on the way may change the row too
+                held = row_of(g, col, [], col)
+            } elif row_changes {
+                held = row_of(g, argv[0], if holds and not waits { [] } else { argv[1:] }, argv[0])
+            }
             if holds { hold_row(g, held!) }
             let a = g.operands(argv)
-            if held != none and part_again(g, held) { a[0] = g.expr(argv[0]) }
-            row_done(g, held)
+            if held != none and not holds and part_again(g, held) { a[0] = g.expr(argv[0]) }
+            if not waits { row_done(g, held) }
             let is_method = info != none and info.method != none
             if held != none and row_changes {
-                if holds { hold_ends_in_change(g) } else { g.rt("table_before", none, [table_addr(g, held.table), held.row]) }
+                if holds {
+                    let same = hold_ends_in_change(g)
+                    if waits {
+                        let part = g.reg(a[0].t)
+                        g.mov(part, a[0].r)
+                        let again = g.new_block()
+                        let go = g.new_block()
+                        g.br(same, go, again)
+                        g.enter(again)
+                        part_again(g, held)
+                        g.mov(part, g.expr(argv[0]).r)
+                        g.jmp(go)
+                        g.enter(go)
+                        a[0] = NVal(part, a[0].t)
+                        row_done(g, held)
+                    }
+                } else {
+                    g.rt("table_before", none, [table_addr(g, held.table), held.row])
+                }
                 if is_method or callee_name(callee) not in ["append", "extend", "setdefault"] {
                     note_move(g, held.row, held.table, held.col, argv[0], g.vty(argv[0]))
                 }

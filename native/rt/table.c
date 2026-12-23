@@ -478,11 +478,15 @@ static void no_changes(void) {
     tx.open = 0, tx.nopen = tx.capopen = 0;
 }
 
-static void change_over(void) { // the one that began last
-    struct Change *x = &tx.open[--tx.nopen];
+static void nothing_open(struct Change *x) { // the change or the hold is over, and its place on the list stays
     if (x->k && --x->k->open <= 1) parts_drop(x->k->parts), x->k->parts = 0; // no other one can be refused inside of one
     parts_drop(x->held);
-    if (tx.nopen == 0) no_changes();
+    *x = (struct Change){0};
+}
+
+static void change_over(void) { // the one that began last
+    nothing_open(&tx.open[tx.nopen - 1]);
+    if (--tx.nopen == 0) no_changes();
 }
 
 // The rows that the program is changing may hold the only pointers to new values.
@@ -1106,12 +1110,18 @@ void table_let_go(TableDecl *d, Row r) {
     else change_over();
 }
 
-void table_before_held(TableDecl *d, Row r) {
+bool table_before_held(TableDecl *d, Row r) {
     alive(d, r);
-    if (tx.nopen > 0 && tx.open[tx.nopen - 1].k) return; // what has changed the row meanwhile has begun it
-    table_let_go(d, r);
-    table_before(d, r);
+    bool held = tx.nopen > 0;
+    if (held && tx.open[tx.nopen - 1].k) tx.open[tx.nopen - 1].hold = 0; // what has changed the row meanwhile has begun it
+    else {
+        table_let_go(d, r);
+        table_before(d, r);
+    }
+    return held;
 }
+
+static Wrong finish(Table *t, Rec *k);
 
 // Gives a row that is held blocks of its own. Who held it keeps those that it had: a copy from here on.
 static void leave_parts(Table *t, Row r) {
@@ -1135,20 +1145,24 @@ i64 tables_wait(void) {
     i64 n = tables_changing();
     for (i64 i = 0; i < tx.nopen; i++)
         if (tx.open[i].k && !tx.open[i].hold) return -1;
-    while (tx.nopen > 0) {
-        struct Change *x = &tx.open[tx.nopen - 1];
+    for (i64 i = tx.nopen - 1; i >= 0; i--) { // if one of them fails, the others are still there to be let go
+        struct Change *x = &tx.open[i];
         Row r = x->hold;
         Table *t = x->t;
-        if (x->k) {
-            table_after(t->d, r);
+        Rec *k = x->k;
+        if (k) {
+            Wrong w = finish(t, k);
+            nothing_open(x);
+            if (w.what) refuse_wrong(t, w);
             continue;
         }
+        nothing_open(x);
         bool there = r && by_id(t, (i64)r[0]) == r && !(REC(r) && REC(r)->open);
-        change_over();
-        for (i64 i = 0; there && i < tx.nopen; i++) // one time is enough
-            if (tx.open[i].hold == r) there = false;
+        for (i64 j = 0; there && j < i; j++) // one time is enough
+            if (tx.open[j].hold == r) there = false;
         if (there) leave_parts(t, r);
     }
+    no_changes();
     tx.past = 0;
     return n;
 }
@@ -1191,10 +1205,53 @@ static void take_back(Table *t, Rec *k) {
     rt_reserve(false);
 }
 
+// The end of a change inside of another one: what it did is the row's state, or it is taken back.
+static Wrong end_inside(Table *t, Rec *k) {
+    TableDecl *d = t->d;
+    if (!pack_row(t, k->r, k->was, k->gave, k->spare)) rt_no_memory();
+    Wrong w = settle(t, k);
+    if (w.what) take_back(t, k);
+    else { // the change is made: its end does not fail for the few words that this takes
+        rt_reserve(true);
+        parts_drop(k->parts), k->parts = 0;
+        parts_apart(tx.open[tx.nopen - 1].held, d->row, d->ncols, k->r, k->spare, k->was); // row.tags = xs shares nothing with xs, here neither
+        if (k->open > 2) k->parts = parts_of(d->row, d->ncols, k->r); // the one around it may still be refused
+        rt_reserve(false);
+    }
+    return w;
+}
+
+// The end of the change around all others of its row.
+static Wrong finish(Table *t, Rec *k) {
+    Row r = k->r;
+    Wrong w = {.what = NO_MEMORY};
+    if (pack_row(t, r, k->was, k->gave, k->spare)) {
+        memcpy(r, k->spare, 8 * t->d->ncols);
+        w = check_row(t, r);
+        if (!w.what && !((!larger(t, k->was, r) || rt_may_grow()) && refile(t, k, false))) w.what = NO_MEMORY;
+        if (w.what) drop_values(t, r, k->was, 0, UNSEEN);
+    }
+    k->filed = r;
+    if (w.what) memcpy(r, k->was, 8 * t->d->ncols); // refused, also for a program that catches 409: as it was, or as the last change that ended inside of this one left it
+    else drop_values(t, k->was, r, k->old, SHARED_SEEN);
+    return w;
+}
+
+// The change that began last is inside of another one, and that one is only there because the row is held.
+static bool in_a_hold(Rec *k) {
+    i64 i = 0;
+    while (tx.open[i].k != k) i++;
+    return k->open == 2 && tx.open[i].hold;
+}
+
 void table_give_up(i64 changing) {
     while (tx.nopen > 0 && tx.past + tx.nopen > changing) {
         Rec *k = tx.open[tx.nopen - 1].k;
-        if (k && k->open > 1) {
+        if (k && k->open > 1 && in_a_hold(k)) {
+            rt_reserve(true); // nobody around it checks what it has done until here
+            end_inside(k->t, k);
+            rt_reserve(false);
+        } else if (k && k->open > 1) {
             rt_reserve(true);
             parts_apart(tx.open[tx.nopen - 1].held, k->t->d->row, k->t->d->ncols, k->r, 0, 0);
             rt_reserve(false);
@@ -1224,35 +1281,9 @@ void table_after(TableDecl *d, Row r) {
         if (tx.nopen && !k) change_over();
         return;
     }
-    Wrong w = {0};
-    if (k->open > 1) { // a method of a part of the row has changed the row, and goes on with its part
-        if (!pack_row(t, r, k->was, k->gave, k->spare)) rt_no_memory();
-        w = settle(t, k);
-        if (w.what) take_back(t, k);
-        else { // the change is made: its end does not fail for the few words that this takes
-            rt_reserve(true);
-            parts_drop(k->parts), k->parts = 0;
-            parts_apart(tx.open[tx.nopen - 1].held, d->row, d->ncols, r, k->spare, k->was); // row.tags = xs shares nothing with xs, here neither
-            if (k->open > 2) k->parts = parts_of(d->row, d->ncols, r); // the one around it may still be refused
-            rt_reserve(false);
-        }
-        change_over();
-        if (w.what) refuse_wrong(t, w);
-        return;
-    }
-    if (pack_row(t, r, k->was, k->gave, k->spare)) {
-        memcpy(r, k->spare, 8 * d->ncols);
-        w = check_row(t, r);
-        if (!w.what && !((!larger(t, k->was, r) || rt_may_grow()) && refile(t, k, false))) w.what = NO_MEMORY;
-        if (w.what) drop_values(t, r, k->was, 0, UNSEEN);
-    } else w.what = NO_MEMORY;
+    Wrong w = k->open > 1 ? end_inside(t, k) : finish(t, k); // inside: a method of a part of the row has changed it, and goes on with its part
     change_over();
-    k->filed = r;
-    if (w.what) { // refused, also for a program that catches 409: the row is as it was, or as the last change that ended inside of this one left it
-        memcpy(r, k->was, 8 * d->ncols);
-        refuse_wrong(t, w);
-    }
-    drop_values(t, k->was, r, k->old, SHARED_SEEN);
+    if (w.what) refuse_wrong(t, w);
 }
 
 // The rows that a delete takes with it, first in the order in which they are found.

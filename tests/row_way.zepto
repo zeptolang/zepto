@@ -1,0 +1,84 @@
+# What an index, a slice or an argument changes on the way: the list is found first, as in Python, and then the index is worked out.
+
+struct P { t: [int] = [] }
+table B { ps: [P] = [], g: [[int]] = [], m: {str: [int]} = {} }
+
+fn rep(b: B) -> int {
+    b.ps = [P([100])]
+    b.g = [[100]]
+    b.m = {"a": [100]}
+    return 1
+}
+
+fn grow(b: B) -> int {
+    b.g[1].insert(0, 7)
+    b.g[1].insert(0, 8)
+    return 0
+}
+
+fn mb() -> B {
+    return B.add(ps=[P([1]), P([2, 3])], g=[[1], [2, 3]], m={"a": [1], "b": [2, 3]})
+}
+
+fn key(b: B) -> str {
+    rep(b)
+    return "b"
+}
+
+fn on_the_way() {
+    let b = mb()
+    print(b.ps[rep(b)].t[rep(b):])
+    b = mb()
+    print(b.ps[rep(b)].t[rep(b)])
+    b = mb()
+    print(b.g[rep(b)][0], b.g)
+    b = mb()
+    print(b.g[rep(b)][:1], b.g)
+    b = mb()
+    print(b.m[key(b)][1:], b.m)
+    b = mb()
+    print(b.m[key(b)][rep(b)], b.m)
+    b = mb()
+    print(b.g[1][grow(b)], b.g[1][grow(b):], b.g)
+}
+
+struct Part {
+    n: int = 1
+
+    fn bump(self, k: int) -> int {
+        self.n += k
+        return self.n
+    }
+}
+
+table Row { p: Part = Part(), xs: [int] = [1] }
+
+fn run(f: fn() -> int) -> int {
+    return f()
+}
+
+# never called: that a function value somewhere may wait changes nothing here
+fn elsewhere() -> int {
+    return run(() => {
+        sleep(0.0)
+        return 0
+    })
+}
+
+fn waits_elsewhere() {
+    let b = Row.add()
+    print("bump", b.p.bump(run(() => {
+        b.p = Part(100)
+        return 1
+    })), b.p.n)
+    b.xs += [run(() => {
+        b.xs = [100]
+        return 5
+    })]
+    print("+=", b.xs)
+}
+
+fn main() {
+    on_the_way()
+    waits_elsewhere()
+}

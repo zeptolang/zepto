@@ -672,7 +672,7 @@ table_add	ptr	ptr,ptr	nounwind
 table_after	void	ptr,ptr	nounwind
 table_all	ptr	ptr,i64,ptr	nounwind
 table_before	void	ptr,ptr	nounwind
-table_before_held	void	ptr,ptr	nounwind
+table_before_held	i1	ptr,ptr	nounwind
 table_broken	i1	ptr,ptr,ptr,ptr	nounwind
 table_collisions	i64	ptr,ptr	nounwind
 table_count	i64	ptr,i64,ptr	nounwind

@@ -122,11 +122,12 @@ void table_after(TableDecl *t, Row r);
 // and its end gives the row new ones. Who has the address while other code runs that may change the row holds the row: from
 // table_hold to table_let_go the parts stay what and where they are, however often the row changes. That costs next to nothing
 // until something does change it; then a change begins that lasts until table_let_go, which can fail like table_after.
-// table_before_held stands in the place of table_let_go and table_before: the change for which the row was held begins.
+// table_before_held stands in the place of table_let_go and table_before: the change for which the row was held begins. It tells
+// whether the parts are still the row's: if a route has waited meanwhile, the program looks for them again.
 // Holds and changes end in the opposite order in which they began. If the program leaves the code between, it lets go first.
 void table_hold(TableDecl *t, Row r);
 void table_let_go(TableDecl *t, Row r);
-void table_before_held(TableDecl *t, Row r);
+bool table_before_held(TableDecl *t, Row r);
 
 // While a route waits, others may change every row: before it does, tables_wait ends all holds. Who holds a row keeps the
 // parts as they are then, and the row gets others. The result is for tables_go_on, when the route goes on; or it is -1, and

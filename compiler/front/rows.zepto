@@ -374,9 +374,9 @@ fn rows(c: Checker) {
                     seen.add(k)
                     c.borrow(recv)
                     let ch = not method_looks(info.method!)
-                    if changes.holds(info.method!, info.argv, column_of(c, recv), not ch) {
-                        c.row_holds.add(hold_key(e, ""))
-                    }
+                    let r = changes.exprs(info.argv)
+                    if not ch { r.refs.fns.append(info.method!) }  # it is held while the method looks at it too
+                    changes.hold(e, "", column_of(c, recv), changes.all(r), ch)
                     c.in_row_calls[k] = ch
                     if ch {
                         c.call_flags[k] = "IC" + c.call_flags.get(k, "").replace("I", "").replace("C", "")

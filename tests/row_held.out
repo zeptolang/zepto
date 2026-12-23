@@ -26,7 +26,7 @@ same kept 500 2 41
 same index 50 
 same index of a list in a list 50 
 same field of an element 22 
-same slice [1, 2, 3] 
+same slice [50, 50, 1, 2, 3] 
 same get 22 
 same index of 3 
 same count 2 

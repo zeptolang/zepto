@@ -93,6 +93,7 @@ fn infer(c: Checker, e: Expr, want: Type?) -> Type {
                 if bound != none { c.check_to(bound, ty_int, "a slice bound") }
             }
             if t.k == KList or t.k == KStr or t.k == KErr {
+                c.borrow(x)
                 t
             } else {
                 c.err(p, "", f"cannot take a slice of {t.str()}")

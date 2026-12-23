@@ -201,8 +201,15 @@ fn expr_data(g: NG, e: Expr, t: Type) -> NVal {
             return index_expr(g, e, x, ie, t)
         }
         Slice(_, x, lo, hi, step) => {
-            if hold_key(e, "[") in g.c.row_holds { return of_held_row(g, x, () => slice_expr(g, x, lo, hi, step, t)) }
-            return slice_expr(g, x, lo, hi, step, t)
+            let v = if hold_key(e, "[") in g.c.row_holds {
+                of_held_row(g, x, () => slice_expr(g, x, lo, hi, step, t))
+            } else {
+                slice_expr(g, x, lo, hi, step, t)
+            }
+            if g.c.borrowed.get(expr_key(x), false) and t.k == KList and copyable(t.elem()) and row_field_info(g, x) != none {
+                return g.unword(g.rt("value_copy", ty_int, [made_by_rt(g, t), g.word(v)]), t)  # what is in it is the row's
+            }
+            return v
         }
         Field(_, x, name, _) => return field_expr(g, e, x, name, t)
         Match(_, x, arms) => return gen_match(g, t, x, arms)
@@ -853,10 +860,25 @@ fn assign_op(g: NG, p: Pos, target: Expr, op: str, x: Expr, held: RowHeld?) {
             let to = pl.get()
             let list = if ot.k == KOpt { g.unwrap(to).r } else { to.r }
             let rhs = g.expr(x).r
-            hold_ends_in_change(g)
+            let same = hold_ends_in_change(g)
+            let done = g.new_block()
+            if hold_key(target, op + "?") in g.c.row_holds {
+                let here = g.new_block()
+                let again = g.new_block()
+                g.br(same, here, again)
+                g.enter(again)
+                let now = place().get()
+                if ot.k == KOpt { now = g.unwrap(now) }
+                if op != "+" { note_move(g, held.row, held.table, held.col, target, lt) }
+                alter(g, lt, op, now.r, rhs)
+                g.jmp(done)
+                g.enter(here)
+            }
             if op != "+" { note_move(g, held.row, held.table, held.col, target, lt) }
             alter(g, lt, op, list, rhs)
             pl.set(to)
+            g.jmp(done)
+            g.enter(done)
             g.rt("table_after", none, [table_addr(g, held.table), held.row])
             return
         }

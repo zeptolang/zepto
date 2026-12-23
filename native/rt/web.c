@@ -1552,7 +1552,6 @@ static i64 web_fetch_changed(void) { return coro_cur != 0 && rt_tx_changed && rt
 // Another service must not hear of a change that is not on the disk yet, like the client of a route (fetch.h).
 static bool web_fetch_stored(void) {
     Coro *co = coro_cur;
-    i64 held = co && rt_tables_wait ? rt_tables_wait() : 0;
     i64 seq = co && rt_data_sync && rt_tx_commit ? rt_tx_commit() : 0; // it has changed nothing itself: the last line of all
     if (seq > last_synced) {
         if (co->cancel_now) return rt_wait_why = co->cancel_why ? co->cancel_why : S("the service stops"), false;
@@ -1561,7 +1560,6 @@ static bool web_fetch_stored(void) {
         co->wait_sync = co->sync_fetch = false;
         if (co->cancel_now) return false; // the loop has said why
     }
-    if (rt_tables_go_on) rt_tables_go_on(held);
     if (!co || !data_gone(co)) return true;
     rt_wait_why = S(DATA_GONE);
     return false;

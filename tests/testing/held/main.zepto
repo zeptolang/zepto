@@ -171,4 +171,131 @@ test "call as a value in a loop over a list of a row" {
     assert b.xs == []
 }
 
+# a wait that comes after a failure, while the parts of two rows are held
+struct Crate {
+    n: int(0..10) = 1
+    xs: [int] = [1]
+
+    fn spoil(self) {
+        self.n = -5
+        fail("stop")
+    }
+
+    fn look(self, f: fn() -> int) -> str {
+        let a = str(self.xs)
+        f()
+        return f"{a} {self.xs}"
+    }
+}
+
+table Shelf { box: Crate, log: [str] = [] }
+
+route GET "/two-holds" () -> Events {
+    let r1 = Shelf.add(box=Crate())
+    let r2 = Shelf.add(box=Crate())
+    let s = r1.box.look(() => {
+        r1.box.xs.append(2)
+        r2.box.look(() => {
+            try {
+                r2.box.spoil()
+            } catch e {
+                r1.log.append(f"1 {e}")
+            }
+            try {
+                sleep(0.0)
+            } catch e {
+                r1.log.append(f"2 {e}")
+            }
+            return 0
+        })
+        r1.box.xs.append(3)
+        r1.box.xs.append(4)
+        return 0
+    })
+    send(f"{s} then {r1.box.xs} {r2.box.n}")
+}
+
+route GET "/one-changes" () -> Events {
+    let r1 = Shelf.add(box=Crate())
+    let r2 = Shelf.add(box=Crate())
+    let s = r1.box.look(() => {
+        r2.box.look(() => {
+            try {
+                r2.box.spoil()
+            } catch e {
+                r1.log.append(f"1 {e}")
+            }
+            try {
+                sleep(0.0)
+            } catch e {
+                r1.log.append(f"2 {e}")
+            }
+            return 0
+        })
+        r1.box.xs.append(3)
+        r1.box.xs.append(4)
+        return 0
+    })
+    send(f"{s} then {r1.box.xs} {r2.box.n}")
+}
+
+test "a wait after a failure in two holds" {
+    assert "[1] [1, 2] then [1, 2, 3, 4] 1" in call("GET", "/two-holds").body
+    assert "[1] [1] then [1, 3, 4] 1" in call("GET", "/one-changes").body
+    assert [s.log for s in Shelf.all()] == [["1 stop"], [], ["1 stop"], []]
+}
+
+# A method that changes its part cannot wait in the middle, also if its arguments have changed the row. One that reads it can, and
+# after a fetch it sees in a test what it sees in a service: the part as it was.
+struct Sum {
+    n: int = 0
+    t: [int] = [1]
+
+    fn put(self, k: int) {
+        self.n += k
+        sleep(0.01)
+        self.n += k
+    }
+
+    fn see(self, f: fn() -> int) -> str {
+        f()
+        return str(self.t)
+    }
+}
+
+table Account { sum: Sum = Sum() }
+
+fn more(a: Account) -> int {
+    a.sum.n += 100
+    return 1
+}
+
+route GET "/middle/{id}" (id: int) -> Events {
+    let a = Account.get(id)!
+    a.sum.put(more(a))
+    send(str(a.sum.n))
+}
+
+route GET "/after/{id}" (id: int) -> str {
+    let a = Account.get(id)!
+    return a.sum.see(() => {
+        fetch("https://bank.test/x")
+        a.sum.t.append(2)
+        return 0
+    })
+}
+
+test "a wait in the middle of a change" {
+    let a = Account.add()
+    assert call("GET", f"/middle/{a.id}").status == 500
+    assert a.sum.n == 0
+}
+
+test "a method that reads, after a fetch" {
+    fake_fetch("https://bank.test/x", Response("ok"))
+    let a = Account.add()
+    assert call("GET", f"/after/{a.id}").body == "[1]"
+    assert a.sum.t == [1, 2]
+}
+
 fn main() {}

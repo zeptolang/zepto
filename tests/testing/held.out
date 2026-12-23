@@ -5,5 +5,8 @@ ok    main.zepto:134  undo
 ok    main.zepto:143  nap
 ok    main.zepto:149  plain sleep
 ok    main.zepto:163  call as a value in a loop over a list of a row
-7 tests, 0 failed
+ok    main.zepto:242  a wait after a failure in two holds
+ok    main.zepto:288  a wait in the middle of a change
+ok    main.zepto:294  a method that reads, after a fetch
+10 tests, 0 failed
 exit 0

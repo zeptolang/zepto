@@ -34,6 +34,7 @@ enum {
     COL_UNIQUE = 2,
     COL_INDEX = 4,   // find, all and count may ask for it (indexable in compiler/front/web.zepto); the others are never searched
     COL_CASCADE = 8, // with ref: the row is deleted together with the one it refers to
+    COL_DOUBLES = 16, // with COL_UNIQUE, set by the runtime: the file holds equal values from the time when nothing compared them (table_doubles)
 };
 
 typedef struct ColumnDecl {
@@ -68,7 +69,7 @@ typedef struct MigrateDecl {
     i64 noldcols;
     Str *hash, *at;
     i64 nsets, nnames, nchanges; // "title" or "Task.title"; "Task"; "Task.title", "Task.*" or "+Task" (tables.zepto)
-    Str **sets, **names, **changes;
+    Str **sets, **names, **changes; // sets: assigned on every way through it; "?title": only on some (fills.zepto)
     void (*run)(Row row, u64 old); // both 0 if it runs one time; old is a value of the struct, not JSON
 } MigrateDecl;
 

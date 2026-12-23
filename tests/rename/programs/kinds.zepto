@@ -1,0 +1,32 @@
+# Variants and structs with one text or one number, given by their bare names, printed, compared and matched; no other names.
+enum Way { Near(place: str), Far(place: str), Up(floor_no: int), Down(floor_no: int), Still, Lost }
+enum Sound { Loud(words: str, times: int), Soft(words: [str]), Quiet }
+struct Label { words: str }
+struct Weight { grams: int }
+struct Joined { front: str, back: str = "z" }
+struct Span { from_no: int, to_no: int = 9 }
+
+fn tell(way: Way) -> str {
+    return match way {
+        Near(place) => "near " + place
+        Far(place) => "far " + place
+        Up(3) => "third"
+        Up(floor_no) => f"up {floor_no}"
+        Down(floor_no) => f"down {floor_no}"
+        Still => "still"
+        Lost => "lost"
+    }
+}
+fn weigh(item: Weight) -> int { return item.grams }
+
+fn main() {
+    print(Near("2026-01-02"), Far("http://127.0.0.1:9/"), Up(3), Down(65), Still, Lost)
+    for way in [Near("a"), Far("b"), Up(3), Up(4), Down(5), Still, Lost] { print(way, tell(way)) }
+    let first_way = Near("2026-01-02"); let second_way = Up(65); let third_way = Still
+    print(first_way == Near("2026-01-02"), second_way == Up(65), third_way == Still, third_way == Lost, first_way)
+    print(Loud("hey", 2), Soft(["a", "b"]), Quiet, Loud("hey", 2) == Loud("hey", 2))
+    let label = Label("text"); let weight = Weight(65); let joined = Joined("a"); let span = Span(4, 5)
+    print(label, weight, joined, span, label.words, weight.grams, joined.back, span.to_no)
+    print(Label("a") == Label("a"), Weight(65) == Weight(65), Weight(65) == Weight(66), Joined("a") == Joined("a"), Span(1) == Span(1), label == label)
+    print(weigh(Weight(7)), Weight(8).grams, Joined("p", "q").front, Span(1, 2).from_no, [Weight(1), Weight(2)], (Label("x"), 1))
+}

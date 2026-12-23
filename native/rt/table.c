@@ -289,7 +289,14 @@ typedef struct Table {
     bool naming;   // a column has had one
     i64 npointers; // columns of any table that refer to this one
     struct Pointer { struct Table *from; i64 col; bool cascade; u64 looked; } *pointers; // looked: Look.no
+    struct Held *held; // per column, while migrates run: the equal values from before (table_doubles); or 0
 } Table;
+
+typedef struct Held { // values that several rows had, each in blocks of its own (store.h), and those rows in the order of their ids
+    i64 nvalues, n;
+    u64 *values;
+    struct { i64 id, value; } *rows;
+} Held;
 
 static ProgramDecl *program;
 static Table **all_tables; // keeps Table structs reachable for GC (TableDecl lives in program data, outside roots)
@@ -375,6 +382,9 @@ static __attribute__((noinline)) Index *index_make(Table *t, i64 col, u64 free) 
     if (x) named_free(t, col);
     return t->index[col] = x;
 }
+
+// Before the service runs, when only the store decides whether there is room.
+static Index *index_of(Table *t, i64 c) { return t->index[c] ? t->index[c] : index_make(t, c, 0); }
 
 // Which ids a column names that refers to a table and has no index: bit id & mask is set if a row does, and for some others. Most
 // rows that go have nobody who refers to them, and then nobody has to look at all rows to find that out.
@@ -1033,11 +1043,18 @@ static _Noreturn void refuse_wrong(Table *t, Wrong w) {
     failStatus(409, buf_done(&b));
 }
 
+// Whether a row had the value that it has in a column before: then it is one of rows, which have it, or filed under it.
+static bool had(Table *t, Row r, i64 c, Rows rows) {
+    if (rows.n != NO_INDEX) return rows_hold(rows, r);
+    return by_id(t, (i64)r[0]) == r && rt_eq(field_desc(t->d->row, c), filed(r, c), r[c]);
+}
+
 static Wrong conflict(Table *t, Row r) {
     for (i64 c = 0; c < t->d->ncols; c++) {
         if (!(t->d->cols[c].flags & COL_UNIQUE)) continue;
         Walk w = {rows_with(t, c, r[c]), 0, 0};
         if (no_room(w.rows)) return (Wrong){.what = NO_MEMORY};
+        if (t->d->cols[c].flags & COL_DOUBLES && had(t, r, c, w.rows)) continue; // another column has changed
         for (Row o; (o = row_next(t, c, r[c], &w, w.rows.n));)
             if (o != r) return (Wrong){.what = TAKEN, .col = c};
     }
@@ -1593,12 +1610,85 @@ static Row first_with(Table *t, Row *seen, i64 size, i64 *set, Row r) {
     }
 }
 
-i64 table_collisions(TableDecl *d, Clash *out) {
+// Values with a hash that their kind gave them only after 0.2.7: until then no two of them counted as equal.
+static bool hashed_late(Desc *d, bool in_tuple) {
+    if (d->kind == K_BIG || (d->kind == K_OPT && in_tuple)) return true;
+    for (i64 i = 0; (d->kind == K_OPT || d->kind == K_TUPLE) && i < d->n; i++)
+        if (hashed_late(d->args[i], d->kind == K_TUPLE)) return true;
+    return false;
+}
+
+void table_may_double(TableDecl *d, i64 c, bool was_unique) {
+    ColumnDecl *col = &d->cols[c];
+    col->flags &= ~(i64)COL_DOUBLES;
+    if (was_unique && col->flags & COL_UNIQUE && hashed_late(field_desc(d->row, c), false)) col->flags |= COL_DOUBLES;
+}
+
+static i64 held_value(Held *h, i64 id) { // its number, or -1
+    i64 lo = 0, hi = h->n;
+    while (lo < hi) {
+        i64 mid = (lo + hi) / 2;
+        if (h->rows[mid].id < id) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < h->n && h->rows[lo].id == id ? h->rows[lo].value : -1;
+}
+
+static bool held(Table *t, i64 c, Row r) { // it had this value before the migrates, together with another row
+    i64 k = held_value(&t->held[c], (i64)r[0]);
+    return k >= 0 && rt_eq(field_desc(t->d->row, c), t->held[c].values[k], r[c]);
+}
+
+static void hold(Table *t, i64 c, Index *x) {
+    Held *h = &t->held[c];
+    h->values = rt_alloc(8 * t->n, ATOMIC), h->rows = rt_alloc(t->n * (i64)sizeof(*h->rows), ATOMIC);
+    for (Row r = 0; (r = ids_after(&t->rows, r ? (i64)r[0] : 0, !r));) {
+        Rows rows = index_rows(x, r[c]);
+        if (rows.n < 2) continue;
+        Walk w = {rows, 0, 0};
+        Row first = walk_next(&w);
+        i64 k = first == r ? h->nvalues : held_value(h, (i64)first[0]);
+        if (first == r) {
+            h->values[k] = r[c], h->nvalues++;
+            if (t->how[c] != WORD && !store_pack(field_desc(t->d->row, c), r[c], &h->values[k])) rt_no_memory();
+        }
+        h->rows[h->n].id = (i64)r[0], h->rows[h->n++].value = k;
+    }
+}
+
+void table_doubles(TableDecl *d, bool migrates) {
+    Table *t = d->table;
+    for (i64 c = 0; c < d->ncols; c++) {
+        if (!(d->cols[c].flags & COL_DOUBLES)) continue;
+        Index *x = index_of(t, c);
+        if (!x) rt_no_memory();
+        if (x->n == t->n) { // as many values as rows
+            d->cols[c].flags &= ~(i64)COL_DOUBLES;
+            continue;
+        }
+        if (!migrates) continue;
+        if (!t->held) t->held = rt_alloc(d->ncols * (i64)sizeof(Held), SCAN);
+        hold(t, c, x);
+    }
+}
+
+void table_doubles_done(TableDecl *d) {
+    Table *t = d->table;
+    for (i64 c = 0; t->held && c < d->ncols; c++)
+        for (i64 k = 0; k < t->held[c].nvalues; k++) {
+            void *b = t->how[c] == WORD ? 0 : store_block(field_desc(d->row, c), t->held[c].values[k]);
+            if (b) store_free(b);
+        }
+    t->held = 0;
+}
+
+i64 table_collisions(TableDecl *d, Clash *out, bool old) {
     Table *t = d->table;
     i64 n = 0;
     for (i64 c = 0; c < d->ncols; c++) {
-        if (!(d->cols[c].flags & COL_UNIQUE)) continue;
-        Index *x = t->index[c] ? t->index[c] : index_make(t, c, 0);
+        bool doubles = d->cols[c].flags & COL_DOUBLES;
+        if (!(d->cols[c].flags & COL_UNIQUE) || (doubles ? !old && !t->held : old)) continue;
+        Index *x = index_of(t, c);
         if (!x) rt_no_memory();
         if (x->n == t->n) continue; // as many values as rows
         Row r = 0;
@@ -1606,12 +1696,13 @@ i64 table_collisions(TableDecl *d, Clash *out) {
             Rows rows = index_rows(x, r[c]);
             Walk w = {rows, 0, 0};
             Row first = rows.n ? walk_next(&w) : r;
-            if (first == r) continue;
+            if (first == r || (doubles && !old && held(t, c, first) && held(t, c, r))) continue;
             Buf v = {0};
             show_value(&v, t, r, c);
             out[n++] = (Clash){d->cols[c].name, buf_done(&v), (i64)first[0], (i64)r[0]};
         }
     }
+    if (old) return n;
     i64 *set = d->sets, size = 16;
     while (size < 2 * t->n) size *= 2;
     for (i64 k = 0; k < d->nsets && n < MAX_CLASHES; k++, set += 1 + set[0]) {

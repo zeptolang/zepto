@@ -1,0 +1,9 @@
+apply_id.zepto:11:13: error: `id` cannot be changed
+            body.apply(self.note)
+                ^
+    help: take `id` out of `Out`: a row keeps the `id` that `add` gave it
+apply_id.zepto:16:9: error: `id` cannot be changed
+        body.apply(n)
+            ^
+    help: take `id` out of `Out`: a row keeps the `id` that `add` gave it
+... and 6 more "`id` cannot be changed" (lines 21, 27, 28, 33, 35, 36)

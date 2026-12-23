@@ -29,6 +29,8 @@ struct Type {
     sdecl: StructDecl? = none
     edecl: EnumDecl? = none
     ref: Type? = none
+    rule: TypeExpr? = none  # what was written, if it is a rule: `str(1..200)`
+    under: Type? = none  # and the type that the rule is put on
 
     fn elem(self) -> Type {
         return prune(self.args[0])
@@ -122,6 +124,41 @@ fn occurs(v: Type, t: Type) -> bool {
     return u.ret != none and occurs(v, u.ret)
 }
 
+# ruled tells whether a rule stands in the type itself. What a struct or an enum holds does not count: that is declared there.
+fn ruled(x: Type) -> bool {
+    let t = prune(x)
+    if t.rule != none or t.ret != none and ruled(t.ret!) { return true }
+    for a in t.args {
+        if ruled(a) { return true }
+    }
+    return false
+}
+
+# bare is the type without its rules. A rule belongs to a declared place: a variable with a type, a parameter, a field, a
+# result. A value has none, and neither has what is computed from it.
+fn bare(x: Type) -> Type {
+    let t = prune(x)
+    if not ruled(t) { return t }
+    if t.under != none { return bare(t.under) }
+    return Type(t.k, [bare(a) for a in t.args], ret=if t.ret == none { none } else { bare(t.ret!) })
+}
+
+# in_row is the declared type of a column, or of a part of one, for what is put in there. Most rules are left to the check of the
+# changed row, whose message names the column (409). It does not always look at those in a set or a tuple (rules_lenient).
+fn in_row(t: Type) -> Type {
+    let deep = (x: Type) => false
+    deep = (x: Type) => {
+        let t = prune(x)
+        return (t.k == KSet or t.k == KTuple) and any([ruled(a) for a in t.args]) or any([deep(a) for a in t.args])
+    }
+    return if deep(t) { t } else { bare(t) }
+}
+
+# as_declared is the type t of a value on its way to a declared place: with the rules of that place, if it is the same type.
+fn as_declared(t: Type, place: Type?) -> Type {
+    return if place != none and ruled(place) and place.str() == t.str() { place } else { t }
+}
+
 # unify makes two types equal by filling in unknown ones, or reports that it can't.
 fn unify(x: Type, y: Type) -> bool {
     let a = prune(x)
@@ -129,7 +166,7 @@ fn unify(x: Type, y: Type) -> bool {
     if a == b or a.k == KErr or b.k == KErr { return true }
     if a.k == KVar {
         if occurs(a, b) { return false }
-        a.ref = b
+        a.ref = bare(b)
         return true
     }
     if b.k == KVar { return unify(b, a) }

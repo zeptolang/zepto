@@ -144,7 +144,7 @@ fn char_value(g: NG, x: Expr) -> (str, str) {
             let s = g.sym_at(p, name)
             if s != none and s.decl == none and prune(s.t).k == KStr and g.vty(x).k == KStr { return ("copy", s.id) }
         }
-        Call(_, Ident(p, name), _, _) => { if name == "chr" and g.sym_at(p, name) == none { return ("text", "") } }
+        Call(_, Ident(p, name), _, _) => { if name == "chr" and g.c.is_lang(p, name) { return ("text", "") } }
         _ => {}
     }
     return ("", "")

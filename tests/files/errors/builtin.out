@@ -1,12 +1,20 @@
 main.zepto:2:12: error: the built-in function `floor` needs arguments here
     let area = floor * floor
                ^
-    help: above the global `floor` (line 3) the name means the built-in function: move that declaration up, or rename it
+    help: above the global `floor` (line 3) the name means the built-in function: rename the global, or move its declaration up if it does not need this variable
 main.zepto:2:20: error: the built-in function `floor` needs arguments here
     let area = floor * floor
                        ^
-    help: above the global `floor` (line 3) the name means the built-in function: move that declaration up, or rename it
+    help: above the global `floor` (line 3) the name means the built-in function: rename the global, or move its declaration up if it does not need this variable
 main.zepto:6:34: error: the built-in function `round` needs arguments here
     fn scale(x: float, digits: int = round) -> float {
                                      ^
-    help: in a default value the name means the built-in function, not the global `round`: rename the global
+    help: in a default value the name means the built-in function, not the global `round` (line 4): rename the global
+main.zepto:13:20: error: the global `pi` cannot be used in a default value
+    fn grow(x: float = pi, n: int = abs(-3)) -> float {
+                       ^
+    help: in a default value the name means the built-in number, not the global `pi` (names.zepto:2): rename the global
+main.zepto:13:33: error: the global `abs` cannot be used in a default value
+    fn grow(x: float = pi, n: int = abs(-3)) -> float {
+                                    ^
+    help: in a default value the name means the built-in function, not the global `abs` (names.zepto:1): rename the global

@@ -1,0 +1,15 @@
+# parse_json stands only in the default value of a parameter: rules and default values of fields count all the same
+struct S { x: int(0..5), y: int = 7 }
+
+fn right(s: S = parse_json("{\"x\": 3}")) -> int {
+    return s.x * 10 + s.y
+}
+
+fn wrong(s: S = parse_json("{\"x\": 9}")) -> int {
+    return s.x
+}
+
+fn main() {
+    print(right())
+    print(wrong())
+}

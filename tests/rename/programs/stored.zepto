@@ -1,0 +1,32 @@
+# Tables with every kind of column, references, cascades, queries and undone changes, without a route's request in sight.
+struct Address { street: str = "", number_of: int = 0 }
+enum Phase { Open_now, Closed(reason: str), Paid(amount: big) }
+table Shop { shop_name: str unique, address: Address = Address(), open_days: [int] = [], ratings: {str: float} = {}, colors: {str} = set() }
+table Sale { shop_id: Shop.id cascade, phase: Phase = Open_now, pair: (int, str) = (0, ""), nested: [Address] = [], when: str(date)? = none, price: float = 0.0, stock: int(0..) = 5
+    unique(shop_id, price) }
+table Sale_note { sale_id: Sale.id cascade, line_text: str(1..20) }
+
+fn sales_of(shop: Shop) -> [Sale] { return Sale.all(shop_id=shop.id) }
+fn total_of(shop: Shop) -> float { return sum([sale.price for sale in sales_of(shop)]) }
+fn move_stock(sale: Sale, amount: int) -> int { sale.stock -= amount
+    return sale.stock }
+route POST "/buy/{sale_id}" (sale_id: int, amount: int = body) -> int { let sale = Sale.get(sale_id) ?? fail(404, "no sale")
+    Sale_note.add(sale_id=sale.id, line_text=f"took {amount}")
+    return move_stock(sale, amount) }
+route GET "/shops" () -> [Shop] { return [shop for shop in Shop] }
+route GET "/sales" (least: float = 0.0) -> [Sale] { return [sale for sale in Sale if sale.price >= least] }
+
+test "rows" {
+    let shop = Shop.add(shop_name="tea", address=Address("Main", 4), open_days=[1, 2], ratings={"ann": 4.5}, colors={"red"})
+    let other_shop = Shop.add(shop_name="ink")
+    for step in range(3) { Sale.add(shop_id=shop.id, price=float(step), pair=(step, "p"), nested=[Address("s", step)], when=if step == 1 { "2026-05-01" } else { none }) }
+    Sale.add(shop_id=other_shop.id, phase=Closed("late")); Sale.add(shop_id=other_shop.id, phase=Paid(big(2) ** 70), price=9.0)
+    print(shop, total_of(shop), len(sales_of(other_shop))); shop.address.street = "Side"; shop.open_days.append(5); shop.ratings["bob"] = 1.0; shop.colors.add("blue")
+    let kept = shop.address; print(kept.street, shop.open_days, to_json(shop))
+    for attempt in ["dup", "ref", "rule"] { try { if attempt == "dup" { Shop.add(shop_name="tea") } elif attempt == "ref" { Sale.add(shop_id=99) } else { Sale.get(1)!.stock = -1 } } catch problem { print(attempt, problem) } }
+    for amount in [2, 2, 2] { let reply = call("POST", "/buy/1", body={"amount": amount}); print(reply.status, reply.body) }
+    print(call("POST", "/buy/77", body={"amount": 1}).body, len(Sale_note), Sale.get(1)!.stock, call("GET", "/sales?least=1.5").body, call("GET", "/shops").body)
+    print(Sale.find(price=9.0)!.phase, Sale.find(when="2026-05-01")!.nested[0]); shop.delete(); print(len(Shop), len(Sale), len(Sale_note), [sale.phase for sale in Sale])
+}
+
+fn main() { serve(port=int(args()[0]), data=args()[1]) }

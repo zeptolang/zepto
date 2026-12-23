@@ -1,0 +1,22 @@
+# `grow(b.part)(5)` drops what `grow` changed in its copy, as `grow(b.part)` alone would; the function it returns does not save it.
+struct Part { qty: int }
+
+table Box { part: Part }
+
+fn grow(p: Part) -> fn(int) {
+    p.qty += 1
+    return (n: int) => { print(n) }
+}
+
+fn grew(p: Part) -> fn() {
+    p.qty += 1
+    return () => { print("grew") }
+}
+
+fn main() {
+    let b = Box.add(part=Part(1))
+    grow(b.part)(5)
+    grew(b.part)()
+    let later = grow(b.part)
+    later(5)
+}

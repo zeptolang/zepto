@@ -902,7 +902,25 @@ static void reg_nan_search(void) {
         if (!rt_try_enter(&f)) got = table_count(td, 1, (u64[]){1, 1}), rt_try_leave(&f);
         if (got != (k ? 1 : -1)) printf("FOUND: regress a search before the service runs, %s: %lld\n", k ? "with room" : "without room", (long long)got), bad++;
     }
-    tables_serving(true), tx_undo(), request_over();
+    // 10. Rows with equal values from before keep them (COL_DOUBLES): their other columns can change, but nobody gets such a value.
+    td->ncols = 2, td->row = fields("M", 2, names, (Desc *[]){d_int, d_int});
+    for (int k = 0; k < 2; k++) {
+        tx_undo(), request_over(), td->cols[1].flags = COL_INDEX, tables_init(&p), index_room = k ? NEVER : ALWAYS, tables_serving(true);
+        Row r[3];
+        for (i64 i = 0; i < 3; i++) r[i] = table_add(td, (u64[]){0, 1 + i / 2});
+        td->cols[1].flags |= COL_UNIQUE | COL_DOUBLES;
+        for (int c = 0; c < 4; c++) { // the pair stays; its value is set again; the other one takes it; a new row has it
+            bool ok = false;
+            TryFrame f;
+            if (!rt_try_enter(&f)) {
+                if (c == 3) table_add(td, (u64[]){0, 1});
+                else table_before(td, r[c]), r[c][1] = 1, table_after(td, r[c]);
+                ok = true, rt_try_leave(&f);
+            }
+            if (ok != (c < 2) || r[2][1] != 2) printf("FOUND: regress equal values from before, %s an index, change %d: %s\n", k ? "without" : "with", c, ok ? "made" : "refused"), bad++;
+        }
+    }
+    index_room = ALWAYS, tx_undo(), request_over();
 }
 
 static void regress_all(void) {
@@ -1220,7 +1238,7 @@ static void regress_all(void) {
     }
     reg_take_backs();
     reg_nan_search();
-    if (!bad) printf("regress: all 9 checks ok\n");
+    if (!bad) printf("regress: all 10 checks ok\n");
 }
 
 int main(int argc, char **argv) {

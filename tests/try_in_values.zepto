@@ -1,0 +1,327 @@
+# A `try` in a block that is a value: the first value of a global, a default value, an arm of `if` or `match`. The catch
+# and what comes after it must find the variables as the body left them, and also a text, a list or a map that only the
+# catch still reads. Up to 0.2.7 both builds were wrong here in the same way, so the expected output is counted by hand:
+# 40 is halved 3 times, then 5 fails.
+fn half(n: int) -> int {
+    if n % 2 == 1 { fail(f"{n} is odd") }
+    return n // 2
+}
+
+# fills the heap: a list or a text that was given back too early is written over
+fn heap(n: int) -> int {
+    let rows: [[int]] = []
+    for i in range(n) {
+        rows.append([7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7])
+    }
+    return len(rows)
+}
+
+let in_if = if true {
+    let n = 40
+    let steps = 0
+    try {
+        while true {
+            n = half(n)
+            steps += 1
+        }
+    } catch _ {}
+    steps
+} else { 0 }
+
+let in_match = match half(4) {
+    1 => 0
+    2 => {
+        let n = 40
+        let steps = 0
+        try {
+            while true {
+                n = half(n)
+                steps += 1
+            }
+        } catch _ {}
+        n * 10 + steps
+    }
+    _ => -1
+}
+
+let in_both = [1, match in_if {
+    3 => if in_match > 0 {
+        let steps = 0
+        try {
+            for n in [2, 4, 6, 8, 9, 10] {
+                steps += half(n)
+            }
+        } catch _ {}
+        steps
+    } else { -1 }
+    _ => -2
+}]
+
+let left, right = if true {
+    let n = 40
+    let doubled = 1.0
+    try {
+        while true {
+            n = half(n)
+            doubled *= 2.0
+        }
+    } catch _ {}
+    (n, doubled)
+} else { (0, 0.0) }
+
+let message = if true {
+    let n = 40
+    let steps = 0
+    let text = ""
+    try {
+        while true {
+            n = half(n)
+            steps += 1
+        }
+    } catch e {
+        text = f"{e} after {steps}"
+    }
+    text
+} else { "" }
+
+# 4, 6 and 8 pass, 3 and 5 do not
+let inside = if true {
+    let good = 0
+    let bad = 0
+    try {
+        for n in [4, 6, 3, 8, 5, 10] {
+            try {
+                half(n)
+                good += 1
+            } catch _ {
+                bad += 1
+                if bad == 2 { fail("enough") }
+            }
+        }
+    } catch _ {
+        good *= 100
+    }
+    (good, bad)
+} else { (0, 0) }
+
+let in_catch = if true {
+    let seen = 0
+    try {
+        half(3)
+    } catch _ {
+        seen += 1
+        try {
+            for n in [2, 4, 7, 8] {
+                half(n)
+                seen += 1
+            }
+        } catch _ {
+            seen *= 10
+        }
+    }
+    seen
+} else { 0 }
+
+# what only the catch reads
+let kept_list = if true {
+    let seen = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    let total = 0
+    try {
+        total = half(heap(50) + 1)
+    } catch _ {
+        total = sum(seen)
+    }
+    total
+} else { 0 }
+
+let kept_grown = if true {
+    let seen: [int] = []
+    for i in range(40) {
+        seen.append(i)
+    }
+    let total = 0
+    try {
+        total = half(heap(50) + 1)
+    } catch _ {
+        total = sum(seen)
+    }
+    total
+} else { 0 }
+
+let kept_map = if true {
+    let seen: {int: int} = {}
+    for i in range(12) {
+        seen[i] = i * i
+    }
+    let total = 0
+    try {
+        total = half(heap(50) + 1)
+    } catch _ {
+        total = sum(seen.values())
+    }
+    total
+} else { 0 }
+
+let kept_text = if true {
+    let name = f"first {half(14)}"
+    let size = 0
+    try {
+        for i in range(6) {
+            let other = f"other {i * 11}"
+            size += len(other) + half(4 - i)
+        }
+    } catch _ {
+        name += f" {size}"
+    }
+    name
+} else { "" }
+
+fn given(x: int, steps: int = if true {
+    let n = 40
+    let steps = 0
+    try {
+        while true {
+            n = half(n)
+            steps += 1
+        }
+    } catch _ {}
+    steps
+} else { 0 }) -> int {
+    return x * 10 + steps
+}
+
+fn texts(x: int, name: str = if true {
+    let name = f"first {half(14)}"
+    let seen = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    let size = 0
+    let out = ""
+    try {
+        for i in range(6) {
+            let other = f"other {i * 11}"
+            size += len(other) + heap(5) + half(4 - i)
+        }
+    } catch _ {
+        out = f"{name} {size} {sum(seen)}"
+    }
+    out
+} else { "" }) -> str {
+    return f"{x} {name}"
+}
+
+struct Box {
+    name: str
+    steps: int = if true {
+        let n = 40
+        let steps = 0
+        try {
+            while true {
+                n = half(n)
+                steps += 1
+            }
+        } catch _ {}
+        steps
+    } else { 0 }
+    note: str = match half(4) {
+        2 => {
+            let name = f"first {half(14)}"
+            let seen = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+            let out = ""
+            try {
+                out = str(half(heap(50) + 1))
+            } catch e {
+                out = f"{name} {sum(seen)} {e}"
+            }
+            out
+        }
+        _ => "none"
+    }
+
+    fn plus(self, more: int = if true {
+        let more = 0
+        try {
+            for n in [2, 4, 6, 7] {
+                more += half(n)
+            }
+        } catch _ {}
+        more
+    } else { 0 }) -> int {
+        return self.steps + more
+    }
+}
+
+fn globals() {
+    print("if", in_if)
+    print("match", in_match)
+    print("both", in_both)
+    print("pair", left, right)
+    print("message", message)
+    print("inside", inside)
+    print("in catch", in_catch)
+    print("list", kept_list, kept_grown)
+    print("map", kept_map)
+    print("text", kept_text)
+}
+
+# These functions have no `try` of their own: up to 0.2.7 one anywhere in the function made the others in it right, too.
+fn parameter() {
+    print("parameter", given(1))
+    print("parameter", given(2, 0), given(steps=1, x=3))
+}
+
+fn defaults() {
+    print("texts", texts(1))
+    print("field", Box("a").steps, Box("b", 1).note)
+    print("method", Box("a").plus(), Box("a", 7).plus(1))
+    let all = 0
+    for i in range(4) {
+        all += given(i)
+    }
+    print("loop", all, [given(i) for i in range(3)])
+    fn local(x: int, y: int = if x_of() > 0 {
+        let y = x_of()
+        try {
+            for n in [2, 4, 7] {
+                y += half(n)
+            }
+        } catch _ {}
+        y
+    } else { 0 }) -> int {
+        return x + y
+    }
+    print("local", local(1))
+    let later = (x: int) => local(x) + given(x)
+    print("function value", later(2))
+}
+
+# with a `try` of its own, which gets the second error
+fn around() {
+    let n = 1
+    try {
+        n = given(4)
+        n = half(given(n))
+        n = -1
+    } catch e {
+        print("around", n, e)
+    }
+}
+
+fn x_of() -> int {
+    return 100
+}
+
+fn from_json() {
+    let one: Box = parse_json("{\"name\": \"a\"}")
+    print("json", one.name, one.steps, one.note)
+    let more: [Box] = parse_json("[{\"name\": \"b\", \"steps\": 1}, {\"name\": \"c\", \"note\": \"own\"}]")
+    for b in more {
+        print("json", b.name, b.steps, b.note)
+    }
+}
+
+fn main() {
+    globals()
+    parameter()
+    defaults()
+    around()
+    from_json()
+}

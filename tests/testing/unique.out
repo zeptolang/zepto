@@ -1,0 +1,34 @@
+ok    main.zepto:23  big
+    > 0 this n is already taken
+    > 0 this n is already taken
+    > 5 this n is already taken
+    > -5 this n is already taken
+    > 9223372036854775808 this n is already taken
+    > 18446744073709551616 this n is already taken
+    > 1606938044258990275541962092341162602522202993782792835301376 this n is already taken
+    > 1606938044258990275541962092341162602522202993782792835301377 this n is already taken
+    > -1606938044258990275541962092341162602522202993782792835301376 this n is already taken
+    > this n is already taken 7 yes yes 8 kept
+    > yes this n is already taken
+    > yes this n is already taken 10
+ok    main.zepto:44  big in other types
+    > yes this n is already taken yes this n is already taken
+    > yes yes this p is already taken
+ok    main.zepto:63  optional values in a tuple
+    > (1, 'a') yes this p is already taken
+    > (1, none) yes this p is already taken
+    > (none, 'a') yes this p is already taken
+    > (none, none) yes this p is already taken
+    > (0, '') yes this p is already taken
+ok    main.zepto:70  enums with values
+    > Plain yes this k is already taken
+    > Sized(1) yes this k is already taken
+    > Sized(2) yes this k is already taken
+    > Tagged(['a']) yes this k is already taken
+    > Tagged(['a', 'b']) yes this k is already taken
+    > yes this j is already taken yes
+ok    main.zepto:84  two columns
+    > yes yes yes
+    > this n and k are already taken together
+5 tests, 0 failed
+exit 0

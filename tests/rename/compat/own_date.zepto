@@ -1,0 +1,9 @@
+# An own Date and parse_date, which answers with the built-in one. 0.2.7 took the own type for it; a type of the program is never the built-in one, so this is refused.
+struct Date { year: int, month: int, day: int
+    fn str(self) -> str { return f"{self.day}.{self.month}.{self.year}" } }
+
+fn main() {
+    let d = parse_date("2026-02-03")
+    if d != none { print(d.year, d.month, d) }
+    print(parse_date("2026-02-30"), Date(2026, 1, 2))
+}

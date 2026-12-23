@@ -169,6 +169,9 @@ struct Checker {
     busy: [LetPat] = []  # global variables whose first value is being checked
     cur: Pos? = none  # where the innermost of them is declared
     early: bool = false  # functions are not checked yet
+    early_calls: [(Pos, str, str, str)] = []  # calls of built-in functions where a global of this name is not meant yet
+    in_prelude: bool = false  # in a function of the prelude: a name there never means something of the program
+    instead: {str: str} = {}  # what the help says where a variant took its name from the language: by place and by enum
     let_of: {str: Stmt} = {}  # the declaration of each global variable, by the id of its Sym
     hint: fn(str) -> str = (name: str) => ""
     last_field_owner: Type? = none  # the type of x in the last x.name that was checked
@@ -205,11 +208,12 @@ struct Checker {
     value_calls: {str} = set()  # calls of a function value, by expr_key
     best_calls: {str} = set()  # min and max of several values that the checker made a list of (the type was not known yet)
     route_fns: {str: FnDecl} = {}  # routes, by place: the function of the body, as checked (for the generator)
+    open_matches: {str} = set()  # by place: a value that fits no arm goes past them (only a `match` on an enum has to cover all)
     migrate_fns: {str: FnDecl} = {}  # migrates, by place: the function of the body, as checked (for the generator)
     test_fns: {str: FnDecl} = {}  # tests, by place: the function of the body, as checked (for the generator)
     in_row_calls: {str: bool} = {}  # calls of methods on parts of a row, by expr_key: true if it may change the row
     alts: AltNames? = none  # the alternatives of a pattern that are being checked
-    fn_values: {str} = set()  # a variant or a built-in used as a function value, by expr_key
+    fn_values: {str: Type} = {}  # a variant or a built-in used as a function value, by expr_key, and the type that its place declares
     try_syms: {str: Sym} = {}  # the variable of a `catch`, by the place of the try
     uses_tables: bool = false
     callbacks: bool = false  # Go may call functions of the program
@@ -242,12 +246,50 @@ struct Checker {
         return s
     }
 
+    # is_lang tells whether `name` at p, already checked, is that of the language: of the names in the program with the same
+    # text none is meant there. Whoever asks for a built-in function, `pi` or `inf` asks here and not for the text alone.
+    fn is_lang(self, p: Pos, name: str) -> bool {
+        let s = self.ident_syms.get(pos_key(p))
+        if s != none and s.name == name { return false }
+        if p.file < 0 and p.line > 0 { return true }  # hidden code; what the compiler makes itself has line 0
+        if name == "pi" or name == "inf" { return name not in self.variants }  # beside a type of this name it stays the number
+        return not (name in self.variants or name in self.types or name in self.aliases)
+    }
+
+    # hidden_name tells whether the prelude has a function or struct of this name: fetch, Response.
+    fn hidden_name(self, name: str) -> bool {
+        let f = self.scopes[0].get(name)
+        let t = self.types.get(name)
+        return f != none and f.decl != none and f.decl!.prelude or t != none and t.k == KStruct and t.sdecl!.pos.line == 0
+    }
+
+    # took_name notes that `name` at p is the variant v, if the language has something of that name too. Then the types
+    # often do not fit, and the error says which of the two is meant.
+    fn took_name(self, p: Pos, name: str, v: Variant) -> str {
+        let hidden = self.hidden_name(name)
+        if not hidden and not is_builtin(name) and name != "pi" and name != "inf" { return "" }
+        let e = v.edecl!.name
+        let help = f"`{name}` is the variant of `{e}` here"
+        self.instead[pos_key(p)] = help
+        if hidden { self.instead[e] = help }  # who takes it for a Response asks for its fields
+        return help
+    }
+
+    # with_instead puts what `instead` says at key before a help.
+    fn with_instead(self, key: str, help: str) -> str {
+        let first = self.instead.get(key, "")
+        return if first == "" or help == "" { first + help } else { first + "; " + help }
+    }
+
     fn lookup(self, name: str) -> Sym? {
         for i in range(len(self.scopes) - 1, 0, -1) {
             let s = self.scopes[i].get(name)
             if s != none { return s }
         }
         let s = self.scopes[0].get(name)
+        if self.in_prelude and s != none and (s.decl == none or not s.decl!.prelude) { return none }
+        # a hidden function gives way to a variant of the program, as every built-in function does
+        if not self.in_prelude and s != none and s.decl != none and s.decl!.prelude and name in self.variants { return none }
         if not self.early { return s }
         # While the first values of globals and the default values are checked, a global variable may be one
         # that is declared further down, and not checked yet.
@@ -270,6 +312,34 @@ struct Checker {
         let s = self.scopes[0].get(name)
         if s == none { return none }
         return self.let_of.get(s.id)
+    }
+
+    # not_global tells where a name of the language at p stands although the program has a global of this name, and gives the
+    # help for it: in a default value and above the declaration the global is not meant yet, everywhere else it is. Both are
+    # empty if there is no such global, and in its own first value: `let log = (x: float) => log(x) / log(2.0)`.
+    fn not_global(self, p: Pos, name: str, what: str) -> (str, str) {
+        let l = self.global_of(name)
+        if not self.early or p.file < 0 or l == none { return ("", "") }
+        let at = let_pos(l)
+        let line = if p.file == at.file { f"line {at.line}" } else { self.place(at) }
+        let cur = self.cur
+        if cur == none {
+            return ("in a default value", f"in a default value the name means the built-in {what}, not the global `{name}` ({line}): rename the global")
+        }
+        if pos_key(cur) == pos_key(at) { return ("", "") }
+        return ("above its declaration", f"above the global `{name}` ({line}) the name means the built-in {what}: rename the global, or move its declaration up if it does not need this variable")
+    }
+
+    # wrong_calls reports the calls of built-in functions that were meant for a global, when all types are known: `let abs =
+    # (x: int) => 5` is a function, beside `let max = 10` a call of `max` can only be the built-in one. What else was wrong
+    # at that place comes from taking it for the built-in function.
+    fn wrong_calls(self) {
+        for p, name, at, help in self.early_calls {
+            if prune(self.scopes[0][name].t).k == KFn {
+                self.d.list = [x for x in self.d.list if pos_key(x.pos) != pos_key(p)]
+                self.err(p, help, f"the global `{name}` cannot be used {at}")
+            }
+        }
     }
 
     # global checks a global variable, unless that is done.
@@ -386,27 +456,27 @@ struct Checker {
             }
         }
         self.fn_ctx = FnCtx(ty_void)
-        let defaults = (ps: [Param]) => {
+        let defaults = (ps: [Param], row: bool) => {
             for q in ps {
                 let d = q.def
-                if d != none { self.default_value(d, q.t!) }
+                if d != none { self.default_value(d, if row { in_row(q.t!) } else { q.t! }) }
             }
         }
         for f in self.prog.fns {
-            defaults(f.params)
+            defaults(f.params, false)
         }
         for s in self.prog.structs {
-            defaults(s.fields)
+            defaults(s.fields, s.table)
             for m in s.methods {
-                defaults(m.params)
+                defaults(m.params, false)
             }
         }
         for e in self.prog.enums {
             for v in e.variants {
-                defaults(v.fields)
+                defaults(v.fields, false)
             }
             for m in e.methods {
-                defaults(m.params)
+                defaults(m.params, false)
             }
         }
     }
@@ -437,7 +507,10 @@ struct Checker {
     fn typ(self, te: TypeExpr?) -> Type {
         if te == none { return ty_err }
         return match te {
-            RuleT(p, base, lo, hi, pattern, format, values) => self.rule_type(p, base, lo, hi, pattern, format, values)
+            RuleT(p, base, lo, hi, pattern, format, values) => {
+                let t = self.rule_type(p, base, lo, hi, pattern, format, values)
+                if t.k in [KStr, KInt, KFloat, KBig, KList, KSet, KMap] { Type(t.k, t.args, rule=te, under=t) } else { t }
+            }
             PartialT(p, of) => {
                 let t = prune(self.typ(of))
                 if t.k != KStruct or t.sdecl!.table {
@@ -513,6 +586,7 @@ struct Checker {
         if "." in name {
             return self.err(p, "there are no packages: name a type of this program or a built-in one", f"there is no type `{name}`")
         }
+        if p.file < 0 and name in type_names { return type_names[name] }  # in the prelude, whatever the program calls `int`
         let t = self.types.get(name)
         if t != none { return t }
         let a = self.aliases.get(name)
@@ -561,7 +635,9 @@ struct Checker {
         for q in f.params {
             q.sym = self.define(q.name, q.pos, q.t!)
         }
+        self.in_prelude = f.prelude or f.pos.file < 0
         self.body(f.body, ft.ret!, f"`{f.name}`")
+        self.in_prelude = false
         self.pop()
         self.fn_ctx = saved
         self.non_none = nn
@@ -820,7 +896,7 @@ struct Checker {
     # gone tells fail(...) and exit(...), unless the program has a function of that name.
     fn gone(self, e: Expr) -> bool {
         return match e {
-            Call(_, Ident(_, name), _, _) => (name == "fail" or name == "exit") and self.lookup(name) == none
+            Call(_, Ident(p, name), _, _) => (name == "fail" or name == "exit") and self.lookup(name) == none and self.is_lang(p, name)
             _ => false
         }
     }
@@ -1212,7 +1288,7 @@ struct Checker {
         }
     }
 
-    # target checks the left side of an assignment and returns its type.
+    # target checks the left side of an assignment and returns its type, with the rules that were declared for it.
     fn target(self, e: Expr) -> Type {
         match e {
             Ident(p, name) => {
@@ -1233,7 +1309,7 @@ struct Checker {
                 }
             }
             Field(p, x, name, _) => {
-                let t = self.raw(e, none)
+                let t = self.raw_place(e, none)
                 let xt = self.last_field_owner
                 if xt != none and (table_of(xt) != none and name == "id" or prune(xt).k == KPartial) {
                     return self.err(p, "", f"`{name}` cannot be changed")
@@ -1241,15 +1317,16 @@ struct Checker {
                 if self.last_field_tuple {
                     return self.err(p, "build a new tuple", "tuples cannot be changed")
                 }
-                return t
+                return if ruled(t) and row_field(self, e) { in_row(t) } else { t }
             }
             Index(_, _, _) => {
                 self.target_key = expr_key(e)  # index() looks whether x can change: x must not be checked one more time, see note_conv
-                return self.check(e, none)
+                let t = self.check_place(e, none)
+                return if ruled(t) and row_field(self, e) { in_row(t) } else { t }
             }
             _ => return self.err(e.pos(), "", "this cannot be assigned to")
         }
-        return self.raw(e, none)
+        return self.raw_place(e, none)
     }
 
     fn assign(self, p: Pos, targets: [Expr], op: str, x: Expr) {
@@ -1257,7 +1334,7 @@ struct Checker {
             let l = targets[0]
             let t = self.target(l)
             if t.k == KOpt and self.non_none.get(self.path(l), false) { t = t.elem() }
-            let rt = binary(self, p, op, l, x, none, t)
+            let rt = bare(binary(self, p, op, l, x, none, t))
             self.assign_ts[pos_key(p)] = rt
             if t.k == KInt and rt.k == KFloat {
                 let help = if op == "/" {
@@ -1413,7 +1490,7 @@ struct Checker {
         } elif from.k == KStr and (to.k == KInt or to.k == KFloat or to.k == KBig) {
             help = f"use `{to.str()}(x)`"
         }
-        self.err(p, help, f"{what} should be {to.str()}, but it is {from.str()}")
+        self.err(p, self.with_instead(pos_key(p), help), f"{what} should be {to.str()}, but it is {from.str()}")
     }
 
     # join_all gives several expressions one common type.
@@ -1449,7 +1526,12 @@ struct Checker {
 
     # check infers the type of e. want is a hint; the caller still converts to it.
     fn check(self, e: Expr, want: Type?) -> Type {
-        let t = prune(self.raw(e, want))
+        return bare(self.check_place(e, want))
+    }
+
+    # check_place and raw_place are for what is changed: the type with the rules that were declared for it.
+    fn check_place(self, e: Expr, want: Type?) -> Type {
+        let t = self.raw_place(e, want)
         if t.k == KOpt {
             let p = self.path(e)
             if p != "" and self.non_none.get(p, false) {
@@ -1461,12 +1543,16 @@ struct Checker {
             }
         }
         let k = expr_key(e)
-        if k != "" { self.types_at[k] = t }
+        if k != "" { self.types_at[k] = bare(t) }
         return t
     }
 
     # raw is check without using what is known about none.
     fn raw(self, e: Expr, want: Type?) -> Type {
+        return bare(self.raw_place(e, want))
+    }
+
+    fn raw_place(self, e: Expr, want: Type?) -> Type {
         let w = want
         if w != none {
             w = prune(w)
@@ -1474,7 +1560,7 @@ struct Checker {
         }
         let t = prune(infer(self, e, w))
         let k = expr_key(e)
-        if k != "" { self.types_at[k] = t }
+        if k != "" { self.types_at[k] = bare(t) }
         return t
     }
 }
@@ -1583,7 +1669,7 @@ fn expr_key(e: Expr) -> str {
         Field(p, _, _, _) => "f" + pos_key(p)
         Index(p, _, _) => "x" + pos_key(p)
         Unwrap(p, _) => "u" + pos_key(p)
-        Call(p, callee, args, _) => "c" + call_key(p, len(args)) + "/" + expr_key(callee)  # f(x)(y) is two calls at one place
+        Call(p, callee, args, _) => f"c{pos_key(p)}/{len(args)}/{expr_key(callee)}"  # f(x)(y) is two calls at one place
         Coalesce(p, _, _) => "q" + pos_key(p)
         Slice(p, _, _, _, _) => "s" + pos_key(p)
         Binary(p, _, _, _) => "b" + pos_key(p)

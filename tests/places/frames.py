@@ -64,7 +64,7 @@ class Discard(Exception): pass
 steps = [0]
 def tick():
     steps[0] += 1
-    if steps[0] > 4000: raise Discard()
+    if steps[0] > 20000: raise Discard()
 def cap(s):
     if len(s) > 3000: raise Discard()
     return s
@@ -100,7 +100,7 @@ class Fn:
 
 class Make:
     def __init__(self, seed):
-        self.r = random.Random(seed); self.n = 0; self.fns = []; self.vars = []; self.pure = True; self.loop = 0; self.locked = set(); self.funs = []; self.ret = None; self.lean = False; self.params = []
+        self.r = random.Random(seed); self.n = 0; self.fns = []; self.vars = []; self.pure = True; self.loop = 0; self.locked = set(); self.funs = []; self.ret = None; self.lean = False; self.params = []; self.under = None; self.lists = {}
 
     # ---- names
     def new(self, t): self.n += 1; return f"{t.lower()}{self.n}"
@@ -342,17 +342,23 @@ class Make:
         if t == "S" and r.random() < .4: head = r.choice([f'{v} != ""', f'{v}.endswith("/") and len({v}) > 1', f'len({v}) > {n} and "a" in {v}', f'{v}.startswith("a")'])
         step = Node(cut, f"tick(); {cut}"); return Node(parts=[(f"while {head}", f"while {head}", [step] + body if r.random() < .6 or any(True for _ in body if "continue" in "\n".join(_.text("z", 0))) else body + [step])])
     def straight(self, f):
-        a = [(self.from_map(u, 1) if u in ("S", "B", "L", "P") else None) or self.e(u, 1) for n, u in f.params]; deep = ["2"] if f.depth else []
+        a = [self.straight_on(u) for n, u in f.params]; deep = ["2"] if f.depth else []
         return f"{f.name}({', '.join([x for x, y in a] + deep)})", f"{f.name}({', '.join([y for x, y in a] + deep)})"
     def straight_on(self, t):
         """An argument as it came: a parameter of this function (so a value goes through two and three functions), or out of a map or a list."""
         k = self.r.random(); own = [n for n, u in self.params if u == t]
+        if t in self.lists and k < .3: x = f"{self.lists[t]}[{self.r.randrange(3)}]"; return x, x
         if own and k < .45: n = self.r.choice(own); return n, n
         if k < .85 and t in ("S", "B", "L", "P"): return self.from_map(t, 1) or self.from_part(t, 1) or self.e(t, 1)
         return self.e(t, 1)
     def hand_on(self):
         """A call of an earlier function whose texts and numbers come straight out of a map or a list."""
-        f = self.r.choice(self.fns[-2:]); a = [self.straight_on(u) for n, u in f.params]; deep = ["1"] if f.depth else []
+        f = self.under or self.r.choice(self.fns[-2:]); a = [self.straight_on(u) for n, u in f.params]
+        if self.under:  # one parameter goes on as it is
+            for j, (n, u) in enumerate(f.params):
+                own = [n for n, v in self.params if v == u]
+                if u in ("S", "B", "L", "M") and own: a[j] = (own[0], own[0]); break
+        deep = ["1"] if f.depth else []
         return self.let(f.ret, (f"{f.name}({', '.join([x for x, y in a] + deep)})", f"{f.name}({', '.join([y for x, y in a] + deep)})"))
     def nest(self):
         """An outer loop gives a value its second name, an inner one goes on with the first: where the second name begins, the value lies in the
@@ -404,14 +410,17 @@ class Make:
         z, p = r.choice(c); return Node(z, p)
 
     # ---- the program
-    def function(self):
-        r = self.r; name = f"f{len(self.fns)}"; params = [(self.new("a"), r.choice(PARAMS)) for _ in range(r.randrange(1, 5))]; depth = r.random() < .15
+    def function(self, under=None):
+        """under: the function that this one calls with one of its own parameters."""
+        r = self.r; self.under = under; name = f"f{len(self.fns)}"; params = [(self.new("a"), r.choice(PARAMS)) for _ in range(r.randrange(1, 5))]; depth = r.random() < .15
         self.vars = [(n, t, True) for n, t in params]; self.pure = r.random() < .6; self.ret = r.choice(["S", "S", "S", "B", "B", "L", "M", "P", "OS", "OB", "T", "E", "LS"]); self.funs = []; self.locked = set()
-        self.lean = r.random() < .75
+        self.lean = r.random() < .75 or under is not None
         if self.lean:
             self.pure = True; depth = r.random() < .3; self.ret = r.choice("SSBI")
-            params = [(n, r.choice(["M", "M", "M", "MB", "MB", "MP", "ML", "S", "S", "S", "B", "B"])) for n, t in params[:3]]; self.vars = [(n, t, True) for n, t in params]
-        self.params = params; me = Fn(name, params, self.ret, [], depth); body = []; pass_on = r.randrange(0, 6) if self.lean and self.fns and r.random() < .7 else -1
+            params = [(n, r.choice(["M", "M", "M", "MB", "MB", "MP", "ML", "S", "S", "S", "B", "B"])) for n, t in params[:3]]
+            if under: params = [(params[0][0], ([t for n, t in under.params if t in ("S", "B", "L", "M")] or ["S"])[0])] + params[1:]
+            self.vars = [(n, t, True) for n, t in params]
+        self.params = params; me = Fn(name, params, self.ret, [], depth); body = []; pass_on = r.randrange(0, 3) if under else r.randrange(0, 6) if self.lean and self.fns and r.random() < .7 else -1
         for i in range(r.randrange(3, 8) if self.lean else r.randrange(3, 11)):
             s = self.hand_on() if i == pass_on else None
             if s is None and self.lean and i < 3 and r.random() < .7:  # a value out of a map, its second name, and it gets smaller
@@ -425,10 +434,12 @@ class Make:
                 a = [self.straight_on(u) if self.lean else self.e(u, 1) for n, u in params]; v = self.new("r"); x = self.e(self.ret, 1); self.vars.append((v, self.ret, True))
                 note = f": {Z[self.ret]}"
                 body += [Node(f"let {v}{note} = {x[0]}", f"{v} = {x[1]}"), Node(parts=[("if deep > 0", "if deep > 0", [Node(f"{v} = {name}({', '.join([x for x, y in a] + ['deep - 1'])})", f"{v} = {name}({', '.join([y for x, y in a] + ['deep - 1'])})")])])]
-        body.append(self.say()); x = self.e(self.ret); body.append(Node(f"return {x[0]}", f"return {x[1]}")); me.body = body; self.fns.append(me); self.lean = False; self.params = []
+        body.append(self.say()); x = self.e(self.ret); body.append(Node(f"return {x[0]}", f"return {x[1]}")); me.body = body; self.fns.append(me); self.lean = False; self.params = []; self.under = None
     def main(self):
         r = self.r; self.vars = []; self.pure = False; self.ret = None; self.funs = []; self.locked = set(); body = []
         for t in r.sample(["S", "B", "L", "M", "MB", "ML", "MP", "P", "OS"], 6): body.append(self.let(t, None if t in ("OS",) else self.make(t, 1) if t not in ("S", "B") else self.lit(t)))
+        for t in ("S", "B", "L"):  # nobody changes these, so an index is always right
+            n = self.new("fix"); v = [self.lit(t) for _ in range(3)]; self.lists[t] = n; body.append(Node(f"let {n} = [{', '.join(x for x, y in v)}]", f"{n} = [{', '.join(y for x, y in v)}]"))
         for f in self.fns + r.sample(self.fns, len(self.fns)):
             x = self.call(f.ret, 1, f) if r.random() < .6 else self.straight(f)
             if r.random() < .5: body.append(Node(f"print({x[0]})", f"out({x[1]})"))
@@ -439,7 +450,9 @@ class Make:
 
 def program(seed):
     m = Make(seed)
-    for _ in range(m.r.randrange(2, 6)): m.function()
+    for _ in range(m.r.randrange(2, 5)): m.function()
+    if m.r.random() < .6:  # a value goes through three functions, sometimes four
+        for _ in range(m.r.choice([2, 2, 3])): m.function(m.fns[-1])
     m.main(); return m.fns
 def zepto(fns): return PRELUDE_Z + "\n".join(f.z() for f in fns) + "\n"
 def python(fns): return PRELUDE_P + "def capl(l):\n    if len(l) > 600: raise Discard()\n    return l\n" + "\n".join(f.p() for f in fns) + "\n"

@@ -8,7 +8,7 @@ trap 'rm -r -- "${t:?}"' EXIT
 n=${1:-300000} seed=${2:-1}
 one() { # NAME CASES SEED FLAGS...
     name=$1 cases=$2 s=$3; shift 3
-    ${CC:-cc} -std=gnu11 -DZEPTO_RT_VISIBLE -D_FORTIFY_SOURCE=0 -I.. "$@" simple.c ../float.c ../math.c -o "$t/$name" >"$t/$name.txt" 2>&1 && "$t/$name" "$cases" "$s" >>"$t/$name.txt" 2>&1
+    ${CC:-cc} -std=gnu11 -DZEPTO_RT_VISIBLE -D_FORTIFY_SOURCE=0 -I.. "$@" simple.c ../float.c ../math.c -o "$t/$name" -lm >"$t/$name.txt" 2>&1 && "$t/$name" "$cases" "$s" >>"$t/$name.txt" 2>&1
     echo $? >"$t/$name.exit"
 }
 one plain "$n" "$seed" -O2 -Wall & one checked $((n / 5)) $((seed + 1)) -g -O1 -DSB_COPY=5000 -DPART_ALL=20 -fsanitize=address,undefined -fno-sanitize-recover=all &

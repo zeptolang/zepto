@@ -3,6 +3,13 @@
 #ifndef ZEPTO_SIMD_H
 #define ZEPTO_SIMD_H
 #include "rt.h"
+// The load of v_peek. gcc moves it in front of the question whether the page ends there (v_load_part) if it is not volatile;
+// clang never does, and with volatile it would no longer know that `len` and `in` only read (sigs.txt).
+#ifdef __clang__
+#define V_ASM __asm__
+#else
+#define V_ASM __asm__ volatile
+#endif
 #if defined(__aarch64__)
 #include <arm_neon.h>
 typedef uint8x16_t v16;
@@ -46,7 +53,7 @@ static inline void v_store(u8 *p, v16 a) { vst1q_u8(p, a); }
 static inline v16 v_load(const u8 *p) { return vld1q_u8(p); }
 static inline v16 v_peek(const u8 *p) { // not in C: the bytes behind the text are none of the compiler's business
     v16 v;
-    __asm__("ldr %q0, [%1]" : "=w"(v) : "r"(p), "m"(*(const Read16 *)p));
+    V_ASM("ldr %q0, [%1]" : "=w"(v) : "r"(p), "m"(*(const Read16 *)p));
     return v;
 }
 #else
@@ -95,7 +102,7 @@ static inline void v_store(u8 *p, v16 a) { _mm_storeu_si128((__m128i *)p, a); }
 static inline v16 v_load(const u8 *p) { return _mm_loadu_si128((const __m128i *)p); }
 static inline v16 v_peek(const u8 *p) {
     v16 v;
-    __asm__("movdqu (%1), %0" : "=x"(v) : "r"(p), "m"(*(const Read16 *)p));
+    V_ASM("movdqu (%1), %0" : "=x"(v) : "r"(p), "m"(*(const Read16 *)p));
     return v;
 }
 #endif

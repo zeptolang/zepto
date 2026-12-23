@@ -192,7 +192,7 @@ route GET "/held2" () -> [(int, int, [str])] {
 }
 
 route POST "/set" (n: int) -> int { if n < 0 { later = -n }; (Log.get(1) ?? Log.add(text="")).text = str(n); return n }
-route GET "/text" (id: int) -> Response { let t = Log.get(id)!.text; let s = if id % 2 == 0 or id > 40 { t } else { t[:-1] }; return Response(s, type=s, headers={"X-Text": s}) } # or a part of it: that has the bytes of the row, too
+route GET "/text" (id: int) -> Response { let much = ["x" * (if k < 2400 { 900 } else { 9 + k % 2 }) for k in range(if id % 2 == 1 and id < 41 { 2500 } else { 0 })]; let t = Log.get(id)!.text; let s = if id % 2 == 0 or id > 40 { t } else { t[:-1] }; return Response(s, type=s, headers={"X-Text": s, "X-Much": str(len(much))}) } # or a part of it: that has the bytes of the row, too, and it lies in the heap when the request has used up its own memory
 route GET "/line" (id: int) -> str { let t = Log.get(id)!.text; return if id % 2 == 0 { t } else { t.strip() } }
 route POST "/text" (id: int, n: int) -> int { let r = Log.get(id) ?? Log.add(text=""); r.text = f"{n}:" + "abcdefghijklmnopqrstuvwxyz"[n % 26] * (if id > 40 { 200000 } else { 1900 + n % 50 }); return r.id } # the text of the row itself
 route GET "/slow" (ms: int) -> int { let end = now_ms() + ms; let n = 0; while now_ms() < end { n += 1 }; return ms }

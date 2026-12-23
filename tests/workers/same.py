@@ -318,7 +318,7 @@ def waits(): # an answer waits for the disk and is a text of a row. This row cha
             return status.split()[1:2], b" and ".join(parts).decode("utf-8", "replace") # all three are the text
         while (n := int(f.readline() or b"0", 16)): f.read(n + 2)
         return status.split()[1:2], "large" * (f.readline() == b"\r\n")
-    s = Server("new", two("waits")[1], 1, STRESS=50); [s.ask("POST", f"/text?id={i}&n={i}") for i in range(1, 42)]
+    s = Server("new", two("waits")[1], 1, STRESS=50, ZEPTO_MEMORY="32M"); [s.ask("POST", f"/text?id={i}&n={i}") for i in range(1, 42)]
     ks = [socket.create_connection(("127.0.0.1", s.port), 60) for _ in range(3)]; bad, seen, over = [], set(), time.time() + 5
     def one(i): # the answers go out from the last connection to the first. The last one asks for more than 1 MB, so what it changes then runs only when that is on its way
         k, n = ks[i], i; f = k.makefile("rb")

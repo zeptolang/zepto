@@ -18,9 +18,17 @@ extern bool view_direct; // the route that runs changes nothing (ROUTE_READS): i
                          // ends. What it leaves behind may not point into them. No variable that such a route may read can hold a row
 extern bool view_lame; // there was no memory for a change of the view: it is of no use until view_reset, and nobody may look at it
 
-// After the data has been read, and before anybody is served: moves all rows. False: there is no memory for it.
-bool view_open(Table **all, i64 n, i64 stored); // no version has a row yet. False: the system refuses the memory, and nothing has changed
-bool view_move(void); // all rows of the tables into it, then t->rows has none. False: no memory, and some have moved already
+// The start, before anybody is served. The file is read straight into the shared memory, a few MB at a time: no program has seen these
+// rows. If a migrate has run, the rows are in the memory of this worker, as without the switch, and some variable may have one:
+// they are let go, and the file is read again.
+void view_tables(Table **all, i64 n); // first of all
+bool view_let_go(Table *t); // its rows become own rows, and those that are in no variable go. t->rows has none any more. False: no memory
+bool view_open(i64 stored); // no version has a row yet. False: the system refuses the memory, and nothing has changed
+#define ROW_GONE ((Rec *)1)
+#define IS_GONE(r) (REC(r) == ROW_GONE) // a row in t->rows that only says: the shared one with this id goes
+bool view_take(Table *t, void (*done)(Table *t, Row r)); // moves what is in t->rows into the next versions; done frees each. False: no memory
+bool view_has(Table *t, i64 id); // the newest version has this row
+u64 view_size(Table *t, Row r);  // how much room it takes here
 
 Row view_own(Table *t, Row r);      // the own row for a shared one; 0: no memory
 void view_remember(Table *t, Row r); // a row that was added; view_room_for has said yes

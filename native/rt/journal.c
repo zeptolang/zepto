@@ -57,6 +57,7 @@ static struct {
     Str *why;       // the last line could not be written
     i64 given;      // the last line that went to the journal process
     bool moved;     // since then fd does not stand at the end of the file
+    bool anew;      // this start has written the file in a new form
     RanList migrated;
 } journal;
 
@@ -755,7 +756,8 @@ static Str *file_schema(Str *path, StoredSchema *s) {
 
 _Noreturn void journal_refuse(Str *text) {
     flushOut();
-    rt_err_str(strCat(text, S("The program did not start and the data was not changed.\n")));
+    rt_err_str(strCat(text, journal.anew ? S("The program did not start, but the data has been written in its new form.\n")
+                                         : S("The program did not start and the data was not changed.\n")));
     sys_exit(1);
 }
 
@@ -904,6 +906,18 @@ static i64 rows_in_tables(void) {
 
 static bool mostly_history(void) { return !rec_no_compact && journal.lines - journal.tried > 2 * rows_in_tables() + 1000; }
 
+// With the switch: a file that has just been written anew, from rows that are in the memory of this worker, is read into the shared memory.
+static i64 share_file(Str *path, i64 size) {
+    if (!jproc_wanted()) return size;
+    tables_share(journal.seq);
+    Loading l = {0, false};
+    i64 whole;
+    Str *e = journal_read(path, size, load_line, &l, &whole);
+    if (e || whole != size) failf("%s cannot be read again: %s", path, e ? e : S("it is shorter than it was written"));
+    tables_shared();
+    return size;
+}
+
 // Reads the file into the tables. Returns the length of what counts.
 static i64 open_journal(Str *dir, Str *path) {
     remove_quietly(strCat(path, S(".new"))); // left by a start that was killed while it wrote the file anew
@@ -933,8 +947,10 @@ static i64 open_journal(Str *dir, Str *path) {
     i64 whole;
     if (s->version == 2 && named && c.npending == 0 && strEq(schema_text(s), schema_text(schema_declared()))) {
         Loading l = {0, false};
+        if (jproc_wanted()) tables_share(journal.seq);
         e = journal_read(path, -1, load_line, &l, &whole);
         if (e) journal_refuse_damaged(path, dir, e);
+        if (jproc_wanted()) tables_shared();
         data_check(path);
         journal_warn_edited(&c);
         journal.lines = l.lines, journal.header = 0, journal.migrated = s->migrated;
@@ -947,13 +963,15 @@ static i64 open_journal(Str *dir, Str *path) {
     if (e) journal_refuse_damaged(path, dir, e);
     if (s->version != 0 || k.recs > 0) {
         if (!named) s->migrated.n = 0;
-        return schema_change(&c);
+        whole = schema_change(&c);
+        journal.anew = jproc_wanted();
+        return share_file(path, whole);
     }
     // A new folder: there is nothing to change, and every migrate counts as run.
     journal_kill("planned");
     RanList all = {program->nmigrates, rt_alloc((program->nmigrates + 1) * sizeof(Ran), SCAN)};
     for (i64 i = 0; i < program->nmigrates; i++) all.m[i] = (Ran){program->migrates[i]->name, program->migrates[i]->hash};
-    return journal_rewrite(path, all, 0);
+    return share_file(path, journal_rewrite(path, all, 0));
 }
 
 static void say_full(Str *path) {
@@ -983,7 +1001,7 @@ void data_open(Str *dir) {
     data_close(); // a serve() that failed after it had opened its folder: that one is over. (One that is refused above changes nothing.)
     tables_empty();
     journal.fd = -1; // until its file is open
-    journal.done = journal.given = journal.seq, journal.moved = false; // the journal process has no line for it, whatever a folder before has left
+    journal.done = journal.given = journal.seq, journal.moved = journal.anew = false, journal.tried = 0; // the journal process has no line for it, whatever a folder before has left
     Str *path = journal.path = path_join(dir, "tables.jsonl");
     if (jproc_wanted()) // descriptors 0 to 2 must not be the lock or the data: the journal process closes them
         for (i64 fd; (fd = open_file(S("/dev/null"), oflags(L_RDWR, D_RDWR))) >= 0;)
@@ -997,7 +1015,7 @@ void data_open(Str *dir) {
     rt_fail_hook = 0, rt_fail_hook_frame = 0;
     if (store_held() > rt_limit / 16 * 11) rt_limit_look();
     if (store_held() > rt_limit) refuse_large(); // no request would find any memory
-    if (!jproc_wanted()) say_full(path);
+    say_full(path);
     journal.fd = open_file(path, oflags(L_CREAT | L_RDWR | L_CLOEXEC, D_CREAT | D_RDWR | D_CLOEXEC));
     i64 r = journal.fd < 0 ? journal.fd : sys_truncate(journal.fd, size); // a half-written last line never happened
     if (r < 0) {
@@ -1018,8 +1036,6 @@ void data_open(Str *dir) {
     journal.broken = false;
     journal.open = true;
     jproc_open(path, journal.fd, size, journal.seq);
-    if (jproc_wanted() && !tables_share(journal.seq)) refuse_large(); // some of the rows have moved: the program cannot go on
-    if (jproc_wanted()) say_full(path); // what they take where they are now
     rt_try_leave(&f);
     rt_arena_on = arena;
 }

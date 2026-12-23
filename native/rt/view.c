@@ -20,7 +20,6 @@ enum { RUNS, SYNCS, HOLDERS };
 bool view_on, view_lame, view_direct;
 static Table **tables;
 static i64 ntables;
-static bool moving; // the rows that were read, into the shared memory
 static const Version *at; // the version under the view
 
 static Desc *type_of(Table *t, i64 c) { return t->d->row->args[2 + 2 * c]; }
@@ -89,7 +88,6 @@ Row view_own(Table *t, Row s) {
 
 // In a collection, before anything is freed: own rows that nothing points to are forgotten.
 static void forget_dead(void) {
-    if (!view_on && !moving) return;
     for (i64 i = 0; i < ntables; i++) {
         Table *t = tables[i];
         for (i64 n = 256, from = INT64_MIN; n == 256;) {
@@ -314,62 +312,75 @@ bool view_back(void) {
 
 // --- the start ---
 
-static void free_moved(u64 bytes) { // the pages of the rows that have moved go back to the system, too
-    rt_gc(); // however long the collections have taken: there are only so many rounds
-    rt_room(bytes);
+u64 view_size(Table *t, Row r) {
+    u64 size = store_room(r - ROW_HEAD);
+    for (i64 c = 1; !IS_GONE(r) && c < t->d->ncols; c++) {
+        void *b = block_in(t, r, c);
+        if (b) size += store_room(b);
+    }
+    return size;
 }
 
-// Rows that were read become own rows, since a migrate may have put some into a variable. Whoever is in none goes with the next
-// collection, and there is one each time that some more have moved: all rows twice could be more than the program may have.
-static bool move(Table *t, u64 end) {
-    enum { MOST = 4096 };
-    static Row moved[MOST];
-    static u64 seen; // shared_held at the last collection
-    if (shared_held() < seen) seen = 0; // another folder
-    u64 less = 1; // one round goes so many times less far, since there was no room for more
-    Row r;
-    do {
-        u64 gap = store_held() / 8 > 16 << 20 ? store_held() / 8 : 16 << 20;
-        if (gap > rt_limit / 16) gap = rt_limit / 16;
-        count();
-        Space s;
-        ByIdScan c;
-        byid_scan(&c, &t->rows, INT64_MIN);
-        i64 n = 0;
-        u64 used = shared_used();
-        Version *w = commit_begin(&s);
-        Part *p = w ? commit_part(w, t->v.no, part_size(t)) : 0;
-        if (p) p->last = t->last;
-        for (r = (Row)byid_next(&c); p && r && n < MOST && !shared_busy() && shared_used() - used < gap / less; r = (Row)byid_next(&c)) {
-            Row new = pack(t, r);
-            if (!new) break;
-            byid_set(&s, &p->rows, (i64)r[0], new), p->n++;
-            moved[n++] = r;
+bool view_let_go(Table *t) {
+    u64 let = 0, some = rt_limit / 32 < 8 << 20 ? rt_limit / 32 : 8 << 20;
+    for (Row r; (r = ids_after(&t->rows, 0, true));) {
+        i64 id = (i64)r[0];
+        if (!view_room_for(t, id)) {
+            rt_gc(), store_release();
+            if (!view_room_for(t, id)) return false;
         }
-        if (p) w->end = end;
-        else if (w) commit_undo();
-        if (!p || !commit_publish(w)) {
-            if (less > 64) return false;
-            r = (Row)t, less *= 4;
-            free_moved(gap / less);
-            continue;
-        }
-        less = 1;
-        for (i64 k = 0; k < n; k++) {
-            i64 id = (i64)moved[k][0];
-            if (!view_room_for(t, id)) {
-                free_moved(0);
-                if (!view_room_for(t, id)) return false;
-            }
-            view_remember(t, moved[k]), view_loosen(t, moved[k]);
-            byid_set(space_here(), &t->rows, id, 0), byid_trim(space_here(), &t->rows, id);
-        }
-        memset(moved, 0, sizeof moved[0] * (u64)n); // the collector reads this place, too
-        count();
-        if (shared_held() - seen >= gap) rt_gc(), store_release(), seen = shared_held();
-    } while (r);
+        view_remember(t, r), view_loosen(t, r);
+        ids_set(&t->rows, id, 0), ids_trim(&t->rows, id);
+        if ((let += view_size(t, r)) > some) rt_gc(), store_release(), let = 0;
+    }
+    t->n = 0;
     return true;
 }
+
+static void look(void) { // at the newest version, while there is nobody else and nothing is on its way
+    at = version_hold(RUNS, true);
+    version_leave(RUNS); // or the next commit could give nothing back
+}
+
+bool view_take(Table *t, void (*done)(Table *t, Row r)) {
+    const Part *p = part_of(t);
+    for (i64 most = INT64_MAX, n, failed = 0; t->rows.top || !p || p->last != t->last; p = part_of(t)) {
+        Space s;
+        ByIdScan c;
+        count();
+        shared_most(rt_limit > shared_held() ? rt_limit - shared_held() : 0); // with more nobody could be served
+        Version *w = commit_begin(&s);
+        Part *next = w ? commit_part(w, t->v.no, part_size(t)) : 0;
+        byid_scan(&c, &t->rows, INT64_MIN);
+        n = 0;
+        for (Row r; next && n < most && !shared_busy() && (r = (Row)byid_next(&c)); n++) {
+            Row old = (Row)byid_get(&next->rows, (i64)r[0]), new = 0;
+            if (!IS_GONE(r) && !(new = pack(t, r))) break;
+            byid_set(&s, &next->rows, (i64)r[0], new);
+            if (!new) byid_trim(&s, &next->rows, (i64)r[0]);
+            next->n += (new != 0) - (old != 0);
+            if (old) commit_drop(old - ROW_AT, old[-ROW_AT]);
+        }
+        if (next) next->last = t->last, w->end = (u64)told;
+        else if (w) commit_undo();
+        if (!next || !commit_publish(w)) { // no room for so many at once
+            if (n <= 1 && ++failed > 3) return false;
+            most = n > 1 ? n / 2 : 1;
+            continue;
+        }
+        look();
+        for (failed = 0; n > 0; n--) {
+            Row r = ids_after(&t->rows, 0, true);
+            i64 id = (i64)r[0];
+            done(t, r);
+            ids_set(&t->rows, id, 0), ids_trim(&t->rows, id);
+        }
+    }
+    count();
+    return true;
+}
+
+bool view_has(Table *t, i64 id) { return part_of(t) && byid_get(&part_of(t)->rows, id); }
 
 typedef struct Inside { // the types that a type stands in
     const Desc *d;
@@ -392,27 +403,20 @@ static bool has_map(const Desc *d, const Inside *up) {
     return false;
 }
 
-bool view_open(Table **all, i64 n, i64 stored) {
-    if (!shared_open((u64)16 << 30) || !versions_open(HOLDERS, n)) return false;
+void view_tables(Table **all, i64 n) {
     tables = all, ntables = n;
     for (i64 i = 0; i < n; i++) {
-        all[i]->v.maps = false;
+        all[i]->v.no = i, all[i]->v.touched = true, all[i]->v.maps = false;
         for (i64 c = 0; c < all[i]->d->ncols; c++) all[i]->v.maps = all[i]->v.maps || has_map(type_of(all[i], c), 0);
     }
-    versions_synced(SYNCS, (u64)(told = stored)); // always: these versions are new, also if another folder was open before
-    while (rt_limit_look()) {}
-    forget_all();
+    forget_all(); // of another folder
     rt_gc_dead = forget_dead;
-    return true;
 }
 
-bool view_move(void) {
-    moving = true;
-    bool good = true;
-    for (i64 i = 0; good && i < ntables; i++) {
-        tables[i]->v.no = i, tables[i]->v.touched = true;
-        good = move(tables[i], (u64)told);
-    }
-    moving = false;
-    return good;
+bool view_open(i64 stored) {
+    if (!shared_open((u64)16 << 30) || !versions_open(HOLDERS, ntables)) return false;
+    versions_synced(SYNCS, (u64)(told = stored)); // always: these versions are new, also if another folder was open before
+    while (rt_limit_look()) {}
+    look();
+    return true;
 }

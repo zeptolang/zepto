@@ -1375,6 +1375,9 @@ Row table_row(TableDecl *d, i64 id) { return by_id(d->table, id); }
 Row table_stored(TableDecl *d, i64 id, bool first) { return ids_after(&d->table->rows, id, first); }
 void tables_opened(void) { data_is_open = true; }
 
+static bool sharing; // from tables_share to tables_shared: t->rows has only what has been read last
+static u64 waiting;  // so much that is
+
 void tables_empty(void) {
     tx_commit(); // what the program has changed since an earlier serve() is no part of the next folder
     for (i64 i = 0; view_on && i < program->ntables; i++) { // the rows of this folder are read into trees of this worker, until tables_share
@@ -1383,12 +1386,27 @@ void tables_empty(void) {
             if (t->index[c]) index_drop(t, c);
         ids_free(&t->rows);
     }
-    view_on = false;
+    view_on = sharing = false;
     view_close(); // before the next journal process is forked, which would keep the shared memory
 }
 
 void table_set_last(TableDecl *d, i64 id) {
     if (id > d->table->last) d->table->last = id;
+}
+
+static void give_up(Table *t, Row r) { // no program has seen it
+    if (!IS_GONE(r)) drop_values(t, r, 0, 0, UNSEEN);
+    store_free(r - ROW_HEAD);
+}
+
+static void share(void) {
+    for (i64 i = 0; i < program->ntables; i++)
+        if (!view_take(all_tables[i], give_up)) rt_no_memory();
+    waiting = 0;
+}
+
+static void share_later(Table *t, Row r) {
+    if (sharing && (waiting += view_size(t, r)) > (rt_limit / 32 < 8 << 20 ? rt_limit / 32 : 8 << 20)) share();
 }
 
 // The values of a row that is read or dropped while the file is read are given up at once: no program has seen it.
@@ -1398,13 +1416,13 @@ static void put_row(TableDecl *d, u64 *v) {
     if (!r || !pack_row(t, v, 0, 0, r)) rt_no_memory();
     if (old) {
         unfile_row(t, old);
-        drop_values(t, old, 0, 0, UNSEEN);
-        store_free(old - ROW_HEAD);
+        give_up(t, old);
         t->n--;
     }
     if (!ids_room(&t->rows, (i64)r[0]) || !file_row(t, r, r)) rt_no_memory();
     ids_set(&t->rows, (i64)r[0], r), t->n++;
     table_set_last(d, (i64)r[0]);
+    share_later(t, r);
 }
 
 typedef u64 (*Default)(void); // the value may be a list that a global holds: put_row copies it
@@ -1446,10 +1464,15 @@ void table_drop(TableDecl *d, i64 id) {
     if (r) {
         unfile_row(t, r);
         ids_set(&t->rows, id, 0), ids_trim(&t->rows, id), t->n--;
-        drop_values(t, r, 0, 0, UNSEEN);
-        store_free(r - ROW_HEAD);
+        give_up(t, r);
     }
     table_set_last(d, id);
+    if (!sharing || !view_has(t, id)) return;
+    u64 *b = store_alloc(8 * (ROW_HEAD + 1));
+    if (!b || !ids_room(&t->rows, id)) rt_no_memory();
+    r = b + ROW_HEAD, REC(r) = ROW_GONE, r[0] = (u64)id;
+    ids_set(&t->rows, id, r), t->n++;
+    share_later(t, r);
 }
 
 static void show_value(Buf *b, Table *t, Row r, i64 c) {
@@ -1524,7 +1547,7 @@ bool table_broken(TableDecl *d, i64 *id, Str **why, Str **fix) {
             else *fix = rt_sprintf("migrate \"no lost %s\" (row: %s) { if %s.get(row.%s) == none { row.delete() } }", col, d->name, to, col);
             return true;
         }
-        if (t->ruled && (*why = broken_rule(t, r))) {
+        if (t->ruled && (*why = broken_rule(t, own(t, r)))) { // a rule may look something up in a map
             *fix = rt_sprintf("migrate \"fit the rule\" (row: %s) { ... }", d->name);
             return true;
         }
@@ -1534,17 +1557,24 @@ bool table_broken(TableDecl *d, i64 *id, Str **why, Str **fix) {
 
 // --- several workers ---
 
-bool tables_share(i64 stored) {
-    if (!view_open(all_tables, program->ntables, stored)) fail(S("there is not enough memory to share the tables"));
-    for (i64 i = 0; i < program->ntables; i++)
-        for (i64 c = 0; c < all_tables[i]->d->ncols; c++)
-            if (all_tables[i]->index[c]) index_drop(all_tables[i], c);
-    if (!view_move()) return false;
-    for (i64 i = 0; i < program->ntables; i++) ids_free(&all_tables[i]->rows);
-    view_on = true;
+void tables_share(i64 stored) {
+    view_tables(all_tables, program->ntables);
+    for (i64 i = 0; i < program->ntables; i++) {
+        Table *t = all_tables[i];
+        for (i64 c = 0; c < t->d->ncols; c++)
+            if (t->index[c]) index_drop(t, c);
+        if (!view_let_go(t)) rt_no_memory();
+    }
+    rt_gc(), store_release();
+    if (!view_open(stored)) fail(S("there is not enough memory to share the tables"));
+    sharing = true, waiting = 0;
+}
+
+void tables_shared(void) {
+    share();
+    sharing = false, view_on = true;
     view_reset();
-    rt_gc(), store_release(); // all others go before anybody is served, and their pages back to the system
-    return true;
+    rt_gc(), store_release(); // the pages in which rows have waited go back to the system
 }
 
 i64 tables_back(i64 stored) {

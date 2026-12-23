@@ -1,4 +1,6 @@
-# A table named `Request`: a route and the functions behind its parameters get the row.
+# A table named `Request`: a route and the functions behind its parameters get the row. A type may be named like what it is made of.
+type str = str(1..3)
+
 table Request { amount: int, open: bool }
 
 fn load(id: int) -> Request {
@@ -13,6 +15,10 @@ route GET "/requests/{id}" (q: Request = load, n: int = amount_of) -> [int] {
     return [q.amount, n]
 }
 
+route GET "/short" (s: str) -> str {
+    return s + "!"
+}
+
 fn main() {
     serve(port=0, data="x")
 }
@@ -20,4 +26,5 @@ fn main() {
 test "a table named Request" {
     Request.add(amount=70, open=true)
     print(call("GET", "/requests/1").body, call("GET", "/requests/2").status)
+    print(call("GET", "/short?s=abc").body, call("GET", "/short?s=abcd").body)
 }

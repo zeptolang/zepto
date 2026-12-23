@@ -302,7 +302,16 @@ fn rows(c: Checker) {
     }
     let seen: {str} = set()
     # a function gets a copy: if it plainly changes it and gives nothing back, the change would be lost
-    let dropped: {str} = set()  # calls whose result is not used
+    let dropped: {str} = set()  # calls whose result is not used; of `f(x)(y)` both
+    fn drop(x: Expr) {
+        match x {
+            Call(p, callee, args, _) => {
+                dropped.add(call_key(p, callee, len(args)))
+                drop(callee)
+            }
+            _ => {}
+        }
+    }
     let check_call = (e: Expr) => {
         match e {
             Comp(_, _, _, _, clauses) => {
@@ -352,7 +361,7 @@ fn rows(c: Checker) {
     }
     let w = Walk((s: Stmt) => {
         match s {
-            ExprS(_, Call(p, callee, args, _)) => { dropped.add(call_key(p, callee, len(args))) }
+            ExprS(_, x) => drop(x)
             ForS(_, pat, source, body) => loop_looks(source, pat, (w: Walk) => w.block(body))
             _ => {}
         }

@@ -169,7 +169,7 @@ struct Checker {
     busy: [LetPat] = []  # global variables whose first value is being checked
     cur: Pos? = none  # where the innermost of them is declared
     early: bool = false  # functions are not checked yet
-    in_prelude: bool = false  # in a function of the prelude: `len` there is the built-in one, also if the program has its own
+    in_prelude: bool = false  # in a function of the prelude: a name there never means something of the program
     let_of: {str: Stmt} = {}  # the declaration of each global variable, by the id of its Sym
     hint: fn(str) -> str = (name: str) => ""
     last_field_owner: Type? = none  # the type of x in the last x.name that was checked
@@ -515,6 +515,7 @@ struct Checker {
         if "." in name {
             return self.err(p, "there are no packages: name a type of this program or a built-in one", f"there is no type `{name}`")
         }
+        if p.file < 0 and name in type_names { return type_names[name] }  # in the prelude, whatever the program calls `int`
         let t = self.types.get(name)
         if t != none { return t }
         let a = self.aliases.get(name)

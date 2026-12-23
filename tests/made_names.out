@@ -13,3 +13,4 @@ local inner, local A_b
 A.b d true [1, 2] {'a': [1.5]} {d: 1} ['desc [int]', 'desc 6(1)', 'desc A', 'desc .A', 'variant v_E_d', 'variant E.d']
 A(x=3)
 JSON: .x must be from 0 to 5
+[2, 3] [1, 2, 3]

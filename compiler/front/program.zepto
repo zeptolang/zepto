@@ -231,17 +231,42 @@ fn parse_prelude(text: str) -> Program {
     return prog
 }
 
+# own_names lists what the program declares itself: functions, types and global variables share one set of names.
+fn own_names(prog: Program) -> {str} {
+    let types = [s.name for s in prog.structs if s.pos.line != 0] + [e.name for e in prog.enums if not e.builtin] + [t.name for t in prog.types]
+    return set([f.name for f in prog.fns if not f.prelude] + types + [q.name for l in prog.lets for q in pat_names(let_pat(l))])
+}
+
+# add_prelude adds what the program does not have yet. A name that the program declares itself stays its own; a function of
+# the prelude that works with a type of this name is left out, so the prelude never sees anything of the program.
 fn add_prelude(prog: Program, text: str) {
     let extra = parse_prelude(text)
-    let names = set([f.name for f in prog.fns] + [s.name for s in prog.structs] + [let_pat(l).name for l in prog.lets])  # a program's own `let` of such a name keeps it
+    let own = own_names(prog)
+    let there = own | set([f.name for f in prog.fns] + [s.name for s in prog.structs])
     for f in extra.fns {
         f.pos = Pos(0, 0)
         f.prelude = true
-        if f.name not in names { prog.fns.append(f) }
+        if f.name in there { continue }
+        let other = [n for q in f.params for n in names_in_type(q.te)] + names_in_type(f.ret)
+        let gone = [n for n in other if n in own and n not in type_names]
+        if len(gone) > 0 {
+            prog.left_out[f.name] = gone[0]
+        } else {
+            prog.fns.append(f)
+        }
     }
     for s in extra.structs {
         s.pos = Pos(0, 0)
-        if s.name not in names { prog.structs.append(s) }
+        if s.name not in there { prog.structs.append(s) }
+    }
+}
+
+fn names_in_type(te: TypeExpr?) -> [str] {
+    if te == none { return [] }
+    return match te {
+        NameT(_, name) => [name]
+        GenT(_, _, args) => [n for a in args for n in names_in_type(a)]
+        _ => []
     }
 }
 
@@ -329,7 +354,7 @@ fn check_sources(files: [Source], dir: bool, hint: fn(str) -> str) -> (Checker?,
 
 # checked checks a program and returns the checker, with all it found.
 fn checked(prog: Program, files: [Source], dir: bool, src: str, hint: fn(str) -> str, absent: {str}) -> Checker {
-    if uses(prog, ["Json", "parse_json"]) and not any([e.name == "Json" for e in prog.enums]) and not any([s.name == "Json" for s in prog.structs]) {
+    if uses(prog, ["Json", "parse_json"]) and "Json" not in own_names(prog) {
         let j = parse_prelude(json_enum).enums[0]
         j.builtin = true
         prog.enums.append(j)

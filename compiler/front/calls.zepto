@@ -102,7 +102,7 @@ fn call(c: Checker, p: Pos, callee: Expr, args: [Expr], named: [NamedArg], want:
                 }
                 return call_value(c, e)
             }
-            let vs = c.variants.get(name)
+            let vs = if c.in_prelude { none } else { c.variants.get(name) }
             if vs != none {
                 let t = c.types.get(name)
                 if t == none or t.k != KStruct {
@@ -179,6 +179,7 @@ fn call(c: Checker, p: Pos, callee: Expr, args: [Expr], named: [NamedArg], want:
                 return t
             }
             check_args(c, e)
+            if name in c.prog.left_out { return own_type(c, fp, name, c.prog.left_out[name]) }
             let help = call_hints.get(name, "")
             let h = c.hint(name)
             if h != "" {
@@ -314,6 +315,13 @@ fn page_arg(e: CallX, a: Expr) -> Expr {
         StrLit(p, v) if v == "" and p == x.pos() and expr_key(a) != expr_key(x) => x
         _ => a
     }
+}
+
+# own_type is the error for a built-in function that needs a type of the language where the program has its own.
+fn own_type(c: Checker, p: Pos, name: str, t: str) -> Type {
+    let own = c.types.get(t)
+    let what = if own != none and prune(own).k == KStruct { "the struct" } else { f"your `{t}`" }
+    return c.err(p, f"give {what} another name", f"`{name}` answers with the built-in `{t}`, but the program declares its own `{t}`")
 }
 
 fn call_info(c: Checker, e: CallX) -> CallInfo {
@@ -465,7 +473,9 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
     if name == "parse_json" {
         if not count(c, e, name, 1, 1, []) { return ty_err }
         c.check_to(a[0], ty_str, "the JSON text")
-        let t = if want == none or prune(want).k == KVar { c.types["Json"] } else { want }
+        let any_json = want == none or prune(want).k == KVar
+        if any_json and "Json" not in c.types { return own_type(c, e.pos, name, "Json") }
+        let t = if any_json { c.types["Json"] } else { want! }
         let bad = jsonable(t, true, [])
         if bad != "" { return c.err(e.pos, "", bad) }
         return t
@@ -522,7 +532,7 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
         }
         if res == none or res.k != KStruct or res.sdecl!.pos.line != 0 {
             check_args(c, e)
-            return c.err(e.pos, "give the struct another name", "`call` answers with the built-in `Response`, but the program declares its own `Response`")
+            return own_type(c, e.pos, name, "Response")
         }
         if c.fn_ctx.route {
             c.err(e.pos, "move what both need into a function, and call that", "a route cannot `call` a route")

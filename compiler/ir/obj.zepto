@@ -567,13 +567,13 @@ fn check_fn(g: NG, s: StructDecl, f: Param) -> str {
     return name
 }
 
-fn has_rule(g: NG, te: TypeExpr) -> bool {
+fn has_rule(g: NG, te: TypeExpr, inside: [str] = []) -> bool {
     return match te {
         RuleT(_, _, _, _, _, _, _) => true
-        GenT(_, _, args) => any([has_rule(g, a) for a in args])
+        GenT(_, _, args) => any([has_rule(g, a, inside) for a in args])
         NameT(_, name) => {
-            let a = alias_of(g, name)
-            a != none and has_rule(g, a!)
+            let a = if name in inside { none } else { alias_of(g, name) }
+            a != none and has_rule(g, a!, inside + [name])
         }
         _ => false
     }
@@ -598,8 +598,9 @@ fn rule_float(s: str) -> float {
     return v!
 }
 
-# rules is gen.rules: fail_fn gets the message of a broken rule.
-fn rules(g: NG, te: TypeExpr, t0: Type, x: NVal, fail_fn: fn(int)) {
+# rules is gen.rules: fail_fn gets the message of a broken rule. inside: the names of types that te stands in; in
+# `type str = str(1..3)` the second `str` is the built-in one.
+fn rules(g: NG, te: TypeExpr, t0: Type, x: NVal, fail_fn: fn(int), inside: [str] = []) {
     let t = prune(t0)
     let check = (m: int) => {
         let bad = g.new_block()
@@ -613,11 +614,11 @@ fn rules(g: NG, te: TypeExpr, t0: Type, x: NVal, fail_fn: fn(int)) {
     let bound = (s: str, open: str) => g.konst(rule_int(if s == "" { open } else { s }))
     match te {
         NameT(_, name) => {
-            let a = alias_of(g, name)
-            if a != none { rules(g, a!, t, x, fail_fn) }
+            let a = if name in inside { none } else { alias_of(g, name) }
+            if a != none { rules(g, a!, t, x, fail_fn, inside + [name]) }
         }
         RuleT(_, base, lo_s, hi_s, pattern, format, values) => {
-            rules(g, base, t, x, fail_fn)
+            rules(g, base, t, x, fail_fn, inside)
             if len(values) > 0 {
                 let l = g.new_list(ty_str, 0)
                 for v in values {
@@ -665,7 +666,7 @@ fn rules(g: NG, te: TypeExpr, t0: Type, x: NVal, fail_fn: fn(int)) {
             }
         }
         GenT(_, _, args) => {
-            if not has_rule(g, te) { return }
+            if not has_rule(g, te, inside) { return }
             if t.k == KOpt {
                 let some = g.new_block()
                 let dn = g.new_block()

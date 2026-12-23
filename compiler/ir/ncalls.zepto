@@ -170,7 +170,7 @@ fn call_form(g: NG, e: Expr) -> str {
                 Ident(fp, name) => {
                     let s = g.sym_at(fp, name)
                     if s != none { return if s.decl != none { "program" } else { "value" } }
-                    if is_builtin(name) and not (is_variant_name(g, name) or struct_named(g, name) != none) {
+                    if is_builtin(name) and (fp.file < 0 or not (is_variant_name(g, name) or struct_named(g, name) != none)) {
                         return "builtin"
                     }
                     if is_variant_name(g, name) or struct_named(g, name) != none {

@@ -197,11 +197,12 @@ fn similar(c: Checker, name: str) -> str {
     return best
 }
 
-# lambda_of checks a function name used as a value, as (a, b) => name(a, b).
+# lambda_of checks a function name used as a value, as (a, b) => name(a, b). The parameters have a space in their names:
+# the function may be called `arg0`.
 fn lambda_of(c: Checker, p: Pos, callee: Expr, n: int, want: Type) -> Type {
     c.fn_values.add(expr_key(callee))
-    let params = [Param(f"arg{i}", p) for i in range(n)]
-    let call_x = Call(p, callee, [Ident(p, f"arg{i}") for i in range(n)], [])
+    let params = [Param(f" arg{i}", p) for i in range(n)]
+    let call_x = Call(p, callee, [Ident(p, f" arg{i}") for i in range(n)], [])
     let key = pos_key(p)
     let ikey = "i" + key
     let named = c.ident_syms.get(key)  # what the name means: the arguments of the lambda stand at its place
@@ -515,7 +516,7 @@ fn index(c: Checker, p: Pos, x: Expr, i: Expr) -> Type {
 fn type_name(c: Checker, e: Expr) -> Type? {
     match e {
         Ident(_, name) => {
-            if c.lookup(name) != none { return none }
+            if c.lookup(name) != none or c.in_prelude and is_builtin(name) { return none }
             let a = c.aliases.get(name)
             if a != none { return c.typ(a.te) }
             return c.types.get(name)

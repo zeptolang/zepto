@@ -1,4 +1,5 @@
-ok    main.zepto:20  a table named Request
+ok    main.zepto:26  a table named Request
     > [70, 70] 404
+    > abc! {"error": "s must have 1 to 3 characters"}
 1 test, 0 failed
 exit 0

@@ -467,15 +467,18 @@ def clocks(exe, test, w):
         def one(k):
             c = s.conn(); mine = []; change = k < 2 + 4 * (ms > 0)
             while time.time() < end:
-                a = s.ask(*(("POST", "/clock/1?looks=" + ("false" if len(mine) % 3 == 1 else "true&work=5" if len(mine) % 3 else "true"), {}) if change else ("GET", f"/clock/1?seconds={'true' if k % 3 == 0 else 'false'}", None)), c); assert a[0] == 200, a; mine.append(json.loads(a[1]))
+                a = s.ask(*(("POST", "/clock/1?looks=" + ("false" if len(mine) % 3 == 1 else "true&work=5" if len(mine) % 3 else "true"), {}) if change else ("GET", f"/clock/1?seconds={'true' if k % 3 == 0 else 'false'}&work={(0, 0, 0, 5)[len(mine) % 4]}", None)), c); assert a[0] == 200, a; mine.append(json.loads(a[1]))
                 if change and not ms: time.sleep(random.random() * .004)
             (stamps if change else reads).extend(mine)
         a = at_once(16, one); check(a == [None] * 16, "clients", a); told = {n: t for n, t, _ in stamps if t}; best = float("inf"); least = {}
-        for n, last, _ in reads: told[n] = min(last, told.get(n, last)) # who has seen n comes behind everybody who has not
+        for n, last, *_ in reads: told[n] = min(last, told.get(n, last)) # who has seen n comes behind everybody who has not
         for n in range(max(told) + 1, -1, -1): least[n] = best; best = min(best, told.get(n, best)) # of all changes after n
         wrong = [r for r in reads if r[2] > least[r[0]]]; check(len(told) > 50 and len(reads) > 500 and not wrong, f"{len(wrong)} of {len(reads)} tell a time that is too late", wrong[:3], [least[r[0]] for r in wrong[:3]])
         s.stop(); left = [int(x) for x in re.findall(r"process [1-9]\d*: answered (?:\d+), passed on \d+, left (\d+)", s.said())]; did = [int(x) for x in re.findall(r"process [1-9]\d*: answered (\d+)", s.said())]; out.append(f"disk +{ms} ms: {len(stamps)} changes, {len(reads)} reads, the readers answered {sum(did)} and left {sum(left)}")
-    return "; ".join(out)
+    s = Server(test, folder("clocks"), w, ZEPTO_TEST_COUNTS=1); s.add("one") # nothing changes, and routes look twice: a run stands after another one if it has seen a moment behind one that the other has seen
+    def two(k): c = s.conn(); return [tuple(json.loads(s.ask("GET", f"/clock/1?work={k % 3 * 5}", None, c)[1])[1:3]) for _ in range(100)]
+    runs = [x for y in at_once(12, two) for x in y]; wrong = [(x, y) for x in runs for y in runs if x < y and x[0] < y[1] and y[0] < x[1]]; check(not wrong, f"{len(wrong)} pairs of routes that fit into no order", wrong[:3]); s.stop()
+    return "; ".join(out + [f"{sum(a < b for a, b in runs)} of {len(runs)} have seen the clock move"]) + s.said().replace("\n", "; ")
 
 def tokens(exe, test, w):
     """No two processes draw the same random numbers."""

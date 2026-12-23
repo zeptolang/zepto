@@ -1162,7 +1162,7 @@ static void pos_look(void) {
 }
 static i64 pos_now(void) {
     u64 v = view_version();
-    return (i64)(v << 40) + (v == pos_version ? (rt_now() / 1000 - pos_from + 1) * 16 + worker_me : 0);
+    return (i64)(v << 40) + (v == pos_version ? ((worker_me && clock_at ? clock_at : rt_now()) / 1000 - pos_from + 1) * 16 + worker_me : 0);
 }
 static __attribute__((noinline)) void say_pos(Answer *a) {
     if (!a || pos_from < 0 || !view_on) return;
@@ -2610,6 +2610,7 @@ static _Noreturn void coro_main(void *arg) {
         rt_arena_on = arena >= 0;
         rt_in_route = true;
         view_direct = view_on && (co->route->d->reads & ROUTE_READS);
+        if (worker_me) clock_done();
         if (worker_me && !view_look()) co->not_here = true;
         rt_not_here = worker_me ? web_not_here : 0;
 #ifdef ZEPTO_RUNTIME_TESTS

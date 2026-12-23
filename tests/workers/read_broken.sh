@@ -60,7 +60,8 @@ try "the second service has the readers of the first" serve_twice web.c '    if 
 ' ''
 try "main does not say what it has told" clocks workers.c '        return atomic_store_explicit(&words[0].told, least, memory_order_release);' '        return clock_done();'
 try "a version does not say when it was published" clocks workers.c '    return now < least ? now : least;' '    return least;'
-try "a reader tells every time" clocks workers.c '    if (first > told || first > view_latest()) only_in_main();' ''
+try "a reader tells every time" clocks workers.c '    if (most > least || first > told || first > view_latest()) only_in_main();' ''
 try "a reader looks only at what main tells now" clocks workers.c 'first > told || first > view_latest()' 'first > told'
+try "a reader tells times that have no moment in common" clocks workers.c 'most > least || ' ''
 seq "$n" | xargs -P "${JOBS:-3}" -n 1 sh tests/workers/read_broken.sh "$zc" one "$t" > "$t/found"
 sort "$t/found"; [ $bad = 0 ] && [ "$(grep -c "^caught: " "$t/found")" = "$n" ] && echo "ALL $n CAUGHT" || { echo "SOME NOT CAUGHT"; exit 1; }

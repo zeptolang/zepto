@@ -35,11 +35,15 @@ static inline void only_in_main(void) {
 // change that made v + 1. So nobody on v may tell a range that begins after one that this change, or anything behind it, has told, and a
 // reader that would have to leaves the route to main. Main says what it tells: before each look that it is about to look, then the last
 // moment of the shortest range since this run went on; and each version says how late somebody on it may still look (Version.latest).
+// A reader that looks more than once may only tell ranges that have a moment in common: its run stands at that moment.
 // Model: tests/workers/clock.py. All in milliseconds.
 void clock_before(void);              // before a look, in all processes
 void clock_told(i64 first, i64 last); // after it: the range that is told. In a reader it may not return
 i64 clock_latest(void);               // main, just before it publishes a version: for those who are still on the one before
-void clock_done(void);                // main: the run has ended or waits, and what it has changed is published
+void clock_done(void);                // main: the run has ended or waits, and what it has changed is published. A reader: a run begins
+#ifdef ZEPTO_RUNTIME_TESTS
+extern i64 clock_at; // in a reader: the moment of this run (rt_now), 0 if it has not looked
+#endif
 
 enum { DID_ANSWER, DID_PASS, DID_LEAVE, DIDS }; // requests that this process has answered, given to another one, and begun in vain
 void workers_did(i64 what);

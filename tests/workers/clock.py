@@ -6,7 +6,7 @@ change, or anything behind it, has told.
 
 `mine`: 0, ABOUT (M is about to look), or the last moment of the shortest range that the running section of M has told. `mark V`: how late
 the range of somebody on version V may begin: the smaller one of that moment and of the clock when V + 1 was published; NONE as long as
-there is no V + 1. (With the end of the range in place of its last moment it was wrong: the end belongs to the next range.)
+there is no V + 1. A reader that looks more than once may only tell ranges that have a moment in common: its run stands at that moment. (With the end of the range in place of its last moment it was wrong: the end belongs to the next range.)
 """
 from explore import Model, main
 from itertools import count
@@ -34,14 +34,16 @@ def changer(plan, fence=True, each=True, publish_clock=True, publish_told=True, 
         if not (changes and reset_early): s += zero
     return s + [('end',)]
 
-def teller(wide, fence=True, announce=True, mine_first=True):
+def teller(*wides, fence=True, announce=True, mine_first=True, common=True):
     """A reading run: takes a version, announces it, looks at the clock, and may tell it or gives the request to M."""
     no = label()
     words = [('load', 'm', 'mine'), ('load', 'k', lambda x: f"mark{x['v']}")]
-    return [('load', 'v', 'cur'), *([('fence',)] if announce else []),
-            ('sys', lambda x, w: look(x, w, wide)), *([('fence',)] if fence else []), *(words if mine_first else words[::-1]),
-            ('if', lambda x: x['m'] == ABOUT or 0 < x['m'] < x['s'] or x['k'] < x['s'], no),
-            ('sys', lambda x, w: w.update(r=tuple(sorted(w['r'] + ((x['v'], x['s'], x['e']),))))), ('at', no), ('end',)]
+    s = [('load', 'v', 'cur'), ('do', lambda x: x.update(least=NONE, most=-1))]
+    for i, wide in enumerate(wides):
+        s += [*([('fence',)] if announce or i else []), ('sys', lambda x, w, wide=wide: look(x, w, wide)), *([('fence',)] if fence else []), *(words if mine_first else words[::-1]),
+              ('do', lambda x: x.update(least=min(x['least'], x['e']), most=max(x['most'], x['s']))),
+              ('if', lambda x: x['m'] == ABOUT or 0 < x['m'] < x['s'] or x['k'] < x['s'] or (common and x['least'] <= x['most']), no)]
+    return s + [('sys', lambda x, w: w.update(r=tuple(sorted(w['r'] + ((x['v'], x['most'], x['least']),))))), ('at', no), ('end',)]
 
 def ticks(n): return [('sys', lambda x, w: w.update(now=w['now'] + 1))] * n + [('end',)]
 
@@ -77,8 +79,13 @@ if __name__ == '__main__':
           clock('a change without a clock, then M reads, one reader', changer([([], True), ([MS], False)]), 2, [teller(MS)]),
           clock('a change that looks at a second and then at a millisecond', changer([([S, MS], True)]), 3, [teller(MS)]),
           clock('a change that looks at a second, readers of both', changer([([S], True)]), 3, [teller(MS), teller(S)]),
-          clock('M reads the clock, then changes without it', changer([([MS], False), ([], True)]), 2, [teller(MS), teller(S)])],
-         [clock('the end of a range in place of its last moment', changer([CHANGE], last=0), 2, [teller(MS)]),
+          clock('M reads the clock, then changes without it', changer([([MS], False), ([], True)]), 2, [teller(MS), teller(S)]),
+          clock('M reads the clock, beside a reader that looks twice', changer([([MS], False)]), 3, [teller(MS, MS)]),
+          clock('a change with a clock, beside a reader that looks twice', changer([CHANGE]), 3, [teller(S, MS)]),
+          clock('two readers that look twice', [('end',)], 3, [teller(MS, MS), teller(MS, S)])],
+         [clock('a reader tells two ranges without a common moment, beside M', changer([([MS], False)]), 3, [teller(MS, MS, common=False)]),
+          clock('a reader tells two ranges without a common moment, beside a reader', [('end',)], 3, [teller(MS, MS, common=False), teller(MS)]),
+          clock('the end of a range in place of its last moment', changer([CHANGE], last=0), 2, [teller(MS)]),
           clock('the reader has no fence', changer([CHANGE]), 2, [teller(MS, fence=False)]),
           clock('M has no fence', changer([CHANGE], fence=False), 2, [teller(MS)]),
           clock('no fence between the version and the clock of a reader', changer([([], True)]), 2, [teller(MS), teller(MS, announce=False)]),

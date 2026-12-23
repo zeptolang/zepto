@@ -38,10 +38,13 @@ route GET "/slow/{id}" (id: int, millions: int = 10) -> [int] {
     return [n, i.n, size, if i.text == letter(size) * size { x * 0 } else { 1 }]
 }
 
-// what is told by the clock, with the number of changes before it
-route GET "/clock/{id}" (id: int, seconds: bool = false) -> [int] {
+// what is told by the clock, with the number of changes before it: the last moment of what it says first, and the first moment of what it says then
+route GET "/clock/{id}" (id: int, seconds: bool = false, work: int = 0) -> [int] {
     let i = Item.get(id) ?? fail(404, "no such item")
-    return [i.n, if seconds { now() * 1000 + 999 } else { now_ms() }, if seconds { now() * 1000 } else { now_ms() }]
+    let last = if seconds { now() * 1000 + 999 } else { now_ms() }
+    let x = 0
+    for k in range(work * 100000) { x = (x * 31 + k) % 1000003 }
+    return [i.n, last, if seconds { now() * 1000 } else { now_ms() }, x]
 }
 
 // works for some milliseconds between the look and the change

@@ -47,7 +47,10 @@ bool workers_least(void) {
 // --- the clock ---
 
 i64 wall_ms(void); // misc.c
-static i64 least = INT64_MAX; // of main
+static i64 least = INT64_MAX, most = INT64_MIN; // of this run: the first last moment of its ranges and, in a reader, the last first one
+#ifdef ZEPTO_RUNTIME_TESTS
+i64 clock_at;
+#endif
 
 static inline void look_here(void) { // the clock is not memory: a fence alone does not keep a look at it in its place
 #if defined(__aarch64__)
@@ -65,13 +68,15 @@ void clock_before(void) {
 
 void clock_told(i64 first, i64 last) {
     if (!workers_n) return;
-    if (!worker_me) {
-        if (last < least) least = last;
-        return atomic_store_explicit(&words[0].told, least, memory_order_release);
-    }
+#ifdef ZEPTO_RUNTIME_TESTS
+    if (last < least) clock_at = rt_now();
+#endif
+    if (last < least) least = last;
+    if (!worker_me) return atomic_store_explicit(&words[0].told, least, memory_order_release);
     look_here();
+    if (first > most) most = first;
     i64 told = atomic_load_explicit(&words[0].told, memory_order_acquire); // before the version: main takes it back when that one is published
-    if (first > told || first > view_latest()) only_in_main();
+    if (most > least || first > told || first > view_latest()) only_in_main();
 }
 
 i64 clock_latest(void) {
@@ -82,9 +87,12 @@ i64 clock_latest(void) {
 }
 
 void clock_done(void) {
+#ifdef ZEPTO_RUNTIME_TESTS
+    clock_at = 0;
+#endif
     if (least == INT64_MAX) return;
-    least = INT64_MAX;
-    atomic_store_explicit(&words[0].told, INT64_MAX, memory_order_release);
+    least = INT64_MAX, most = INT64_MIN;
+    if (!worker_me) atomic_store_explicit(&words[0].told, INT64_MAX, memory_order_release);
 }
 
 // --- a message with a descriptor ---
@@ -413,7 +421,8 @@ void workers_start(void (*child)(void)) {
     if (n < 2) return;
     i64 m = rt_os == 0 ? sys_linux(222, 0, (i64)sizeof(Words) * n, 3, 0x21, -1, 0) : sys_darwin(197, 0, (i64)sizeof(Words) * n, 3, 0x1001, -1, 0);
     if ((m < 0 && m > -4096) || !two_sockets(s)) fail(S("the system refuses the memory or the descriptors for several workers"));
-    words = (Words *)m, words[0].told = least = INT64_MAX;
+    words = (Words *)m, least = INT64_MAX, most = INT64_MIN;
+    atomic_store_explicit(&words[0].told, INT64_MAX, memory_order_relaxed);
     hash_seed(); // all must find the same places in the shared trees
     workers_n = n;
     i64 pid = rt_fork();

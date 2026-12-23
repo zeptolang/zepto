@@ -1004,6 +1004,15 @@ fn esc_meets(s: EscFn, regs: [int], set: [int]) -> bool {
     return false
 }
 
+# Whether r may also point to something that is not of this kind. The register of `m.get(k) ?? d` does: it held what map_find gave, an address in m.
+fn esc_other(s: EscFn, r: int, kind: int) -> bool {
+    for o in range(1, len(s.at)) {
+        let k = if o > s.np { s.kinds[o] } elif s.typed { s.f.texts[o - 1] } else { ESC_TEXT | ESC_BIG | ESC_LIST | ESC_MAP }
+        if k & ~kind != 0 and esc_has(s, r, o) { return true }
+    }
+    return false
+}
+
 fn esc_split(s: EscFn, o: int, old: [int], most: float) -> bool {
     for r in old {
         if esc_array(s, r) or esc_word(s, r, o // ESC_PER) >> o % ESC_PER * 2 & 2 != 0 { return false }
@@ -1017,6 +1026,7 @@ fn esc_split(s: EscFn, o: int, old: [int], most: float) -> bool {
             continue
         }
         if not esc_has(s, i.a, o) { continue }
+        if esc_other(s, i.a, s.kinds[o]) { return false }  # what moves here could not be told from a map that lies in a frame
         movs.append(k)
         often += s.freq[s.blk[k]]
     }

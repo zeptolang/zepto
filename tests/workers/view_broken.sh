@@ -44,6 +44,7 @@ fi
 try "an own row does not wait for the collector" view.c '            view_remember(t, r), view_loosen(t, r);' '            view_remember(t, r);'
 try "an own row is not remembered" view.c '            view_remember(t, r), view_loosen(t, r);' '            view_loosen(t, r);'
 try "own rows that nobody has any more are not forgotten" view.c 'view_forget(t, gone[k]);' '(void)gone;'
+try "own rows are forgotten in the middle of a change of the tree that finds them" index.c 'rt_gc_dead ? store_alloc_now(size) : store_alloc(size)' 'store_alloc(size)'
 try "own rows are forgotten that somebody still has" view.c 'store_dying(r - ROW_HEAD)' '(store_dying(r - ROW_HEAD) || (r[0] & 1))'
 try "a row that was dropped is lost" view.c '    if (old) commit_drop(old - ROW_AT, old[-ROW_AT]);
     return sound(s);' '    return sound(s);'
@@ -116,6 +117,7 @@ try "a tree is looked at after there was no memory for a node" view.c 'return s-
 try "that the file of the folder before could not be written anew counts for this one" journal.c ', journal.tried = 0; // the' '; // the'
 try "a route that only reads writes into the maps of shared rows" table.c 'if (view_direct && !t->v.maps) return r;' 'if (view_direct) return r;'
 try "the text of an answer that waits stays in the shared row" web.c 'a->kind = lasting(a->kind), a->body = lasting(a->body);' 'a->kind = lasting(a->kind);'
+try "a part of a text in an answer that waits stays in the shared row" web.c ' || is_shared(s->p)' ''
 try "the type of an answer that waits stays in the shared row" web.c 'a->kind = lasting(a->kind), a->body = lasting(a->body);' 'a->body = lasting(a->body);'
 try "the headers of an answer that waits stay in the shared row" web.c '(u64)lasting((Str *)map_val(a->headers, j))' '(u64)map_val(a->headers, j)'
 try "the limit: tables that grow go on to its end" view.c 'if (part < end) shared_most(part);' ''
@@ -124,8 +126,14 @@ try "the limit: what requests have left behind is not collected for a commit" vi
 try "the limit: what reading has left behind is not collected" view.c '            rt_make_room(); // what reading' '            // what reading'
 try "the limit: a round of the start that finds no room is not made again" view.c 'if (n <= 1 && failed > 2) return false;' 'return false;'
 try "the limit: the file is read as a whole before it is shared" table.c 'if (sharing && used - unshared >' 'if (!sharing && used - unshared >'
-try "the limit: routes pay for all that the tables have for a while" view.c 'now = held < 15 * part ? held : 15 * part' 'now = held'
+try "the limit: routes pay for all that the tables have for a while" view.c 'now = held < 14 * part ? held : held < 16 * part ? 14 * part : held - 2 * part' 'now = held'
 try "the limit: a commit without memory does not wait for the disk" table.c 'if (view_on && !w && data_wait(&stored)) {' 'if (view_on && !w && !data_wait(&stored)) {'
+try "the limit: an index that finds no room is not tried again" view.c '    rt_make_room(); // what requests, or' '    // what requests, or'
+try "the limit: requests take and keep more than they use" gc.c 'return store_shared && rt_held > rt_limit_grow;' 'return false;'
+try "the limit: own copies of rows count as if the tables grew" store.c 'store_shared ? 0 : bytes' 'bytes'
+try "the limit: a line gets its end when the commit has begun" table.c '    if (line) journal_end(&l);
+    Version *w = view_on ? view_commit(tx.first) : 0;' '    Version *w = view_on ? view_commit(tx.first) : 0;
+    if (line) journal_end(&l);'
 try "the limit: whole pages that are free do not make up for anything" table.c 'rt_room_to_grow() || (view_on && view_may_grow());' 'rt_room_to_grow();'
 try "the limit: no few pages more while there are holes" view.c '(store_shared_free > rt_limit / 32 ? rt_limit / 32 : 0)' '0'
 try "the limit: the copies of a request that is over do not count as garbage" table.c 'view_reset(), rt_gc_owe(store_grown());' 'view_reset();'

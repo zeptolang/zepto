@@ -1,11 +1,11 @@
-# The text of a module, as native/irtext.go wrote it (`zc emit-ir PATH -o OUT`), and the
+# The text of a module, which `zc emit-ir PATH -o OUT` writes, and the
 # helpers the generator needs to fill a Module of selfnative/ir.zepto: bytes of the data, the bits of floats.
 
 let hex_digits = "0123456789abcdef"
 let hex_pairs = [hex_digits[i // 16] + hex_digits[i % 16] for i in range(256)]
 let cond_texts = ["eq", "ne", "lt", "le", "gt", "ge", "ult", "uge"]
 
-# ir_text is Text of irtext.go: the whole module, every field of every instruction.
+# ir_text gives the whole module, every field of every instruction.
 fn ir_text(m: Module, target: str) -> str {
     let out: [str] = []
     let opt = if m.opt { 1 } else { 0 }

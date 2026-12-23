@@ -1,4 +1,4 @@
-// Lists, as in runtime/rt.go. Elements are 8-byte words, or single bytes in a list of bool.
+// Lists. Elements are 8-byte words, or single bytes in a list of bool.
 #include "desc.h"
 #include "escape.h"
 #include "strings.h"
@@ -282,7 +282,7 @@ List *listRepeat(List *a, i64 n) {
     return r;
 }
 
-// rangeCount is how many numbers range(lo, hi, step) has (rt.go's rangeOf): counting them ends it also
+// rangeCount is how many numbers range(lo, hi, step) has: counting them ends it also
 // next to the largest and the smallest int.
 u64 rangeCount(i64 lo, i64 hi, i64 step) {
     if (step > 0 && lo < hi) return ((u64)hi - (u64)lo - 1) / (u64)step + 1;
@@ -701,7 +701,7 @@ i64 allOf(List *l) {
 }
 
 // --- priority queue ---
-// Hole sifting produces the exact same heap array as runtime/rt.go's swap-based siftUp/siftDown.
+// Hole sifting produces the exact same heap array as sifting by swaps, which is what version 0.2.6 did.
 
 static inline bool is_t2ii(Desc *d) {
     return d->kind == K_TUPLE && d->n == 2 && d->args[0]->kind == K_INT && d->args[1]->kind == K_INT;

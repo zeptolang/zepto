@@ -1,7 +1,7 @@
-# Web services (the routes part of nativeobj.go): route_N and bind_N for every route, the table of routes
+# Web services: route_N and bind_N for every route, the table of routes
 # that web_serve takes, partial bodies, and html"..." strings.
 
-# --- routes (runtime/web.go and the code gen.go's routes writes) ---
+# --- routes ---
 
 # routes_table writes route_N and bind_N for every route, and the table of routes that web_serve takes
 # (native/rt/web.c): {n, n * {method, path, bind_N, flags}}.
@@ -63,7 +63,7 @@ fn everys_table(g: NG) -> str {
     return sym
 }
 
-# immutable is that of fast.go: a value that cannot change in place.
+# n_immutable tells whether a value of the type cannot change in place.
 fn n_immutable(x: Type) -> bool {
     let t = prune(x)
     if t.k in [KInt, KFloat, KBool, KStr, KBig, KHtml] { return true }
@@ -230,7 +230,7 @@ fn root_of(e: Expr) -> Pos? {
     }
 }
 
-# field_defaults are the default values of the fields of structs and variants (fieldDefaults of fast.go).
+# field_defaults are the default values of the fields of structs and variants.
 fn field_defaults(g: NG) -> [Expr] {
     let ds: [Expr] = []
     for s in g.c.prog.structs {
@@ -248,8 +248,8 @@ fn field_defaults(g: NG) -> [Expr] {
     return ds
 }
 
-# ReadCheck is readOnly of fast.go: a route that only reads what other requests see (no global variable
-# that changes, no call that changes something) runs side by side with others.
+# ReadCheck finds the routes that only read what other requests see (no global variable that changes, no call that
+# changes something): what such a route allocates lies in an arena (ROUTE_READS in native/rt/web.c).
 struct ReadCheck {
     g: NG
     consts: {str}
@@ -350,7 +350,7 @@ struct ReadCheck {
     }
 }
 
-# path_part reads the part of the path that fills a parameter and checks its rules (web.go's pathPart).
+# path_part reads the part of the path that fills a parameter and checks its rules.
 fn path_part(g: NG, q: int, p: Param) -> int {
     let t = prune(p.t!)
     let name = g.str(p.name)
@@ -398,7 +398,7 @@ fn is_request_expr(g: NG, x: Expr) -> bool {
     return t.k == KStruct and t.sdecl!.name == "Request"
 }
 
-# reads_body reports whether f or anything it calls reads req.body (web.go's readsBody).
+# reads_body reports whether f or anything it calls reads req.body.
 fn reads_body(g: NG, start: FnDecl) -> bool {
     let yes = false
     let seen: {str} = set()
@@ -458,8 +458,8 @@ fn bind_route(g: NG, i: int, r: RouteDecl, rf: FnDecl) {
             let f = p.call_fn
             let fname = if f != none { g.fnames.get(fn_key(f!)) } else { none }
             if fname == none { fail(refuse(f"the function `{p.name}` of a parameter")) }
-            # Match web.go: path parts are read and validated first (inside == false), then 413 if
-            # the function reads the body, then inside = true before default expressions and the call.
+            # The order decides which error comes first: path parts are read and validated (inside == false), then 413
+            # if the function reads the body, then inside = true before default expressions and the call.
             let path_regs = [no_reg] * len(p.fills)
             for k, a in enumerate(p.fills) {
                 if a.kind == "path" { path_regs[k] = path_part(g, q, a.p) }
@@ -607,7 +607,7 @@ fn bind_route(g: NG, i: int, r: RouteDecl, rf: FnDecl) {
     g.quiet = false
 }
 
-# --- partial bodies (fromPartial of web.go): {the struct, a word 0 or 1 per field: was it sent} ---
+# --- partial bodies: {the struct, a word 0 or 1 per field: was it sent} ---
 
 fn partial_body(g: NG, q: int, t: Type) -> int {
     let s = prune(t.args[0]).sdecl!
@@ -727,7 +727,7 @@ fn partial_call(g: NG, x: Expr, name: str, args: [Expr]) -> NVal {
     fail(refuse(f"`.{name}` of a partial value"))
 }
 
-# --- html"..." (htmlCode of html.go) ---
+# --- html"..." ---
 
 fn is_html_t(t: Type) -> bool {
     return t.k == KHtml or t.k == KList and prune(t.args[0]).k == KHtml

@@ -1,6 +1,6 @@
-// Time, dates, CSV, sha256, quote_url and random_token, as runtime/misc.go and the parts of
-// runtime/web.go that programs without routes use. Dates follow Go's time package: the proleptic
-// Gregorian calendar, UTC, and time.Unix's arithmetic, which wraps around for huge numbers.
+// Time, dates, CSV, sha256, quote_url and random_token: built-ins that need no routes.
+// Dates follow Go's time package: the proleptic Gregorian calendar, UTC, and time.Unix's
+// arithmetic, which wraps around for huge numbers.
 #include "desc.h"
 #include "password.h"
 #include "record.h"
@@ -229,7 +229,7 @@ typedef struct {
     i64 y, m, d, h, mi, s;
 } When;
 
-// misc.go's parseTime: a date 2026-05-01, or a time 2026-05-01T12:30 with optional seconds and Z.
+// parse_time reads a date 2026-05-01, or a time 2026-05-01T12:30 with optional seconds and Z.
 static bool parse_time(Str *str, bool datetime, When *w) {
     const u8 *p = str->p;
     i64 n = str->len;
@@ -330,7 +330,7 @@ List *csv_rows_(Str *str) {
     return rows;
 }
 
-// rt.go's parseFloat: strings.TrimSpace, strconv.ParseFloat (inf is a number), no _ x X p P.
+// is_float tells whether ParseFloat of Go accepts the text without white space around it (inf is a number), but no _ x X p P.
 static bool is_float(Str *c) {
     Str *t = str_strip(c);
     f64 f;

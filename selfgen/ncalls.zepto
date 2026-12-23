@@ -1,6 +1,6 @@
-# Calls (nativegen.go): of functions and methods of the program, of function values, of constructors,
-# and of built-ins, which are translated from the Go code they become in the Go build (builtins.go): the
-# generator in Go parses that code template, so this one writes the same template and parses it too.
+# Calls: of functions and methods of the program, of function values, of constructors,
+# and of built-ins. A built-in has a template, an expression that calls functions of the runtime
+# (builtin_code in tmpl.zepto), which is parsed and translated.
 
 # named_arg is the value of a named argument of a call, if it was given.
 fn named_x(named: [NamedArg], name: str) -> Expr? {

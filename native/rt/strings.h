@@ -1,12 +1,12 @@
-// Strings and f-string formats (strings.c, fmt.c): the same names, results and error messages as
-// the functions of runtime/rt.go. Bools are 0/1, strings are never NULL.
+// Strings and f-string formats (strings.c, fmt.c), with the results and error messages of version 0.2.7
+// and before. Bools are 0/1, strings are never NULL.
 #ifndef ZEPTO_STRINGS_H
 #define ZEPTO_STRINGS_H
 #include "rt.h"
 
 #pragma GCC visibility push(hidden)
 
-// The kinds of slice bounds, as rt.go's noBound, fromStart, fromEnd.
+// The kinds of slice bounds: not given, counted from the start, counted from the end.
 enum { NO_BOUND = 0, FROM_START = 1, FROM_END = 2 };
 
 // --- strings.c ---
@@ -119,7 +119,7 @@ i64 intBase(Str *s, i64 base);
 void *parse_int(Str *s);   // an int?: 0 or rt_box(value)
 void *parse_float(Str *s); // a float?: 0 or rt_box(bits)
 f64 strToFloat(Str *s);
-// Shared with fmt.c: rt.go's pad, and utf8.RuneCountInString.
+// Shared with fmt.c: filling a text up to a width, and the number of its characters.
 Str *rt_pad(Str *s, Str *fill, i64 align, i64 width);
 i64 rt_runecount(Str *s);
 Str *rt_cat(Str *a, Str *b); // a + b
@@ -136,8 +136,8 @@ Str *rt_str_init_empty(void);
 Str *rt_str_init_one(u8 c);
 
 // --- fmt.c ---
-// flags = align | sign << 8 | typ << 16 | comma << 24 | alt << 32 | zero << 33 (the bytes of rt.go's
-// spec, 0 when absent); prec is -1 when absent.
+// flags = align | sign << 8 | typ << 16 | comma << 24 | alt << 32 | zero << 33 (the characters of the
+// spec, 1 for alt and zero, 0 when absent); prec is -1 when absent.
 Str *fmtInt(i64 n, Str *fill, i64 flags, i64 width, i64 prec);
 Str *fmtBig(Big *n, Str *fill, i64 flags, i64 width, i64 prec);
 Str *fmtFloat(f64 x, Str *fill, i64 flags, i64 width, i64 prec);

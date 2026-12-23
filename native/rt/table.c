@@ -1,5 +1,5 @@
-// Tables in memory: the rows, the checks of a change, and undoing. It behaves as runtime/table.go. What rows and their
-// values lie in is in store.c, how they are found in index.c, what is written to the disk in journal.c.
+// Tables in memory: the rows, the checks of a change, and undoing. What rows and their values lie in is in store.c,
+// how they are found in index.c, what is written to the disk in journal.c.
 #include "table.h"
 #include "gc.h"
 #include "index.h"
@@ -630,8 +630,8 @@ static i64 dangling(Table *t, Row r) {
 static Str *dangling_text(Table *t, i64 c, i64 id) { return rt_sprintf("%s: there is no %s %d", t->d->cols[c].name, t->d->cols[c].ref->name, id); }
 
 // The rules of the fields of structs inside a value (row.addr.floor = 99), which loading the row checks too.
-// rules_in matches deepRules in web.go: each top-level type uses a fresh seen set so mutual recursion is never
-// mis-cached, and only top-level results are cached in rule_cache.
+// In rules_in each top-level type uses a fresh seen set, so mutual recursion is never mis-cached,
+// and only top-level results are cached in rule_cache.
 static bool needs_rules(Desc *d, DescSet *seen) {
     switch (d->kind) {
     case K_STRUCT:

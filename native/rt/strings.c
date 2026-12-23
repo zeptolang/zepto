@@ -1,5 +1,5 @@
-// Strings: the "--- strings ---" and "--- text to numbers ---" parts of runtime/rt.go, and quote.
-// Every function returns what its namesake there returns, byte for byte, errors included; the
+// Strings: the methods of str, text to numbers, and quote.
+// Results and errors are those of version 0.2.7 and before, byte for byte. The
 // Unicode rules (decoding, white space, case) are those of Go's unicode and unicode/utf8.
 // A slice of a string shares its bytes: it is a new header pointing into the old ones.
 #include "rt.h"
@@ -2217,7 +2217,7 @@ static int parse_int64(const u8 *p, i64 n, i64 base, i64 *out) {
     return 1;
 }
 
-// rt.go's parseInt on an already-trimmed byte range (p, n)
+// The int in an already-trimmed byte range (p, n); 0x, 0b or 0o may stand before it if base is 16, 2 or 8.
 static int parse_int_raw(const u8 *p, i64 n, i64 base, i64 *out) {
     if (base < 2 || base > 36) failc("the base must be from 2 to 36");
     char letter = base == 16 ? 'x' : base == 2 ? 'b' : base == 8 ? 'o' : 0;

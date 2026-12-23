@@ -1,4 +1,4 @@
-# The table of places of a release build (LineTable of native/lllines.go and lltable/main.go of release-full):
+# The table of places of a release build:
 #   zc lltable DSYM OUT      from an ELF executable, or for macOS the flat dSYM file that dsymutil linked
 #   zc lltable -code PROGRAM where the code is, to compare two links: the sections of code (and on ELF the functions)
 # The table is {n as 8 bytes with the highest bit set, n entries {address, line, file name, function name} of 4 bytes each, the names}: an
@@ -459,7 +459,7 @@ fn lt_trim(s: str) -> str {
     return s.removeprefix("/")
 }
 
-# lt_table is LineTable of native/lllines.go.
+# lt_table makes the table for the program or dSYM file at path.
 fn lt_table(path: str) -> [int] {
     return lt_table_of(lt_open(path))
 }

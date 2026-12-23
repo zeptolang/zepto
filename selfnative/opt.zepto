@@ -1,4 +1,4 @@
-# The optimisations of native/opt.go, step by step: header words of lists and strings (length, data
+# The optimisations: header words of lists and strings (length, data
 # pointer) are loaded once per block and before loops that call nothing, an index is checked once per
 # block, copies and small constants are folded, and what nobody reads is dropped.
 

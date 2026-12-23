@@ -1,4 +1,4 @@
-# The check mode of the release build (ZEPTO_LL_CHECK=1, native/llcheck.go): it distrusts everything that the
+# The check mode of the release build (ZEPTO_LL_CHECK=1): it distrusts everything that the
 # translator and optimize promise and the machine code relies on. It works in two ways at once.
 #
 # While it writes a function it proves, from the representation after optimize and for every path, that
@@ -14,8 +14,8 @@
 # that is not assigned on every path has a flag, and where the variant of an enum was compared, the values after it
 # are read only while the object still has it.
 #
-# Where llcheck.go walks a map of facts and writes a test for each, this walks them in the order they were found:
-# Go's order is random there, so the text of the two agrees only where one fact leads to a test.
+# The facts are walked in the order in which they were found, so the tests in the program stand in that order
+# too, and the same module always gives the same text.
 
 # LLPromise is what the translator says about the registers of a function before optimize.
 struct LLPromise {

@@ -1,4 +1,4 @@
-// Changing stored data to fit a program with other tables (planSchema, runMigrates and keepOld of runtime/schema.go).
+// Changing stored data to fit a program with other tables.
 //
 // data_open calls schema_change when the stored rows may not be what the program declares. The file is read to learn
 // which rows are alive; the plan says for every column where its values come from, and for every stored value where it

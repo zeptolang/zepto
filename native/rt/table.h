@@ -1,7 +1,7 @@
 // Tables of natively compiled programs: the border between the code of a program and the runtime.
 //
 // The compiler writes what a program declares as data (ProgramDecl); the code of the program calls the functions
-// below. They behave like runtime/table.go and runtime/schema.go, down to the messages, and the data file is the
+// below. They behave as in version 0.2.7 and before, down to the messages, and the data file is the
 // same, byte for byte, in both directions.
 //
 // Who keeps rows, and how, is not said here. Everything a program can ask for is one of: the row with an id, the rows
@@ -32,13 +32,13 @@ typedef u64 *Row;
 enum {
     COL_DEFAULT = 1, // it has a default, so a stored row without it can be filled
     COL_UNIQUE = 2,
-    COL_INDEX = 4,   // find, all and count may ask for it (indexable in web.go); the others are never searched
+    COL_INDEX = 4,   // find, all and count may ask for it (indexable in self/web.zepto); the others are never searched
     COL_CASCADE = 8, // with ref: the row is deleted together with the one it refers to
 };
 
 typedef struct ColumnDecl {
     Str *name;
-    Str *type; // as the data file records it: schemaType of schema.go
+    Str *type; // as the data file records it: schema_type in selfgen/tables.zepto
     Str *was;  // the name it had in stored data, or 0
     Str *at;   // file:line
     i64 flags;
@@ -67,7 +67,7 @@ typedef struct MigrateDecl {
     ColumnDecl *oldcols; // its fields: name, type, at and COL_DEFAULT are used
     i64 noldcols;
     Str *hash, *at;
-    i64 nsets, nnames, nchanges; // schemaMigrate.sets, names and changes of runtime/schema.go, as they stand there
+    i64 nsets, nnames, nchanges; // "title" or "Task.title"; "Task"; "Task.title", "Task.*" or "+Task" (tables.zepto)
     Str **sets, **names, **changes;
     void (*run)(Row row, u64 old); // both 0 if it runs one time; old is a value of the struct, not JSON
 } MigrateDecl;

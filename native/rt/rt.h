@@ -3,7 +3,7 @@
 // It is freestanding: no libc, no dynamic linking, and it must link with zero relocations (no
 // static tables of pointers), so the same position-independent code serves Linux and macOS.
 // Every Zepto value is one 64-bit word: an int, the bits of a float, 0/1 for a bool, or a pointer.
-// Functions named like those of runtime/rt.go behave like them, down to the error messages.
+// What a program sees, down to the error messages, is as in version 0.2.7 and before.
 #ifndef ZEPTO_RT_H
 #define ZEPTO_RT_H
 #include <stdarg.h>

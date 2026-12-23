@@ -1,7 +1,7 @@
 #!/bin/sh
 # Tests native/rt/password.c, on a Mac or on Linux:   native/rt/test_password/run.sh
 # cases.gz has hashes and checks as Zepto 0.2.6 made them with Go's crypto/pbkdf2, the keys known from RFC 7914 among them
-# (test_password/gen.go in the history, `cases 1500 1`);
+# (by the generator in this folder of version 0.2.7, `cases 1500 1`);
 # the hashes that password.c makes are checked with Python's hashlib. PW_VARIANTS picks among fast, plain and san.
 # The last line is PASSWORD OK or PASSWORD FAILED.
 cd "$(dirname "$0")" || exit 1

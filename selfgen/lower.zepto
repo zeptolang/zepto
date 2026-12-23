@@ -1,4 +1,4 @@
-# lower is nativeLower of nativegen.go: the whole checked program as a Module, in the same order.
+# lower gives the whole checked program as a Module.
 
 fn lower(c: Checker, files: [Source], rts: {str: int}, testing: bool = false) -> Module {
     let p = c.prog

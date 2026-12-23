@@ -1,7 +1,7 @@
 // Who a program trusts when it speaks to https://.
 //
 // Linux, and macOS when one of the two variables is set: the certificates in files, exactly as Go's
-// crypto/x509 looks for them (root.go: loadOnDiskRoots). The first file that can be read, and besides it
+// crypto/x509 looks for them (loadOnDiskRoots). The first file that can be read, and besides it
 // every file of the folders. SSL_CERT_FILE names another file instead of the usual ones, SSL_CERT_DIR
 // other folders (separated by ":"). If there is not one certificate, fetch fails: there is no way to go on
 // without a check, and no list of roots is hidden in the program, because it would grow old unseen.
@@ -24,7 +24,7 @@ extern char **rt_envp;
 Str *rt_errno_text(i64 e);
 
 // Keys of authorities that are blocked for everybody: the SHA-256 of the SubjectPublicKeyInfo, as in Go's
-// crypto/x509 (verify.go: distrustedSPKIHashes, go1.27.5). These are the eight eMudhra issuers whose
+// crypto/x509 (distrustedSPKIHashes, go1.27.5). These are the eight eMudhra issuers whose
 // keys leaked in October 2026. The TLS library refuses the same eight by itself; this list is here so that
 // the next one needs no new blob. test_tls/run.sh compares it with the Go sources.
 const u8 tls_blocked[][32] = {

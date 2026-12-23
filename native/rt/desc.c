@@ -437,27 +437,37 @@ static void msort_kv64(KV64 *dst, KV64 *src, i64 n) {
     else if (j < n) memcpy(dst + k, src + j, (size_t)(n - j) * sizeof(KV64));
 }
 
+// Turns round the elements from a up to b.
+static void turn(List *l, i64 a, i64 b) {
+    for (b--; a < b; a++, b--) {
+        u64 x = list_get(l, a);
+        list_set(l, a, list_get(l, b)), list_set(l, b, x);
+    }
+}
+
+// The first n keys stand in the order opposite to the one that is wanted. Equal ones (ties: there are some) keep theirs: they are
+// turned twice. kd is null for keys that are numbers.
+static void turn_all(List *l, const u64 *k, i64 n, Desc *kd, bool ties) {
+    for (i64 a = 0, b; ties && a < n; a = b) {
+        for (b = a + 1; b < n && (kd ? rt_cmp(kd, k[b - 1], k[b]) == 0 : k[b - 1] == k[b]);) b++;
+        turn(l, a, b);
+    }
+    turn(l, 0, n);
+}
+
 static void sort_by_int(List *l, List *keys, i64 rev) {
     i64 n = l->len;
     const i64 *kd = (const i64 *)keys->data;
-    i64 mn = kd[0], mx = kd[0];
-    i64 down = 0;
-    if (!rev) {
-        for (i64 i = 1; i < n; i++) {
-            i64 v = kd[i];
-            down += v < kd[i - 1];
-            if (v < mn) mn = v;
-            if (v > mx) mx = v;
-        }
-    } else {
-        for (i64 i = 1; i < n; i++) {
-            i64 v = kd[i];
-            down += v > kd[i - 1];
-            if (v < mn) mn = v;
-            if (v > mx) mx = v;
-        }
+    i64 mn = kd[0], mx = kd[0], rises = 0, falls = 0;
+    for (i64 i = 1; i < n; i++) {
+        i64 v = kd[i];
+        rises += v > kd[i - 1], falls += v < kd[i - 1];
+        if (v < mn) mn = v;
+        if (v > mx) mx = v;
     }
+    i64 down = rev ? rises : falls;
     if (down == 0) return;
+    if (rises == 0 || falls == 0) return turn_all(l, (const u64 *)kd, n, 0, down < n - 1);
     u64 range = (u64)mx - (u64)mn;
 
     if (n <= 64) {
@@ -1263,9 +1273,6 @@ bool sort_by_cols(List *l, List *keys, Desc *kd, i64 rev) {
         if (k != K_INT && k != K_BOOL && k != K_FLOAT && k != K_STR) return false;
     }
     Cols c = {(const u64 *)keys->data, kd, rev ? ~(u64)0 : 0, {0}};
-    i64 up = 1;
-    while (up < n && !lt_gen(c.keys[up], c.keys[up - 1], kd, rev)) up++;
-    if (up == n) return true;
     ColKey few[128];
     Scratch mem __attribute__((cleanup(scratch_end))) = {0, 0};
     ColKey *a = few;
@@ -1287,6 +1294,56 @@ bool sort_by_cols(List *l, List *keys, Desc *kd, i64 rev) {
     return true;
 }
 
+// Moves the element at j down to p, those between them up.
+static void put_in(List *l, i64 p, i64 j) {
+    u64 x = list_get(l, j), size = (u64)l->esz;
+    memmove((u8 *)l->data + (u64)(p + 1) * size, (u8 *)l->data + (u64)p * size, (u64)(j - p) * size);
+    list_set(l, p, x);
+}
+
+// Whether the keys go one way from the first to the last, but for a few at the end: then l is sorted now, and the keys may have
+// moved with it. Rows lie in the order in which they came, and what most programs ask for is that order or the newest first; others
+// append to a sorted list and sort it again. n > 16. Keys in no order are found out after a few of them.
+static bool one_way(List *l, List *keys, Desc *kd, i64 rev) {
+    enum { FEW = 8 };
+    u64 *k = (u64 *)keys->data;
+    i64 n = l->len, way = 0, i, step = n / 8;
+    bool ties = false;
+    for (i = step; n >= 64 && i < n - FEW; i += step) { // two sorted lists behind each other, or a long rest: not all are looked at for nothing
+        i64 c = rt_cmp(kd, k[i - step], k[i]);
+        if (c == 0) continue;
+        c = c > 0 ? 1 : -1;
+        if (way == 0) way = c;
+        else if (way != c) return false;
+    }
+    for (i = 1; i < n; i++) {
+        i64 c = rt_cmp(kd, k[i - 1], k[i]);
+        if (c == 0) {
+            ties = true;
+            continue;
+        }
+        c = c > 0 ? 1 : -1;
+        if (way == 0) way = c;
+        else if (way != c) break;
+    }
+    if (n - i > FEW) return false;
+    if (way == (rev ? -1 : 1)) {
+        turn_all(l, k, i, kd, ties);
+        if (i < n && keys != l) turn_all(keys, k, i, kd, false); // equal ones need no order among the keys
+    }
+    for (; i < n; i++) { // behind those that are equal to it
+        i64 lo = 0, hi = i;
+        while (lo < hi) {
+            i64 m = (lo + hi) / 2;
+            if (lt_gen(k[i], k[m], kd, rev)) hi = m;
+            else lo = m + 1;
+        }
+        put_in(l, lo, i);
+        if (keys != l) put_in(keys, lo, i);
+    }
+    return true;
+}
+
 void sortByKeys(List *l, List *keys, Desc *kd, i64 rev) {
     i64 n = l->len;
     if (n != keys->len) failc("the list was changed while the keys to sort it were calculated");
@@ -1295,6 +1352,8 @@ void sortByKeys(List *l, List *keys, Desc *kd, i64 rev) {
         u64 *k = (u64 *)keys->data; // never the list itself: sortList has its own way for these
         for (i64 i = 0; kd->kind == K_FLOAT && i < n; i++) k[i] = (u64)float_order(k[i]);
         sort_by_int(l, keys, rev);
+    } else if (n > 16 && keys->esz == 8 && one_way(l, keys, kd, rev)) {
+        // done
     } else if (kd->kind == K_STR && n <= 0x7fffffff) {
         sort_by_str(l, keys, rev);
     } else if (kd->kind == K_BOOL && keys->esz == 1) {

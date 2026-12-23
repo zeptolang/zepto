@@ -461,9 +461,10 @@ class Trials:
         neutral = {o: neutral[o] for o in to}; names_ = [(neutral[o], to[o]) for o in to]; how = other = None
         b = r.put(prog.with_names(to), tag + "b"); a = r.put(prog.with_names(neutral), tag + "a")
         if prog.kind == "errors":
-            if any(len(q) == 1 for q, _ in names_): return ("skip", "a name of one letter also stands in the texts of errors")
+            if any(len(q) == 1 or n in ("void", "None") for q, n in names_): return ("skip", "names that the texts of errors use themselves")
             x, y = (subprocess.run([r.zc, "check", "main.zepto"], cwd=d + "/src", env=r.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60).stdout.decode(errors="replace") for d in (a, b))
             rx = re.compile("(?<![A-Za-z0-9])(?:" + "|".join(re.escape(q) for q, _ in names_) + ")(?![A-Za-z0-9])"); table = dict(names_); back = lambda z: rx.sub(lambda m: table[m[0]], z)
+            if "help: did you mean" in x + y: x, y = (re.sub(r"(?m)^    help: .*\n", "", z) for z in (x, y))  # which name is like another one is what it looks at
             if back(x) in (y, back(y)): return None
             x = back(x); u, v = x.split("\n"), y.split("\n"); k = next((i for i in range(min(len(u), len(v))) if u[i] != v[i]), min(len(u), len(v)))
             return ("differs", "quiet: " + "\n           ".join(u[max(0, k - 1):k + 4]) + "\n    named: " + "\n           ".join(v[max(0, k - 1):k + 4]))

@@ -770,11 +770,11 @@ fn map_val(g: NG, m: int, j: int, t: Type) -> NVal {
 fn keys_of(g: NG, l: NVal, key: NVal) -> (int, Type) {
     let kt = prune(prune(key.t).ret!)
     let et = prune(l.t).elem()
+    # As many keys as elements, a word for each, and nobody else sees the list: it has its length from the start (as in comp_sized: list_for, with
+    # all of its elements at once).
     let n = g.load(l.r, list_len_off, ty_int).r
-    # As many keys as elements, a word for each: nobody else sees the list, so it has its length from the start.
-    let keys = g.rt("list_new", list_of(kt), [n, g.konst(8), g.konst(kind_of(scalar(kt)))])
-    let data = g.hdr(keys, list_data_off)
-    if scalar(kt) { g.known.flat.append(data) }
+    let keys = g.rt("list_for", list_of(kt), [n, g.konst(8), g.konst(kind_of(scalar(kt))), n])
+    let room = g.list_len(keys)
     let i = new_reg(g.f, 0)
     g.mov(i, g.konst(0))
     let head = g.new_block()
@@ -782,11 +782,14 @@ fn keys_of(g: NG, l: NVal, key: NVal) -> (int, Type) {
     let after = g.new_block()
     g.jmp(head)
     g.enter(head)
-    g.brc(2, i, n, 0, bd, after)
+    g.brc(2, i, room, 0, bd, after)
     g.enter(bd)
     g.bound(i, g.load(l.r, list_len_off, ty_int).r)
     let k = call_fnval(g, key.r, [g.elem_load(l.r, i, et)], kt)
-    g.emit(Ins("store", a=data, b=i, c=g.word(k), size=8))
+    let word = g.word(k)
+    let data = g.hdr(keys, list_data_off)
+    if scalar(kt) { g.known.flat.append(data) }
+    g.emit(Ins("store", a=data, b=i, c=word, size=8))
     g.emit(Ins("add", i, i, imm=1))
     g.jmp(head)
     g.enter(after)

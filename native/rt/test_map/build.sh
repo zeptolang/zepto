@@ -15,7 +15,7 @@ grep -q 'static u64 seed\[2\]' "$map" && w='seed[0] = 0, seed[1] = ~(u64)0;' || 
 echo "void map_weak(void) { $w }" >> "$t/map.c"
 gc="$t/gc.c"
 case " $* " in *PLAIN_ALLOC*) gc= ;; esac
-for f in desc str list strings fmt float big math escape; do files="$files|$here/../$f.c"; done
+for f in desc str list flat strings fmt float big math escape; do files="$files|$here/../$f.c"; done
 IFS='|'
 set -f
 list=$(echo "$files" | sed 's/^|//')

@@ -235,7 +235,9 @@ fn flat_const(s: OwnFn, r: int, n: int) -> Ins? {
 
 fn flat_made(z: FlatWork, k: int, n: int, tid: int, what: str) {
     let s = own_fn(z.o, k)
-    for r in s.ins[n].args[(if what == "at" { 2 } else { 1 }):] {
+    let args = s.ins[n].args
+    if what == "for" and own_root(s, args[3]) == own_root(s, args[0]) { args = args[:3] }  # room for all at once
+    for r in args[(if what == "at" { 2 } else { 1 }):] {
         if flat_const(s, r, n) == none {
             flat_refuse(z, tid, "internal: a list of an unknown size of elements", k, n)
             return
@@ -1340,7 +1342,7 @@ fn flat_change(z: FlatWork, k: int) {
         let first = if x.what == "at" { 2 } else { 1 }
         flat_const(s, i.args[first], x.n)!.imm = 8 * t.words
         flat_const(s, i.args[first + 1], x.n)!.imm = t.kind
-        if x.what == "for" {
+        if x.what == "for" and own_root(s, i.args[3]) != own_root(s, i.args[0]) {
             let room = flat_const(s, i.args[3], x.n)!
             room.imm = max(room.imm // t.words, 1)
         }

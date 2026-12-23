@@ -95,6 +95,7 @@ fn ll_written(sym: str) -> int {
     if sym == "map_new_at" or sym == "map_drop" { return 20 }
     if sym.startswith("grow_") { return 15 }  # strings.h: Growing
     if sym == "list_new_in" or sym == "list_for_at" or sym == "list_drop" { return ll_place_words }
+    if sym == "flat_new" or sym == "flat_for" { return 20 }  # escape.zepto: ESC_WIDE
     return if sym.endswith("_at") { 8 } else { 1 }  # a text or a big; else an array of the program, which lies beside all places
 }
 

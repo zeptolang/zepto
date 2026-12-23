@@ -30,20 +30,29 @@ static void wall(i64 *sec, i64 *nsec) {
     *sec = tv[0], *nsec = tv[1] * 1000;
 }
 
+i64 wall_ms(void) {
+    i64 s, ns;
+    wall(&s, &ns);
+    return s * 1000 + ns / 1000000;
+}
+
 i64 now_(void) {
     i64 s, ns;
-    only_in_main();
+    clock_before();
     wall(&s, &ns);
+    clock_told(s * 1000, s * 1000 + 999);
     if (rec_run) rec_time(&s, &ns);
     return s;
 }
 
 i64 now_ms_(void) {
     i64 s, ns;
-    only_in_main();
+    clock_before();
     wall(&s, &ns);
-    if (rec_run) rec_time(&s, &ns);
-    return s * 1000 + ns / 1000000;
+    i64 ms = s * 1000 + ns / 1000000;
+    clock_told(ms, ms);
+    if (rec_run) rec_time(&s, &ns), ms = s * 1000 + ns / 1000000;
+    return ms;
 }
 
 // --- the calendar ---

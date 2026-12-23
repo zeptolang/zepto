@@ -38,6 +38,22 @@ route GET "/slow/{id}" (id: int, millions: int = 10) -> [int] {
     return [n, i.n, size, if i.text == letter(size) * size { x * 0 } else { 1 }]
 }
 
+// what is told by the clock, with the number of changes before it
+route GET "/clock/{id}" (id: int, seconds: bool = false) -> [int] {
+    let i = Item.get(id) ?? fail(404, "no such item")
+    return [i.n, if seconds { now() * 1000 + 999 } else { now_ms() }, if seconds { now() * 1000 } else { now_ms() }]
+}
+
+// works for some milliseconds between the look and the change
+route POST "/clock/{id}" (id: int, looks: bool = true, work: int = 0) -> [int] {
+    let i = Item.get(id) ?? fail(404, "no such item")
+    let t = if looks { now_ms() } else { 0 }
+    let x = 0
+    for k in range(work * 100000) { x = (x * 31 + k) % 1000003 }
+    i.n += 1
+    return [i.n, t, x]
+}
+
 route GET "/token" () -> str { return random_token() }
 
 fn letter(size: int) -> str { return "abcdefghij"[size % 10] }

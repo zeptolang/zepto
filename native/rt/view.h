@@ -53,6 +53,7 @@ bool view_look(void);      // before a route. False: no memory
 void view_leave(void);     // when nothing points into the shared memory any more
 void view_reader_gone(i64 who); // it has died: takes back what it held. No other one may have its number yet
 
+i64 view_latest(void); // how late a range of the clock may begin that is told on the version under the view
 u64 view_version(void); // the number of the version under the view; for tests
 
 void view_synced(i64 no); // the lines of the journal are on the disk up to this one

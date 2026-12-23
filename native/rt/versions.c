@@ -415,6 +415,8 @@ bool commit_publish(Version *w) {
         return false;
     }
     shared_step();
+    atomic_store_explicit(&((Version *)to_write(newest()))->latest, atomic_load_explicit(&w->latest, memory_order_relaxed), memory_order_relaxed);
+    atomic_store_explicit(&w->latest, INT64_MAX, memory_order_relaxed);
     atomic_store_explicit(&area->cur, to_read(w), memory_order_release);
     atomic_signal_fence(memory_order_seq_cst);
     shared_step();
@@ -483,6 +485,7 @@ bool commit_back(u64 waits, void (*newer)(Space *s, i64 i, const void *part, u64
     for (u64 i = first; i < count; i++) l->r[i - first] = was->r[i];
     l->r[count - first].from = since, l->r[count - first].to = v->no;
     w->lost = to_read(l), w->end = b->end, w->back = b->no;
+    atomic_store_explicit(&w->latest, INT64_MIN, memory_order_relaxed); // nobody is on what was not stored
     return commit_publish(w);
 }
 
@@ -509,7 +512,7 @@ bool versions_open(i64 holders, i64 nparts) {
         return false;
     }
     memset(w, 0, size);
-    w->no = 1, w->nparts = (u64)nparts;
+    w->no = 1, w->nparts = (u64)nparts, w->latest = INT64_MAX;
     area->nowhere = to_read(nowhere), area->before = to_read(w);
     atomic_store_explicit(&area->cur, to_read(w), memory_order_release);
     atomic_store_explicit(&area->stored, to_read(w), memory_order_release);

@@ -4,6 +4,7 @@
 #include "gc.h"
 #include "store.h"
 #include "workers.h"
+#include <stdatomic.h>
 
 typedef struct Part { // a table in a version
     u64 made;
@@ -286,6 +287,7 @@ static bool built(Table *t, i64 c) { // an index, by a commit of its own
     byid_scan(&all, &p->rows, INT64_MIN);
     for (Row r; (r = (Row)byid_next(&all)) && index_add_in(&s, &x, r[c], r);) {}
     p->by[c].ids = x.ids, p->by[c].there = true, p->by[c].mixed = x.mixed;
+    w->latest = clock_latest();
     if (!commit_publish(w)) return false;
     at = version_forward(RUNS); // the rest of the view shows the same in the version before, and goes on
     t->v.part = part_of(t);
@@ -360,6 +362,8 @@ bool view_back(void) {
 static u64 seen; // the number of the version that the tables show
 
 u64 view_version(void) { return at->no; }
+
+i64 view_latest(void) { return atomic_load_explicit(&at->latest, memory_order_acquire); }
 
 void view_reader(i64 who) {
     reader = READERS + who - 1, seen = 0;

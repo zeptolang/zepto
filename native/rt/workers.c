@@ -14,6 +14,7 @@ void (*rt_not_here)(void);
 typedef struct Words { // of one process, to be read by all
     _Alignas(128) _Atomic i64 conns;
     i64 did[DIDS];
+    _Alignas(128) _Atomic i64 told; // of main: clock_told. INT64_MIN: it is about to look; INT64_MAX: nothing
 } Words;
 static Words *words;
 static i64 template_pid; // for main; 0: there is none (any more)
@@ -41,6 +42,49 @@ bool workers_least(void) {
     for (i64 i = 0; i < workers_n; i++)
         if (weight(i) < mine) return false;
     return true;
+}
+
+// --- the clock ---
+
+i64 wall_ms(void); // misc.c
+static i64 least = INT64_MAX; // of main
+
+static inline void look_here(void) { // the clock is not memory: a fence alone does not keep a look at it in its place
+#if defined(__aarch64__)
+    __asm__ volatile("dsb ish\n\tisb" : : : "memory");
+#else
+    __asm__ volatile("mfence\n\tlfence" : : : "memory");
+#endif
+}
+
+void clock_before(void) {
+    if (!workers_n) return;
+    if (!worker_me) atomic_store_explicit(&words[0].told, INT64_MIN, memory_order_relaxed);
+    look_here();
+}
+
+void clock_told(i64 first, i64 last) {
+    if (!workers_n) return;
+    if (!worker_me) {
+        if (last < least) least = last;
+        return atomic_store_explicit(&words[0].told, least, memory_order_release);
+    }
+    look_here();
+    i64 told = atomic_load_explicit(&words[0].told, memory_order_acquire); // before the version: main takes it back when that one is published
+    if (first > told || first > view_latest()) only_in_main();
+}
+
+i64 clock_latest(void) {
+    if (!workers_n) return INT64_MAX;
+    look_here();
+    i64 now = wall_ms();
+    return now < least ? now : least;
+}
+
+void clock_done(void) {
+    if (least == INT64_MAX) return;
+    least = INT64_MAX;
+    atomic_store_explicit(&words[0].told, INT64_MAX, memory_order_release);
 }
 
 // --- a message with a descriptor ---
@@ -369,7 +413,7 @@ void workers_start(void (*child)(void)) {
     if (n < 2) return;
     i64 m = rt_os == 0 ? sys_linux(222, 0, (i64)sizeof(Words) * n, 3, 0x21, -1, 0) : sys_darwin(197, 0, (i64)sizeof(Words) * n, 3, 0x1001, -1, 0);
     if ((m < 0 && m > -4096) || !two_sockets(s)) fail(S("the system refuses the memory or the descriptors for several workers"));
-    words = (Words *)m;
+    words = (Words *)m, words[0].told = least = INT64_MAX;
     hash_seed(); // all must find the same places in the shared trees
     workers_n = n;
     i64 pid = rt_fork();

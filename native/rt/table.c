@@ -8,6 +8,7 @@
 #include "store.h"
 #include "strings.h"
 #include "view.h"
+#include "workers.h"
 
 typedef struct TryFrame {
     struct TryFrame *prev;
@@ -622,7 +623,10 @@ i64 tx_commit(void) {
         if (no == -2) failStatus(503, S("the data cannot be stored at the moment"));
         fail(journal_why());
     }
-    if (w) w->end = (u64)no, commit_publish(w);
+    if (w) {
+        w->end = (u64)no, w->latest = clock_latest();
+        commit_publish(w);
+    }
     if (!line) view_synced(no); // no disk that this version could wait for
     tx_keep();
     journal_compact();

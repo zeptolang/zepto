@@ -47,6 +47,7 @@ try "a request that changes something runs in a reader" in_turn webwork.h 'bool 
 try "readers go on without main" main_killed workers.c 'if (slots[i].pid) sys_call(129, 37, slots[i].pid, 9, 0, 0, 0, 0);' ';'
 try "readers keep the lock and the journal process" main_killed webwork.h '    if (rt_data_not_mine) rt_data_not_mine();
 ' ''
+try "what comes together with the first message is not looked at" first_ones web.c '    if (worker_me) on_peer(0, false); // what has' '    // what has'
 try "no reader takes the place of a dead one" readers_killed workers.c 'if (!slots[i].pid && !stops && now >= slots[i].next' 'if (!slots[i].pid && !stops && !slots[i].born && now >= slots[i].next'
 try "main does not hear of the new reader" readers_killed workers.c '    send_some(main_fd, (const u8 *)&m, sizeof m, 0, 0, pair[0]); //' '    if (!s->quick) send_some(main_fd, (const u8 *)&m, sizeof m, 0, 0, pair[0]); //'
 try "a stop does not wait for readers" stop_slow web.c 'if (workers_n && !worker_me && workers_left()) busy = true;' ''
@@ -57,5 +58,9 @@ try "descriptors stay open after they were sent" in_turn workers.c '    if (rt_o
     else fds_add(&q->sent, fd);' '    if (rt_os != 0) fds_add(&q->sent, fd);'
 try "the second service has the readers of the first" serve_twice web.c '    if (workers_n) workers_end();
 ' ''
+try "main does not say what it has told" clocks workers.c '        return atomic_store_explicit(&words[0].told, least, memory_order_release);' '        return clock_done();'
+try "a version does not say when it was published" clocks workers.c '    return now < least ? now : least;' '    return least;'
+try "a reader tells every time" clocks workers.c '    if (first > told || first > view_latest()) only_in_main();' ''
+try "a reader looks only at what main tells now" clocks workers.c 'first > told || first > view_latest()' 'first > told'
 seq "$n" | xargs -P "${JOBS:-3}" -n 1 sh tests/workers/read_broken.sh "$zc" one "$t" > "$t/found"
 sort "$t/found"; [ $bad = 0 ] && [ "$(grep -c "^caught: " "$t/found")" = "$n" ] && echo "ALL $n CAUGHT" || { echo "SOME NOT CAUGHT"; exit 1; }

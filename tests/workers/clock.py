@@ -18,7 +18,7 @@ def look(x, w, wide):
     s = w['now'] // wide * wide
     x.update(s=s, e=s + wide)
 
-def changer(plan, fence=True, each=True, publish_clock=True, mark_late=False, reset_early=False, last=1):
+def changer(plan, fence=True, each=True, publish_clock=True, publish_told=True, mark_late=False, reset_early=False, last=1):
     """M: one section after another. plan: (ranges that it looks at, does it change something)."""
     s = [('do', lambda x: x.update(v=1))]
     for looks, changes in plan:
@@ -28,7 +28,7 @@ def changer(plan, fence=True, each=True, publish_clock=True, mark_late=False, re
             s += [('sys', lambda x, w, wide=wide: look(x, w, wide)), ('do', lambda x: x.update(least=min(x['least'], x['e']), most=max(x['most'], x['s']))), ('store', 'mine', lambda x: x['least'] - last)]
         s += [('sys', lambda x, w, c=changes: (x.update(p=w['now']), w.update(m=w['m'] + ((x['v'], c, x['most'], x['least']),))))]
         zero = [('store', 'mine', lambda x: 0)] if looks else []
-        mark = [('store', lambda x: f"mark{x['v']}", lambda x: min(x['least'] - last, x['p']) if publish_clock else x['least'] - last)]
+        mark = [('store', lambda x: f"mark{x['v']}", lambda x: min(x['least'] - last if publish_told else NONE, x['p'] if publish_clock else NONE))]
         cur = [('store', 'cur', lambda x: x['v'] + 1)]
         if changes: s += (zero if reset_early else []) + (cur + mark if mark_late else mark + cur) + [('do', lambda x: x.update(v=x['v'] + 1))]
         if not (changes and reset_early): s += zero
@@ -84,6 +84,7 @@ if __name__ == '__main__':
           clock('no fence between the version and the clock of a reader', changer([([], True)]), 2, [teller(MS), teller(MS, announce=False)]),
           clock('M says only once that it is about to look', changer([([S, MS], True)], each=False), 3, [teller(MS)]),
           clock('a version does not know when it was published', changer([([], True)], publish_clock=False), 2, [teller(MS), teller(MS)]),
+          clock('a version does not know what the change has told', changer([CHANGE], publish_told=False), 2, [teller(MS)]),
           clock('the mark comes after the version', changer([([], True)], mark_late=True), 2, [teller(MS), teller(MS)]),
           clock('M is done before the version is there', changer([CHANGE], reset_early=True), 2, [teller(MS)]),
           clock('the reader looks at the mark first', changer([CHANGE]), 2, [teller(MS, mine_first=False)])])

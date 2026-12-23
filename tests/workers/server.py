@@ -381,6 +381,20 @@ def slow_holds(exe, test, w):
     while t.is_alive() or n < 60: n += 1; a.append(s.ask("POST", f"/text/1?size={3000000 + n}", {})); time.sleep(.01)
     took = time.time() - t0; t.join(); check([x[0] == 200 and json.loads(x[1]) for x in out[0]] == [[0, 0, 3000000, 0]] * 2, "what the slow routes have seen", out); check(all_ok(a), "changes beside a slow reader", [x for x in a if x[0] != 200][:2], len(a)); s.stop(); return f"{n} changes of 3 MB in {took:.1f} s, a slow route of {out[0][1][2]:.1f} s"
 
+def first_ones(exe, test, w):
+    """Clients that are there before the readers are. Once a connection that came to a reader together with its first message had no answer."""
+    if w < 2: return
+    most = 0
+    for i in range(20 * ROUNDS):
+        d = folder("first"); port = free_port(); p = subprocess.Popen([test, str(port), d], env={**os.environ, "ZEPTO_WORKERS": str(w), "ZEPTO_TEST_PASS": "1"}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); s = Server.__new__(Server); s.port, s.p = port, p; servers.append(s); end = time.time() + 20
+        def one(k):
+            while time.time() < end:
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=5); t = time.time()
+                try: a = s.ask("GET", "/health", None, c); return a[0], time.time() - t
+                except ConnectionError: time.sleep(.001)
+        a = at_once(6, one); check(kinds(a) == {200}, "the first requests of all", a); most = max([most] + [x[1] for x in a if isinstance(x, tuple)]); p.terminate(); check(p.wait(20) == 0, "the end")
+    return f"{20 * ROUNDS} starts, the first answers after at most {most * 1000:.0f} ms"
+
 def serve_twice(exe, test, w):
     """serve() again with another folder: new processes, that see what main has done in between."""
     cpu = "arm64" if platform.machine() in ("arm64", "aarch64") else "amd64"; two = f"{BOX}/twice"
@@ -444,6 +458,25 @@ def in_turn(exe, test, w):
         n += len(got)
     time.sleep(.2); after = open_files(); check(all(y <= x + 3 for x, y in zip(before, after)), "open files of each process before and after", before, after); checks[0] += n; s.stop(); return f"{n} answers, open files {after}"
 
+def clocks(exe, test, w):
+    """Nobody who has not seen a change tells a time that is later than the one that this change has told. Without a clock in it, a change stands between those who asked before and after it."""
+    if w < 2: return
+    out = []
+    for ms in (0, 4):
+        s = Server(test, folder("clocks"), w, ZEPTO_TEST_SYNC_MS=ms, ZEPTO_TEST_COUNTS=1); s.add("one"); end = time.time() + 1.5 * ROUNDS ** .5; stamps = []; reads = []
+        def one(k):
+            c = s.conn(); mine = []; change = k < 2 + 4 * (ms > 0)
+            while time.time() < end:
+                a = s.ask(*(("POST", "/clock/1?looks=" + ("false" if len(mine) % 3 == 1 else "true&work=5" if len(mine) % 3 else "true"), {}) if change else ("GET", f"/clock/1?seconds={'true' if k % 3 == 0 else 'false'}", None)), c); assert a[0] == 200, a; mine.append(json.loads(a[1]))
+                if change and not ms: time.sleep(random.random() * .004)
+            (stamps if change else reads).extend(mine)
+        a = at_once(16, one); check(a == [None] * 16, "clients", a); told = {n: t for n, t, _ in stamps if t}; best = float("inf"); least = {}
+        for n, last, _ in reads: told[n] = min(last, told.get(n, last)) # who has seen n comes behind everybody who has not
+        for n in range(max(told) + 1, -1, -1): least[n] = best; best = min(best, told.get(n, best)) # of all changes after n
+        wrong = [r for r in reads if r[2] > least[r[0]]]; check(len(told) > 50 and len(reads) > 500 and not wrong, f"{len(wrong)} of {len(reads)} tell a time that is too late", wrong[:3], [least[r[0]] for r in wrong[:3]])
+        s.stop(); left = [int(x) for x in re.findall(r"process [1-9]\d*: answered (?:\d+), passed on \d+, left (\d+)", s.said())]; did = [int(x) for x in re.findall(r"process [1-9]\d*: answered (\d+)", s.said())]; out.append(f"disk +{ms} ms: {len(stamps)} changes, {len(reads)} reads, the readers answered {sum(did)} and left {sum(left)}")
+    return "; ".join(out)
+
 def tokens(exe, test, w):
     """No two processes draw the same random numbers."""
     if w < 2: return
@@ -453,7 +486,7 @@ try:
     cpu = "arm64" if platform.machine() in ("arm64", "aarch64") else "amd64"; exes = []
     for rt, name in ((RT, "service"), (RT_TEST, "service-test")):
         exes.append(f"{BOX}/{name}"); subprocess.run([ZC, "build", HERE + "/service.zepto", "-o", exes[-1], "--target", f"{'linux' if LINUX else 'darwin'}/{cpu}", "--rt", rt, "--tls", os.path.dirname(RT) + "/tls_arm64.elf"], check=True)
-    for f in (order, failing, once, twice, big_lines, piles, bell, gone, full, closed, mixed, rewritten, stopped, journal_killed, server_killed, in_turn, tokens, stop_slow, serve_twice, slow_holds, main_killed, template_killed, readers_killed):
+    for f in (order, failing, once, twice, big_lines, piles, bell, gone, full, closed, mixed, rewritten, stopped, journal_killed, server_killed, in_turn, clocks, tokens, stop_slow, first_ones, serve_twice, slow_holds, main_killed, template_killed, readers_killed):
         if ONLY and f.__name__ != ONLY: continue
         for w in (MANY, 0):
             t = time.time(); n = len(bad)

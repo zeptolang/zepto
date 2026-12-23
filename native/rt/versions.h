@@ -20,7 +20,8 @@ typedef struct Version {
     u64 no;
     const struct Version *_Atomic next; // when there is one
     u64 end;                            // how far the journal goes with it, counted from the start of the service
-    u64 time;                           // the latest that was given out before it (design, rule 12)
+    _Atomic i64 latest;                 // how late a range of the clock may begin for somebody who is on this version (workers.h); INT64_MAX as
+                                        // long as there is no next one. Who makes the next one gives it there, and commit_publish puts it here
     u64 back;                           // after a failed fsync: the version whose content it has again. Otherwise 0
     const Lost *lost;                   // or 0
     u64 nparts;
@@ -46,7 +47,7 @@ void *commit_take(u64 size); // a new block, to be written, for a row or a globa
 bool commit_drop(const void *block, u64 made); // the next version no longer has this block, made in that version. False: no memory;
                                                // who does not look at that learns it from commit_publish
 bool commit_sound(void);                       // whether commit_publish will say true if nothing else is asked for before
-bool commit_publish(Version *w);               // now it counts; w->end and w->time are filled in. False: no memory. From here on the
+bool commit_publish(Version *w);               // now it counts; w->end and w->latest are filled in. False: no memory. From here on the
                                                // version before may be gone, but for those who hold it
 void commit_undo(void);                        // instead of commit_publish: nothing has happened
 void versions_clean(void);                     // between two commits: gives back all that nobody needs

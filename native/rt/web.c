@@ -1416,6 +1416,7 @@ static void coro_enter(Coro *co) {
 #endif
     u64 made = rt_made();
     rt_coro_switch(&main_gc_stack.saved_sp, to_sp);
+    if (workers_n && !worker_me) clock_done();
     co->made += rt_made() - made;
 #ifdef RT_ASAN
     __sanitizer_finish_switch_fiber(main_asan_fake, 0, 0);
@@ -4079,6 +4080,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
     rt_fetch_changed = web_fetch_changed, rt_fetch_stored = web_fetch_stored;
     pw_may_leave = web_may_leave, pw_leave = web_leave;
     stop_at_ns = 0;
+    if (worker_me) on_peer(0, false); // what has come together with the first message
     for (;;) {
         i64 now_ns = rt_now();
         if (shutting) {

@@ -27,6 +27,7 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 - When the tables have reached the limit for memory, deletes can be refused too, and some changes and searches (500, `out of memory: the tables hold ...`). Nothing is lost. Start the program with more memory (`ZEPTO_MEMORY`) and delete then.
 - A start that changes the tables needs more memory than any other start.
 - **Do not name a type of your own `int`, `float`, `big`, `bool` or `str` if tables store it.** The file notes it like the built-in type of that name. So if you change its fields later, the program starts without asking for a `migrate`, and the next change of a row drops what the new version does not have.
+- **`unique` does nothing for a column of type `big`, a list, a set, a map or a struct**: equal values are stored twice, without a message. For `int`, `float`, `bool`, `str`, enums and tuples of these it works, and the line `unique(a, b)` refuses such a column. Add a column `key: str unique` and store the value there as text, a set or a map in sorted order.
 - `none` counts as a value for `unique`.
 - A rule, also a named one, is checked when a request or JSON is read and for the rows of tables, not for variables or structs that the program makes itself.
 - **A `migrate` without parameters does not run on a new, empty data folder, and counts as run there.** So one that makes the first rows makes none, now or later. On a folder with data it runs. Make the first rows in a route that looks whether the table is empty.

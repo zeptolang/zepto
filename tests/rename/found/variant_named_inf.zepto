@@ -1,0 +1,14 @@
+# The variant `inf` without `Side.` is taken for the number: a crash, or the wrong arm of a match.
+enum Side { left, inf }
+
+fn name_of(s: Side) -> str {
+    return match s {
+        left => "left"
+        inf => "inf"
+    }
+}
+
+fn main() {
+    print(name_of(Side.inf), name_of(inf))
+    print([left, inf])
+}

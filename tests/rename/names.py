@@ -65,6 +65,12 @@ def hidden_plain():  # what a name in a program may mean without being declared 
     return out + re.findall(r"(?m)^(?:struct|fn|enum) (%s)" % NAME, hidden) + "JNull JBool JInt JFloat JStr JList JMap Events pi inf min_int".split()
 
 
+def first():  # the names with the most meaning: those above, and the words that bring hidden code into a program
+    prog = read(ROOT + "/compiler/front/program.zepto")
+    words = [w for l in re.findall(r"uses\(prog, \[([^\]]*)\]", prog) for w in re.findall(r'"(%s)"' % NAME, l)]
+    return sorted(set(hidden_plain() + words + "__fetch __fake_fetch __cookie __set_cookie Html body main_ route table test self_ none_ true_".split()))
+
+
 if __name__ == "__main__":
     want = sys.argv[1] if len(sys.argv) > 1 else "hot"
     d = hot() if want == "hot" else cold()

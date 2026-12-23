@@ -42,16 +42,16 @@ def free_port(): # not one of those that the system gives to connections: anothe
             except OSError: pass
 
 class Server:
-    def __init__(self, exe, folder, workers, pre=(), **env):
+    def __init__(self, exe, folder, workers, pre=(), args=(), **env): # workers None: ZEPTO_WORKERS is in env, and how many processes there are is not checked
         for go in range(5):
-            try: return self.start(exe, folder, workers, pre, env)
+            try: return self.start(exe, folder, workers, pre, args, env)
             except RuntimeError as e:
                 if "address already in use" not in str(e) or go == 4: raise # else another program took the port before this one listened
 
-    def start(self, exe, folder, workers, pre, env):
+    def start(self, exe, folder, workers, pre, args, env):
         self.folder, self.file, self.port = folder, folder + "/tables.jsonl", free_port()
         self.log = open(folder + ".log", "ab+"); self.log.seek(0, 2); self.log_from = self.log.tell()
-        self.p = subprocess.Popen([*pre, exe, str(self.port), folder], start_new_session=True, env={**os.environ, "ZEPTO_WORKERS": str(workers), **({"ZEPTO_TEST_PASS": "1"} if workers > 1 else {}), **{k: str(v) for k, v in env.items()}}, stdout=subprocess.DEVNULL, stderr=self.log)
+        self.p = subprocess.Popen([*pre, exe, str(self.port), folder, *args], start_new_session=True, env={**os.environ, "ZEPTO_WORKERS": str(workers), **({"ZEPTO_TEST_PASS": "1"} if workers is None or workers > 1 else {}), **{k: str(v) for k, v in env.items()}}, stdout=subprocess.DEVNULL, stderr=self.log)
         servers.append(self); end = time.time() + 60
         while True:
             if self.p.poll() is not None: raise RuntimeError(f"the server ended with {self.p.returncode}: {self.said()}")
@@ -59,6 +59,7 @@ class Server:
             except (OSError, http.client.HTTPException):
                 if time.time() > end: raise
                 time.sleep(.01)
+        if workers is None: self.kids = children(self.p.pid); return
         self.kids = self.family(workers); check(len(self.kids) == (0 if not workers else 1 if workers == 1 else workers + 1), f"{workers}: number of processes", self.kids)
 
     def family(self, workers): # the journal process, then the one that starts readers, then the readers
@@ -709,6 +710,28 @@ def rows_with_maps(exe, test, w):
         out.append(f"{n}: {len(got[False])} reads, {len(got[True])} changes")
     return "; ".join(out)
 
+def robbed(exe, test, w):
+    """The same, and main is slow to take the room that the others have made for it, so a reader often is faster. Then main says what it wants, and gets it."""
+    if w < 2: return
+    s = Server(test, folder("robbed"), w, ZEPTO_MEMORY="64M", ZEPTO_TEST_LATE=1, ZEPTO_TEST_COUNTS=1, ZEPTO_TEST_POS=1); a = [s.ask("POST", f"/docs?name=d{i}&n=2000", {}) for i in range(40)] + [s.add(f"k{i}", text="t" * 1000000) for i in range(40)]; check(all_ok(a), "the rows", a[-1]); end = time.time() + 2 * ROUNDS ** .5; changes = []; reads = []
+    def one(k):
+        c = s.conn(); i = k
+        while time.time() < end: i += 2; changes.append(s.ask("POST", f"/text/{i % 40 + 1}?size={900000 + i}", {}, c)) if k < 2 else reads.append(by(s, "GET", "/docs", c))
+    a = at_once(8, one); check(a == [None] * 8, "clients", [x for x in a if x][:1]); s.stop(); no = [x for x in changes if x[0] != 200]; n = int(re.search(r"robbed (\d+) times", s.said())[1]); share = sum(x[1] > 0 for x in reads) * 100 // len(reads)
+    check(n > 3 and len(no) <= 1 + len(changes) / 200, f"{len(no)} of {len(changes)} changes refused, main was robbed {n} times", no[:1]); return f"{len(changes)} changes, robbed {n} times, readers answered {share}% of {len(reads)} reads"
+
+def recording_stops(exe, test, w):
+    """A recording whose file is full while the program starts: it stops, and the program goes on. Were there readers from here on, they would look at tables that nobody shares."""
+    if w < 2: return
+    small = (sys.executable, "-c", "import os, resource, sys; resource.setrlimit(resource.RLIMIT_FSIZE, (1 << 18, 1 << 18)); os.execv(sys.argv[1], sys.argv[1:])"); seen = {}
+    def go(size): # so many bytes of arguments, which the recording holds. True: it has stopped
+        f = folder("rs"); s = Server(test, f, None, small, ["x" * min(60000, size - i) for i in range(0, size, 60000)], ZEPTO_WORKERS=w, ZEPTO_RECORD=f + "-rec"); early = "recording stopped" in s.said(); s.add("one"); [s.ask("POST", "/bump/1", {}) for _ in range(3)]
+        got = {s.ask("GET", "/n/1") for _ in range(12)}; check(got == {(200, "3")}, f"{size} bytes: the answers", got, s.kids); k = early, len(s.kids); seen[k] = seen.get(k, 0) + 1; s.kill(); return early
+    least, most = 100000, 1 << 18; check(not go(least) and go(most), "a recording that stops during the start only if its file is full")
+    while most - least > 1: size = (least + most) // 2; least, most = (least, size) if go(size) else (size, most)
+    for size in range(most, most + 1500, 25): go(size)
+    check({k[1] > 0 for k in seen if k[0]} == {False, True}, "it has stopped before the data was opened, and later", seen); return str(seen)
+
 def together(exe, test, w):
     """Routes in several processes that hold a large block each, begun one after the other: all together stay within the limit, not each one for itself."""
     if w < 2: return
@@ -897,7 +920,7 @@ try:
     cpu = "arm64" if platform.machine() in ("arm64", "aarch64") else "amd64"; exes = []
     for rt, name in ((RT, "service"), (RT_TEST, "service-test")):
         exes.append(f"{BOX}/{name}"); subprocess.run([ZC, "build", HERE + "/service.zepto", "-o", exes[-1], "--target", f"{'linux' if LINUX else 'darwin'}/{cpu}", "--rt", rt, "--tls", os.path.dirname(RT) + "/tls_arm64.elf"], check=True)
-    for f in (order, failing, once, twice, big_lines, piles, bell, gone, full, closed, mixed, no_line, rewritten, stopped, journal_killed, server_killed, in_turn, full_pipe, few_files, clocks, tokens, settings, rows_with_maps, together, short_once, main_is_free, refused_changes, stands_still, reader_writes, main_hears_nothing, days, logged, large_heads, stop_slow, stop_behind, template_first, first_ones, limited, starved, asked, main_gives, emptied, streams_hold, large_waits, serve_twice, slow_holds, held, main_killed, template_killed, readers_killed):
+    for f in (order, failing, once, twice, big_lines, piles, bell, gone, full, closed, mixed, no_line, rewritten, stopped, journal_killed, server_killed, in_turn, full_pipe, few_files, clocks, tokens, settings, recording_stops, rows_with_maps, robbed, together, short_once, main_is_free, refused_changes, stands_still, reader_writes, main_hears_nothing, days, logged, large_heads, stop_slow, stop_behind, template_first, first_ones, limited, starved, asked, main_gives, emptied, streams_hold, large_waits, serve_twice, slow_holds, held, main_killed, template_killed, readers_killed):
         if ONLY and f.__name__ != ONLY: continue
         for w in (MANY, 0):
             t = time.time(); n = len(bad)

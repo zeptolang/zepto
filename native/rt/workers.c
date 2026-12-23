@@ -161,7 +161,7 @@ static bool main_first(void) { return rt_not_here && GET_ALL(words[0].asks); }
 static bool giving; // this process gives back what it does not need, and wants nothing
 
 #ifdef ZEPTO_RUNTIME_TESTS
-static i64 stood; // so often main has waited for long
+static i64 stood, robbed; // so often main has waited for long; has been promised room that was gone when it looked
 #endif
 
 static bool ask_others(u64 enough, u64 wish) {
@@ -187,6 +187,10 @@ static bool ask_others(u64 enough, u64 wish) {
     if (!worker_me) SET_ALL(words[0].asks, false);
 #ifdef ZEPTO_RUNTIME_TESTS
     stood += !worker_me && rt_now() - from > 50000000;
+    robbed += wish != 0;
+    static i64 late; // ZEPTO_TEST_LATE: main is slow to take what it is promised
+    if (!late) late = env_(S("ZEPTO_TEST_LATE")) ? 1 : -1;
+    if (late > 0 && !worker_me && rt_held <= enough) rest(20000);
 #endif
     if (rt_held <= enough) return !worker_me; // the wish stays until main looks whether it has the room
     if (wish) count_all(0);
@@ -698,7 +702,7 @@ void workers_end(void) {
     }
     for (i64 i = 0; i < workers_n; i++) sys_close(bells[i][0]), sys_close(bells[i][1]);
 #ifdef ZEPTO_RUNTIME_TESTS
-    if (env_(S("ZEPTO_TEST_COUNTS"))) rt_err_str(rt_sprintf("main has stood still %d times for memory\n", stood));
+    if (env_(S("ZEPTO_TEST_COUNTS"))) rt_err_str(rt_sprintf("main has stood still %d times for memory, and was robbed %d times\n", stood, robbed));
     if (env_(S("ZEPTO_TEST_COUNTS"))) rt_err_str(rt_sprintf("the tables: %d KB, and %d KB from the system\n", (i64)shared_used() >> 10, (i64)shared_held() >> 10));
     if (env_(S("ZEPTO_TEST_COUNTS")))
         for (i64 i = 0; i < workers_n; i++) rt_err_str(rt_sprintf("process %d: answered %d, passed on %d, left %d, held %d KB at most\n", i, words[i].did[DID_ANSWER], words[i].did[DID_PASS], words[i].did[DID_LEAVE], (i64)(words[i].most >> 10)));

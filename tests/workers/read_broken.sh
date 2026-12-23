@@ -115,5 +115,7 @@ try "a short wait shortens the time that a long one has set" stands_still worker
 try "a reader keeps the lines on their way to the file" reader_writes workers.c 'jproc_let_go(); // the lines' '; // the lines'
 try "what was printed is lost when the number of workers is wrong" settings jproc.c 'flushOut();
             rt_err_str' 'rt_err_str'
+try "main that was robbed of its room does not say what it wants" robbed gc.c 'promised ? wanted : 0' '0'
+try "a recording that has stopped does not count any more" recording_stops jproc.c 'if (rec_on) return wanted = 0;' 'if (rec_on) return 0;'
 seq "$n" | xargs -P "${JOBS:-3}" -n 1 sh tests/workers/read_broken.sh "$zc" one "$t" > "$t/found"
 sort "$t/found"; [ $bad = 0 ] && [ "$(grep -c "^caught: " "$t/found")" = "$n" ] && echo "ALL $n CAUGHT" || { echo "SOME NOT CAUGHT"; exit 1; }

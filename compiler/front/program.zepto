@@ -399,6 +399,7 @@ fn checked(prog: Program, files: [Source], dir: bool, src: str, hint: fn(str) ->
             if bad != "" { c.err(f.pos, "", f"the column `{f.name}` cannot be stored: {bad}") }
         }
     }
+    c.wrong_calls()
     # a global that counts as present in functions, but that one of them may make none, is checked again
     for id in c.present {
         if id in c.noned {

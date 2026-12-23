@@ -1,0 +1,2 @@
+let abs = (x: int) => 55
+let pi = 5.0

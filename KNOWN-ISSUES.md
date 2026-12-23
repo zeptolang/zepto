@@ -45,5 +45,6 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 
 - A struct or variant that has the name of a built-in function, such as `gcd`, and holds a function is refused in the first value of a global variable if that function reads the variable: "global `menu` needs its own value for its first value". Give the type another name.
 - Global variables whose first values need each other, as in `let a = [b[0]]` and `let b = [a[0]]`, pass `zepto check` and end the build with "native: ... is not supported yet", without a line. Fill one of them in a function.
+- A global variable with the name of a variant (of the program or of the built-in `Json`) is not meant in a default value and above its declaration: with `enum Light { red, green }` and `let red = Light.green`, `red` is the variant there, without a message, and the variable everywhere else. The same goes for the name of a type in `let a, b = ...`. Give the variable another name.
 - A change of a copy of a part of a row is refused if nobody can see it. If the copy was also put somewhere else, for example into a list, the compiler says nothing.
 - x86-64 is younger than ARM64: the tests of the language and of services pass on a real processor, the long tests ran on emulated ones only.

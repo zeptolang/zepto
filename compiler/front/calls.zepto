@@ -173,6 +173,8 @@ fn call(c: Checker, p: Pos, callee: Expr, args: [Expr], named: [NamedArg], want:
                 return c.err(fp, "create a value with one of its variants", f"`{name}` is an enum")
             }
             if is_builtin(name) {
+                let at, help = c.not_global(fp, name, "function")
+                if at != "" { c.early_calls.append((fp, name, at, help)) }
                 let t = builtin(c, e, name, want)
                 # sorted(row.parts), enumerate, zip, min and the like hand on what is in the list they get, and a
                 # function they are given may change it: then they get a copy of the part of the row.

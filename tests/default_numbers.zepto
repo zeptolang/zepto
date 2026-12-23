@@ -1,0 +1,35 @@
+# Where a global named `pi` or `inf` is meant, and where a parameter or variable takes the name before it. Default values of
+# functions inside a function and of routes know the globals. In its own first value the name still is the built-in one, and
+# beside a global that is no function a call can only mean the built-in function.
+let low = max(1, 2)
+let pi = pi + 2.0
+let inf = 1.0
+let log = (x: float) => log(x) / log(2.0)
+let max = 10
+let area = 2.0 * pi
+
+fn most(a: int = max(3, 4)) -> int {
+    return a
+}
+
+struct Rule {
+    double: fn(float) -> float = pi => 2.0 * pi
+    list: [float] = [inf for inf in [7.0, 8.0]]
+}
+
+route GET "/scale" (by: float = pi) -> str {
+    return f"{by} {inf}"
+}
+
+fn main() {
+    fn inner(a: float = pi, b: float = inf) -> str {
+        return f"{a} {b}"
+    }
+    print(inner(), pi, inf)
+    print((Rule().double)(3.0), Rule().list)
+    print(low, max, most(), log(8.0), area)
+}
+
+test "a route" {
+    assert call("GET", "/scale").body == "5.141592653589793 1.0"
+}

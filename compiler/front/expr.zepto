@@ -131,19 +131,17 @@ fn ident(c: Checker, p: Pos, name: str, want: Type?) -> Type {
         return lambda_of(c, p, Ident(p, name), len(v.fields), want)
     }
     let t = c.types.get(name)
-    if name == "pi" or name == "inf" { return ty_float }
+    if name == "pi" or name == "inf" {
+        let at, help = c.not_global(p, name, "number")
+        return if at == "" { ty_float } else { c.err(p, help, f"the global `{name}` cannot be used {at}") }
+    }
     if t != none and prune(t).k == KStruct and prune(t).sdecl!.table { return list_of(t) }  # a table used as a list
     if is_builtin(name) {
         if want != none and want.k == KFn {
             return lambda_of(c, p, Ident(p, name), len(want.args), want)
         }
-        let help = f"call it, or wrap it: `x => {name}(x)`"
-        let l = c.global_of(name)
-        if l != none and c.cur != none {
-            help = f"above the global `{name}` (line {let_pos(l).line}) the name means the built-in function: move that declaration up, or rename it"
-        } elif l != none and c.early {
-            help = f"in a default value the name means the built-in function, not the global `{name}`: rename the global"
-        }
+        let _, help = c.not_global(p, name, "function")
+        if help == "" { help = f"call it, or wrap it: `x => {name}(x)`" }
         return c.err(p, help, f"the built-in function `{name}` needs arguments here")
     }
     if t != none { return c.err(p, "", f"`{name}` is a type, not a value") }

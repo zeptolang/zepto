@@ -1316,7 +1316,18 @@ static bool one_way(List *l, List *keys, Desc *kd, i64 rev) {
         if (way == 0) way = c;
         else if (way != c) return false;
     }
-    for (i = 1; i < n; i++) {
+    // From the end of it to the beginning: a long rest that was appended is found out at once.
+    for (i = n - FEW - 1; i > 0; i--) {
+        i64 c = rt_cmp(kd, k[i - 1], k[i]);
+        if (c == 0) {
+            ties = true;
+            continue;
+        }
+        c = c > 0 ? 1 : -1;
+        if (way == 0) way = c;
+        else if (way != c) return false;
+    }
+    for (i = n - FEW; i < n; i++) {
         i64 c = rt_cmp(kd, k[i - 1], k[i]);
         if (c == 0) {
             ties = true;
@@ -1326,7 +1337,6 @@ static bool one_way(List *l, List *keys, Desc *kd, i64 rev) {
         if (way == 0) way = c;
         else if (way != c) break;
     }
-    if (n - i > FEW) return false;
     if (way == (rev ? -1 : 1)) {
         turn_all(l, k, i, kd, ties);
         if (i < n && keys != l) turn_all(keys, k, i, kd, false); // equal ones need no order among the keys

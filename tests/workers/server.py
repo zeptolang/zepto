@@ -21,6 +21,10 @@ def alive(pid):
     try: return open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0] != "Z" if LINUX else "Z" not in (subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout or "Z")
     except OSError: return False
 
+def command(pid):
+    try: return open(f"/proc/{pid}/cmdline").read() if LINUX else subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout
+    except OSError: return ""
+
 def children(pid):
     if not LINUX: return [int(x) for x in subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True).stdout.split()]
     out = []
@@ -708,5 +712,7 @@ try:
 finally:
     for s in servers:
         if s.p.poll() is None: s.p.kill(); s.p.wait()
+    for k in {k for s in servers for k in getattr(s, "kids", [])}: # with a planted mistake some may be left over
+        if BOX in command(k): os.kill(k, signal.SIGKILL)
     shutil.rmtree(BOX, ignore_errors=True)
 print(f"{checks[0]} checks, load {os.getloadavg()[0]:.0f}\n" + ("WORKERS OK" if not bad else f"WORKERS FAILED: {len(bad)}")); sys.exit(bool(bad))

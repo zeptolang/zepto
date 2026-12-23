@@ -908,6 +908,7 @@ static Wrong conflict(Table *t, Row r) {
     for (i64 c = 0; c < t->d->ncols; c++) {
         if (!(t->d->cols[c].flags & COL_UNIQUE)) continue;
         if (!rows_with(t, c, r[c], &rows)) return (Wrong){.what = NO_MEMORY};
+        if (t->d->cols[c].flags & COL_DOUBLES && rows_hold(rows, r)) continue; // it had this value before: another column has changed
         Walk w = {rows, 0, 0};
         for (Row o; rows.n && (o = walk_next(&w));)
             if (o != r) return (Wrong){.what = TAKEN, .col = c};
@@ -1416,11 +1417,35 @@ static Row first_with(Table *t, Row *seen, i64 size, i64 *set, Row r) {
     }
 }
 
-i64 table_collisions(TableDecl *d, Clash *out) {
+// Values with a hash that their kind gave them only after 0.2.7: until then no two of them counted as equal.
+static bool hashed_late(Desc *d, bool in_tuple) {
+    if (d->kind == K_BIG || (d->kind == K_OPT && in_tuple)) return true;
+    for (i64 i = 0; (d->kind == K_OPT || d->kind == K_TUPLE) && i < d->n; i++)
+        if (hashed_late(d->args[i], d->kind == K_TUPLE)) return true;
+    return false;
+}
+
+void table_may_double(TableDecl *d, i64 c, bool was_unique) {
+    ColumnDecl *col = &d->cols[c];
+    col->flags &= ~(i64)COL_DOUBLES;
+    if (was_unique && col->flags & COL_UNIQUE && hashed_late(field_desc(d->row, c), false)) col->flags |= COL_DOUBLES;
+}
+
+void table_doubles(TableDecl *d) {
+    Table *t = d->table;
+    for (i64 c = 0; c < d->ncols; c++) {
+        if (!(d->cols[c].flags & COL_DOUBLES)) continue;
+        Index *x = index_of(t, c);
+        if (!x) rt_no_memory();
+        if (x->n == t->n) d->cols[c].flags &= ~(i64)COL_DOUBLES; // as many values as rows
+    }
+}
+
+i64 table_collisions(TableDecl *d, Clash *out, bool old) {
     Table *t = d->table;
     i64 n = 0;
     for (i64 c = 0; c < d->ncols; c++) {
-        if (!(d->cols[c].flags & COL_UNIQUE)) continue;
+        if (!(d->cols[c].flags & COL_UNIQUE) || !(d->cols[c].flags & COL_DOUBLES) == old) continue;
         Index *x = index_of(t, c);
         if (!x) rt_no_memory();
         if (x->n == t->n) continue; // as many values as rows
@@ -1435,6 +1460,7 @@ i64 table_collisions(TableDecl *d, Clash *out) {
             out[n++] = (Clash){d->cols[c].name, buf_done(&v), (i64)first[0], (i64)r[0]};
         }
     }
+    if (old) return n;
     i64 *set = d->sets, size = 16;
     while (size < 2 * t->n) size *= 2;
     for (i64 k = 0; k < d->nsets && n < MAX_CLASHES; k++, set += 1 + set[0]) {

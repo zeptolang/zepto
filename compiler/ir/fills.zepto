@@ -1,0 +1,239 @@
+# Which columns does a `migrate` give a value on every way through it? Only those count as filled for the rows that lack
+# them, when a program starts on data without the column (plan_unfilled in native/rt/schema.c).
+
+struct Fills {
+    g: NG
+    row: Sym?  # the variable of the row; none: a migrate that runs one time, for all tables
+    whole: bool = false  # the body of `for row in Task` in such a migrate: `return` and `break` leave the other rows out
+    now: {str}? = set()  # what has a value here; none: nothing comes here, or the row is deleted
+    left: [{str}] = []  # the same at every place where the body is left early
+    breaks: [[{str}]] = []  # for each loop around this place, the same at its `break`s
+    returns: bool = false
+
+    fn give(self, col: str) {
+        let had = self.now
+        if had != none { self.now = set([x for x in had] + [col]) }
+    }
+
+    fn leave(self, all_rows: bool) {
+        let had = self.now
+        if had != none { self.left.append(if all_rows { had } else { set() }) }
+        self.now = none
+    }
+
+    fn block(self, b: Block) {
+        for s in b.stmts {
+            self.stmt(s)
+        }
+    }
+
+    fn stmt(self, s: Stmt) {
+        match s {
+            LetS(_, _, _, x) => self.expr(x)
+            AssignS(_, targets, _, x) => {
+                self.expr(x)
+                for t in targets {
+                    self.expr(t)
+                    match t {
+                        Field(_, of, col, _) if self.is_row(of) => self.give(col)
+                        _ => {}
+                    }
+                }
+            }
+            ExprS(_, x) => self.expr(x)
+            ReturnS(_, x) => {
+                if x != none { self.expr(x) }
+                if self.now != none { self.returns = true }
+                self.leave(not self.whole)
+            }
+            BreakS(_) => {
+                let had = self.now
+                if len(self.breaks) == 0 {
+                    self.leave(false)
+                } elif had != none {
+                    self.breaks[-1].append(had)
+                    self.now = none
+                }
+            }
+            ContinueS(_) => {
+                if len(self.breaks) == 0 { self.leave(true) }
+                self.now = none
+            }
+            WhileS(_, cond, body) => {
+                self.expr(cond)
+                let had = self.now
+                let out = self.loop(body)
+                self.now = if is_true(cond) { least(out) } else { had }
+            }
+            ForS(_, pat, source, body) => {
+                self.expr(source)
+                let had = self.now
+                let table = if self.row == none { all_rows_of(self.g, source) } else { none }
+                if table != none and pat.sym != none {
+                    let each = Fills(self.g, pat.sym, whole=true)
+                    each.block(body)
+                    each.leave(true)
+                    if each.returns { self.leave(true) }
+                    self.now = had
+                    for col in least(each.left) ?? set() {
+                        self.give(table!.name + "." + col)
+                    }
+                } else {
+                    let _ = self.loop(body)
+                    self.now = had
+                }
+            }
+            TryS(_, body, _, handler) => {
+                let had = self.now
+                self.block(body)
+                self.other(had, () => self.block(handler))
+            }
+            BlockS(_, b) => self.block(b)
+            AssertS(_, x, _, _, _) => { if x != none { self.expr(x) } }
+            FnS(_, _) => {}
+        }
+    }
+
+    # loop looks at the body of a loop inside and gives what has a value at its `break`s.
+    fn loop(self, body: Block) -> [{str}] {
+        self.breaks.append([])
+        self.block(body)
+        return self.breaks.pop()
+    }
+
+    # other goes a second way from the place where `had` had a value; after it only what both ways give counts.
+    fn other(self, had: {str}?, way: fn()) {
+        let first = self.now
+        self.now = had
+        way()
+        self.now = least([x! for x in [first, self.now] if x != none])
+    }
+
+    fn expr(self, e: Expr) {
+        Walk((s: Stmt) => true, (x: Expr) => self.inside(x)).expr(e)
+    }
+
+    # inside does the expressions that have more than one way through them, and tells whether to go into the others.
+    fn inside(self, e: Expr) -> bool {
+        match e {
+            Lambda(_, _, _, _) => {}
+            Comp(_, _, _, _, _) => {}
+            If(_, cond, then, els) => {
+                self.expr(cond)
+                let had = self.now
+                self.block(then)
+                self.other(had, () => { if els != none { self.block(els) } })
+            }
+            Match(_, x, arms) => {
+                self.expr(x)
+                let had = self.now
+                self.now = none
+                for a in arms {
+                    self.other(had, () => {
+                        if a.guard != none { self.expr(a.guard!) }
+                        self.block(a.body)
+                    })
+                }
+            }
+            Logic(_, _, l, r) => self.maybe(l, r)
+            Coalesce(_, l, r) => self.maybe(l, r)
+            Call(_, Ident(p, name), args, _) if (name == "fail" or name == "exit") and self.g.sym_at(p, name) == none and self.g.c.is_lang(p, name) => {
+                for a in args {
+                    self.expr(a)
+                }
+                self.now = none
+            }
+            Call(_, Field(_, of, "delete", _), _, _) if self.is_row(of) => { self.now = none }
+            _ => return true
+        }
+        return false
+    }
+
+    fn maybe(self, l: Expr, r: Expr) {
+        self.expr(l)
+        let had = self.now
+        self.expr(r)
+        self.other(had, () => {})
+    }
+
+    fn is_row(self, x: Expr) -> bool {
+        let row = self.row
+        return match x {
+            Ident(p, name) => {
+                let s = self.g.sym_at(p, name)
+                row != none and s != none and same_sym(s, row)
+            }
+            _ => false
+        }
+    }
+}
+
+# least is what all of the ways have; none if there is no way.
+fn least(ways: [{str}]) -> {str}? {
+    if len(ways) == 0 { return none }
+    return set([x for x in ways[0] if all([x in w for w in ways])])
+}
+
+fn is_true(x: Expr) -> bool {
+    return match x {
+        BoolLit(_, v) => v
+        _ => false
+    }
+}
+
+# all_rows_of is the table if x goes through all of its rows: `Task` or `Task.all()`.
+fn all_rows_of(g: NG, x: Expr) -> StructDecl? {
+    return match x {
+        Ident(p, name) if g.sym_at(p, name) == none => table_by_name(g, name)
+        Call(_, Field(_, Ident(p, name), "all", _), args, named) if len(args) + len(named) == 0 and g.sym_at(p, name) == none => table_by_name(g, name)
+        _ => none
+    }
+}
+
+# migrate_fills gives the columns that a migrate assigns: "title", or "Task.title" if it runs one time. One that does not get
+# a value on every way through it has a ? in front. In a migrate that runs one time a row that does not come from a loop
+# over the whole table counts as if all were assigned: nobody can tell from here which rows it is.
+fn migrate_fills(g: NG, m: MigrateDecl) -> [str] {
+    let row = m.row
+    let f = Fills(g, if row != none { row.sym } else { none })
+    f.block(m.body)
+    f.leave(true)
+    let every = least(f.left) ?? set()
+    let each: [Sym] = []  # the rows of the loops over a whole table
+    let out: [str] = []
+    Walk((s: Stmt) => {
+        match s {
+            ForS(_, pat, source, _) if row == none and pat.sym != none and all_rows_of(g, source) != none => each.append(pat.sym!)
+            AssignS(_, targets, _, _) => {
+                for t in targets {
+                    match t {
+                        Field(_, of, col, _) => {
+                            let table = expr_table(g, of)
+                            let v = match of {
+                                Ident(p, name) => g.sym_at(p, name)
+                                _ => none
+                            }
+                            let to = if row != none {
+                                if same_sym(v, row.sym) {
+                                    col
+                                } else {
+                                    ""
+                                }
+                            } elif table != none {
+                                table.name + "." + col
+                            } else {
+                                ""
+                            }
+                            let some = to not in every and (row != none or any([same_sym(v, x) for x in each]))
+                            if to != "" { out.append(if some { "?" + to } else { to }) }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        return true
+    }, (e: Expr) => true).block(m.body)
+    return [x for x in sorted(set(out)) if not (x.startswith("?") and x[1:] in out)]
+}

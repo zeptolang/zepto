@@ -753,20 +753,37 @@ static void refuse_row(Str *msg) {
                               str_removeprefix(msg, rt_sprintf("JSON: %s ", path))));
 }
 
+static void clashes_text(Buf *b, Clash *c, i64 n) { // all but the first
+    for (i64 k = 1; k < n; k++) buf_str(b, rt_sprintf("    and rows %d and %d: `%s` (%s)\n", c[k].a, c[k].b, c[k].col, c[k].value));
+}
+
+static Str *one_of_them(TableDecl *d, Clash *c) {
+    return rt_sprintf("change or delete one of them, for example:    migrate \"one %s\" (row: %s) { if row.id == %d { row.delete() } }\n", c->col, d->name, c->b);
+}
+
 void data_check(Str *path) {
     for (i64 i = 0; i < program->ntables; i++) {
         TableDecl *d = program->tables[i];
         Clash cs[MAX_CLASHES], *c = cs;
-        i64 n = table_collisions(d, cs), id;
+        i64 n = table_collisions(d, cs, true), id;
+        if (n > 0) {
+            Buf b = {0};
+            buf_str(&b, rt_sprintf("%s: rows %d and %d of `%s` have the same `%s` (%s), but the column is `unique` (%s): an earlier version of Zepto did not compare such values.\n",
+                                   path, c->a, c->b, d->name, c->col, c->value, d->at));
+            clashes_text(&b, c, n);
+            buf_c(&b, "    the program starts with them, and no other row can get a value that is there; to end this message, ");
+            buf_str(&b, one_of_them(d, c));
+            rt_err_str(buf_done(&b));
+        }
+        n = table_collisions(d, cs, false);
         if (n > 0) {
             Buf b = {0};
             buf_str(&b, rt_sprintf("%s: rows %d and %d of `%s` have the same `%s` (%s), and ", path, c->a, c->b, d->name, c->col, c->value));
             if (str_find(c->col, S(", ")) >= 0) buf_str(&b, rt_sprintf("the table says `unique(%s)`", c->col));
             else buf_c(&b, "the column is `unique`");
             buf_str(&b, rt_sprintf(" (%s).\n", d->at));
-            for (i64 k = 1; k < n; k++) buf_str(&b, rt_sprintf("    and rows %d and %d: `%s` (%s)\n", cs[k].a, cs[k].b, cs[k].col, cs[k].value));
-            buf_str(&b, rt_sprintf("    change or delete one of them, for example:    migrate \"one %s\" (row: %s) { if row.id == %d { row.delete() } }\n",
-                                   c->col, d->name, c->b));
+            clashes_text(&b, c, n);
+            buf_c(&b, "    "), buf_str(&b, one_of_them(d, c));
             journal_refuse(buf_done(&b));
         }
         Str *why, *fix;
@@ -849,6 +866,8 @@ static i64 open_journal(Str *dir, Str *path) {
     if (e) journal_refuse_damaged(path, dir, e);
     if (s->version > 2)
         journal_refuse(rt_sprintf("%s: the file was written by a newer Zepto (data format %d); this program reads format 2.\n", path, s->version));
+    for (i64 i = 0; i < program->ntables; i++) // a table that the file does not know
+        for (i64 k = 0; k < program->tables[i]->ncols; k++) table_may_double(program->tables[i], k, false);
     SchemaChange c = {program, dir, path, s, 0, 0, 0, 0};
     c.pending = rt_alloc(8 * (program->nmigrates + 1), SCAN), c.edited = rt_alloc(8 * (program->nmigrates + 1), SCAN);
     for (i64 i = 0; i < program->nmigrates; i++) {
@@ -869,8 +888,11 @@ static i64 open_journal(Str *dir, Str *path) {
     i64 whole;
     if (s->version == 2 && named && c.npending == 0 && strEq(schema_text(s), schema_text(schema_declared()))) {
         Loading l = {0, false};
+        for (i64 i = 0; i < program->ntables; i++) // the file has the same columns
+            for (i64 k = 0; k < program->tables[i]->ncols; k++) table_may_double(program->tables[i], k, true);
         e = journal_read(path, -1, load_line, &l, &whole);
         if (e) journal_refuse_damaged(path, dir, e);
+        for (i64 i = 0; i < program->ntables; i++) table_doubles(program->tables[i]);
         data_check(path);
         journal_warn_edited(&c);
         journal.lines = l.lines, journal.migrated = s->migrated;

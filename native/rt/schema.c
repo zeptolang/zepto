@@ -301,8 +301,9 @@ static bool has(Str **list, i64 n, Str *s) {
 
 static bool works_on(MigrateDecl *m, TableDecl *d) { return m->table ? m->table == d : has(m->names, m->nnames, d->name); }
 
-static bool assigns(MigrateDecl *m, TableDecl *d, Str *col) {
-    return has(m->sets, m->nsets, m->table ? col : rt_sprintf("%s.%s", d->name, col)); // "Task.title" if it runs one time
+static bool assigns(MigrateDecl *m, TableDecl *d, Str *col, bool every) { // on every way through it, or only on some
+    Str *to = m->table ? col : rt_sprintf("%s.%s", d->name, col); // "Task.title" if it runs one time
+    return has(m->sets, m->nsets, every ? to : strCat(S("?"), to));
 }
 
 static bool is_pending(SchemaChange *c, MigrateDecl *m) {
@@ -381,10 +382,10 @@ static Mine migrates_for(Job *j, TableDecl *d) {
     return mine;
 }
 
-static bool any_assigns(Mine *mine, TableDecl *d, Str *col) {
+static MigrateDecl *any_assigns(Mine *mine, TableDecl *d, Str *col, bool every) { // or 0
     for (i64 i = 0; i < mine->n; i++)
-        if (assigns(mine->ms[i], d, col)) return true;
-    return false;
+        if (assigns(mine->ms[i], d, col, every)) return mine->ms[i];
+    return 0;
 }
 
 static bool any_reads(Mine *mine, Str *col) {
@@ -447,6 +448,7 @@ static void plan_columns(Job *j, From *f, Mine *mine, bool *taken, bool *unfille
             continue;
         }
         cp->from = from;
+        table_may_double(d, i, from->unique);
         for (i64 k = 0; k < f->ncols; k++) taken[k] = taken[k] || f->cols[k] == from;
         // The same name may stand for another struct or enum now, at any depth: wherever a type has a name, the stored
         // values are looked through for an int that becomes a float.
@@ -461,7 +463,7 @@ static void plan_columns(Job *j, From *f, Mine *mine, bool *taken, bool *unfille
         }
         if (from->have < f->rows && !def && i > 0) { // a file of Zepto 0.1: some rows lack it
             cp->empty = true;
-            if (!any_assigns(mine, d, to->name))
+            if (!any_assigns(mine, d, to->name, true) && !any_assigns(mine, d, to->name, false)) // it may ask which rows lack it
                 PROBLEM("%d of %s have no value for the column `%s` (%s).\n    give it a default:               %s\n"
                         "    or compute it for every row:     migrate \"fill %s\" (row: %s) { row.%s = ... }\n%s",
                         f->rows - from->have, rows_of(f->rows, f->name), to->name, to->at, with_default(to), to->name, d->name, to->name, mine->hint);
@@ -530,14 +532,18 @@ static void plan_unfilled(Job *j, From *f, Mine *mine, bool *unfilled, bool *off
     TableDecl *d = f->to;
     for (i64 i = 0; i < d->ncols; i++) {
         ColumnDecl *to = &d->cols[i];
-        if (!unfilled[i] || offered[i] || any_assigns(mine, d, to->name)) continue;
+        if (!unfilled[i] || offered[i] || any_assigns(mine, d, to->name, true)) continue;
         // Said already: the stored column it was has another type, or its place is taken. Not if a migrate reads the stored
         // values and does not assign the column: the Go build starts then, and the column holds empty values.
         if (to->was && col_named(f, to->was) && !any_reads(mine, to->was)) continue;
         PROBLEM("%s %c no value for the new column `%s` (%s).\n    give it a default:               %s\n"
                 "    or compute it for every row:     migrate \"fill %s\" (row: %s) { row.%s = ... }\n",
                 rows_of(f->rows, f->name), have(f->rows), to->name, to->at, with_default(to), to->name, d->name, to->name);
-        if (mine->n > 0)
+        MigrateDecl *some = any_assigns(mine, d, to->name, false);
+        if (some)
+            buf_str(&j->problems, rt_sprintf("    the migrate %s (%s) assigns `%s` only in some cases: assign it on every way, for example also in an `else`\n",
+                                             quoted(some->name), some->at, to->name));
+        else if (mine->n > 0)
             buf_str(&j->problems, rt_sprintf("    no migrate that runs now assigns the whole column (`row.%s = ...`): %s\n", to->name, mine->list));
         buf_str(&j->problems, mine->hint);
     }
@@ -780,7 +786,7 @@ static Str *read_at(i64 fd, Str *path, Place at) {
 // `unique` holds for the rows as a migrate leaves them, not after every assignment.
 static void check_unique(Job *j, MigrateDecl *m, TableDecl *d) {
     Clash cs[MAX_CLASHES], *c = cs;
-    if (table_collisions(d, cs) == 0) return;
+    if (table_collisions(d, cs, false) == 0) return;
     Str *rule = str_find(c->col, S(", ")) >= 0 ? rt_sprintf("the table says `unique(%s)`", c->col) : S("the column is `unique`");
     journal_refuse(rt_sprintf("%s: the migrate %s (%s) leaves rows %d and %d of `%s` with the same `%s` (%s), and %s.\n",
                               j->c->path, quoted(m->name), m->at, c->a, c->b, d->name, c->col, c->value, rule));
@@ -965,6 +971,7 @@ i64 schema_change(SchemaChange *c) {
     journal_warn_edited(c);
     journal_kill("planned");
     carry_rows(j);
+    for (i64 i = 0; i < j->p->ntables; i++) table_doubles(j->p->tables[i]); // before the migrates: what they do counts
     run_migrates(j);
     data_check(c->path);
     bool keep = false;

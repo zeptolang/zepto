@@ -35,6 +35,11 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 - `zepto backup` does not notice a service that runs on `DEST` if its `tables.jsonl` was moved away while it ran.
 - While the file is rewritten to get rid of old lines, requests wait: about 0.35 s for a file of 190 MB.
 
+## Memory
+
+- **A program that catches "out of memory" with `try` and goes on can end with a wrong result and exit status 0**, in either kind of build. An example is one that reads line after line, each in a `try`, and counts those that fail: a line for which there was no memory counts as a bad one. `try` catches this error like every other. If you rely on the result, do not go on after it: let the program stop, or look at the message in `catch e`.
+- **Right at the limit for memory an ordinary build and one with `--release` can differ.** They do not hold exactly the same number of bytes, so memory can run out one step earlier in one of them. Then the message can name a neighbouring line, one build can end with "out of memory" where the other still finishes, and a program that catches the error can count differently. With enough memory both give the same.
+
 ## Compiler
 
 - A change of a copy of a part of a row is refused if nobody can see it. If the copy was also put somewhere else, for example into a list, the compiler says nothing.

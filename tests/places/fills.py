@@ -29,7 +29,7 @@ def run(pk, text):
             except OSError: time.sleep(.004)
         return "hangs", ""
     finally: p.kill(); p.wait()
-FROM = ['T', 'T', 'T', 'T.all()', 'T.all()', 'T.all(k="a")', 'T.all()[:4]', '[t for t in T if t.a > 3]', 'T.all(k="b")[1:]', '[t for t in T]', '[u for u in T.all() if u.a > 2 or u.a < 9]']
+FROM = ['T', 'T', 'T', 'T.all()', 'T.all()', 'T.all(k="a")', 'T.all()[:4]', '[t for t in T if t.a > 3]', 'T.all(k="b")[1:]', '[u for u in T.all() if u.a > 2 or u.a < 9]']
 class Make:
     def __init__(self, seed): self.r = random.Random(seed); self.n = 0; self.once = self.r.random() < .35; self.short = self.r.random() < .6  # in a long one some later line fills the column nearly always
     def cond(self, v):

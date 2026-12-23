@@ -50,6 +50,7 @@ i64 rt_os = 1;
 #else
 i64 rt_os = 0;
 #endif
+char **rt_envp; // none: wait.c reads the clock with a system call
 
 #ifdef ASAN
 const char *__asan_default_options(void) { return "detect_leaks=0"; } // what outlives a request is the collector's

@@ -20,14 +20,17 @@ extern i64 rt_caught_status, rt_caught_has;
 _Noreturn void failStatus(i64 status, Str *msg);
 List *list_copy(List *l);
 void *map_copy(void *m);
-typedef struct Map { // the beginning of the struct in map.c
-    i64 count, n, cap;
-    void *es;
-    i64 *idx;
-    i64 isize, used;
+typedef struct Map { // the struct in map.c
+    i64 count;
+    u32 n, cap;
+    void *es, *idx, *dead;
     Desc *kd;
-    i64 kkind, vkind;
+    u32 isize;
+    u8 how, pair, kkind, vkind;
+    u64 used;
 } Map;
+_Static_assert(__builtin_offsetof(Map, n) == 8 && __builtin_offsetof(Map, es) == 16 && __builtin_offsetof(Map, idx) == 24 && __builtin_offsetof(Map, dead) == 32 && __builtin_offsetof(Map, kd) == 40
+               && __builtin_offsetof(Map, isize) == 48 && __builtin_offsetof(Map, how) == 52 && __builtin_offsetof(Map, used) == 56 && sizeof(Map) == 64, "map.c");
 void *map_new(Desc *kd, i64 kkind, i64 vkind);
 i64 map_next(void *m, i64 i, i64 n);
 u64 map_key(void *m, i64 i);

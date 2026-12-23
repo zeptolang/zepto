@@ -7,6 +7,7 @@
 #include "rt.h"
 #include "strings.h"
 #include "sys.h"
+#include "wait.h"
 
 List *list_new(i64 len, i64 esz, int kind);
 void list_push(List *l, u64 word);
@@ -18,7 +19,7 @@ i64 rt_parse_float(const u8 *s, i64 n, f64 *out);
 static void wall(i64 *sec, i64 *nsec) {
     if (rt_os == 0) {
         i64 ts[2];
-        sys_call(113, 0, 0, (i64)ts, 0, 0, 0, 0); // clock_gettime(CLOCK_REALTIME)
+        rt_clock_linux(0, ts); // CLOCK_REALTIME
         *sec = ts[0], *nsec = ts[1];
         return;
     }
@@ -100,9 +101,22 @@ static void put_num(Buf *b, i64 v, i64 width) { // Go's appendInt: a sign, then 
     while (n > 0) buf_add(b, (const u8 *)&t[--n], 1);
 }
 
+static u8 *pair(u8 *q, i64 v, u8 after) {
+    q[0] = (u8)('0' + v / 10), q[1] = (u8)('0' + v % 10), q[2] = after;
+    return q + 3;
+}
+
 Str *iso_time_(i64 s) {
     i64 y, mo, d, h, mi, sec;
     unix_split(s, &y, &mo, &d, &h, &mi, &sec);
+    if (__builtin_expect(y >= 0 && y <= 9999, 1)) {
+        u8 *q, t[24];
+        pair(t, y / 100, 0), pair(t + 2, y % 100, '-');
+        pair(pair(pair(pair(pair(t + 5, mo, '-'), d, 'T'), h, ':'), mi, ':'), sec, 'Z');
+        Str *r = str_buf(20, &q);
+        memcpy(q, t, 20);
+        return r;
+    }
     Buf b = {0};
     put_num(&b, y, 4);
     buf_c(&b, "-");
@@ -129,15 +143,18 @@ static Str *date_text(i64 y, i64 m, i64 d) {
     return buf_done(&b);
 }
 
-// The Date header of net/http: "Sun, 20 Dec 2026 13:24:03 GMT"
+// The Date header of net/http: "Sun, 20 Dec 2026 13:24:03 GMT". The clock is asked again when the second has ended.
 Str *rt_http_date(void) {
     static const char days[] = "ThuFriSatSunMonTueWed", months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
     static bool cached;
     static i64 cached_s;
     static Str cached_str;
     static u8 cached_buf[48];
+    static i64 cached_until;
+    if (cached && !rec_on && rt_now() < cached_until) return &cached_str;
     i64 s, ns;
     wall(&s, &ns);
+    cached_until = rt_now() + 1000000000 - ns;
     if (rec_on) rec_date(&s);
     if (__builtin_expect(cached && s == cached_s, 1)) return &cached_str;
     i64 y, mo, d, h, mi, sec;

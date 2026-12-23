@@ -16,6 +16,9 @@ typedef struct Words { // of one process, to be read by all
     _Atomic u64 held; // what counts in the limit
     _Atomic i64 gave; // the last time that main has asked, and this reader has given back what it did not need
     i64 did[DIDS];
+#ifdef ZEPTO_RUNTIME_TESTS
+    u64 most;
+#endif
     _Alignas(128) _Atomic i64 told; // of main: clock_told. INT64_MIN: it is about to look; INT64_MAX: nothing
 } Words;
 static Words *words;
@@ -106,11 +109,13 @@ static u64 others; // so much of rt_held is what the other processes hold
 static i64 asks;   // how often main has asked
 static void rest(i64 us);
 
-static u64 say_held(void) { // and what is left is what this process holds
+static void say_held(void) { // and what is left is what this process holds
     rt_held -= others, others = 0;
     if ((i64)rt_held < 0) rt_held = 0; // a reader has given back what it had from the fork: that was not counted
     atomic_store_explicit(&words[worker_me].held, rt_held, memory_order_relaxed);
-    return rt_held;
+#ifdef ZEPTO_RUNTIME_TESTS
+    if (words[worker_me].most < rt_held) words[worker_me].most = rt_held;
+#endif
 }
 
 static void add_others(void) {
@@ -540,7 +545,7 @@ void workers_end(void) {
     while (sys_call(260, 7, template_pid, (i64)&st, 0, 0, 0, 0) == -E_INTR) {}
 #ifdef ZEPTO_RUNTIME_TESTS
     if (env_(S("ZEPTO_TEST_COUNTS")))
-        for (i64 i = 0; i < workers_n; i++) rt_err_str(rt_sprintf("process %d: answered %d, passed on %d, left %d, holds %d KB\n", i, words[i].did[DID_ANSWER], words[i].did[DID_PASS], words[i].did[DID_LEAVE], (i64)(words[i].held >> 10)));
+        for (i64 i = 0; i < workers_n; i++) rt_err_str(rt_sprintf("process %d: answered %d, passed on %d, left %d, held %d KB at most\n", i, words[i].did[DID_ANSWER], words[i].did[DID_PASS], words[i].did[DID_LEAVE], (i64)(words[i].most >> 10)));
 #endif
     sys_munmap(words, sizeof(Words) * (u64)workers_n);
     words = 0, workers_n = template_pid = 0;

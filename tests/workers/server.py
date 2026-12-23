@@ -417,7 +417,7 @@ def limited(exe, test, w):
         def look():
             while LINUX and time.time() < end: most[0] = max(most[0], memory_of(s)); time.sleep(.02)
         t = threading.Thread(target=look); t.start(); a = at_once(8, one); t.join(); check(a == [None] * 8, f"{n}: clients", a); check(most[0] < 64 * 20 / 16 + 8, f"{n}: more memory than the limit allows: {most[0]:.0f} MB")
-        check(len(other) * 100 < sum(good), f"{n}: {len(other)} of {sum(good)} refused", other[:2]); s.stop(); held = re.findall(r"holds (\d+) KB", s.said()); out.append(f"{n}: {good[0]} changes, {good[1]} reads, {len(other)} refused, {most[0]:.0f} MB, hold at the end {held}")
+        check(len(other) * 100 < sum(good), f"{n}: {len(other)} of {sum(good)} refused", other[:2]); s.stop(); held = re.findall(r"held (\d+) KB", s.said()); out.append(f"{n}: {good[0]} changes, {good[1]} reads, {len(other)} refused, {most[0]:.0f} MB, KB of each at most: {held}")
     return "; ".join(out)
 
 def serve_twice(exe, test, w):

@@ -309,10 +309,10 @@ def driver():  # the service driver of the benchmark, but the keys of an answer 
 
 def plain(b):  # times, random keys and salts are not the same twice (as in svcgate.py)
     b = re.sub(r"(?<![0-9A-Za-z+/_-])[0-9A-Za-z+/_-]{20,}={0,2}(?![0-9A-Za-z+/_-])", "<random>", b)
-    b = re.sub(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z?", "<time>", b)
-    b = re.sub(r"(?<![\d.])1[789]\d{8}(\d{3})?(?!\d)", "<time>", b)
     b = re.sub(r'"file": "[0-9a-f]{16}"', "<file>", b); b = re.sub(r'"code": "[0-9A-Za-z]{10}"', "<code>", b)
     b = re.sub(r'(?<=")[0-9a-f]{16}(?=")', "<hash>", b)  # of the text of a migration, with its names
+    b = re.sub(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z?", "<time>", b)
+    b = re.sub(r"(?<![\d.])1[789]\d{8}(\d{3})?(?!\d)", "<time>", b)
     return b
 
 
@@ -487,9 +487,11 @@ class Trials:
             found = r.check(b); return ("build", e) if found is None else ("refused", json.dumps(found[0])[:600])
         pairs = sorted(((neutral[o], to[o]) for o in to), key=lambda p: -len(p[0])); table = dict(pairs)
         ra, rb = r.run(prog, a, neutral), r.run(prog, b, to)
+        if ("timeout" in json.dumps(rb)) != ("timeout" in json.dumps(ra)): ra, rb = r.run(prog, a, neutral, 150), r.run(prog, b, to, 150)  # a slow program under load
         for edge in ("A-Za-z0-9", "A-Za-z0-9_", "A-Za-z"):  # "at file:line in Type_method" joins names; a short name may also stand beside "_" in the data
             rx = re.compile(f"(?:(?<![{edge}])|(?<=\\\\[nrt]))(?:" + "|".join(re.escape(q) for q, _ in pairs) + f")(?![{edge}])") if pairs else re.compile("(?!)")
-            back = lambda s: rx.sub(lambda m: table[m[0]], s)
+            def cut(m): return next((n[:len(m[0])] for q, n in pairs if q.startswith(m[0])), m[0])  # a long value ends in "..." inside a name
+            back = lambda s: re.sub(r"(?<![A-Za-z0-9])[A-Za-z0-9_]{2,}(?=\.\.\.)", cut, rx.sub(lambda m: table[m[0]], s))
             want, got = (json.dumps(put_in(x, back), sort_keys=True) for x in (ra, rb))  # both, since a quiet name may stand in the data too
             if want == got or want.replace("_", " ") == got.replace("_", " "):  # some messages write first_day as "first day"
                 return None

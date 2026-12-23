@@ -729,11 +729,6 @@ fn assign_place(g: NG, p: Pos, target: Expr, op: str, x: Expr) {
     row_done(g, held)
 }
 
-# alters tells whether x op= y changes the list or set that x holds, which others may hold too, and gives x no other one.
-fn alters(t: Type, op: str) -> bool {
-    return t.k == KList and op in ["+", "*"] or t.k == KSet and op in ["|", "-", "&", "^"]
-}
-
 # alter does to op= x for a list or set of type t.
 fn alter(g: NG, t: Type, op: str, to: int, x: int) {
     if op == "+" {

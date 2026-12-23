@@ -16,7 +16,14 @@ type Small = int(1..3)
 '''
 SERVICE = '''
 enum Kind { Plain, Level(n: Small), Pair(Small, str), Roles(of: {Role}), Both(l: Kind, r: Kind), Held(b: Box) }
-struct Box { roles: {Role}, at: (Small, str) = (0, "") }
+struct Box {
+    roles: {Role}
+    at: (Small, str) = (0, "")
+    fn half(self) {
+        self.at = (self.at[0], "half")
+        fail("stop")
+    }
+}
 struct Shelf { boxes: [Box] = [], kind: Kind = Plain }
 
 table User {
@@ -49,6 +56,12 @@ route POST "/seen/{id}" (id: int) -> int {
     u.seen += 1
     u.boxes.reverse()
     return u.seen
+}
+route POST "/half/{id}" (id: int) -> str {  # a change that stops half way
+    let u = User.get(id)!
+    let said = ""
+    try { u.boxes[0].half() } catch e { said = e }
+    return f"{said}: {u.boxes[0].at[1]}"
 }
 fn made(what: str) -> User {  # by the program itself, not from outside
     if what == "roles" { return User.add(name="x", roles={"admin", "boss"}) }
@@ -91,6 +104,8 @@ migrate "read something wrong and go on" (row: User) {
         row.email = "not refused: " + str(r)
     } catch e { row.email = e }
 }
+struct OldUser { roles: {Role} }
+migrate "how many" (row: User, old: OldUser) { row.seen = len(old.roles) }
 migrate "one more" { User.add(name="migrated") }
 '''
 
@@ -99,10 +114,10 @@ zepto = os.path.abspath(sys.argv[1])
 tmp = Path(hunt_lib._tmp)
 check = Checks("test_old_rules")
 
-def build(name, new="", migrate="", rules=RULES):
+def build(name, new="", migrate="", rules=RULES, env=None):
     if not rules: rules = "type Role = str\ntype Small = int\n"
     (tmp / f"{name}.zepto").write_text(rules + SERVICE.replace("NEW", new).replace("MIGRATE", migrate))
-    r = subprocess.run([zepto, "build", *release, str(tmp / f"{name}.zepto"), "-o", str(tmp / name)], capture_output=True, text=True)
+    r = subprocess.run([zepto, "build", *release, str(tmp / f"{name}.zepto"), "-o", str(tmp / name)], capture_output=True, text=True, env=env)
     if r.returncode: sys.exit(f"{name} does not build: {r.stderr}")
     return [str(tmp / name)]
 
@@ -145,7 +160,7 @@ check(r.status == 400 and error(r) == WRONG["set"][1].replace("[1]", "[0]"), "af
 check(s.request("POST", "/late", json={"roles": ["admin"]}).text == "7", "a default value that changes a row")
 last = len(rows)
 made = {"roles": "roles [1] must be one of: admin, member", "at": "at [0] must be from 1 to 3", "kind": "kind Both.r Level.n must be from 1 to 3",
-        "boxes": "boxes[1].roles [0] must be one of: admin, member", "shelf": "shelf.kind(Held).0.at [0] must be from 1 to 3"}
+        "boxes": "boxes [1] roles [0] must be one of: admin, member", "shelf": "shelf kind Held.b at [0] must be from 1 to 3"}
 for what, message in made.items():
     r = s.request("POST", f"/made/{what}")
     check(r.status == 409 and error(r) == message, f"made by the program: {what}", r.text)
@@ -153,9 +168,30 @@ for i in range(1, last + 1):
     r = s.request("POST", f"/seen/{i}")
     check(r.status == 200, f"another column of row {i} cannot be changed", r.text)
 check(s.request("POST", "/made/fine").status == 200, "a right row, made by the program")
+for i in range(1, last + 1): check(s.request("POST", f"/half/{i}").text == "stop: half", f"a change of row {i} that stops half way stays")
 s.restart()
 check(s.request("GET", "/users").json()[1]["seen"] == 1, "the change of a wrong row is stored")
 check(s.request("POST", "/seen/2").text == "2", "and it can be changed again")
+
+# a disk that fails: the rows are read back from the file while the service runs, and the wrong ones are taken there too
+hooked = None if release else hunt_lib.hooks()  # --release has its own runtime
+if hooked:
+    s.stop()
+    flag = tmp / "fsync"
+    os.environ["ZEPTO_TEST_FSYNC"] = str(flag)
+    s.cmd = build("hooked", env=hooked)
+    s.start()
+    rows = s.request("GET", "/users").json()
+    for path in ("/seen/2", "/made/fine"):
+        flag.write_text("1")  # only the next one
+        check(s.request("POST", path).status == 500, f"a disk that fails: {path}")
+        check(s.request("GET", "/users").json() == rows, f"the rows after it: {path}")
+    r = s.request("POST", "/users", json=RIGHT | WRONG["set"][0])
+    check(r.status == 400 and error(r) == WRONG["set"][1], "after it, what comes from outside is checked", r.text)
+    r = s.request("POST", "/made/at")
+    check(r.status == 409 and error(r) == made["at"], "after it, a new row is checked", r.text)
+    check(s.request("POST", "/seen/2").text == "3", "after it, a wrong row can be changed")
+    del os.environ["ZEPTO_TEST_FSYNC"]
 
 # a start that changes the tables, with migrates that check and store something themselves
 s.stop()
@@ -164,6 +200,7 @@ s.start()
 got = s.request("GET", "/users").json()
 check(len(got) == last + 2 and got[-1]["name"] == "migrated" and got[1]["roles"] == ["admin", "boss"], "the start with migrates", [len(got), got[-1]])
 check(all(u["opts"] == {"dark": True, "size": 3} for u in got), "a new column whose default value reads JSON", got[1])
+check(got[1]["seen"] == 2, "a migrate that reads the old row", got[1])
 check(got[0]["email"] == "JSON: .roles [0] must be one of: admin, member", "parse_json in a migrate checks", got[0]["email"])
 s.restart()
 
@@ -179,8 +216,8 @@ s.start()
 for i in range(1, last + 1): check(s.request("POST", f"/change/{i}/good").status == 204, f"row {i} made right")
 s.restart()
 CHANGES = {"roles": "roles [0] must be one of: admin, member", "add": "roles [1] must be one of: admin, member", "at": "at [0] must be from 1 to 3",
-           "kind": "kind Pair[0] must be from 1 to 3", "boxes": "boxes[1].roles [0] must be one of: admin, member",
-           "box": "boxes[0].roles [1] must be one of: admin, member"}
+           "kind": "kind Pair[0] must be from 1 to 3", "boxes": "boxes [1] roles [0] must be one of: admin, member",
+           "box": "boxes [0] roles [1] must be one of: admin, member"}
 rows = s.request("GET", "/users").json()
 for what, message in CHANGES.items():
     r = s.request("POST", f"/change/2/{what}")

@@ -99,11 +99,11 @@ fn main() {
             let m: {Role: int} = parse_json(f"{{{s}: 1}}")
         })
         try_it(right, () => {
-            let r: Role = if right { "member" } else { parse_json(s) }
+            let r: Role = if s == "" { "member" } else { parse_json(s) }
         })
         try_it(right, () => {
             let n: Role? = none
-            let r = n ?? parse_json(s)
+            let r: Role = n ?? parse_json(s)
         })
         try_it(right, () => {
             let f: fn(str) -> Role = parse_json

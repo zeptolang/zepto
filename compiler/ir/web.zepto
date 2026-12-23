@@ -364,7 +364,7 @@ fn path_part(g: NG, q: int, p: Param) -> int {
     } else {
         g.mov(v, g.rt("web_path_str", ty_str, [q, name]))
     }
-    if p.te != none { rules(g, p.te!, t, NVal(v, t), bad_param) }
+    if p.te != none { rules(g, t, NVal(v, t), bad_param) }
     return v
 }
 
@@ -497,10 +497,9 @@ fn bind_route(g: NG, i: int, r: RouteDecl, rf: FnDecl) {
                 g.mov(v, partial_body(g, q, t))
             } else {
                 let node = g.rt("web_json", ty_int, [q])
-                rules_for(g, "new")
                 g.mov(v, g.unword(g.rt("json_conv", ty_int, [node, made_by_rt(g, t)]), t).r)
             }
-            if t.k != KPartial and p.te != none { rules(g, p.te!, t, NVal(v, t), bad_param) }
+            if t.k != KPartial and p.te != none { rules(g, t, NVal(v, t), bad_param) }
         } elif how == "field" {
             let obj = g.rt("web_object", ty_int, [q])
             let c = new_reg(g.f, 0)
@@ -510,10 +509,9 @@ fn bind_route(g: NG, i: int, r: RouteDecl, rf: FnDecl) {
             let done = g.new_block()
             g.br(c, has, nb)
             g.enter(has)
-            rules_for(g, "new")
             g.mov(v, g.unword(g.rt("json_conv", ty_int, [c, made_by_rt(g, t)]), t).r)
             if p.te != none {
-                rules(g, p.te!, t, NVal(v, t), (m: int) => {
+                rules(g, t, NVal(v, t), (m: int) => {
                     g.rt("json_broken", none, [c, m])
                     g.dead()
                 })
@@ -547,7 +545,7 @@ fn bind_route(g: NG, i: int, r: RouteDecl, rf: FnDecl) {
             }
             if t.k == KOpt { x = NVal(g.wrap_opt(x), t) }
             g.mov(v, x.r)
-            if p.te != none { rules(g, p.te!, t, NVal(v, t), bad_param) }
+            if p.te != none { rules(g, t, NVal(v, t), bad_param) }
             g.jmp(done)
             g.enter(nb)
             if p.def != none {
@@ -624,10 +622,9 @@ fn partial_body(g: NG, q: int, t: Type) -> int {
         g.br(c, sent, done)
         g.enter(sent)
         g.store(has, 8 * i, g.konst(1))
-        rules_for(g, "new")
         let x = g.unword(g.rt("json_conv", ty_int, [c, made_by_rt(g, f.t!)]), prune(f.t!))
         if f.te != none {
-            rules(g, f.te!, f.t!, x, (m: int) => {
+            rules(g, f.t!, x, (m: int) => {
                 g.rt("json_broken", none, [c, m])
                 g.dead()
             })
@@ -723,7 +720,7 @@ fn partial_call(g: NG, x: Expr, name: str, args: [Expr]) -> NVal {
             g.jmp(next)
             g.enter(next)
         }
-        if to.table { row_after(g, to, a[1].r) }
+        if to.table { g.rt("table_after", none, [table_addr(g, to), a[1].r]) }
         return NVal(no_reg, ty_void)
     }
     fail(refuse(f"`.{name}` of a partial value"))

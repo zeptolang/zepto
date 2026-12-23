@@ -257,9 +257,8 @@ fn call_expr(g: NG, e: Expr, t: Type) -> NVal {
             }
             if is_lang and id_name == "parse_json" {
                 let x = g.expr(argv[0])
-                rules_for(g, "new")
                 let v = g.unword(g.rt("json_parse", ty_int, [x.r, made_by_rt(g, t)]), t)
-                rules(g, type_written(t), t, v, (m: int) => {
+                rules(g, if info != none { info.reads ?? t } else { t }, v, (m: int) => {
                     g.rt("fail", none, [g.rt("strCat", ty_str, [g.str("JSON: the value "), m])])
                     g.dead()
                 })
@@ -271,7 +270,7 @@ fn call_expr(g: NG, e: Expr, t: Type) -> NVal {
                 g.emit(ir)
                 let ie = Ins("addr", new_reg(g.f, 0), sym="everys")
                 g.emit(ie)
-                rules_for(g, "start")
+                rows_start(g)
                 g.rt("web_serve", none, [a[0].r, a[1].r, a[2].r, a[3].r, ir.dst, ie.dst])
                 return NVal(no_reg, ty_void)
             }

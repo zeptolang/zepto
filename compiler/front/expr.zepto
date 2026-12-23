@@ -76,7 +76,7 @@ fn infer(c: Checker, e: Expr, want: Type?) -> Type {
         Compare(p, xs, ops) => compare(c, p, xs, ops)
         Coalesce(p, x, d) => coalesce(c, p, x, d, want)
         Unwrap(p, x) => {
-            let t = c.raw(x, none)
+            let t = c.raw_place(x, none)
             c.borrow(x)
             if t.k == KOpt {
                 t.elem()
@@ -257,7 +257,9 @@ fn binary(c: Checker, p: Pos, op: str, l: Expr, r: Expr, want: Type?, left: Type
     let hint: Type? = none
     if want != none and (want.k == KList or want.k == KSet) { hint = want }
     let a = if left != none { left } else { c.check(l, hint) }
-    if a.k == KList and op == "+" or a.k == KSet { hint = a }
+    if a.k == KList and op == "+" or a.k == KSet {  # `-` and `&` put nothing of the right side into the result
+        hint = if op in ["+", "|", "^"] { as_declared(a, want) } else { bare(a) }
+    }
     let b = c.check(r, hint)
     if a.k == KErr or b.k == KErr {
         if a.k == KErr and b.k != KErr and b.k != KInt { return b }
@@ -452,7 +454,7 @@ fn coalesce(c: Checker, p: Pos, x: Expr, d: Expr, want: Type?) -> Type {
     if t.k != KOpt {
         return c.err(p, "remove `?? ...`", f"the left side of `??` is {t.str()}, which is never none")
     }
-    let dt = c.check(d, t.args[0])
+    let dt = c.check(d, as_declared(t.args[0], want))
     if dt.k == KOpt {
         c.conv(d, dt, t, "the default")
         return t
@@ -464,7 +466,7 @@ fn coalesce(c: Checker, p: Pos, x: Expr, d: Expr, want: Type?) -> Type {
 fn index(c: Checker, p: Pos, x: Expr, i: Expr) -> Type {
     let changed = c.target_key != "" and c.target_key == expr_key(Index(p, x, i))
     c.target_key = ""  # an assignment in x sets it for itself
-    let t = c.check(x, none)
+    let t = c.check_place(x, none)
     if changed and (t.k == KStr or t.k == KTuple) {
         return c.err(p, "build a new one, or use a list", f"{t.str()} values cannot be changed")
     }
@@ -475,7 +477,7 @@ fn index(c: Checker, p: Pos, x: Expr, i: Expr) -> Type {
             ty_err
         }
         KMap => {
-            c.check_to(i, t.args[0], "the key")
+            c.check_to(i, if changed { t.args[0] } else { bare(t.args[0]) }, "the key")
             t.args[1]
         }
         KList | KStr => {
@@ -950,7 +952,7 @@ fn alternatives(c: Checker, qs: [Pattern], check: fn(Pattern)) {
 # bind_name declares a name of a pattern, or finds it if an alternative before this one has declared it.
 fn bind_name(c: Checker, name: str, p: Pos, t: Type) -> Sym {
     let a = c.alts
-    if a == none { return c.define(name, p, t) }
+    if a == none { return c.define(name, p, bare(t)) }
     if not a.first {
         let s = a.names.get(name)
         if s == none {

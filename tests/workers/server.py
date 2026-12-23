@@ -72,7 +72,7 @@ class Server:
     def conn(self): return http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
     def ask(self, method, path, body=None, c=None):
         k = c or self.conn(); k.request(method, path, None if body is None else json.dumps(body), {"Content-Type": "application/json"}); r = k.getresponse(); t = r.read().decode()
-        if not c: k.close()
+        if not c: leave(k)
         return r.status, t
     def add(self, key, c=None, text=""): return self.ask("POST", "/items", {"key": key, "text": text}, c)
     def items(self): return json.loads(self.ask("GET", "/items")[1])
@@ -87,6 +87,10 @@ class Server:
         check(not any(alive(k) for k in self.kids), "a process is left over", self.kids)
 
 def folder(name): d = tempfile.mkdtemp(prefix=name + "-", dir=BOX); return d
+
+def leave(k): # an answer has come, so nothing is lost. A connection that is closed the usual way keeps its port for 30 s, and a Mac has 16,000 of them
+    if k.sock: k.sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    k.close()
 
 def at_once(n, f):
     out = [None] * n

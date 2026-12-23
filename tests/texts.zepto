@@ -1,0 +1,137 @@
+# Texts that are put together (selfgen/texts.zepto): f-strings, sums and print, with whole numbers that are written
+# straight to their place. The answers are those of str() and of one part after the other.
+
+struct P {
+    x: int
+    y: str
+    fn str(self) -> str { return f"P({self.x}, {self.y})" }
+}
+
+fn note(log: [str], s: str, v: int) -> int {
+    log.append(s)
+    return v
+}
+
+fn numbers() -> [int] {
+    let out = [0, 1, -1, 9, 10, 99, 100, 101, -9, -10, -99, -100, 9223372036854775807, -9223372036854775807 - 1]
+    let p = 1
+    for _ in range(18) {
+        p *= 10
+        out += [p - 1, p, p + 1, -p, 1 - p, p * 9]
+    }
+    let q = 1
+    for _ in range(62) {
+        q *= 2
+        out += [q - 1, q, -q]
+    }
+    return out
+}
+
+fn grown(n: int) -> str {
+    let s = ""
+    for i in range(n) {
+        s += str(i) + ","
+        s += f"<{i}>"
+        s = s + "é" + str(-i) + f"{i % 3 == 0}"
+    }
+    return s
+}
+
+fn failing(f: fn()) {
+    try { f() } catch e { print("error:", e, "line " + str(1) + "!") }
+}
+
+fn starts(s: str) -> str {
+    let k = ""
+    if s.startswith("") { k += "0" }
+    if s.startswith("a") { k += "1" }
+    if s.startswith("ab") { k += "2" }
+    if not s.startswith("abc") { k += "3" }
+    if s.startswith("abcd") or s.startswith("é") { k += "4" }
+    if s.startswith("abcdefgh") { k += "8" }
+    if s.startswith("abcdefghi") { k += "9" }
+    let b = [s.startswith("abcde"), s.startswith("\xff"), s.startswith(k), (s + "x").startswith("abcx"), s.startswith("")]
+    return f"{k} {b} {s.endswith("c")} {s.endswith("")}"
+}
+
+fn main() {
+    # these come before the first print: where they stand among its lines depends on its buffer
+    eprint("to stderr", 42, f"{42}Zoë", [1, 2], sep="-", end="|\n")
+    eprint(1, 2, end="E\n", sep="S")
+    let bad = 0
+    for v in numbers() {
+        let s = str(v)
+        let whole = "".join(["[", s, "|", s, "]"])
+        if f"[{v}|{v}]" != whole or "[" + str(v) + "|" + str(v) + "]" != whole { bad += 1 }
+        if f"{v}" != s or len(f"{v}{v}") != 2 * len(s) or int(f"{v}") != v { bad += 1 }
+        print(v, -1, v, sep="|", end=";")
+    }
+    print()
+    print("bad", bad)
+    let x = 42
+    let name = "Zoë"
+    let f = 2.5
+    let ok = true
+    let none_s: str? = none
+    let some: str? = "s"
+    let xs = [1, 2]
+    let big_one = big(10) ** 30
+    print(f"{x}")
+    print(f"{x}{x}", x, f"{name}{x}{f}{ok}", f, ok, name, xs, P(1, "a"), big_one, none_s, some)
+    print(f"a{x}b" + "c" + str(x) + f"{f:.2f}{x:05d}{name:>6}{name:*<6}|{x:x}", "d", "", "e")
+    print("a", "b", sep="", end="")
+    print("", end="")
+    print("c", "d", sep=", ")
+    print("end", end=str(x) + "\n")
+    print(x, x, sep=name, end=f"!{x}\n")
+    print(x, end="\n")
+    print(1, 2, end="E\n", sep="S")
+    print(1, 2, sep="S", end="E\n")
+    print("just text")
+    print(name)
+    print("")
+    print(f"")
+    print(str(x), str(f), str(name), str(ok), str([x]), "é" + str(P(x, name)))
+    let log: [str] = []
+    print(note(log, "1", 1), f"{note(log, "2", 2)}-{note(log, "3", 3)}", xs, str(note(log, "4", 4)) + "+" + str(note(log, "5", 5)), sep=str(note(log, "6", 6)), end=f"{note(log, "7", 7)}\n")
+    print(log)
+    let grow = [0]
+    let more = (n: int) => {
+        grow.append(n)
+        return n
+    }
+    print(grow, more(1), f"{grow}", more(2), str(grow), more(3), grow)
+    let y = 1
+    let r = y + if y == 1 {
+        y = 5
+        y
+    } else { 0 }
+    print(y, r, "a" + str(y) + if y > 0 {
+        y = 7
+        "b"
+    } else { "" } + str(y))
+    print(y, if y > 0 {
+        y = 8
+        y
+    } else { 0 }, y)
+    let g = grown(400)
+    print(len(g), g[:60], g[-60:])
+    failing(() => print("before", int("x" + str(x))))
+    failing(() => print(f"{x}{int("y")}"))
+    failing(() => print("a" + str(9223372036854775807 + x)))
+    failing(() => print(f"{x:{x - 50}}|"))
+    for s in ["", "a", "ab", "abc", "abcd", "abcdefgh", "abcdefghi", "abd", "b", "é", "\xff", "ax", "abcx", "abcdefgH"] {
+        print(starts(s))
+    }
+    let long = "0123456789" * 7000
+    print(long, x, long)
+    print(f"{long}{x}{long}")
+    for i in range(3000) {
+        print(f"line {i} {name} {i * i * i * 77777} {i % 2 == 0} {float(i) / 8.0}", i)
+    }
+    # more than 64 parts, with and without a text that does not fit into the buffer
+    print("p0", x + 1, x + 2, "p3", x + 4, x + 5, "p6", x + 7, x + 8, "p9", x + 10, x + 11, "p12", x + 13, x + 14, "p15", x + 16, x + 17, "p18", x + 19, x + 20, "p21", x + 22, x + 23, "p24", x + 25, x + 26, "p27", x + 28, x + 29, "p30", x + 31, x + 32, "p33", x + 34, x + 35, "p36", x + 37, x + 38, "p39", x + 40, x + 41, "p42", x + 43, x + 44, "p45", x + 46, x + 47, "p48", x + 49, x + 50, "p51", x + 52, x + 53, "p54", x + 55, x + 56, "p57", x + 58, x + 59, "p60", x + 61, x + 62, "p63", x + 64, x + 65, "p66", x + 67, x + 68, "p69")
+    print("p0", x + 1, x + 2, "p3", x + 4, x + 5, "p6", x + 7, x + 8, "p9", x + 10, x + 11, "p12", x + 13, x + 14, "p15", x + 16, x + 17, "p18", x + 19, x + 20, "p21", x + 22, x + 23, "p24", x + 25, x + 26, "p27", x + 28, x + 29, "p30", x + 31, x + 32, "p33", x + 34, x + 35, "p36", x + 37, x + 38, "p39", x + 40, x + 41, "p42", x + 43, x + 44, "p45", x + 46, x + 47, "p48", x + 49, x + 50, "p51", x + 52, x + 53, "p54", x + 55, x + 56, "p57", x + 58, x + 59, "p60", x + 61, x + 62, "p63", x + 64, x + 65, "p66", x + 67, x + 68, "p69", long, x, "end")
+    print(x, "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z", "1", "2", "3", "4", "5", "6", "7", long, name)
+    print(x, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, name, long, name)
+}

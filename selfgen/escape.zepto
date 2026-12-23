@@ -27,9 +27,10 @@
 # before it is used again and all of them at every return (tests/native/escape.zepto and escape_lists.zepto,
 # native/release_test/escplant.py, escrand.py, escrand2.py, escmem.py; stress.py makes a runtime for them).
 
-# How the runtime treats its arguments. First the kind of the result: T a text, B a big, L a list, M a map or a
-# set (there is a variant with a place), - anything else. Then one sign per argument: . only read, > may be the result, ] an array of texts that are
-# only read, k kept. A function that is not here keeps all.
+# How the runtime treats its arguments. First the kind of the result: T a text, B a big, L a list, M a map or a set (there is
+# a variant with a place), - anything else. Then one sign per argument: . only read, > may be the result, ] an array of texts
+# that are only read, k kept (for an array: its texts too, as in grow_parts, whose first one may stay). A function that is not
+# here keeps all.
 let esc_rules_text = """
 strCat T.. | rt_cat T.. | strCatN T]. | strConcatN T]. | showInt T. | fmtInt T..... | fmtStr T..... | strSlice T...... | strSub T...
 strRepeat T.. | str_strip T. | str_next_line T.. | str_ljust T.. | str_rjust T..
@@ -49,6 +50,9 @@ fmtBig -..... | bigAbs -. | showBig -. | cmpBig -.. | bigToInt -. | bigSign -. |
 bigShl -.. | bigShr -.. | bigAnd -.. | bigOr -.. | bigXor -.. | rt_none_check ->
 map_set -..k | set_add -.. | map_setdefault -..k | map_at -.. | map_has -.. | map_find ->. | map_getOr -..> | map_pop -.. | map_popOr -..> | set_discard -.. | set_remove -..
 listHas -... | listFind -... | listIndex -... | listCount -... | listRemove -...
+rt_out_parts -].. | charCmp -.. | char_code -. | char_ord -. | char_str -. | char_in -.... | strCharAt -.. | strHasChar -.. | strIsChar -.. | strIs2 -... | strIs4 -...
+str_split_part -k. | str_split_part_ -k.. | str_splitlines_part -k.
+grow_new -. | grow_clear -. | grow_set -.k | grow_add -.k | grow_parts -.k. | grow_word -... | grow_char -.. | grow_int -.. | grow_text -. | grow_len -.
 """
 
 let ESC_TEXT = 1

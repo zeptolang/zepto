@@ -1351,6 +1351,25 @@ static inline u64 parse_8digits(u64 v) {
 }
 #endif
 
+// Most numbers that are read: a minus or none, up to 15 digits, a point or none. The digits and the power of ten are
+// exact in a double, so one division rounds correctly. False: it is something else, or no number.
+bool rt_short_float(const u8 *p, i64 n, f64 *out) {
+    i64 neg = n > 0 && p[0] == '-', dot = n - 1, digits = n - neg;
+    u64 d = 0;
+    if (digits > 16) return false;
+    for (i64 i = neg; i < n; i++) {
+        u8 c = (u8)(p[i] - '0');
+        if (c <= 9) d = d * 10 + c;
+        else if (p[i] == '.' && digits == n - neg) dot = i, digits--;
+        else return false;
+    }
+    if (digits < 1 || digits > 15) return false;
+    f64 f = (f64)(i64)d;
+    if (neg) f = -f;
+    *out = dot == n - 1 ? f : f / float64pow10[n - 1 - dot];
+    return true;
+}
+
 // strconv.ParseFloat(s, 64): 0 ok, 1 out of range, 2 bad syntax (*out = 0).
 i64 rt_parse_float(const u8 *s, i64 n, f64 *out) {
     if (n <= 0) {

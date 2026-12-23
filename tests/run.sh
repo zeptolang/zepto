@@ -115,6 +115,7 @@ if command -v clang > /dev/null; then
     "$zepto" build $places.zepto -o "$tmp/places" && "$zepto" build --release $places.zepto -o "$tmp/places-release" || bad=1
     for i in $places-*.in; do
         "$tmp/places" < "$i" > "$tmp/want" 2>&1; "$tmp/places-release" < "$i" > "$tmp/got" 2>&1
+        [ ! -f "${i%.in}.out" ] || cmp -s "${i%.in}.out" "$tmp/got" || { echo "FAIL the place of the error of $i"; diff "${i%.in}.out" "$tmp/got"; bad=1; }
         cmp -s "$tmp/want" "$tmp/got" || { echo "FAIL --release: the error of $i"; diff "$tmp/want" "$tmp/got"; bad=1; }
     done
 else
@@ -182,6 +183,7 @@ try 20 python3 web/test_own_data.py "$zepto"
 "$zepto" build memory/serves -o "$tmp/serves" || bad=1
 try 20 python3 memory/serves.py "$tmp/serves"
 try 5 python3 memory/pops.py "$zepto"
+try 5 python3 memory/grows.py "$zepto"
 mark "a disk that fails, the switches of the tests, own data"
 
 fi

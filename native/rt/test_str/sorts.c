@@ -12,6 +12,7 @@ List *list_new(i64 len, i64 esz, int kind);
 
 static void **bl;
 static i64 nbl, cbl;
+bool rt_arena_on = true;
 void *rt_alloc(u64 size, int kind) {
     (void)kind;
     if (nbl == cbl) bl = realloc(bl, (size_t)(cbl = cbl * 2 + 64) * sizeof(void *));
@@ -23,7 +24,7 @@ void rt_free_block(void *p, u64 size) { memset(p, 0xdb, size); }
 #define TEXT(x) TEXT_(x)
 #define DIE(name) void die_##name(void) __asm__(TEXT(__USER_LABEL_PREFIX__) #name); void die_##name(void) { fprintf(stderr, #name " called\n"); abort(); }
 DIE(badIndex) DIE(bigAdd) DIE(bigDiv) DIE(bigMod) DIE(bigOf) DIE(cmpBig) DIE(eqMap) DIE(eqSet) DIE(iadd) DIE(idiv) DIE(imod)
-DIE(rt_parse_float) DIE(rt_show_map) DIE(showBig) DIE(showFloat) DIE(showInt)
+DIE(rt_parse_float) DIE(rt_short_float) DIE(rt_show_map) DIE(showBig) DIE(showFloat) DIE(showInt)
 _Noreturn void fail(Str *m) { (void)m; abort(); }
 _Noreturn void failc(const char *m) { fprintf(stderr, "%s\n", m); abort(); }
 _Noreturn void failf(const char *f, ...) { fprintf(stderr, "%s\n", f); abort(); }
@@ -95,7 +96,7 @@ int main(int argc, char **argv) {
         model(mk, mv, t, t + n, n, rev);
         List of = *keys; // the sort takes the list of the keys with it
         of.data = rt_alloc((u64)n * 8, 0);
-        if (n) memcpy(of.data, keys->data, (size_t)n * 8);
+        if (n > 0) memcpy(of.data, keys->data, (size_t)n * 8);
         sortByKeys(vals, keys, ds[mode], rev);
         *keys = of;
         for (i64 i = 0; i < n; i++)

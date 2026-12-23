@@ -1,0 +1,2 @@
+runtime error: invalid number for int: 'x'
+    at places.zepto:31 in main

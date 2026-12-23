@@ -161,6 +161,7 @@ route POST "/run" (body: [Op]) -> [str] {
 route GET "/nodes" () -> [Node] { return [n for n in Node] }
 route GET "/leaves" () -> [Leaf] { return [n for n in Leaf] }
 route GET "/logs" () -> [Log] { return [n for n in Log] }
+route GET "/memos" () -> [int] { return [n.memo.get("a", -1) + n.memo.get("b", -1) + len(n.spots) for n in Node] } # to look something up in a map writes into it
 route GET "/held" () -> [(int, str, str?, int, int, [str])] {
     return [(n.id, n.name, n.tag, n.qty, len(n.spots), n.spot.marks) for n in nodes]
 }
@@ -169,6 +170,8 @@ route GET "/held2" () -> [(int, int, [str])] {
 }
 
 route POST "/set" (n: int) -> int { if n < 0 { later = -n }; (Log.get(1) ?? Log.add(text="")).text = str(n); return n }
+route GET "/text" (id: int) -> Response { let t = Log.get(id)!.text; return Response(t, type=t, headers={"X-Text": t}) }
+route POST "/text" (id: int, n: int) -> int { let r = Log.get(id) ?? Log.add(text=""); r.text = f"{n}:" + "abcdefghijklmnopqrstuvwxyz"[n % 26] * (if id > 40 { 200000 } else { 1900 + n % 50 }); return r.id } # the text of the row itself
 route GET "/slow" (ms: int) -> int { let end = now_ms() + ms; let n = 0; while now_ms() < end { n += 1 }; return ms }
 
 fn many(times: int) { for i in range(times) { call("POST", f"/long?n={i}") } }

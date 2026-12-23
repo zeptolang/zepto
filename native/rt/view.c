@@ -17,7 +17,7 @@ typedef struct Part { // a table in a version
 enum { ROW_AT = 2 }; // words before the columns of a shared row: the version that made it; 0, where an own row has its Rec
 enum { RUNS, SYNCS, HOLDERS };
 
-bool view_on, view_lame;
+bool view_on, view_lame, view_direct;
 static Table **tables;
 static i64 ntables;
 static bool moving; // the rows that were read, into the shared memory
@@ -108,13 +108,15 @@ static void forget_dead(void) {
 // --- the limit of the program ---
 
 // What the shared memory has from the system counts in it (limit.h). A commit cannot collect, so it is told before how far it may go.
-static void count(void) {
+static u64 count(void) {
     extern u64 st_most_held;
     u64 held = shared_held(), all = rt_limit + rt_limit / 8;
     rt_held += held - store_shared, store_took += held - store_shared;
     if (rt_held > st_most_held) st_most_held = rt_held;
     store_shared = held, store_shared_free = held - shared_used();
-    shared_most(all > rt_held ? all - rt_held : 0);
+    u64 left = all > rt_held ? all - rt_held : 0;
+    shared_most(left);
+    return left;
 }
 
 void view_close(void) {
@@ -186,16 +188,50 @@ static bool change(Space *s, Version *w, Rec *k) {
     return !old || commit_drop(old - ROW_AT, old[-ROW_AT]);
 }
 
-Version *view_commit(Rec *changes) {
+static u64 asked;
+static void *only_asked(u64 size) {
+    asked += size;
+    return 0;
+}
+
+// Do the rows take more room after the transaction than before it?
+static bool grows(Rec *changes) {
+    u64 before = 0;
+    asked = 0;
+    for (Rec *k = changes; k; k = k->next) {
+        Row old = (Row)byid_get(&part_of(k->t)->rows, k->id);
+        if (old) before += shared_size(old - ROW_AT);
+        if (k->deleted) continue;
+        u64 had = asked;
+        store_pack_row(k->t->d->row, k->r, ROW_AT, only_asked, 0);
+        if (asked == had) return true; // no memory for that either
+    }
+    return asked > before;
+}
+
+static Version *commit(Rec *changes) {
     Space s;
-    count();
-    Version *w = view_lame ? 0 : commit_begin(&s);
+    Version *w = commit_begin(&s);
     if (!w) return 0;
     bool ok = true;
     for (Rec *k = changes; ok && k; k = k->next) ok = change(&s, w, k);
     if (ok && commit_sound()) return w;
     commit_undo();
     return 0;
+}
+
+// Tables that grow may fill every hole, but take nothing from the system above their part of the limit: whether something fits
+// into the holes is only known here. While there are many, a few pages more: nodes of the trees have other sizes than the rows that
+// went. What makes the tables smaller, or no larger, needs room for a while and may go on to the end.
+Version *view_commit(Rec *changes) {
+    if (view_lame) return 0;
+    u64 end = count(), most = rt_limit_grow + (store_shared_free > rt_limit / 32 ? rt_limit / 32 : 0);
+    u64 held = rt_held - (store_held() - store_shared), part = most > held ? most - held : 0; // without the rows of this worker: they go
+    if (part < end) shared_most(part);
+    Version *w = commit(changes);
+    if (w || part >= end || grows(changes)) return w;
+    count();
+    return commit(changes);
 }
 
 static bool build(Table *t, i64 c) { // an index, by a commit of its own
@@ -328,15 +364,41 @@ static bool move(Table *t, u64 end) {
             view_remember(t, moved[k]), view_loosen(t, moved[k]);
             byid_set(space_here(), &t->rows, id, 0), byid_trim(space_here(), &t->rows, id);
         }
+        memset(moved, 0, sizeof moved[0] * (u64)n); // the collector reads this place, too
         count();
         if (shared_held() - seen >= gap) rt_gc(), store_release(), seen = shared_held();
     } while (r);
     return true;
 }
 
+typedef struct Inside { // the types that a type stands in
+    const Desc *d;
+    const struct Inside *up;
+} Inside;
+
+static bool has_map(const Desc *d, const Inside *up) {
+    if (d->kind == K_MAP || d->kind == K_SET) return true;
+    if (d->kind != K_LIST && d->kind != K_TUPLE && d->kind != K_OPT && d->kind != K_STRUCT && d->kind != K_ENUM) return false;
+    for (const Inside *i = up; i; i = i->up)
+        if (i->d == d) return false;
+    Inside in = {d, up};
+    for (i64 i = 0; i < d->n; i++) {
+        if (d->kind == K_ENUM) {
+            const Variant *v = (const Variant *)d->args[1 + i];
+            for (i64 k = 0; k < v->n; k++)
+                if (has_map(v->args[k], &in)) return true;
+        } else if (has_map(d->args[d->kind == K_STRUCT ? 2 + 2 * i : i], &in)) return true;
+    }
+    return false;
+}
+
 bool view_open(Table **all, i64 n, i64 stored) {
     if (!shared_open((u64)16 << 30) || !versions_open(HOLDERS, n)) return false;
     tables = all, ntables = n;
+    for (i64 i = 0; i < n; i++) {
+        all[i]->v.maps = false;
+        for (i64 c = 0; c < all[i]->d->ncols; c++) all[i]->v.maps = all[i]->v.maps || has_map(type_of(all[i], c), 0);
+    }
     versions_synced(SYNCS, (u64)(told = stored)); // always: these versions are new, also if another folder was open before
     while (rt_limit_look()) {}
     forget_all();

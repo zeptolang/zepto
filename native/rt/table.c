@@ -283,6 +283,7 @@ static Rec *changes(void);
 
 static Row own(Table *t, Row r) {
     if (!view_on || !r || !is_shared(r)) return r;
+    if (view_direct && !t->v.maps) return r;
     if (!(r = view_own(t, r))) rt_no_memory();
     return r;
 }
@@ -474,7 +475,7 @@ static bool change_room(void) {
 }
 
 static void no_changes(void) {
-    for (i64 i = 0; i < tx.nopen; i++) parts_drop(tx.open[i].held);
+    for (i64 i = 0; i < tx.nopen; i++) parts_drop(tx.open[i].held), tx.open[i] = (struct Change){0}; // see change_over
     if (tx.capopen > 16) store_free(tx.open);
     tx.open = 0, tx.nopen = tx.capopen = 0;
 }
@@ -483,6 +484,7 @@ static void change_over(void) { // the one that began last
     struct Change *x = &tx.open[--tx.nopen];
     if (x->k && --x->k->open <= 1) parts_drop(x->k->parts), x->k->parts = 0; // no other one can be refused inside of one
     parts_drop(x->held);
+    *x = (struct Change){0}; // the collector reads these places: the address of a record that is gone would keep what comes to lie there
     if (tx.nopen == 0) no_changes();
 }
 
@@ -502,7 +504,8 @@ static void table_roots(void) {
 
 static void clear_tx(void) {
     no_changes();
-    if (view_on) view_reset();
+    if (view_on) view_reset(), rt_gc_owe(store_grown()); // the copies that the route had are garbage from here on. Collections have seen them in use,
+                                                         // so nobody else counts them, and after many collections the next one would not come
     tx.first = tx.last = 0, tx.nloose = 0;
     tx.no++;
 }

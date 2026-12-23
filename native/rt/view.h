@@ -14,6 +14,8 @@
 #include "versions.h"
 
 extern bool view_on;   // the tables are shared
+extern bool view_direct; // the route that runs changes nothing (ROUTE_READS): it gets the shared rows themselves, which stay as they are until it
+                         // ends. What it leaves behind may not point into them. No variable that such a route may read can hold a row
 extern bool view_lame; // there was no memory for a change of the view: it is of no use until view_reset, and nobody may look at it
 
 // After the data has been read, and before anybody is served: moves all rows. False: there is no memory for it.

@@ -11,6 +11,7 @@
 #include "rt.h"
 #include "strings.h"
 #include "sys.h"
+#include "view.h"
 #include "wait.h"
 
 #if defined(__SANITIZE_ADDRESS__)
@@ -2505,6 +2506,19 @@ static void say_error(void *p) {
     if (rt_route_trace) rt_write_all(2, rt_route_trace->p, rt_route_trace->len);
 }
 
+static Str *lasting(Str *s) { return s && is_shared(s) ? str_new(s->p, s->len) : s; }
+
+// An answer that waits may not point into the shared rows: they are there only as long as the route runs.
+static void answer_lasts(Answer *a) {
+    a->kind = lasting(a->kind), a->body = lasting(a->body);
+    if (!a->headers) return;
+    static const Desc sd = {K_STR, 0};
+    void *m = map_new((Desc *)&sd, SCAN, SCAN);
+    i64 n = *(i64 *)a->headers;
+    for (i64 i = 0, j; (j = map_next(a->headers, i, n)) >= 0; i = j + 1) map_set(m, (u64)lasting((Str *)map_key(a->headers, j)), (u64)lasting((Str *)map_val(a->headers, j)));
+    a->headers = m;
+}
+
 static void route_over(Coro *co, Answer *a, i64 arena) {
     if (shutting && stop_expired) {
         rt_arena_on = false;
@@ -2535,6 +2549,7 @@ static void route_over(Coro *co, Answer *a, i64 arena) {
             rt_arena_end(arena);
             unread(c, co->req_waits);
         } else {
+            if (view_direct) answer_lasts(a);
             queue_answer(c, a, a->wait, arena, co->req_head, co->req_http10, co->req_keep10, close, false, co->req_waits);
             rt_arena_on = false;
             rt_arena_cur = -1;
@@ -2558,6 +2573,7 @@ static _Noreturn void coro_main(void *arg) {
         rt_arena_cur = arena;
         rt_arena_on = arena >= 0;
         rt_in_route = true;
+        view_direct = view_on && (co->route->d->reads & ROUTE_READS);
         Answer *a = attempt(co, co->route, co->req);
         rt_in_route = false;
         if (co->rec) rec_done(co->rec, 0, false);
@@ -2572,6 +2588,7 @@ static _Noreturn void coro_main(void *arg) {
             rt_arena_end(arena);
             if (conn_alive(co->conn, co->conn_gen)) last_words(co->conn);
         }
+        view_direct = false;
         if (rt_stack_overflows != overflows) co->stack_dirty = true, rt_gc();
     } else if (co->kind == CORO_EVERY) {
         EveryState *ej = co->every;

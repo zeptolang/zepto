@@ -4,6 +4,10 @@
 # fails at every place (--each). When a time limit ends a run, or a port was taken, nothing has been found. NAME: only the mistakes with these words in their name.
 zc=$(realpath "$1"); only=$2; cd "$(dirname "$0")/../.." || exit 1
 here=$(pwd); export ZEPTO_WORKERS=1; ulimit -c 0
+limits() { # FOLDER PORT: the memory limit, with the runtime as it is: the other one collects so often that this shows little
+    "$zc" build tests/memory/limit -o "$1/limit" --rt "$1/plain.elf" --tls native/rt/tls_arm64.elf || exit 1
+    for a in fill holes; do timeout 400 python3 tests/memory/limit.py "$1/limit" --port "$2" --dir "$1" --only $a > "$1/out" 2>&1 || return $?; done
+}
 runs() { # RUNTIME FOLDER PORT: 0: nothing is found; 1: something is; 124: the time was up
     timeout 300 python3 tests/workers/same.py "$zc" "$1" --seeds 1-4 --jobs 1 > "$2/out" 2>&1 || return $?
     timeout 300 python3 tests/workers/same.py "$zc" "$2/plain.elf" --only moving --jobs 1 > "$2/out" 2>&1 || return $? # the other runtime collects so often that this shows nothing
@@ -16,7 +20,8 @@ if [ "$2" = one ]; then # FOLDER NUMBER: one of the mistakes
     d="$3/$4"; name=$(cat "$d/name")
     RT="$d/rt" sh tests/workers/view.sh rt "$d/check.elf" > "$d/build" 2>&1 || { echo "DOES NOT BUILD: $name: $(grep -m1 error "$d/build" | cut -c1-150)"; exit 0; }
     HOOKS="$d/plain.elf" sh "$d/rt/build.sh" > "$d/build" 2>&1 || { echo "DOES NOT BUILD: $name"; exit 0; }
-    cp native/rt/tls_arm64.elf "$d"; runs "$d/check.elf" "$d" $((8000 + 20 * $4)); r=$?
+    cp native/rt/tls_arm64.elf "$d"; p=$((8000 + 20 * $4))
+    case $name in "the limit: "*) limits "$d" $p; r=$? ;; *) runs "$d/check.elf" "$d" $p; r=$? ;; esac
     grep -a "FAILED:\|DIFFERENT:" "$d/out" | grep -q "\(does not start\|server ended\).*address already in use" && r=port
     case $r in 0) echo "NOT CAUGHT: $name" ;; port) echo "NO RESULT, another program had the port: $name" ;; 124) echo "TIME IS UP: $name" ;; *) echo "caught: $name: $(grep -a -m1 "VIEW:\|FOUND\|FAILED:\|DIFFERENT:" "$d/out" | cut -c1-150)" ;; esac
     rm -rf "$d/rt" "$d/check.elf" "$d/model"; exit 0
@@ -96,6 +101,16 @@ try "the rows that have moved stay where they were" view.c '            byid_set
 '
 try "a round of the start that finds no room is not made again" view.c 'if (less > 64) return false;' 'return false;'
 try "a collection does not forget own rows while they move" view.c 'if (!view_on && !moving) return;' 'if (!view_on) return;'
+try "a route that only reads writes into the maps of shared rows" table.c 'if (view_direct && !t->v.maps) return r;' 'if (view_direct) return r;'
+try "the text of an answer that waits stays in the shared row" web.c 'a->kind = lasting(a->kind), a->body = lasting(a->body);' 'a->kind = lasting(a->kind);'
+try "the type of an answer that waits stays in the shared row" web.c 'a->kind = lasting(a->kind), a->body = lasting(a->body);' 'a->body = lasting(a->body);'
+try "the headers of an answer that waits stay in the shared row" web.c '(u64)lasting((Str *)map_val(a->headers, j))' '(u64)map_val(a->headers, j)'
+try "the limit: tables that grow go on to its end" view.c 'if (part < end) shared_most(part);' ''
+try "the limit: tables that get smaller stop where growing ones do" view.c 'if (w || part >= end || grows(changes)) return w;' 'if (w || part >= end || !grows(changes)) return w;'
+try "the limit: no few pages more while there are holes" view.c '(store_shared_free > rt_limit / 32 ? rt_limit / 32 : 0)' '0'
+try "the limit: what has moved last at the start stays" view.c '        memset(moved, 0, sizeof moved[0] * (u64)n); // the' '        // the'
+try "the limit: the copies of a request that is over do not count as garbage" table.c 'view_reset(), rt_gc_owe(store_grown());' 'view_reset();'
+try "the limit: the start does not say how full the tables are" journal.c '    if (jproc_wanted()) say_full(path); // what' '    // what'
 try "after serve() a change is no version" table.c 'if (!tx.first || (!line && !view_on)) {' 'if (!tx.first || !line) {'
 try "after serve() the versions wait for the disk" table.c '    if (!line) view_synced(no); // no' '    // no'
 try "after a loss the first line still counts" journal.c 'journal.lost_from + journal.header, journal.header = 0;' 'journal.lost_from;'

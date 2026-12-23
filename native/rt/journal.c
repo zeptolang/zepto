@@ -956,6 +956,12 @@ static i64 open_journal(Str *dir, Str *path) {
     return journal_rewrite(path, all, 0);
 }
 
+static void say_full(Str *path) {
+    if (store_held() > rt_limit / 16 * 11) // of the 14 that they may have
+        rt_err_str(rt_sprintf("%s: the tables hold %s now and may hold %s: %c can be added. The limit is %s.\n", path, rt_size_text(store_held()),
+                              rt_size_text(rt_limit_grow), store_held() > rt_limit_grow ? "nothing" : "soon nothing", rt_limit_text()));
+}
+
 void data_open(Str *dir) {
     bool arena = rt_arena_on;
     rt_arena_on = false;
@@ -991,9 +997,7 @@ void data_open(Str *dir) {
     rt_fail_hook = 0, rt_fail_hook_frame = 0;
     if (store_held() > rt_limit / 16 * 11) rt_limit_look();
     if (store_held() > rt_limit) refuse_large(); // no request would find any memory
-    if (store_held() > rt_limit / 16 * 11) // of the 14 that they may have
-        rt_err_str(rt_sprintf("%s: the tables hold %s now and may hold %s: %c can be added. The limit is %s.\n", path, rt_size_text(store_held()),
-                              rt_size_text(rt_limit_grow), store_held() > rt_limit_grow ? "nothing" : "soon nothing", rt_limit_text()));
+    if (!jproc_wanted()) say_full(path);
     journal.fd = open_file(path, oflags(L_CREAT | L_RDWR | L_CLOEXEC, D_CREAT | D_RDWR | D_CLOEXEC));
     i64 r = journal.fd < 0 ? journal.fd : sys_truncate(journal.fd, size); // a half-written last line never happened
     if (r < 0) {
@@ -1015,6 +1019,7 @@ void data_open(Str *dir) {
     journal.open = true;
     jproc_open(path, journal.fd, size, journal.seq);
     if (jproc_wanted() && !tables_share(journal.seq)) refuse_large(); // some of the rows have moved: the program cannot go on
+    if (jproc_wanted()) say_full(path); // what they take where they are now
     rt_try_leave(&f);
     rt_arena_on = arena;
 }

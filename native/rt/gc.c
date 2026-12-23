@@ -415,10 +415,10 @@ static void given_back(u64 size) { // no garbage for the next collection, but ma
 // such a block of the heap (the data can lie behind the header of its list, in the memory of a request, in the row of a
 // table, or pop(0) has moved it on), nothing happens.
 void rt_free_block(void *p, u64 size) {
-    static Arena *last; // where the last one was found; only compared until it is found among the arenas
+    static u64 hidden; // ~ the address of the arena where the last one was found. If that is gone, the collector would keep what lies there now
     if (rt_in_arena(p)) return;
-    Arena *a = 0;
-    if (last && (u64)p - (u64)last < ARENA_BYTES && last_changes == rt_arena_changes) a = last;
+    Arena *a = 0, *last = (Arena *)~hidden;
+    if ((u64)p - (u64)last < ARENA_BYTES && last_changes == rt_arena_changes) a = last;
     else {
         i64 lo = 0, hi = narenas - 1;
         while (lo < hi) { // the last arena that starts at or before p
@@ -436,7 +436,7 @@ void rt_free_block(void *p, u64 size) {
             given_back(size);
             return;
         }
-        last = a, last_changes = rt_arena_changes;
+        hidden = ~(u64)a, last_changes = rt_arena_changes;
     }
     u64 off = (u64)p - (u64)a, pg = off >> PAGE_SHIFT;
     off &= PAGE - 1;

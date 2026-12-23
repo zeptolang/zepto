@@ -193,6 +193,34 @@ def full(): # the memory is full, and what was stored then can be read again at 
         s.stop(); lines = sum(1 for l in open(d + "/tables.jsonl", "rb")); s = Server("new", d, 1, **env); one = s.run(o("last", s="p1")); code = s.stop()
         if n < 2 or n == 400 or one[0] != 200 or code: raise Different(f"full, rows of {size}: {n} times until it was full, {lines} lines, {one}, exit code {code}\n    {s.said()}")
 
+def waits(): # an answer waits for the disk and is a text of a row. This row changes, the disk has it, and before the answer goes out others commit
+    def text(n): return f"{n}:" + chr(97 + n % 26) * (1900 + n % 50)
+    def ask(k, all): k.sendall(b"".join(f"{m} /text?id={id}{n} HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n".encode() for m, id, n in all))
+    def answer(f):
+        status, head, l = f.readline(), {}, b"x"
+        while l.strip(): l = f.readline(); head.update([l.lower().split(b":", 1)] if b":" in l else [])
+        if b"transfer-encoding" not in head:
+            a = f.read(int(head.get(b"content-length", 0))); parts = {a} | ({head[b"content-type"].strip(), head[b"x-text"].strip()} if b"x-text" in head else set())
+            return status.split()[1:2], b" and ".join(parts).decode("utf-8", "replace") # all three are the text
+        while (n := int(f.readline() or b"0", 16)): f.read(n + 2)
+        return status.split()[1:2], "large" * (f.readline() == b"\r\n")
+    s = Server("new", two("waits")[1], 1, STRESS=50); [s.ask("POST", f"/text?id={i}&n={i}") for i in range(1, 42)]
+    ks = [socket.create_connection(("127.0.0.1", s.port), 60) for _ in range(3)]; bad, seen, over = [], set(), time.time() + 5
+    def one(i): # the answers go out from the last connection to the first. The last one asks for more than 1 MB, so what it changes then runs only when that is on its way
+        k, n = ks[i], i; f = k.makefile("rb")
+        def change(): nonlocal n; n += 3; return "POST", random.randint(1, 40), f"&n={n}"
+        while time.time() < over and not bad:
+            some = [change() for _ in range(5)] if i == 0 else [("GET", random.randint(1, 40), "") for _ in range(8)] if i == 1 else [change()] + [("GET", 41, "")] * 7 + [change() for _ in range(20)]
+            ask(k, some)
+            for m, id, _ in some:
+                status, a = answer(f); n0 = a.split(":")[0]
+                if status != [b"200"] or m == "GET" and a != ("large" if id > 40 else text(int(n0)) if n0.isdigit() else ""): bad.append((status, a[:200]))
+                if i == 1: seen.add(n0)
+    with ThreadPoolExecutor(3) as pool: list(pool.map(one, range(3)))
+    [k.close() for k in ks]; code = s.stop()
+    if bad or code or len(seen) < 20: raise Different(f"answers that wait: {len(seen)} different texts, exit code {code}, {bad[:2]}\n    {s.said()}")
+    return len(seen)
+
 def moving(): # at the start all rows move, but never more than some are there twice, also if the program may have as much as it likes
     d = two("moving")[1]; s = Server("new", d, 1); s.run(*FIVE); [s.run(*[o("log", s="x" * 3000)] * 1000) for _ in range(40)]; s.stop(); mb = []
     for w in (0, 1): # what the program itself counts: macOS counts shared memory once for each address that it has
@@ -245,7 +273,7 @@ def play(seed): # with every second seed the disk fails, too, and memory is coll
             for turn in range(r.choice([1, 1, 1, 2, 3, 20])):
                 body = [some_op(r, nodes, leaves) for _ in range(r.choice([1, 2, 6, 15, 30]))]
                 if env and r.random() < .2: [s.lose() for s in ss]
-                for i, (x, y) in enumerate(zip(*([s.run(*body)] + s.rows() for s in ss))):
+                for i, (x, y) in enumerate(zip(*([s.run(*body)] + s.rows() + [s.ask("GET", "/memos")] for s in ss))):
                     asked += 1
                     if x != y: raise Different(f"seed {seed}, life {life}, turn {turn}, answer {i} to {json.dumps(body)[:1500]}\n    without: {str(x)[:300]}\n    with:    {str(y)[:300]}\n    {ss[1].said()}")
                     if i in (1, 2) and x[0] == 200: ids = [q["id"] for q in json.loads(x[1])] or [1]; nodes, leaves = (ids, leaves) if i == 1 else (nodes, ids)
@@ -259,7 +287,7 @@ def main():
     text = open(HERE + "/same.zepto").read(); old = "\n".join(l for l in text.split("\n") if not l.startswith("migrate "))
     def build(name, t): os.mkdir(f"{BOX}/{name}.src"); open(f"{BOX}/{name}.src/main.zepto", "w").write(t); subprocess.run([ZC, "build", f"{BOX}/{name}.src", "-o", f"{BOX}/{name}", "--rt", RT, "--tls", TLS], check=True)
     for name, t in (("new", text), ("old", old)): build(name, t)
-    lo, hi = map(int, SEEDS.split("-")); cases = [(f.__name__, f) for f in (first_search, migrated, after_serve, second_folder, unwritable, half_stored, far_back, let_go, full, moving, anew)] + [(f"seed {s}", lambda s=s: play(s)) for s in range(lo, hi + 1)]
+    lo, hi = map(int, SEEDS.split("-")); cases = [(f.__name__, f) for f in (first_search, migrated, after_serve, second_folder, unwritable, half_stored, far_back, let_go, waits, full, moving, anew)] + [(f"seed {s}", lambda s=s: play(s)) for s in range(lo, hi + 1)]
     cases = [c for c in cases if ONLY in c[0]]; bad = []
     def one(c):
         t = time.time()

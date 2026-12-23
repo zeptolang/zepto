@@ -22,7 +22,8 @@ static bool ready(Space *s, i64 nodes) {
 static void *take(Space *s, u64 size) {
     (void)s;
     void *p = store_alloc(size);
-    return p ? p : spare[--nspare];
+    if (!p) p = spare[--nspare], spare[nspare] = 0; // the collector reads this place
+    return p;
 }
 
 static void drop(Space *s, const void *node) {

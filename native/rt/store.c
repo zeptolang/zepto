@@ -466,6 +466,13 @@ static void give_back(bool all) {
 
 void store_release(void) { give_back(true); }
 
+static u64 st_kept, st_grown;
+u64 store_grown(void) {
+    u64 n = st_grown;
+    st_grown = 0;
+    return n;
+}
+
 void store_sweep(void) {
     SArena *a = with_waiting, *next;
     with_waiting = 0;
@@ -484,6 +491,8 @@ void store_sweep(void) {
             if (a->a.free_pages) free_large(a, HEAD_PAGES);
         } else drop_if_empty(a);
     }
+    if (st_waiting > st_kept) st_grown += st_waiting - st_kept;
+    st_kept = st_waiting;
     give_back(false);
 }
 

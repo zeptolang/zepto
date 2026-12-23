@@ -1,6 +1,6 @@
 #!/bin/sh
 # The tables on shared versions (native/rt/view.c): view.sh rt OUT.elf [EVERY]    in the container: a runtime that checks everything
-# after each EVERY-th transaction (1), collects at every STRESS-th allocation, and overwrites what the tables free. With HURT=N one
+# after each EVERY-th transaction (1), collects at every STRESS-th allocation, and overwrites what the tables free, also in the shared memory. With HURT=N one
 # in N requests for memory of the tables fails, and it says so on stderr: for ../memory/model.py --hurt; with HURT_AT the one that
 # --each asks for. It obeys the tests of journal.c.
 set -e
@@ -9,12 +9,14 @@ rt=${RT:-$here/../../native/rt}
 [ "$1" = rt ] || { sed -n 2,4p "$0"; exit 2; }
 cp "$rt"/*.c "$rt"/*.h "$rt/build.sh" "$t"
 { echo "#define VIEW_CHECK ${3:-1}"; cat "$here/c/view_check.c"; } >> "$t/view.c"
-sed -i 's/^    view_lame = false;$/&\n    view_check();/; s/^bool view_on, view_lame;$/&\nstatic void view_check(void);/' "$t/view.c"
+sed -i 's/^    view_lame = false;$/&\n    view_check();/; s/^bool view_on, view_lame, view_direct;$/&\nstatic void view_check(void);/' "$t/view.c"
 [ "$(grep -c '^    view_check();' "$t/view.c")" = 1 ]
 for f in "store.c/void \*store_alloc" "shared.c/void \*shared_take"; do
     sed -i "s/^${f#*/}(u64 size) {\$/bool hurt(void);\n&\n    if (hurt()) return 0;/" "$t/${f%%/*}"
     grep -q 'if (hurt()) return 0;' "$t/${f%%/*}"
 done
+sed -i 's/^bool shared_give(const void \*at) {$/&\n    if (calm()) memset(to_write(at), 0xDD, shared_size(at));/' "$t/shared.c"
+grep -q '0xDD, shared_size(at)' "$t/shared.c"
 echo 'void spare_away(void) { if (nspare) store_free(spare[--nspare]); }' >> "$t/index.c"
 sed -i 's/^    tx.no++;$/&\n    void hurt_from_here(void);\n    hurt_from_here();/' "$t/table.c"
 grep -q 'hurt_from_here();' "$t/table.c"

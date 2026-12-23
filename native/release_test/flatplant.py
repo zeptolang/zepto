@@ -75,6 +75,11 @@ PLANTS = {
     'a word may change before it is stored': [(F, 'if r == v or flat_between(flat_writes(s, r), q, n) { return none }', 'if r == v { return none }')],
     'the words are read after there is room': [(F, '    let words = if e.t.list { [] } else { e.words(v) }\n    let to = e.reg()\n', '    let to = e.reg()\n'),
         (F, '        e.fill(to, words)\n    } elif empty', '        e.fill(to, e.words(v))\n    } elif empty')],
+    'an element is taken out before its block is there': [(F, 'if block != -1 { e.call("rt_alloc", [e.size(), e.number(e.t.kind)], block) }', ''),
+        (F, '            e.fill(block, [e.load(from_, j, e.reg()) for j in range(e.t.words)])\n', '''            let read = [e.load(from_, j, e.reg()) for j in range(e.t.words)]
+            e.call("rt_alloc", [e.size(), e.number(e.t.kind)], block)
+            e.fill(block, read)\n''')],
+    'a function that calls itself has no place for a larger list': [('escape', 'if s.deep and kind == ESC_WIDE { ESC_LIST }', 'if false { ESC_LIST }')],
 }
 
 
@@ -90,7 +95,7 @@ def one(j):
     found = []
     for program in flatcases.PROGRAMS:
         path = f'{root}/tests/native/{program}.zepto'; first = None
-        for mode in ('0', 'all 0', 'all 40', 'all 80', 'all 120', 'all 160', 'check 0', 'check 40', 'check 80', 'check 120', 'check 160'):
+        for mode in flatcases.modes(program, ('0', 'all 0', 'all 40', 'all 80', 'all 120', 'all 160', 'check 0', 'check 40', 'check 80', 'check 120', 'check 160')):
             q = subprocess.run([d + '/zc', 'build', path, '-o', d + '/p'], capture_output=True, text=True, env={**os.environ, 'ZEPTO_FLAT': mode})
             if q.returncode: got = 'not built'
             else:

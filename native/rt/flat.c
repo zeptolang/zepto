@@ -133,8 +133,12 @@ u64 *flat_pop(List *l, i64 esz) {
 
 u64 *flat_popFront(List *l, i64 esz) {
     i64 n = l->len - 1;
-    if (__builtin_expect(n < 0, 0)) failc("pop from an empty list");
     u64 *p = LONE(l->data);
+    if (__builtin_expect(n <= 0, 0)) {
+        if (n < 0) failc("pop from an empty list");
+        l->len = 0; // the last one stays where it is: without any room the list would not know its block any more
+        return p;
+    }
     LONE(l->data) = (u8 *)p + esz;
     LONE(l->len) = n;
     LONE(l->cap)--;

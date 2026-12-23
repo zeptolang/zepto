@@ -1071,6 +1071,7 @@ fn esc_slots(s: EscFn, alive: [[int]]) {
     let base = s.f.frame_words
     let most = if s.deep { min(64, ESC_DEEP_MAX + len(s.ins) // 32) } else { ESC_FRAME_MAX }
     let used = 0
+    let spent = 0
     let starts: [int] = []
     let kinds: [int] = []
     let users: [[int]] = []
@@ -1084,10 +1085,14 @@ fn esc_slots(s: EscFn, alive: [[int]]) {
             }
         }
         if got < 0 {
-            if used + ESC_WORDS[kind] > most {
+            # A function that can call itself has places for as many lists as if none had its elements side by side: only the end of
+            # a place gives back what a list holds before the function calls itself again.
+            let cost = ESC_WORDS[if s.deep and kind == ESC_WIDE { ESC_LIST } else { kind }]
+            if spent + cost > most {
                 esc_drop(s, o)
                 continue
             }
+            spent += cost
             got = len(starts)
             starts.append(base + used)
             kinds.append(kind)

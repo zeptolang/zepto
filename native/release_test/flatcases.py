@@ -3,18 +3,23 @@
 `# flat T`) and flat_reader.zepto (the table in flat_reader.md) have a type of their own for each case. The programs must print the same with
 ZEPTO_FLAT=0, =all and =check, and with ZEPTO_ESCAPE=check, in both builds. flat_memory.zepto is like flat.zepto, and must do with little
 memory; flat_waits.zepto has routes, flat_frames.zepto short lists in frames; flat_long.zepto must not take more memory with the elements side by side.
+flat_full.zepto runs out of memory: what is in the lists then, and that as much fits as with elements that lie alone.
 usage: flatcases.py ZEPTO [--release]        ZEPTO: bin/zepto of a package. Exit status 1 if something is wrong.
        flatcases.py --say ZC PROGRAM              only what the compiler ZC decides (flatplant.py)"""
 import os, re, subprocess, sys, tempfile
 here = os.path.dirname(os.path.abspath(__file__)); root = os.path.dirname(os.path.dirname(here))
-PROGRAMS = {'flat': '1g', 'flat_reader': '1g', 'flat_memory': '32m', 'flat_frames': '1g', 'flat_waits': '1g'}
+PROGRAMS = {'flat': '1g', 'flat_reader': '1g', 'flat_memory': '32m', 'flat_frames': '1g', 'flat_waits': '1g', 'flat_full': '32m'}
 STEP = 40  # the compiler looks at 60 types of a program, so it is told to leave out the first 0, 40, 80, ...
 # Only a condition is named for these ("right if it is copied at once"), and the rule meets it.
 COPY = 'COPY'
 
 
 def memory(name, mode):  # with `all 40` nothing is left to change, as with 0
-    return {**os.environ, 'ZEPTO_MEMORY': PROGRAMS[name] if mode in ('1', 'all 0', 'check 0') else '1g'}
+    return {**os.environ, 'ZEPTO_MEMORY': PROGRAMS[name] if mode in ('1', 'all 0', 'check 0') or name == 'flat_full' else '1g'}
+
+
+def modes(name, some):  # check moves all elements again and again, and needs memory for that: flat_full has none left, and long lists
+    return [m for m in some if name != 'flat_full' or m[:5] != 'check']
 
 
 def expected(name):
@@ -81,7 +86,7 @@ def main():
             path = f'{root}/tests/native/{name}.zepto'; wrong, want, got = table(name, zepto, tmp); bad += wrong
             print(f'{name}: {sum(w == "refuse" for w in want.values())} to refuse, {sum(w == "flat" for w in want.values())} to change; decided about {len(got)}: {sum(w == "" for w in got.values())} side by side')
             first = None
-            for mode in ['0', '1', '1 0+'] + [f'{m} {n}{e}' for m, e in (('all', ''), ('check', ''), ('all', '+')) for n in range(0, len(got) + STEP, STEP)]:
+            for mode in modes(name, ['0', '1', '1 0+'] + [f'{m} {n}{e}' for m, e in (('all', ''), ('check', ''), ('all', '+')) for n in range(0, len(got) + STEP, STEP)]):
                 q = subprocess.run([zepto, 'build', *release, path, '-o', tmp + '/p'], capture_output=True, text=True, env=switches(mode))
                 if q.returncode: print(f'{name}, {mode}: not built: {(q.stdout + q.stderr)[-300:]}'); bad += 1; continue
                 q = subprocess.run([tmp + '/p'], capture_output=True, timeout=120, env=memory(name, mode))

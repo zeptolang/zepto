@@ -22,7 +22,7 @@ PLANTS = {
     'a list on one way is a list on every way': [('if sure[y][p] and not x and', 'if false and not x and')],
     'a map keeps no value': [('map_set -..k', 'map_set -...')],
     'pieces of a text are copies': [(RULE, RULE + ' str_split -. | str_split_ -.. |')],
-    'a list that moves into a struct is not kept': [(RULE, RULE + ' list_put -.. |')],
+    'a list that moves into a struct is not kept': [('list_put -.k', 'list_put -..')],
     'str_upper never gives its argument': [('str_upper ->', 'str_upper -.')],
     'a field or an element keeps nothing': [('if not only { leak(', 'if false { leak(')],
     'a global keeps nothing': [('leak(k, -1, i.a, if esc_array(s, i.a) { ESC_INSIDE } else { ESC_KEPT }, q)', 'continue')],

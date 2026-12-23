@@ -1,5 +1,6 @@
 // The processes of a service with several workers, and the messages between them (workers.h).
 #include "workers.h"
+#include "shared.h"
 #include "files.h"
 #include "gc.h"
 #include "jproc.h"
@@ -547,6 +548,7 @@ void workers_end(void) {
     for (i64 i = 0; i < workers_n; i++) peer_gone(i); // whoever is still there ends now
     while (sys_call(260, 7, template_pid, (i64)&st, 0, 0, 0, 0) == -E_INTR) {}
 #ifdef ZEPTO_RUNTIME_TESTS
+    if (env_(S("ZEPTO_TEST_COUNTS"))) rt_err_str(rt_sprintf("the tables: %d KB, and %d KB from the system\n", (i64)shared_used() >> 10, (i64)shared_held() >> 10));
     if (env_(S("ZEPTO_TEST_COUNTS")))
         for (i64 i = 0; i < workers_n; i++) rt_err_str(rt_sprintf("process %d: answered %d, passed on %d, left %d, held %d KB at most\n", i, words[i].did[DID_ANSWER], words[i].did[DID_PASS], words[i].did[DID_LEAVE], (i64)(words[i].most >> 10)));
 #endif

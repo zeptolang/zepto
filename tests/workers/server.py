@@ -451,16 +451,21 @@ def limited(exe, test, w):
         def look():
             while LINUX and time.time() < end: most[0] = max(most[0], memory_of(s)); time.sleep(.02)
         t = threading.Thread(target=look); t.start(); a = at_once(8, one); t.join(); check(a == [None] * 8, f"{n}: clients", a); check(most[0] < 64 * 20 / 16 + 8, f"{n}: more memory than the limit allows: {most[0]:.0f} MB")
-        check(not n or len(other) * (200 if n > 1 else 50) < sum(good), f"{n}: {len(other)} of {sum(good)} refused", other[:2]); s.stop(); held = re.findall(r"held (\d+) KB", s.said()); left = sum(int(x) for x in re.findall(r"process [1-9]\d*: .*?left (\d+)", s.said())); check(left < 40, f"{n}: a route that has found no room in readers {left} times is still tried there"); out.append(f"{n}: {good[0]} changes, {good[1]} reads, {len(other)} refused, {left} left, {most[0]:.0f} MB, KB of each at most: {held}")
+        check(not n or len(other) * (200 if n > 1 else 50) < sum(good), f"{n}: {len(other)} of {sum(good)} refused", other[:2]); s.stop(); held = re.findall(r"held (\d+) KB", s.said()); left = sum(int(x) for x in re.findall(r"process [1-9]\d*: .*?left (\d+)", s.said())); check(left < 40, f"{n}: a route that has found no room in readers {left} times is still tried there"); out.append(f"{n}: {good[0]} changes, {good[1]} reads, {len(other)} refused, {left} left, {most[0]:.0f} MB, KB of each at most: {held}, {''.join(re.findall('the tables.*', s.said()))}")
     return "; ".join(out)
 
 def asked(exe, test, w):
-    """Readers that keep what their routes have left behind, until main asks for it: main asks before it refuses a change."""
+    """Readers that keep what their routes have left behind, until main asks for it: main asks before it refuses a row, or a route of its own."""
     if not w: return ""
-    s = Server(test, folder("asked"), MANY, ZEPTO_MEMORY="64M", ZEPTO_TEST_KEEP=1, ZEPTO_TEST_COUNTS=1); s.add("one"); cs = [s.conn() for _ in range(4 * MANY)]
-    for i in range(5): a = at_once(len(cs), lambda k: s.ask("GET", "/heap/1?mb=6", None, cs[k])[0]); check(set(a) <= {200}, f"round {i}: the reads", a)
-    a = [s.add(f"k{i}", text="t" * 1000000) for i in range(40)]; check(all_ok(a), "40 rows of 1 MB", sum(x[0] != 201 for x in a), a[:1]); s.stop(); held = [int(x) >> 10 for x in re.findall(r"held (\d+) KB", s.said())]
-    check(sum(held) > 64, "the readers held too little for this test", held); return f"{held} MB held at most"
+    out = []
+    for i in range(3):
+        s = Server(test, folder("asked"), MANY, ZEPTO_MEMORY="64M", ZEPTO_TEST_KEEP=1, ZEPTO_TEST_COUNTS=1); s.add("one"); cs = [s.conn() for _ in range(4 * MANY)]
+        a = [s.add(f"k{k}", text="t" * 500000) for k in range(28 + i)]; check(all_ok(a), "the rows", a[:1])
+        a = at_once(len(cs), lambda k: s.ask("GET", "/heap/1?mb=6", None, cs[k])[0]); check(set(a) <= {200}, f"{i}: the reads", a)
+        a = s.ask("POST", "/parts/1?n=150", {}); check(a == (200, "150"), f"{i}: a route of main was refused", a)
+        a = [s.add(f"l{k}", text="t" * 1000000) for k in range(20)]; check(all_ok(a), f"{i}: 20 more rows of 1 MB", sum(x[0] != 201 for x in a), a[:1]); s.stop()
+        held = [int(x) >> 10 for x in re.findall(r"held (\d+) KB", s.said())]; check(sum(held) > 64, "the readers held too little for this test", held); out.append(sum(held))
+    return f"{out} MB held at most"
 
 def large_waits(exe, test, w):
     """Large answers that wait for a slow disk while there is little memory: some are refused, but each request has an answer."""
@@ -503,7 +508,11 @@ def main_killed(exe, test, w):
             try: up = s.ask("GET", "/n/1")
             except (OSError, http.client.HTTPException): time.sleep(.005)
         slowest = max(slowest, time.time() - t); check(up == (200, "0"), "it starts again at once", up, p.poll() is not None and p.stderr.read()); check(time.time() - t < 1, f"it starts again within a second, not {time.time() - t:.2f} s"); s.gone(); [t.join() for t in ts]; p.send_signal(signal.SIGTERM); p.wait(20); p.stderr.close(); s = Server(test, d, w)
-    s.stop(); return f"again after at most {slowest * 1000:.0f} ms"
+    ts = [threading.Thread(target=lambda: at_once(1, lambda _: s.ask("GET", "/slow/1?millions=1000"))) for _ in range(2 * w)]; [t.start() for t in ts]; time.sleep(.2); first = s; os.kill(s.kids[1], signal.SIGSTOP); s.kill()
+    try: s = Server(test, d, w); up = s.ask("GET", "/n/1") # nobody ends the readers yet, but the folder is free
+    except RuntimeError as e: up = str(e)
+    check(all(alive(k) for k in first.kids[1:]), "this is no test: the readers have ended"); os.kill(first.kids[1], signal.SIGCONT); first.gone(); check(up == (200, "0"), "readers that are left over do not keep the folder", up); s.stop()
+    return f"again after at most {slowest * 1000:.0f} ms"
 
 def stop_slow(exe, test, w):
     """SIGTERM while readers are in routes: a short one gets its answer, a very long one does not hold the service up."""

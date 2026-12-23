@@ -64,6 +64,13 @@ route GET "/heap/{id}" (id: int, mb: int) -> int {
     return len(l) + i.n
 }
 
+# the same in main, n times 1,000 small pieces, and no large block
+route POST "/parts/{id}" (id: int, n: int) -> int {
+    let l = [[f"{k} and more text for a piece of eighty bytes" for k in range(1000)] for j in range(n)]
+    (Item.get(id) ?? fail(404, "no such item")).n += 1
+    return len(l)
+}
+
 route GET "/token" () -> str { return random_token() }
 
 fn letter(size: int) -> str { return "abcdefghij"[size % 10] }

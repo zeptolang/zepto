@@ -53,7 +53,7 @@ from concurrent.futures import ThreadPoolExecutor
 lock = threading.Lock()
 def go(j):
     try:
-        p = subprocess.run([j["exe"]], stdin=open(j["inp"], "rb"), capture_output=True, timeout=j["timeout"], cwd=j["cwd"], env={"PATH": "/usr/bin:/bin"})
+        p = subprocess.run([j["exe"]], stdin=open(j["inp"], "rb"), capture_output=True, timeout=j["timeout"], cwd=j["cwd"], env={"PATH": "/usr/bin:/bin", "ZEPTO_MEMORY": "1500M"})
         r = [base64.b64encode(p.stdout).decode(), base64.b64encode(p.stderr).decode(), p.returncode]
     except subprocess.TimeoutExpired:
         r = None
@@ -73,7 +73,7 @@ def reader():
 
 def execute(prog, inp, cwd, timeout, linux):
     if not linux:
-        p = subprocess.Popen(cap + [prog], stdin=open(inp), stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd, env={'PATH': '/usr/bin:/bin'})
+        p = subprocess.Popen(cap + [prog], stdin=open(inp), stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd, env={'PATH': '/usr/bin:/bin', 'ZEPTO_MEMORY': '1500M'})
         try: o, e = p.communicate(timeout=timeout)
         except subprocess.TimeoutExpired: p.terminate(); p.communicate(); return None  # memcap hands this signal on
         return None if p.returncode == 137 and b'memcap: stopped' in e else (o, e, p.returncode)
@@ -90,7 +90,8 @@ def run(prog, inp, linux, emulated):
     cwd = prog + '.cwd'
     os.makedirs(cwd, exist_ok=True)
     r = execute(prog, inp, cwd, SLOW * (4 if emulated else 1), linux)
-    if r and r[2] == -11 and not r[0] and not r[1] and linux and emulated:  # the emulator itself fell over: once more
+    for _ in range(3):  # the emulator itself falls over at about one start in 250, with a C program too: once more
+        if not (r and r[2] == -11 and not r[0] and not r[1] and linux and emulated): break
         again[prog] += 1
         r = execute(prog, inp, cwd, SLOW * 4, linux)
     if r is None: return None

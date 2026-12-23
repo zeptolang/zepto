@@ -40,7 +40,7 @@ print("ready", flush=True)
 for line in sys.stdin:
     j = json.loads(line)
     try:
-        p = subprocess.run([j["exe"]], stdin=open(j["inp"], "rb"), capture_output=True, timeout=j["timeout"], cwd=j["cwd"], env={"PATH": "/usr/bin:/bin"})
+        p = subprocess.run([j["exe"]], stdin=open(j["inp"], "rb"), capture_output=True, timeout=j["timeout"], cwd=j["cwd"], env={"PATH": "/usr/bin:/bin", "ZEPTO_MEMORY": "1500M"})
         r = [base64.b64encode(p.stdout).decode(), base64.b64encode(p.stderr).decode(), p.returncode]
     except subprocess.TimeoutExpired:
         r = None
@@ -73,9 +73,10 @@ def run(prog, inp):
     os.makedirs(cwd, exist_ok=True)
     t = time.time()
     own = prog.endswith('.native')
-    timeout = 20 if own or TARGET != 'linux/amd64' else 60
+    timeout = 20 if own or TARGET != 'linux/amd64' else 200  # what takes 15 s here can take 110 s in the emulator
     r = execute(prog, inp, cwd, timeout)
-    if r and r[2] == -11 and not r[1] and not own and TARGET == 'linux/amd64':  # the emulator itself fell over: once more
+    for _ in range(3):  # the emulator itself falls over at about one start in 250, with a C program too: once more
+        if not (r and r[2] == -11 and not r[1] and not own and TARGET == 'linux/amd64'): break
         emulator_again[prog] += 1
         r = execute(prog, inp, cwd, timeout)
     if r is None:

@@ -197,10 +197,6 @@ fn variant_index(v: Variant) -> int {
     fail("native: internal error: variant")
 }
 
-fn variant_go(v: Variant) -> str {
-    return "v_" + v.edecl!.name + "_" + v.name
-}
-
 fn variant_obj(g: NG, v: Variant) -> int {
     let i = Ins("addr", new_reg(g.f, 0), sym=variant_sym(g, v), imm=variant_bits(g, v))
     g.emit(i)
@@ -208,13 +204,13 @@ fn variant_obj(g: NG, v: Variant) -> int {
 }
 
 fn variant_sym(g: NG, v: Variant) -> str {
-    let key = "variant " + variant_go(v)
-    let found = g.strs.get(key)
+    let key = "variant " + v.edecl!.name + "." + v.name
+    let found = g.made_syms.get(key)
     if found != none { return found }
     let b = [0] * 8
     put_word(b, 0, 8, variant_index(v))
     let sym = g.add_data(b)
-    g.strs[key] = sym
+    g.made_syms[key] = sym
     return sym
 }
 
@@ -489,7 +485,7 @@ fn desc_named(g: NG, t: Type, key: str) -> str {
         put_word(b, 0, 8, 11)
         put_word(b, 8, 8, len(fs))
         let sym = g.add_data(b)
-        g.strs[key] = sym
+        g.made_syms[key] = sym
         rel(sym, 16, g.str_data(sd.name))
         for i, f in enumerate(fs) {
             rel(sym, 24 + 16 * i, g.str_data(f.name))
@@ -512,7 +508,7 @@ fn desc_named(g: NG, t: Type, key: str) -> str {
     put_word(b, 8, 8, len(vs))
     if ed.builtin { put_word(b, 24 + 8 * len(vs), 8, 1) }
     let sym = g.add_data(b)
-    g.strs[key] = sym
+    g.made_syms[key] = sym
     rel(sym, 16, g.str_data(ed.name))
     for i, v in enumerate(vs) {
         let vb = [0] * (16 + 8 * (2 * len(v.fields) + 1))
@@ -533,8 +529,8 @@ fn desc_named(g: NG, t: Type, key: str) -> str {
 # the functions of the program.
 fn default_fn(g: NG, s: StructDecl, f: Param) -> str {
     let name = "default." + s.name + "." + f.name
-    if g.strs.get("fn " + name, "") == "" {
-        g.strs["fn " + name] = name
+    if g.made_syms.get("fn " + name, "") == "" {
+        g.made_syms["fn " + name] = name
         g.later.append(() => {
             g.captured = captured_in(g, (w: Walk) => w.expr(f.def!))
             g.start(name, [], ty_int)
@@ -554,8 +550,8 @@ fn default_fn(g: NG, s: StructDecl, f: Param) -> str {
 # the message of the first rule of the field the value breaks, or 0.
 fn check_fn(g: NG, s: StructDecl, f: Param) -> str {
     let name = "check." + s.name + "." + f.name
-    if g.strs.get("fn " + name, "") == "" {
-        g.strs["fn " + name] = name
+    if g.made_syms.get("fn " + name, "") == "" {
+        g.made_syms["fn " + name] = name
         g.later.append(() => {
             g.captured = set()
             g.chars = set()
@@ -799,8 +795,8 @@ fn keys_of(g: NG, l: NVal, key: NVal) -> (int, Type) {
 # argument and calls the function.
 fn fn_value(g: NG, f: FnDecl, name: str) -> int {
     let adapter = name + ".value"
-    if g.strs.get("adapter " + name, "") == "" {
-        g.strs["adapter " + name] = adapter
+    if g.made_syms.get("adapter " + name, "") == "" {
+        g.made_syms["adapter " + name] = adapter
         let fn_ = Func(adapter)
         g.m.funcs.append(fn_)
         let b = IrBlock(0)

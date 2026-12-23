@@ -29,6 +29,7 @@ def run(pk, text):
             except OSError: time.sleep(.004)
         return "hangs", ""
     finally: p.kill(); p.wait()
+FROM = ['T', 'T', 'T', 'T.all()', 'T.all()', 'T.all(k="a")', 'T.all()[:4]', '[t for t in T if t.a > 3]', 'T.all(k="b")[1:]', '[t for t in T]', '[u for u in T.all() if u.a > 2 or u.a < 9]']
 class Make:
     def __init__(self, seed): self.r = random.Random(seed); self.n = 0; self.once = self.r.random() < .35; self.short = self.r.random() < .6  # in a long one some later line fills the column nearly always
     def cond(self, v):
@@ -59,14 +60,18 @@ class Make:
             f = r.choice([f"if {self.cond(v)} {{ fail(\"no\") }}", 'print(int("x"))', "let q = 1", f"print({v}.o!)"])
             b = self.block(v, d - 1, loop); b.insert(r.randrange(len(b) + 1), f); return ["try {"] + I(b) + ["} catch e {"] + I(self.block(v, d - 1, loop)) + ["}"]
         if k < .90: return [r.choice([f"if {self.cond(v)} {{ return }}", f"if {self.cond(v)} {{ {v}.delete() }}"] + ([f"if {self.cond(v)} {{ break }}", f"if {self.cond(v)} {{ continue }}"] * 2 if loop else []))]
-        if k < .93: return [f"fn g{self.n}() {{ {v}.sec = {self.n} }}"] + ([f"g{self.n}()"] if r.random() < .5 else [])
+        if k < .92:  # the row goes, and the way ends or not
+            o = [f"if {self.cond(v)} {{", f"    {v}.delete()"] + ["    " + r.choice(["return"] + ["break", "continue"] * loop)] * (r.random() < .7) + ["}"]
+            return o if r.random() < .7 or v == "row" else [f"if {self.cond(v)} {{ {v} = T.get({r.choice([1, 5, 12])})! }}"] if r.random() < .5 else [f"{v} = T.get({r.choice([1, 5, 12])})!"]
+        if k < .94: return [f"fn g{self.n}() {{ {v}.sec = {self.n} }}"] + ([f"g{self.n}()"] if r.random() < .5 else [])
         if k < .96: return [f"let q{self.n} = if {self.cond(v)} {{"] + I(self.block(v, d - 1, loop) + ["1"]) + ["} else {"] + I(self.block(v, d - 1, loop) + ["2"]) + ["}"]
         return ["{"] + I(self.block(v, d - 1, loop)) + ["}"] if r.random() < .3 else [f"let z{self.n} = {self.cond(v)} {r.choice(['and', 'or'])} (if {self.cond(v)} {{"] + I(self.block(v, d - 1, loop) + ["true"]) + ["} else {"] + I(self.block(v, d - 1, loop) + ["false"]) + ["})"]
     def text(self):
         if not self.once: return 'migrate "m" (row: T) {\n' + "\n".join("    " + x for x in self.block("row", 3, False, True)) + "\n}\n"
         ls = []
         for i in range(self.r.choice([1, 1, 2])):
-            f = [f"for t{i} in {self.r.choice(['T', 'T', 'T.all()'])} {{"] + ["    " + x for x in self.block(f"t{i}", 2, True, True)] + ["}"]
+            f = [f"for t{i} in {self.r.choice(FROM)} {{"] + ["    " + x for x in self.block(f"t{i}", 2, True, True)] + ["}"]
+            if self.r.random() < .15: f = [f"for t{i} in T {{ t{i}.sec = 99 }}"] + f
             if self.r.random() < .25: f = [f"if len(U) {self.r.choice(['> 1', '> 5'])} {{"] + ["    " + x for x in f] + ["}"] + (["else {"] and [])
             if self.r.random() < .1: f = ["if len(T) > 100 { return }"] + f
             ls += f
@@ -112,7 +117,19 @@ M = {
  "tuple": "match (row.a > 5, row.k) { (true, _) => { row.sec = 1 }, (false, \"a\") => { row.sec = 2 } }", "in a loop": "", "nested": 'if row.a > 3 { match row.k { "a" => { row.sec = 1 } } } else { row.sec = 1 }', "then all": 'match row.k { "a" => { row.sec = 1 } }\nrow.sec = 3', "first all": 'row.sec = 3\nmatch row.k { "a" => { row.sec = 1 } }',
  "return in one": 'match row.k { "a" => { return } }\nrow.sec = 1', "arms fail": 'match row.k { "z" => { fail("x") } }\nrow.sec = 1', "arms all fail, no _": 'match row.k { "z" => { fail("x") } }',
 }
-LIMITS = "loop variable set|loop, shadow|chained compare|all with a filter|enumerate, some|sorted slice|list of rows|get|find|added in the migrate|+= 0|self set|swap|T.all() in a variable|reversed".split("|")  # known: see handoff/table-rules.md; a value read from the empty column itself
+C.update({
+ "delete, return": O("for t in T { if t.a > 5 { t.delete()\nreturn }\nt.sec = 1 }"), "delete, break": O("for t in T { if t.a > 5 { t.delete()\nbreak }\nt.sec = 1 }"), "delete, continue": O("for t in T { if t.a > 5 { t.delete()\ncontinue }\nt.sec = 1 }"), "delete, no end": R("if row.a > 5 { row.delete() } else { row.sec = 1 }"),
+ "delete, return, row": R("if row.a > 5 { row.delete()\nreturn }\nrow.sec = 1"), "delete in a try": R('try { if row.a > 5 { row.delete()\nfail("x") }\nrow.sec = 1 } catch e { }'), "delete in a loop": R("for i in range(row.a % 2) { row.delete()\nreturn }\nrow.sec = 1"),
+ "delete all, then add": O("for t in T { t.delete() }\nT.add(a=1, k=\"a\", sec=5)"), "delete some by a filter": O('for t in T.all(k="a") { t.delete() }\nfor t in T { t.sec = 1 }'), "delete some, fill none": O('for t in T { if t.a > 5 { t.delete() } }'),
+ "a lambda sets the row": O("for t in T { let f = () => { t = T.get(1)! }\nf()\nt.sec = 1 }"), "a function sets the row": O("for t in T { fn f() { t = T.get(1)! }\nf()\nt.sec = 1 }"), "set after": O("for t in T { t.sec = 1\nt = T.get(1)!\nt.sec = 2 }"), "set in one way": O("for t in T { if t.a > 5 { t = T.get(1)! }\nt.sec = 1 }"), "set in a loop": O("for t in T { for i in range(2) { t.sec = 1\nt = T.get(1)! } }"),
+ "set, then a loop": O("for t in T { t = T.get(1)!\nfor u in T { u.sec = 1 }\nbreak }"), "tuple of rows": O("for t in T { let n = 0\nt, n = T.get(1)!, 2\nt.sec = n }"),
+ "slice of all": O("for t in T.all()[:] { t.sec = 1 }"), "filter inside": O("for t in [t for t in T.all() if t.a > 5] { t.sec = 1 }"), "comprehension, no if": O("for t in [t for t in T] { t.sec = 1 }"), "comprehension of a filter": O('for t in [t for t in T.all(k="a")] { t.sec = 1 }'), "comprehension, two for": O("for t in [t for u in U for t in T if u.n > 0] { t.sec = 1 }"),
+ "part, then all": O('for t in T.all(k="a") { t.sec = 2 }\nfor t in T { if t.sec == 0 { t.sec = 1 } }'), "all, then part": O('for t in T { t.sec = 1 }\nfor t in T.all(k="a") { t.sec = 2 }'), "sorted of a filter": O('for t in sorted(T.all(k="a"), key=x => x.a) { t.sec = 2 }'), "enumerate of a filter": O('for i, t in enumerate(T.all(k="a")) { t.sec = 2 }'), "zip": O("for t, i in zip(T.all(), [1, 2]) { t.sec = 2 }"),
+ "match with a range of or": R('match row.k { "a" | "b" => { row.sec = 1 } }'), "match in an expression": R('let n = match row.a > 3 { true => 1, false => 2 }\nrow.sec = n'), "match, catch all named": R('match row.k { "a" => { row.sec = 1 }, s => { row.sec = 2 } }'), "match in a lambda": R('let f = () => { match row.k { "a" => { print(1) } } }\nf()\nrow.sec = 1'),
+ "match two in one line": R('match row.k { "a" => { row.sec = 1 }, _ => { match row.a { 1 => { row.sec = 2 } } } }'), "match on json": R('let j: Json = parse_json("[1]")\nmatch j { JList(l) => { row.sec = 1 }, _ => { row.sec = 2 } }'), "match, last fails": R('match row.k { "a" => { row.sec = 1 }, "b" | "c" => { row.sec = 1 }, _ => fail("no") }'), "match open, fail inside, after": R('match row.k { "z" => fail("no") }\nrow.sec = 1'),
+ "in a method": 'struct H { n: int\nfn go(self, t: T) { match t.k { "a" => { t.sec = 1 } } } }\n' + R("H(1).go(row)\nrow.sec = 1"),
+})
+LIMITS = "list of rows|loop, shadow|chained compare|enumerate, some|get|find|added in the migrate|+= 0|self set|swap|T.all() in a variable|reversed|a lambda sets the row|a function sets the row|sorted of a filter|enumerate of a filter|zip".split("|")  # known: see handoff/table-rules.md; a value read from the empty column itself
 def by_hand(old, new):
     global P
     c = {}; P = P.replace("fn same", "enum V { N(n: int), M }\nfn v(n: int) -> V { return if n > 5 { M } else { N(n) } }\nfn same")

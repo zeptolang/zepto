@@ -33,16 +33,17 @@ let lp_most_twice = 40  # instructions of a function that LLVM may still write i
 let lp_most_calls = 64  # with calls: LLVM writes many of them into the loop, and that twice
 let lp_quiet = {"strEq", "strCmp"}  # calls that change nothing and take no memory
 # For release builds also those that change no length, no element, no field and no global of the program: sums (most are no
-# calls there), and what makes texts and numbers or looks something up. They may take memory, so data may move.
+# calls there), and what makes texts, numbers and new lists or looks something up. They may take memory, so data may move.
 let lp_sums = {"idiv", "imod", "ishl", "ishr", "ipow", "fdiv", "fmod", "ffloorDiv", "fpow", "fsqrt", "floatToInt"}
 let lp_calm = {"rt_alloc", "strCat", "rt_cat", "showInt", "fmtInt", "fmtStr", "strSlice", "strSub", "strRepeat", "str_strip", "strHas", "str_find", "str_find_", "str_rfind",
     "str_startswith", "str_endswith", "str_count", "str_isalpha", "str_isdigit", "str_isalnum", "str_isspace", "str_islower", "str_isupper", "ord", "byteAt", "strAt",
     "strRuneLen", "rt_runecount", "str_upper", "str_lower", "strToInt", "strToFloat", "rt_out_str", "map_has", "map_at", "map_find", "map_getOr", "map_set", "set_add",
     "charCmp", "char_code", "char_ord", "char_str", "char_in", "strCharAt", "strHasChar", "strIsChar", "strIs2", "strIs4", "str_removeprefix", "str_removesuffix",
-    "grow_add", "grow_char", "grow_int", "grow_word"}
+    "grow_add", "grow_char", "grow_int", "grow_word", "showFloat", "fmtFloat", "rt_out_int", "iabs", "chr", "intBase", "parse_int", "str_join", "str_split", "str_split_", "str_bytes",
+    "str_replace", "strChars", "listHas", "listFind", "listIndex", "listCount", "map_keys", "map_values", "mapItems", "sorted", "rangeCount", "list_new", "list_copy", "listSlice", "listConcat", "listRepeat",
+    "bigOf", "bigAdd", "bigSub", "bigMul", "bigDiv", "bigMod", "bigNeg", "bigAbs", "bigPow", "bigLit", "cmpBig", "showBig", "bigToInt", "bigToFloat", "bigSign"}
 let lp_grows = {"list_push", "list_extend"}  # a list gets longer, its elements stay
-let lp_fresh = {"strCatN", "strConcatN", "rt_out_parts", "list_new", "list_for", "list_more", "list_cut", "list_copy", "listSlice", "listConcat", "listRepeat", "map_new",
-    "list_drop", "map_drop"}  # in a function that a loop calls: what they change is its own
+let lp_fresh = {"strCatN", "strConcatN", "rt_out_parts", "list_for", "list_more", "list_cut", "map_new", "list_drop", "map_drop"}  # in a function that a loop calls: what they change is its own
 let lp_wrong_index = 987654321
 
 # LpEffect is what a call of a function may change of what the caller knows. bad: anything.

@@ -103,7 +103,8 @@ class G:
         c = s.c(f'{v} % {s.c(2, 3, 5, 9)} == {s.small()}', f'{s.lst()}[{v}] % {s.c(3, 7)} == {s.small()}', f'{s.lst()}[{v}] == {s.small()}', s.cond(vs))
         w = s.idx(vs) if r.random() < .3 else v
         x = s.c(f'a.append({v})', f'b.append({v})', f'p.xs.append({v})', f'gl.append({v})', f'a.extend([{v}, 1])', f'g.append([{v}, 3, 1, 4, 1])', f't += far({w})', f't += more(a, b, p, {w})', f'more(b, a, p, {v})',
-            f'fields(p, {v})', f'lists(g, {v})', f'news(p, {v})', f't += deep(a, b, g, p, {w})', f'print(f"{{t}} {{{v}}}")', f'by_name({s.c("more", "fewer")}, a, b, p, {v})')
+            f'fields(p, {v})', f'lists(g, {v})', f'news(p, {v})', f't += deep(a, b, g, p, {w})', f'print(f"{{t}} {{{v}}}")', f'by_name({s.c("more", "fewer")}, a, b, p, {v})',
+            f't += a.count({w})', f'if {w} in b {{ t += 1 }}', f't += len(sorted(b)) + len(a[1:])', f't += len(f"{{{v}}} b".split()) + len("-".join(sl))', f't += int(big({v}) * big(3) % big(7))')
         if r.random() < .15: x = s.c(f't += touch(a, b, g, p, {w})', 'if len(a) > 2 { a.pop() }', f'p.xs = p.xs[1:] + [{v}]', f'less(a, {v})')
         if r.random() < .3: x += s.c('\n', ' ; ').replace(' ; ', '\n') + f'{p}    t += {s.val(vs)}'  # what it reads after the call
         if s.back and r.random() < .3: x = f'i -= touch(a, b, g, p, {v}) + {s.small()}'
@@ -395,7 +396,7 @@ PLANTED = [
     ("if e == none or e.bad or e.only { return false }", "if e == none or e.only { return false }"),
     ("let lp_grows = {\"list_push\", \"list_extend\"}", "let lp_grows = {\"list_push\", \"list_extend\", \"list_pop\"}"),
     ("let lp_grows = {\"list_push\", \"list_extend\"}", "let lp_grows = {\"list_push\", \"list_extend\", \"list_clear\"}"),
-    ("                    if i.sym in lp_grows {\n                        e.grows = true\n                    } elif", "                    if"),
+    ("                        e.grows = true\n                    } elif", "                    } elif"),
     ("                } elif i.op == \"callr\" {\n                    e.bad = true\n", ""),
     ("if i.size == 8 and i.a not in flat { e.pointers = true }", ""),
     ("e.fields.add(i.imm)", "e.globals.add(i.imm)"),

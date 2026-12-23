@@ -137,6 +137,8 @@ try 12 python3 test_base64.py "$zepto"
 try 20 python3 lost.py "$zepto"
 for seed in 1 2; do try 20 python3 top_sort.py "$zepto" $seed; done
 mark "comparison with Python, Base64, lost changes, sorting"
+try 20 python3 places.py "$zepto"
+mark "the same program in other places"
 
 fi
 if part fuzz; then

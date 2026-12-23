@@ -187,23 +187,31 @@ def let_go(): # what a change replaces is given back as soon as the disk has the
     if len(mb) != 2 or max(mb)[1] > min(mb)[1] + 60: raise Different(f"120 MB of changes: with and without the switch it took so many MB: {mb}")
 
 def full(): # the memory is full: everything but new rows must go on, for many clients at once, too, and the next start at the same limit must work. The
+    s = Server("new", two("batches")[1], 1, ZEPTO_MEMORY="48M"); n, no = 0, []
+    while no[-3:] != [n] * 3: # what the requests before have left behind must not count
+        if s.run(*[o("log", s="x" * 3000)] * 300)[0] == 200: n += 1
+        else: no.append(n)
+    s.stop()
+    if no[0] < n - 1 or n < 30: raise Different(f"full: {n} times 300 rows, and there was no room for some after {no}")
     for size, wide in ((20, False), (3000, False), (10000, True)): # rows are changed in another order than their ids; a row may have several long texts
-        d = two("full")[1]; env = {"ZEPTO_MEMORY": "48M"}; s = Server("new", d, 1, **env); s.run(*FIVE); n, some = 0, 5000 if size < 99 else 20 if wide else 100; many = some
+        d = two("full")[1]; env = {"ZEPTO_MEMORY": "48M"}; s = Server("new", d, 1, **env, ZEPTO_TEST_SYNC_MS=30); s.run(*FIVE); n, some = 0, 5000 if size < 99 else 20 if wide else 100; many = some
         def new(i): return o("wide", n=i, m=size) if wide else o("log", s="x" * size)
         while some: # as many at once as still go
             if s.run(*[new(n + i) for i in range(some)])[0] == 200: n += some
             else: some //= 10
         first, gone, again = 7 if wide else 2, "node gone" if wide else "log gone", "wide again" if wide else "log text"
         few = many // 10 # so much fits at once, also when nearly nothing is left
-        def works(s, id): # one row in 16 goes, and there is room for some new ones
-            much = [("last", [o("last", s="p1")]), ("1 MB", [o("much", n=1 << 20)]), *[("delete", [o(gone, i) for i in range(at, min(at + few, id + n // 16))]) for at in range(id, id + n // 16, few)],
-                    ("change", [o(again, id + n // 16, m=size, s="z" * size)]), *[("new", [new(n + id + at + i) for i in range(few)]) for at in range(0, n // 64, few)]]
+        def works(s, id, one=16): # one row in 16 goes, and there is room for some new ones
+            much = [("last", [o("last", s="p1")]), ("1 MB", [o("much", n=1 << 20)]), *[("delete", [o(gone, i) for i in range(at, min(at + few, id + n // one))]) for at in range(id, id + n // one, few)],
+                    ("change", [o(again, id + n // one, m=size, s="z" * size)]), *[("new", [new(n + id + at + i) for i in range(few)]) for at in range(0, n // one // 4, few)],
+                    *[("much", [o("much", n=1 << 20)])] * 4, ("longer", [o(again, id + n // one + 1 + i, m=size + 90, s="" if wide else "z" * (size + 90)) for i in range(few)])]
             bad = [(what, a) for what, ops in much if (a := s.run(*ops))[0] != 200]
             if bad: raise Different(f"full, rows of {size}: {n} rows, {len(bad)} of {len(much)} requests fail: {bad[0]}\n    {s.said()}")
-        works(s, first); turn = n // 16 + 1; ids = list(range(first + turn, first + n)); random.Random(size).shuffle(ids); part = min(few, 50); ids = ids[:100000]; ks = [s.conn() for _ in range(16)]
-        def change(k): return [a for at in range(k * part, len(ids), 16 * part) if (a := s.ask("POST", "/run", [o(again, i, m=size, s="y" * size) for i in ids[at:at + part]], ks[k]))[0] != 200]
-        with ThreadPoolExecutor(16) as pool: bad = sum(pool.map(change, range(16)), [])
-        if bad: raise Different(f"full, rows of {size}: {len(bad)} of {len(ids) // part} changes at the same time fail: {bad[0]}\n    {s.said()}")
+        works(s, first, 64 if size > 99 else 16); works(s, first + n // 16 + 1); turn = n // 8 + 2; part = 50 if size < 99 else 8 if wide else 100; ids = list(range(first + turn, first + n)) if size != 3000 else list(range(first + turn, first + n - part, part)); random.Random(size).shuffle(ids); ids = ids[:100000]; ks = [s.conn() for _ in range(64 if size == 3000 else 16)] # 64: 20 MB wait for the disk
+        parts = [[o("logs text", i, n=part, m=size, s="y")] for i in ids] * 3 if size == 3000 else [[o(again, i, m=size, s="" if wide else "y" * size) for i in ids[at:at + part]] for at in range(0, len(ids), part)]
+        def change(k): return [a for ops in parts[k::len(ks)] if (a := s.ask("POST", "/run", ops, ks[k]))[0] != 200]
+        with ThreadPoolExecutor(64) as pool: bad = sum(pool.map(change, range(len(ks))), [])
+        if bad: raise Different(f"full, rows of {size}: {len(bad)} of {len(parts)} changes at the same time fail: {bad[0]}\n    {s.said()}")
         [k.close() for k in ks]; works(s, first + turn); count = s.run(o("count")); code = s.stop()
         for mb in range(32, 48): # with less it starts, or says that it cannot
             try: Server("new", d, 1, ZEPTO_MEMORY=f"{mb}M").stop()
@@ -264,9 +272,11 @@ def waits(): # an answer waits for the disk and is a text of a row. This row cha
     return len(seen)
 
 def moving(): # at the start all rows move, but never more than some are there twice, also if the program may have as much as it likes
-    d = two("moving")[1]; s = Server("new", d, 1); s.run(*FIVE); [s.run(*[o("log", s="x" * 3000)] * 1000) for _ in range(40)]; s.stop(); mb = []
+    d = two("moving")[1]; s = Server("new", d, 1); s.run(*FIVE); [s.run(*[o("log", s="x" * 3000)] * 1000) for _ in range(40)]; s.stop(); mb = []; ids = []
     for w in (0, 1): # what the program itself counts: macOS counts shared memory once for each address that it has
-        s = Server("new", d, w, ZEPTO_GC_STATS=1); s.run(o("last", s="p1")); s.stop(); mb.append(int(re.search(r"(\d+) bytes of the system at most", s.said())[1]) >> 20)
+        s = Server("new", d, w, ZEPTO_GC_STATS=1); ids.append(json.loads(s.run(o("node", s="n"))[1])[0]); s.run(o("node gone", int(ids[-1]))); s.stop(); mb.append(int(re.search(r"(\d+) bytes of the system at most", s.said())[1]) >> 20)
+    s = Server("new", d, 1); ids.append(json.loads(s.run(o("node", s="n"))[1])[0]); s.stop() # the last lines have used up an id and left no row
+    if ids != ["6", "7", "8"]: raise Different(f"after the start: ids {ids}")
     if mb[0] < 120 or mb[1] > mb[0] + 40: raise Different(f"a start with 120 MB of rows: without and with the switch the program had so many MB: {mb}")
 
 def anew(): # at which change is the file written anew, if lines are lost before, or the new file cannot take the place?

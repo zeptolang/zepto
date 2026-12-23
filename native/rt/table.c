@@ -631,7 +631,9 @@ i64 tx_commit(void) {
 
 // --- what a row must be like ---
 
-static bool may_grow(void) { return rt_held <= rt_limit_grow || (view_on && view_may_grow()) || rt_room_to_grow(); }
+static bool may_grow(void) { // rt_room_to_grow collects: then what requests have left behind does not count any more
+    return rt_held <= rt_limit_grow || (view_on && view_may_grow()) || rt_room_to_grow() || (view_on && view_may_grow());
+}
 
 static Str *spaced(Str *name) {
     u8 *p;

@@ -75,6 +75,7 @@ fn one(o: Op) -> str {
     if k == "leaf" { return str(Leaf.add(node_id=o.id, other_id=o.o, n=o.n, data=[o.s] * (o.m % 9)).id) }
     if k == "log" { return str(Log.add(text=o.s, leaf_id=o.o).id) }
     if k == "log text" { log_of(o.id).text = o.s }
+    if k == "logs text" { for i in range(o.id, o.id + o.n) { log_of(i).text = o.s * o.m } } # much with a small request
     if k == "log gone" { log_of(o.id).delete() }
     if k == "wide" { let s = "x" * o.m; return str(Node.add(name=f"{o.n}{s}", tag=s, pos=(o.n, s)).id) }
     if k == "wide again" { let n = node(o.id); n.tag = "y" * o.m }

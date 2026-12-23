@@ -303,6 +303,7 @@ memcmp	i32	ptr,ptr,i64	nofree norecurse nosync nounwind memory(argmem: read)
 memcpy	ptr	ptr,ptr,i64	nofree norecurse nosync nounwind memory(argmem: readwrite)
 memmove	ptr	ptr,ptr,i64	nofree norecurse nosync nounwind memory(argmem: readwrite)
 memory_asked	void	i64,i64	nounwind
+memory_next	void		nounwind
 memory_turn	void	i1	nounwind
 memset	ptr	ptr,i32,i64	nofree norecurse nosync nounwind memory(argmem: write)
 multipart_form	i1	ptr,ptr,i64,ptr,ptr,ptr,ptr	nounwind
@@ -791,6 +792,7 @@ workers_hello	void		nounwind
 workers_least	i1		nofree norecurse nounwind memory(readwrite, inaccessiblemem: none)
 workers_left	i1		nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 workers_reader	i64		nofree norecurse nounwind memory(readwrite, inaccessiblemem: none)
+workers_run	void	i1	nofree norecurse nounwind willreturn memory(readwrite, inaccessiblemem: none)
 workers_start	void	ptr	nounwind
 workers_stop	void		nounwind
 workers_wanted	i64		nounwind

@@ -28,6 +28,7 @@ let lp_small = 1073741824  # 2^30: every atom that a test has seen is below
 let lp_most_ins = 300  # longer loops stay as they are
 let lp_most_fn = 8000  # and all loops of longer functions: what comes after this takes more than twice as long for twice as much
 let lp_quiet = {"strEq", "strCmp"}  # calls that change nothing and take no memory
+let lp_sums = {"idiv", "imod", "ishl", "ishr", "ipow", "fdiv", "fmod", "ffloorDiv", "fpow", "fsqrt", "floatToInt"}  # also, for LLVM: most are no calls there
 let lp_no_effect = {"bound", "br", "fbr", "jmp"}  # without a result; what else has none is there for what it does
 let lp_again = 3  # rounds, and one more for each list: a copy that has done as many has earned its tests
 let lp_least = 8  # rounds: with fewer left the tests of a loop with calls and more than two lists cannot pay
@@ -205,6 +206,7 @@ struct LpLoop {
     proofs: [LpProof] = []
     need: {int} = set()
     leave: {int} = set()  # the blocks that the copy does not have, because of calls that come back and of loops inside
+    heads: {int} = set()  # of the loops inside
     fast: {int} = set()  # the blocks that a round without them can pass
     early: {int} = set()  # the registers that a round may read before it assigns them, if leave is not empty
     # the tests
@@ -766,9 +768,12 @@ struct LpLoop {
     fn rare(self, calls: bool) -> bool {
         for bi in range(self.head, self.end) {
             let b = self.f.blocks[bi].ins
-            if any([lp_comes_back(b, k) for k in range(len(b))]) { self.leave.add(bi) }
+            if any([lp_comes_back(b, k, calls) for k in range(len(b))]) { self.leave.add(bi) }
             for to in self.inner(b[-1]) {
-                if to <= bi { self.leave.add(to) }
+                if to <= bi {
+                    self.leave.add(to)
+                    self.heads.add(to)
+                }
             }
         }
         if len(self.leave) > 0 {
@@ -1346,14 +1351,15 @@ struct LpLoop {
         }
     }
 
-    # rest writes what comes behind the blocks of leave once more, up to the end of the round; after it come the tests.
+    # rest writes what comes behind the blocks of leave once more, up to the end of the round; after it come the tests. The block
+    # before a loop inside has no copy: that loop has only one way in, through its own tests. It is in leave, so its end counts.
     fn rest(self, everywhere: [int], wait: int, tests: int) {
-        let ways: {int: int} = {}  # a block of fast (or the head) -> the block that counts before it
+        let ways: {int: int} = {}  # a block of fast -> the block that counts before it
         for bi in range(self.head, self.end) {
             if bi in self.fast { continue }
             let j = self.f.blocks[bi].ins[-1]
             for to in [j.t, j.e] {
-                if to not in self.fast or to in ways { continue }
+                if to not in self.fast or to in ways or to + 1 in self.heads { continue }
                 ways[to] = self.next_id
                 self.next_id += 1
             }
@@ -1364,7 +1370,7 @@ struct LpLoop {
         for bi in range(self.head + 1, self.end) {
             if bi not in self.fast or bi not in ways and bi not in again { continue }
             for x in [bi] + self.inner(self.f.blocks[bi].ins[-1]) {
-                if x not in self.fast or x in again { continue }
+                if x not in self.fast or x in again or x + 1 in self.heads { continue }
                 again[x] = self.next_id
                 self.next_id += 1
             }
@@ -1407,10 +1413,10 @@ struct LpLoop {
     }
 }
 
-# lp_comes_back tells whether b[k] is a call after which the program goes on here.
-fn lp_comes_back(b: [Ins], k: int) -> bool {
+# lp_comes_back tells whether b[k] is a call after which the program goes on here, and which may change something.
+fn lp_comes_back(b: [Ins], k: int, sums: bool) -> bool {
     let i = b[k]
-    return (i.op == "callr" or i.op == "call" and i.sym not in lp_quiet) and (k + 1 >= len(b) or b[k + 1].op != "dead")
+    return (i.op == "callr" or i.op == "call" and i.sym not in lp_quiet and not (sums and i.sym in lp_sums)) and (k + 1 >= len(b) or b[k + 1].op != "dead")
 }
 
 # lp_may tells whether a loop is worth a look: short, with an index.
@@ -1522,6 +1528,7 @@ fn loops_of(f: Func, known: LpFacts, keep: bool, calls: bool) {
     }
     let next_id = len(f.blocks)
     let added: {int: [IrBlock]} = {}  # what comes before a block, or behind the last one
+    let doors: {int: {int}} = {}  # head of a loop with a copy -> the blocks that may lead to it
     for h, end in loops {
         let pre = f.blocks[h - 1]
         let lp = LpLoop(f, kinds, keep, defs, def_of, h, end, pre, cur=pre)
@@ -1538,6 +1545,7 @@ fn loops_of(f: Func, known: LpFacts, keep: bool, calls: bool) {
         lp.slow = next_id
         lp.next_id = next_id + 1
         lp.put(everywhere)
+        if keep { doors[h] = {lp.slow, lp.back} | set(range(h, end)) }
         added.setdefault(h, []).extend(lp.blocks)
         for to, b in lp.behind {
             added.setdefault(to, []).append(b)
@@ -1545,6 +1553,13 @@ fn loops_of(f: Func, known: LpFacts, keep: bool, calls: bool) {
         next_id = lp.next_id
     }
     if len(added) == 0 { return }
+    for b in f.blocks + [x for bs in added.values() for x in bs] {
+        if len(doors) == 0 { break }
+        if len(b.ins) == 0 { continue }
+        for to in [b.ins[-1].t, b.ins[-1].e] {
+            if to in doors and b.id not in doors[to] { fail(f"loops: block {b.id} of {f.name} goes past the tests of the loop at {to}") }
+        }
+    }
     let blocks: [IrBlock] = []
     let where_: {int: int} = {}
     for j, b in enumerate(f.blocks) {

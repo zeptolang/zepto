@@ -367,11 +367,11 @@ static void named_free(Table *t, i64 col) {
     t->named[col] = 0;
 }
 
-// 0 if there is no memory. So much of the limit has to stay free.
+// 0 if there is no memory. So much of the limit has to stay free; with 0 the store alone decides.
 static __attribute__((noinline)) Index *index_make(Table *t, i64 col, u64 free) {
-    Index *x = rt_room(free) ? index_new(field_desc(t->d->row, col), col) : 0;
+    Index *x = !free || rt_room(free) ? index_new(field_desc(t->d->row, col), col) : 0;
     for (Row r = 0; x && (r = ids_after(&t->rows, r ? (i64)r[0] : 0, !r));)
-        if (!index_add(x, filed(r, col), r) || !rt_room(free)) index_free(x), x = 0;
+        if (!index_add(x, filed(r, col), r) || (free && !rt_room(free))) index_free(x), x = 0;
     if (x) named_free(t, col);
     return t->index[col] = x;
 }
@@ -458,9 +458,9 @@ static __attribute__((noinline)) Row row_scan(Table *t, i64 col, u64 v, Walk *w)
 }
 
 // The next one of rows_with(t, col, v), in the order of their ids.
-static inline Row row_next(Table *t, i64 col, u64 v, Walk *w) {
-    if (w->rows.n > 0) return walk_next(w);
-    return w->rows.n == 0 ? 0 : row_scan(t, col, v, w);
+static inline Row row_next(Table *t, i64 col, u64 v, Walk *w, i64 n) { // n: w->rows.n, which a long walk does not read each time
+    if (n > 0) return walk_next(w);
+    return n == 0 ? 0 : row_scan(t, col, v, w);
 }
 
 // The rows that have one of n values, each in its column: a short list of them, or the shortest. The indexes that are there
@@ -1038,14 +1038,14 @@ static Wrong conflict(Table *t, Row r) {
         if (!(t->d->cols[c].flags & COL_UNIQUE)) continue;
         Walk w = {rows_with(t, c, r[c]), 0, 0};
         if (no_room(w.rows)) return (Wrong){.what = NO_MEMORY};
-        for (Row o; (o = row_next(t, c, r[c], &w));)
+        for (Row o; (o = row_next(t, c, r[c], &w, w.rows.n));)
             if (o != r) return (Wrong){.what = TAKEN, .col = c};
     }
     const i64 *set = t->d->sets;
     for (i64 k = 0; k < t->d->nsets; k++, set += 1 + set[0]) {
         Walk w = {fewest(t, set[0], set + 1, r), 0, 0};
         if (no_room(w.rows)) return (Wrong){.what = NO_MEMORY};
-        for (Row o; (o = row_next(t, set[1], r[set[1]], &w));) {
+        for (Row o; (o = row_next(t, set[1], r[set[1]], &w, w.rows.n));) {
             bool same = o != r;
             for (i64 j = 1; j <= set[0] && same; j++) same = same_value(t, o, r, set[j]);
             if (same) return (Wrong){.what = TAKEN_TOGETHER, .set = set};
@@ -1454,7 +1454,8 @@ Row table_find(TableDecl *d, i64 n, const u64 *conds) {
     Table *t = ready(d);
     if (n == 0) return ids_after(&t->rows, 0, true);
     Walk w = {candidates(t, n, conds), 0, 0};
-    for (Row r; (r = row_next(t, (i64)conds[0], conds[1], &w));)
+    i64 many = w.rows.n;
+    for (Row r; (r = row_next(t, (i64)conds[0], conds[1], &w, many));)
         if (n == 1 || matches(t, r, n, conds)) return r;
     return 0;
 }
@@ -1469,7 +1470,8 @@ List *table_all(TableDecl *d, i64 n, const u64 *conds) {
         return l;
     }
     List *l = list_new(0, 8, SCAN);
-    for (Row r; (r = row_next(t, (i64)conds[0], conds[1], &w));)
+    i64 many = w.rows.n;
+    for (Row r; (r = row_next(t, (i64)conds[0], conds[1], &w, many));)
         if (n == 1 || matches(t, r, n, conds)) list_push(l, (u64)r);
     return l;
 }
@@ -1480,7 +1482,8 @@ i64 table_count(TableDecl *d, i64 n, const u64 *conds) {
     Walk w = {candidates(t, n, conds), 0, 0};
     if (n == 1 && w.rows.n != NO_INDEX) return w.rows.n;
     i64 c = 0;
-    for (Row r; (r = row_next(t, (i64)conds[0], conds[1], &w));) c += n == 1 || matches(t, r, n, conds);
+    i64 many = w.rows.n;
+    for (Row r; (r = row_next(t, (i64)conds[0], conds[1], &w, many));) c += n == 1 || matches(t, r, n, conds);
     return c;
 }
 

@@ -896,8 +896,8 @@ static void reg_nan_search(void) {
         u64 *e = rt_alloc(16, SCAN);
         e[0] = 0, e[1] = float_bits(1.5);
         if (k == 0) table_add(td, (u64[]){0, 1, (u64)e});
-        index_room = k ? ALWAYS : NEVER;
         i64 got = -1;
+        allocs = 0, alloc_fails_at = k ? -1 : 1;
         TryFrame f;
         if (!rt_try_enter(&f)) got = table_count(td, 1, (u64[]){1, 1}), rt_try_leave(&f);
         if (got != (k ? 1 : -1)) printf("FOUND: regress a search before the service runs, %s: %lld\n", k ? "with room" : "without room", (long long)got), bad++;

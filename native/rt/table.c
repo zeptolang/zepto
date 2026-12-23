@@ -1257,14 +1257,15 @@ void table_delete(TableDecl *d, Row r) {
 
 Row table_get(TableDecl *d, i64 id) { return by_id(ready(d), id); }
 
-// Whether r meets the conditions; number `by` found it.
+// Whether r meets the conditions; number `by` found it and is not asked again (-1: all are asked).
 static bool matches(Table *t, Row r, i64 n, const u64 *conds, i64 by) {
     for (i64 i = 0; i < n; i++)
         if (i != by && !rt_eq(field_desc(t->d->row, (i64)conds[2 * i]), r[conds[2 * i]], conds[2 * i + 1])) return false;
     return true;
 }
 
-// The shortest list of rows that meet one of the conditions, number *by; n > 0.
+// The shortest list of rows that meet one of the conditions, number *by; n > 0. *by is -1 while a change is open: if there was no
+// memory in the middle of it and the program goes on, a row stands under what it was.
 static Rows candidates(Table *t, i64 n, const u64 *conds, i64 *by) {
     Rows best = {0, 0}, rows;
     for (i64 i = 0; i < n; i++) {
@@ -1272,6 +1273,7 @@ static Rows candidates(Table *t, i64 n, const u64 *conds, i64 *by) {
         if (i == 0 || rows.n < best.n) best = rows, *by = i;
         if (rows.n == 0) break;
     }
+    if (tx.nopen) *by = -1;
     return best;
 }
 
@@ -1282,7 +1284,7 @@ Row table_find(TableDecl *d, i64 n, const u64 *conds) {
     Rows rows = candidates(t, n, conds, &by);
     Walk w = {rows, 0, 0};
     for (Row r; rows.n && (r = walk_next(&w));)
-        if (matches(t, r, n, conds, by)) return r;
+        if (n == 1 || matches(t, r, n, conds, by)) return r;
     return 0;
 }
 

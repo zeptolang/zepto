@@ -442,15 +442,43 @@ fn arithmetic(xs: [int], ys: [int], d: int) -> int {  # what it had stored befor
     return int(f * 1000.0) + int(f // 3.0 + f % 3.0)
 }
 
-fn walk(rows: [[int]], from: int) -> int {  # the loop inside has no calls and starts right behind the call
+fn walk(a: [int], b: [int], xs: [int]) -> int {  # a loop inside in some rounds, right behind a call
     let t = 0
-    for i in range(from, len(rows)) {
-        let row = rows[i]
-        if i % 4 == 1 { say("w", i) }
-        for j in range(len(row)) {
-            t = t ^ (row[j] + t * 3 & 65535)
+    for i in range(len(a)) {
+        if b[i] > 1 {
+            if a[i] == 1 { say("w", i) }
+            for j in range(b[i]) {
+                t += xs[j] * 3
+            }
         }
-        t += i
+    }
+    return t
+}
+
+fn walk_after(a: [int], b: [int], xs: [int], ys: [int]) -> int {  # the same with a branch between them
+    let t = 0
+    for i in range(len(a)) {
+        if a[i] == 1 { say("v", i) }
+        if b[i] > 1 {
+            for j in range(b[i]) {
+                t += xs[j] * ys[j]
+            }
+        }
+    }
+    return t
+}
+
+fn walk_calls(a: [int], b: [int], xs: [int], m: int) -> int {  # and with a call in the loop inside
+    let t = 0
+    for i in range(len(a)) {
+        if a[i] == 1 { t += say("x", i) }
+        if b[i] == 1 {
+            let k = 0
+            while k < m {
+                if xs[k] % 9 == 4 { t += say("y", k) }
+                k += 1
+            }
+        }
     }
     return t
 }
@@ -522,11 +550,15 @@ fn main() {
                 let hs = [some(n + k % 2, k, 13), some(n, k + 1, 13), some(n, k + 2, 13), some(n, k + 3, 13)]
                 attempt("many lists", us, () => str(many_lists(hs, us, 2, k)) + str(hs))
             }
+            let calls = [x % 5 for x in us]
+            let sizes = [x % 7 for x in us]
+            attempt("walk", calls, () => str(walk(calls, sizes, ws)))
+            attempt("walk after", calls, () => str(walk_after(calls, sizes, ws, xs)))
+            attempt("walk calls", calls, () => str(walk_calls(calls, sizes, ws, n // 3)))
             for d in [n + 5, 20] {
                 let qs = some(n, a, m)
                 attempt("arithmetic", qs, () => str(arithmetic(us, qs, d)))
             }
-            attempt("walk", us, () => str(walk(rs, 0) + walk(rs, 3)))
             let zs = some(n + 5, a + 1, m)
             attempt("both", zs, () => str(both(ys, zs)))
         }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Does the table of selfgen/escape.zepto say of a runtime function that it only reads an argument, although it keeps it?
+"""Does the table of compiler/ir/escape.zepto say of a runtime function that it only reads an argument, although it keeps it?
 Compiles the runtime with clang, which finds out itself what a function does with a pointer (captures(...)), and compares.
 Where clang cannot tell, somebody has read the function: READ. A new entry needs the same.      usage: escrules.py [DIR]
 """
@@ -53,7 +53,7 @@ def params(d):
     return out
 
 def main():
-    text = re.search(r'let esc_rules_text = """\n(.*?)"""', open(root + '/selfgen/escape.zepto').read(), re.S)[1]
+    text = re.search(r'let esc_rules_text = """\n(.*?)"""', open(root + '/compiler/ir/escape.zepto').read(), re.S)[1]
     rules = dict(r.split(' ') for l in text.split('\n') for r in l.split(' | ') if ' ' in r)
     with tempfile.TemporaryDirectory() as t:
         d = sys.argv[1] if len(sys.argv) > 1 else t

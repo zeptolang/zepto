@@ -1491,7 +1491,7 @@ extern i64 (*rt_data_losses)(void);
 extern i64 (*rt_tables_changing)(void);
 
 // The server, tests and the log call the tables only through these, so that a release program without them does without
-// their code: it takes from the runtime what it can reach (selfnative/shrink.zepto).
+// their code: it takes from the runtime what it can reach (compiler/native/shrink.zepto).
 static void be_called(void) {
     rt_data_open = data_open;
     rt_data_close = data_close;

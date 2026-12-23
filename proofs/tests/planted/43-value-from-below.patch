@@ -1,5 +1,5 @@
---- a/selfnative/regalloc.zepto
-+++ b/selfnative/regalloc.zepto
+--- a/compiler/native/regalloc.zepto
++++ b/compiler/native/regalloc.zepto
 @@ -272,7 +272,6 @@ fn allocate(f: Func, pools: Pools) -> Alloc {
      let start = [1 << 30] * n
      let end = [-2] * n

@@ -1,5 +1,5 @@
---- a/selfnative/opt.zepto
-+++ b/selfnative/opt.zepto
+--- a/compiler/native/opt.zepto
++++ b/compiler/native/opt.zepto
 @@ -185,7 +185,7 @@
      let konst: {int: int} = {}
      for b in f.blocks {

@@ -1,4 +1,4 @@
-# Loops over lists by an index: the compiler gives them a second copy without checks (selfgen/loops.zepto), which runs only if
+# Loops over lists by an index: the compiler gives them a second copy without checks (compiler/ir/loops.zepto), which runs only if
 # every index is inside its list in every round. Nothing here may show which copy ran: not the result, not what a loop
 # has done before it fails, not the error.
 struct Grid {

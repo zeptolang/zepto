@@ -1,4 +1,4 @@
-# Index loops over lists that lie inside their structs (selfgen/embed.zepto): loops.zepto gives them a fast copy too.
+# Index loops over lists that lie inside their structs (compiler/ir/embed.zepto): loops.zepto gives them a fast copy too.
 struct Row { n: int, a: [int] = [], b: [int] = [] }
 struct Two { left: Row, right: Row }
 struct Page { rows: [Row] = [], flags: [bool] = [], marks: [float] = [] }

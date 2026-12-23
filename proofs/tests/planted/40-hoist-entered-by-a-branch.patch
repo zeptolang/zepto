@@ -1,5 +1,5 @@
---- a/selfnative/opt.zepto
-+++ b/selfnative/opt.zepto
+--- a/compiler/native/opt.zepto
++++ b/compiler/native/opt.zepto
 @@ -91,7 +91,7 @@
          if head == 0 { continue }
          let pre = f.blocks[head - 1]

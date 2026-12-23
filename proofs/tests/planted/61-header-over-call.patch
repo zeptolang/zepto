@@ -1,5 +1,5 @@
---- a/selfnative/tidy.zepto
-+++ b/selfnative/tidy.zepto
+--- a/compiler/native/tidy.zepto
++++ b/compiler/native/tidy.zepto
 @@ -366,7 +366,7 @@
              let op = value_ops.get(i.op, 0)
              if op >= 60 {

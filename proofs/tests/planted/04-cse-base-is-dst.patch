@@ -1,5 +1,5 @@
---- a/selfnative/opt.zepto
-+++ b/selfnative/opt.zepto
+--- a/compiler/native/opt.zepto
++++ b/compiler/native/opt.zepto
 @@ -50,7 +50,7 @@
                  alias[dst] = canon(prev)
              } else {

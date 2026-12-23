@@ -1,4 +1,4 @@
-# The number of the variant in the address of a value of an enum (selfgen/embed.zepto): every way to make, compare, print, hash
+# The number of the variant in the address of a value of an enum (compiler/ir/embed.zepto): every way to make, compare, print, hash
 # and take apart such values, enums of 1, 8 and 9 variants, and enums that the runtime makes, which have no number there.
 
 enum One { Only(int) }

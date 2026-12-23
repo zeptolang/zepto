@@ -1,5 +1,5 @@
 """Random modules of the IR: every operation in every shape of operands, many live values, calls of up to 24 arguments, tries whose bodies
-change values and fail. Taken from selfx86/tests/irrand.py (which compares the two processors), but all results are printed as whole numbers.
+change values and fail. Taken from compiler/x86/tests/irrand.py (which compares the two processors), but all results are printed as whole numbers.
 `module(seed)` is one of them; `table()` calls every operation with every pair of awkward values. `wild(seed)` cannot be run: it is
 full of what the optimizer looks for (headers of lists, bounds, maps, loops with and without calls, failing blocks, closures) in every order.
 `numbers()` has every number at which a generator could choose another instruction.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Random loops over lists by an index, with the fast copies of selfgen/loops.zepto and without them.
+"""Random loops over lists by an index, with the fast copies of compiler/ir/loops.zepto and without them.
 
 usage: loops.py path/to/zepto [SEED [SECONDS]]      programs from SEED (1) on, for SECONDS (50); JOBS (2) at a time
        loops.py path/to/zepto planted               compilers with one mistake each in loops.zepto: every one has to be found,
@@ -326,7 +326,7 @@ def fuzz(tmp, tests, first, seconds, fixed=()):
 
 
 # (text of loops.zepto, the mistake in its place). Not here, because no program shows it: the test in `instruction` whether a sum
-# without a check fits in 64 bits; selfgen makes no such sums of numbers that a program can choose.
+# without a check fits in 64 bits; compiler/ir makes no such sums of numbers that a program can choose.
 PLANTED = [
     ("if ends and len(b.t) == 0 and", "if len(b.t) == 0 and"),
     (" and self.not_negative(v.start) }", " }"),
@@ -351,15 +351,15 @@ PLANTED = [
 
 def planted(zepto, tmp):
     """The compiler with each mistake, in a copy of the package that has only what `zepto build` needs."""
-    right = open(os.path.join(root, "selfgen", "loops.zepto")).read()
+    right = open(os.path.join(root, "compiler/ir", "loops.zepto")).read()
     package = os.path.dirname(os.path.dirname(os.path.realpath(zepto)))
     src = os.path.join(tmp, "src")
-    subprocess.run(["sh", os.path.join(root, "selfgen", "build.sh")], cwd=root, check=True)
+    subprocess.run(["sh", os.path.join(root, "compiler/ir", "build.sh")], cwd=root, check=True)
     shutil.copytree(os.path.join(root, "build", "zc-src"), src)
     tests = [(zepto, "check")]
     for k, (a, b) in enumerate(PLANTED):
         if right.count(a) != 1: sys.exit(f"loops.zepto has this {right.count(a)} times, PLANTED is out of date: {a}")
-        open(os.path.join(src, "selfgen", "loops.zepto"), "w").write(right.replace(a, b))
+        open(os.path.join(src, "compiler/ir", "loops.zepto"), "w").write(right.replace(a, b))
         copy = os.path.join(tmp, f"pk{k}")
         shutil.copytree(package, copy, symlinks=True)
         zc = os.path.join(copy, "lib", "zepto", "zc")

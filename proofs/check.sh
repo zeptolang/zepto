@@ -56,10 +56,10 @@ compiler() {
     for f in proofs/tests/planted/*.ir; do sed 's|^target .*|target linux/amd64|' "$f" > "$work/ir86/$(basename "$f")"; done
     c="python3 proofs/tests/check.py --zc $zc --jobs 1 --exe"
     jobs_=
-    part programs $c tests examples self proofs/tests/planted proofs/tests/planted/*.ir --random 300 & jobs_="$jobs_ $!"
+    part programs $c tests examples compiler/front proofs/tests/planted proofs/tests/planted/*.ir --random 300 & jobs_="$jobs_ $!"
     part numbers $c "$work"/ir/*.ir & jobs_="$jobs_ $!"
     part laws python3 proofs/tests/laws.py --zc "$zc" --random 50 & jobs_="$jobs_ $!"
-    part programs86 $c --x86 tests examples self proofs/tests/planted & jobs_="$jobs_ $!"
+    part programs86 $c --x86 tests examples compiler/front proofs/tests/planted & jobs_="$jobs_ $!"
     part numbers86 $c --x86 "$work"/ir86/*.ir & jobs_="$jobs_ $!"
     wait $jobs_
     jobs_=

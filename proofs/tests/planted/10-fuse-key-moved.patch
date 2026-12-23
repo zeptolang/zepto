@@ -1,5 +1,5 @@
---- a/selfnative/opt.zepto
-+++ b/selfnative/opt.zepto
+--- a/compiler/native/opt.zepto
++++ b/compiler/native/opt.zepto
 @@ -289,7 +289,6 @@
                              let in_m = u.a in m_eq
                              let in_k = u.a in k_eq

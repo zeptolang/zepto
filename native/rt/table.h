@@ -32,13 +32,13 @@ typedef u64 *Row;
 enum {
     COL_DEFAULT = 1, // it has a default, so a stored row without it can be filled
     COL_UNIQUE = 2,
-    COL_INDEX = 4,   // find, all and count may ask for it (indexable in self/web.zepto); the others are never searched
+    COL_INDEX = 4,   // find, all and count may ask for it (indexable in compiler/front/web.zepto); the others are never searched
     COL_CASCADE = 8, // with ref: the row is deleted together with the one it refers to
 };
 
 typedef struct ColumnDecl {
     Str *name;
-    Str *type; // as the data file records it: schema_type in selfgen/tables.zepto
+    Str *type; // as the data file records it: schema_type in compiler/ir/tables.zepto
     Str *was;  // the name it had in stored data, or 0
     Str *at;   // file:line
     i64 flags;
@@ -57,7 +57,7 @@ typedef struct TableDecl {
     ColumnDecl *cols;
     i64 nsets;  // unique(a, b): numbers of columns, each set as its length and then the numbers
     i64 *sets;
-    i64 nmoves; // so many words follow the columns of a row; only the code of the program uses them (note_move in selfgen/tables.zepto)
+    i64 nmoves; // so many words follow the columns of a row; only the code of the program uses them (note_move in compiler/ir/tables.zepto)
 } TableDecl;
 
 typedef struct MigrateDecl {

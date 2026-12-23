@@ -1,5 +1,5 @@
---- a/selfnative/tidy.zepto
-+++ b/selfnative/tidy.zepto
+--- a/compiler/native/tidy.zepto
++++ b/compiler/native/tidy.zepto
 @@ -611,7 +611,7 @@
      let same: {int: int} = {}
      for x in range(r.first, r.end + 1) {

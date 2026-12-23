@@ -1,5 +1,5 @@
---- a/selfnative/tidy.zepto
-+++ b/selfnative/tidy.zepto
+--- a/compiler/native/tidy.zepto
++++ b/compiler/native/tidy.zepto
 @@ -376,7 +376,7 @@
                  # which value: a register that is computed once is its own number, one that changes has another number after each change
                  if a >= 0 and defs[a] != 1 { a = nr + max(last[a], start) * nr + a }

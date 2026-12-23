@@ -1,7 +1,7 @@
 // Texts and big integers that do not leave the function that makes them: X_at(to, ...) is X(...) with its result in the
 // place `to` in the frame of that function if it fits, else in the heap as ever. to can be 0: the heap. What an X_at returns never
 // lies in or points into a frame, but for `to` itself, and the arguments may lie in `to`: they are read before it is written.
-// (selfgen/escape.zepto decides who gets a place.)
+// (compiler/ir/escape.zepto decides who gets a place.)
 #include "rt.h"
 #include "strings.h"
 #include "escape.h"
@@ -326,8 +326,8 @@ Big *bigNeg_at(BigPlace *to, Big *a) {
 
 // --- lists ---
 // A list that does not leave its function: its head lies in the frame, and up to PLACE_LIST words of its elements. list_drop gives
-// back what it holds; selfgen/escape.zepto calls it where nobody needs the list any more, also if there was none: cap is 0 then.
-_Static_assert(sizeof(ListPlace) == 12 * 8, "ESC_WORDS of selfgen/escape.zepto");
+// back what it holds; compiler/ir/escape.zepto calls it where nobody needs the list any more, also if there was none: cap is 0 then.
+_Static_assert(sizeof(ListPlace) == 12 * 8, "ESC_WORDS of compiler/ir/escape.zepto");
 __attribute__((noinline)) void list_drop_full(List *l) {
     if (in_place(l)) place_left(l);
     else if (l->esz > 8) flat_leave(l);

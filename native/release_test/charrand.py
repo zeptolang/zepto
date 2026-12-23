@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Random programs about single characters, which the compiler keeps as numbers where it can (selfgen/chars.zepto).
+"""Random programs about single characters, which the compiler keeps as numbers where it can (compiler/ir/chars.zepto).
 usage: charrand.py DIR FILES [SEED]     writes DIR/charSEED-N.zepto; each prints "same N", or the first answer that is wrong
 Every function is there twice. In the second one each character goes through a function that takes and gives a text, so
 that it is a whole text there. The program calls both with many texts and compares what they did, step by step."""

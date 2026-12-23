@@ -1,5 +1,5 @@
---- a/selfnative/arm64.zepto
-+++ b/selfnative/arm64.zepto
+--- a/compiler/native/arm64.zepto
++++ b/compiler/native/arm64.zepto
 @@ -657,14 +657,6 @@
          # arguments past the eighth of a class go to the bottom of the frame, and behind it come those from the frame.
          if op == "callr" { mov(c, 16, ru(c, i.a, 16)) }

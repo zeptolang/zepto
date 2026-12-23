@@ -1,5 +1,5 @@
---- a/selfnative/regalloc.zepto
-+++ b/selfnative/regalloc.zepto
+--- a/compiler/native/regalloc.zepto
++++ b/compiler/native/regalloc.zepto
 @@ -207,7 +207,7 @@
          for i in range(len(b.ins)) {
              # A call right before dead does not come back, so it destroys nothing that is used later.

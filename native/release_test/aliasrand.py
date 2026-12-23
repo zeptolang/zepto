@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Random programs in which lists have several names: in variables, in fields of structs, in lists, in function values. A
-list may lie inside a struct (selfgen/embed.zepto) only if no program can notice it: a change through one name is seen
+list may lie inside a struct (compiler/ir/embed.zepto) only if no program can notice it: a change through one name is seen
 through every other. The model here keeps the lists as Python objects and knows what must be printed.
 usage: aliasrand.py ZC RTDIR [SEED] [PROGRAMS] [all]     ZC a compiler for this Mac, RTDIR its native/rt; all: --release too
 Prints how many lists were put into structs, so that a run that tests nothing is seen."""

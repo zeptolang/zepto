@@ -1,5 +1,5 @@
---- a/selfnative/encode.zepto
-+++ b/selfnative/encode.zepto
+--- a/compiler/native/encode.zepto
++++ b/compiler/native/encode.zepto
 @@ -170,7 +170,7 @@
  }
  

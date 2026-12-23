@@ -1,5 +1,5 @@
 # irdump IR OUT: what the back half of the compiler does to every function of a module, as text for the checker in Lean
-# (proofs/README.md). The code that runs is that of selfnative/, copied by proofs/dump/build.sh; nothing is written again here.
+# (proofs/README.md). The code that runs is that of compiler/native/, copied by proofs/dump/build.sh; nothing is written again here.
 # For every function: the instructions before optimize, those after it, the homes of the registers, and the machine code.
 
 let dump_code: [Code] = []  # what compile_arm64 worked with (build.sh adds the line that fills it)

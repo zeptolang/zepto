@@ -25,7 +25,7 @@ typedef struct Variant {
 } Variant;
 
 // The block of a value of an enum: the number of the variant, then its values. The low 3 bits of the value may hold the number
-// too (selfgen/embed.zepto), but never for an enum of a row, of a request or of parse_json.
+// too (compiler/ir/embed.zepto), but never for an enum of a row, of a request or of parse_json.
 static inline u64 *enum_block(u64 v) { return (u64 *)(v & ~(u64)7); }
 
 i64 rt_eq(Desc *d, u64 a, u64 b);  // a == b

@@ -1,8 +1,8 @@
 #!/bin/sh
-# Builds build/irdump from the compiler's own sources (selfnative/*.zepto, or those of the folder SRC) and dump/main.zepto.
-#   ZC=build/zc proofs/dump/build.sh            SRC=DIR OUT=FILE: another copy of selfnative/ (proofs/tests/planted.py)
+# Builds build/irdump from the compiler's own sources (compiler/native/*.zepto, or those of the folder SRC) and dump/main.zepto.
+#   ZC=build/zc proofs/dump/build.sh            SRC=DIR OUT=FILE: another copy of compiler/native/ (proofs/tests/planted.py)
 cd "$(dirname "$0")/../.." || exit 2
-zc=${ZC:-build/zc}; src=${SRC:-selfnative}; out=${OUT:-build/irdump}
+zc=${ZC:-build/zc}; src=${SRC:-compiler/native}; out=${OUT:-build/irdump}
 dir=$out-src
 if [ -d "$dir" ]; then rm -r -- "${dir:?}"; fi
 mkdir -p "$dir"

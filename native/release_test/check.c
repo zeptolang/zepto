@@ -1,4 +1,4 @@
-// Added to the end of gc.c for the check mode of selfll/ (rt.sh with CHECK=1), the part after //--- to store.c. The block at i of page pg of an arena
+// Added to the end of gc.c for the check mode of compiler/llvm/ (rt.sh with CHECK=1), the part after //--- to store.c. The block at i of page pg of an arena
 // knows how many bytes were asked for: want[pg * 1024 + i], 0 for a free one.
 #define WANT(a) (*(u16 **)((u8 *)(a) + HEAD_PAGES * PAGE - 8))
 

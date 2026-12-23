@@ -13,7 +13,7 @@
 // 1. What the compiler calls
 // ---------------------------------------------------------------------------------------------
 //
-// web_prelude (self/program.zepto) already gives the defaults, so the generator only lowers two built-ins:
+// web_prelude (compiler/front/program.zepto) already gives the defaults, so the generator only lowers two built-ins:
 //
 //   __fetch(url, method, body, headers, timeout, public)   -> fetch_       (timeout, a float, is in d0; public: 0 or 1)
 //   __fake_fetch(prefix, body, status, type, headers)      -> fake_fetch_  (no result)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Random programs about texts that grow in loops, which lie in the frame of their function (selfgen/growing.zepto).
+"""Random programs about texts that grow in loops, which lie in the frame of their function (compiler/ir/growing.zepto).
 usage: growrand.py DIR FILES [SEED]     writes DIR/growSEED-N.zepto; each prints "same N", or the first step that is wrong
 Every function is there twice. In the second one the variables are fields of a struct and every + is a call of join, so
 that no text grows in place. The program calls both and compares the texts that they keep and what they find on the way."""

@@ -1,5 +1,5 @@
---- a/selfnative/arm64.zepto
-+++ b/selfnative/arm64.zepto
+--- a/compiler/native/arm64.zepto
++++ b/compiler/native/arm64.zepto
 @@ -655,7 +655,6 @@
      } elif op == "call" or op == "callr" {
          # The registers of arguments hold values too, so what is not in its place moves there all at once; before that,

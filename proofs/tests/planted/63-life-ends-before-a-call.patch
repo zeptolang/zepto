@@ -1,5 +1,5 @@
---- a/selfnative/tidy.zepto
-+++ b/selfnative/tidy.zepto
+--- a/compiler/native/tidy.zepto
++++ b/compiler/native/tidy.zepto
 @@ -438,7 +438,7 @@
      for bi in range(nb - 1, -1, -1) {
          let ins = f.blocks[bi].ins

@@ -1,4 +1,4 @@
-// Lists whose elements (pairs, structs, heads of lists) lie side by side in the block of the list: selfgen/flat.zepto decides which
+// Lists whose elements (pairs, structs, heads of lists) lie side by side in the block of the list: compiler/ir/flat.zepto decides which
 // ones. esz is more than 8 then, and a value that means an element is the address of its words, as for a block of its own
 // (list_get of desc.h). The functions that take an element out say where its words still are, in the room of the list; the caller reads
 // them at once, before anything else is allocated, and wipes the addresses among them, so that the list keeps nothing alive.
@@ -31,7 +31,7 @@ List *flat_new(i64 len, i64 esz, int kind) { return list_new(len, esz, kind); }
 List *flat_for(u64 n, i64 esz, int kind, u64 first) { return list_for(n, esz, kind, first); }
 List *list_new_far(List *l, i64 len, i64 esz, int kind);
 
-_Static_assert(sizeof(FlatPlace) == 20 * 8, "ESC_WORDS of selfgen/escape.zepto");
+_Static_assert(sizeof(FlatPlace) == 20 * 8, "ESC_WORDS of compiler/ir/escape.zepto");
 static inline void framed_list(FlatPlace *to, i64 len, i64 esz, int kind) {
     to->l.len = len, to->l.esz = (int)esz, to->l.kind = kind, to->l.data = to->words;
     to->l.cap = esz == 16 ? 8 : esz == 24 ? 5 : 4;

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Do the tests notice a value that escapes in a way selfgen/escape.zepto did not see? Plants mistakes in a copy of the
+"""Do the tests notice a value that escapes in a way compiler/ir/escape.zepto did not see? Plants mistakes in a copy of the
 compiler, one at a time, and expects that tests/native/escape.zepto or escape_lists.zepto prints something else with each, and says whether
 RANDOM (default 0) random programs of escrand.py would have noticed too.
 usage: escplant.py ZC [NAME...]      ZC builds the compilers (its runtime: ZEPTO_RT). Exit status 1 if a mistake is not found.
@@ -36,7 +36,7 @@ PLANTS = {
     'a callee does not know of the frame': [('let v = fns[g].may[j] | esc_framed(s, r)', 'let v = 0')],
 }
 def one(j):
-    name, edits, dir, zc = j; d = f'{dir}/{abs(hash(name))}'; shutil.copytree(f'{dir}/src', d); f = d + '/selfgen/escape.zepto'; s = open(f).read()
+    name, edits, dir, zc = j; d = f'{dir}/{abs(hash(name))}'; shutil.copytree(f'{dir}/src', d); f = d + '/compiler/ir/escape.zepto'; s = open(f).read()
     for a, b in edits:
         if s.count(a) != 1: return name, f'does not fit: {a!r} is there {s.count(a)} times'
         s = s.replace(a, b)
@@ -64,6 +64,6 @@ if __name__ == '__main__':
     if len(sys.argv) < 2: sys.exit(__doc__)
     names = sys.argv[2:] or list(PLANTS)
     with tempfile.TemporaryDirectory() as dir, ThreadPoolExecutor(int(os.environ.get('JOBS', '3'))) as ex:
-        subprocess.run(['sh', 'selfgen/build.sh', 'build/escplant-src'], cwd=root, check=True, env={**os.environ, 'ZEPTO': ''}); shutil.move(root + '/build/escplant-src', dir + '/src'); bad = 0
+        subprocess.run(['sh', 'compiler/ir/build.sh', 'build/escplant-src'], cwd=root, check=True, env={**os.environ, 'ZEPTO': ''}); shutil.move(root + '/build/escplant-src', dir + '/src'); bad = 0
         for name, what in ex.map(one, [(n, PLANTS[n], dir, os.path.abspath(sys.argv[1])) for n in names]): print(f'{name}: {what}', flush=True); bad += not what.startswith('found')
     print('all found' if not bad else f'{bad} NOT FOUND'); sys.exit(bad > 0)

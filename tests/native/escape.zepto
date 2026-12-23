@@ -1,4 +1,4 @@
-# Texts and big integers in the frame (selfgen/escape.zepto): every way in which one leaves the function that made it.
+# Texts and big integers in the frame (compiler/ir/escape.zepto): every way in which one leaves the function that made it.
 # native/release_test/escplant.py takes the rules away one by one and expects that this program notices.
 
 struct Box { name: str, sum: big, note: str? }

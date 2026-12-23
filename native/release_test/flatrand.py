@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Random programs for selfgen/flat.zepto. Each has PARTS parts, each part a type of its own (a struct, a pair of 2 to 4 words, or a list)
+"""Random programs for compiler/ir/flat.zepto. Each has PARTS parts, each part a type of its own (a struct, a pair of 2 to 4 words, or a list)
 and lists of it that grow, shrink, are sorted, reversed, given to functions, kept in structs and maps, while elements are held, changed,
 returned and given on. A part does at most a few of the things that make the rule refuse its type, so that many types are changed.
 usage: flatrand.py ZC [N] [SEED]      builds N programs (default 20) with the compiler ZC (its runtime: ZEPTO_RT) three times:

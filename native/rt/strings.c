@@ -680,7 +680,7 @@ i64 strRuneLen(Str *s, i64 i) {
 
 Str *strSub(Str *s, i64 i, i64 n) { return view(s->p + i, n); }
 
-// Characters as numbers (selfgen/chars.zepto): one of a single byte is this byte, 0 to 255; a longer one is its bytes, the
+// Characters as numbers (compiler/ir/chars.zepto): one of a single byte is this byte, 0 to 255; a longer one is its bytes, the
 // first one highest, so more than 255; the empty text is -1. The small functions are compiled into programs too
 // (release/rt_inline.sh).
 // Characters of three and four bytes come again and again too: the texts made last are kept, each at the place of its number.

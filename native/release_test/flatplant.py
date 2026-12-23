@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Do the tests notice a list whose elements lie side by side although the program can tell? Plants mistakes in a copy of the compiler, one at
-a time (selfgen/flat.zepto), and expects that a program of flatcases.py (tests/native/flat*.zepto) prints something else
+a time (compiler/ir/flat.zepto), and expects that a program of flatcases.py (tests/native/flat*.zepto) prints something else
 with each, or that flatcases.py's table is broken. PROGRAMS=N: says whether N random programs of flatrand.py would have noticed, too.
 usage: flatplant.py ZC [NAME...]      ZC builds the compilers (its runtime: ZEPTO_RT). Exit status 1 if a mistake is not found."""
 import os, re, shutil, subprocess, sys, tempfile
@@ -79,7 +79,7 @@ PLANTS = {
 def one(j):
     name, edits, dir, zc = j; d = f'{dir}/{abs(hash(name))}'; shutil.copytree(f'{dir}/src', d)
     for f, a, b in edits:
-        p = f'{d}/selfgen/{f}.zepto'; s = open(p).read()
+        p = f'{d}/compiler/ir/{f}.zepto'; s = open(p).read()
         if s.count(a) != 1: return name, f'does not fit: {a!r} is there {s.count(a)} times'
         open(p, 'w').write(s.replace(a, b))
     # The compiler itself is built without the step, so that only the programs suffer.
@@ -110,6 +110,6 @@ if __name__ == '__main__':
     if len(sys.argv) < 2: sys.exit(__doc__)
     names = sys.argv[2:] or list(PLANTS)
     with tempfile.TemporaryDirectory() as dir, ThreadPoolExecutor(int(os.environ.get('JOBS', '3'))) as ex:
-        subprocess.run(['sh', 'selfgen/build.sh', 'build/flatplant-src'], cwd=root, check=True, env={**os.environ, 'ZEPTO': ''}); shutil.move(root + '/build/flatplant-src', dir + '/src'); bad = 0
+        subprocess.run(['sh', 'compiler/ir/build.sh', 'build/flatplant-src'], cwd=root, check=True, env={**os.environ, 'ZEPTO': ''}); shutil.move(root + '/build/flatplant-src', dir + '/src'); bad = 0
         for name, what in ex.map(one, [(n, PLANTS[n], dir, os.path.abspath(sys.argv[1])) for n in names]): print(f'{name}: {what}', flush=True); bad += not what.startswith('found')
     print('all found' if not bad else f'{bad} NOT FOUND'); sys.exit(bad > 0)

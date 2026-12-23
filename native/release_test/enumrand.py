@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Random enums and values of them. A value of an enum with at most 8 variants has the number of the variant in the low bits of its address
-(selfgen/embed.zepto), but not if the runtime makes values of it, as parse_json does. Here values are made, printed by the runtime and by
+(compiler/ir/embed.zepto), but not if the runtime makes values of it, as parse_json does. Here values are made, printed by the runtime and by
 a `match` of the program, compared, put into lists, structs, maps and function values, and some enums go through JSON; the model knows the output.
 usage: enumrand.py ZC RTDIR [SEED] [PROGRAMS] [all]     ZC a compiler for this Mac, RTDIR its native/rt; all: --release too"""
 import json, random, randrun

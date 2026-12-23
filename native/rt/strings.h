@@ -36,7 +36,7 @@ i64 strIs2(Str *s, i64 n, i64 both);
 i64 strIs4(Str *s, i64 n, i64 both);
 Str *str_next_line(Str *s, i64 *at);     // the line at byte *at (as str_splitlines cuts them), 0 at the end
 
-// A variable that takes s += x in a loop (selfgen/growing.zepto) is a Growing in the frame of its function: the bytes lie in
+// A variable that takes s += x in a loop (compiler/ir/growing.zepto) is a Growing in the frame of its function: the bytes lie in
 // a buffer with room behind them, and a text is made when the variable is read. The text is a copy, and the buffer serves the
 // next value too; but one that is long, that began with a long one, or that is read more than once while it grows, is the
 // buffer itself, which goes to those of s + x then: more bytes come behind those of the text.

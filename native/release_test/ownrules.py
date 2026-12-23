@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Does the table of selfgen/owned.zepto say of a runtime function that it does not keep a list, although it does, or that its
+"""Does the table of compiler/ir/owned.zepto say of a runtime function that it does not keep a list, although it does, or that its
 result is a new list, although it is not? Compiles the runtime with clang, which finds out itself what a function does with a
 pointer (captures(...)) and whether a result is new (noalias), and compares. Where clang cannot tell, somebody has read the
 function: READ. A new entry needs the same.     usage: ownrules.py [DIR]     DIR: the runtime as .o files that are text for LLVM"""
@@ -38,7 +38,7 @@ def heads(d):
 
 
 def main():
-    text = re.search(r'let own_rules_text = """\n(.*?)"""', open(root + '/selfgen/owned.zepto').read(), re.S)[1]
+    text = re.search(r'let own_rules_text = """\n(.*?)"""', open(root + '/compiler/ir/owned.zepto').read(), re.S)[1]
     rules = dict((r.split(' ') + [''])[:2] for l in text.split('\n') for r in l.split(' | ') if ' ' in r)
     with tempfile.TemporaryDirectory() as t:
         d = sys.argv[1] if len(sys.argv) > 1 else t

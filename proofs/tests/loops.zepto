@@ -1,4 +1,4 @@
-# Loops over lists by index, for laws.py: what selfgen/loops.zepto does with them is tested here, not proven. First marked loads that move
+# Loops over lists by index, for laws.py: what compiler/ir/loops.zepto does with them is tested here, not proven. First marked loads that move
 # before a loop: the list may be missing, or the loop never gets to the place that reads it. Then checks that a fast copy leaves out: loops
 # that go one too far on either side, and loops that change what the tests before them have read.
 struct Node {

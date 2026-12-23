@@ -43,7 +43,7 @@ typedef struct Map { // table.c, pack.c and parts.c read it as MapHead (store.h)
         u64 tags;    // without an index: a byte for every entry (tag_of), 0 for a removed one or none
     };
 } Map;
-// The same head is in store.h (MapHead) and in table.c (Map), and selftools/harness/rt.zepto reads count and kd by their places (zx_keys).
+// The same head is in store.h (MapHead) and in table.c (Map), and tools/harness/rt.zepto reads count and kd by their places (zx_keys).
 _Static_assert(__builtin_offsetof(Map, count) == 0 && __builtin_offsetof(Map, n) == 8 && __builtin_offsetof(Map, es) == 16 && __builtin_offsetof(Map, idx) == 24 && __builtin_offsetof(Map, dead) == 32
                && __builtin_offsetof(Map, kd) == 40 && __builtin_offsetof(Map, isize) == 48 && __builtin_offsetof(Map, how) == 52 && __builtin_offsetof(Map, used) == 56 && sizeof(Map) == 64, "store.h, table.c, zx_keys");
 
@@ -528,9 +528,9 @@ static void reindex(Map *m) { // with room for at least one more
     use_index(m, index_for(m, size), size);
 }
 
-// A map that does not leave its function: its head and its first four entries lie in the frame (selfgen/escape.zepto).
+// A map that does not leave its function: its head and its first four entries lie in the frame (compiler/ir/escape.zepto).
 typedef struct MapPlace { Map m; u64 words[12]; } MapPlace;
-_Static_assert(sizeof(MapPlace) == 20 * 8, "ESC_WORDS of selfgen/escape.zepto");
+_Static_assert(sizeof(MapPlace) == 20 * 8, "ESC_WORDS of compiler/ir/escape.zepto");
 NOINLINE void map_drop_blocks(Map *m) {
     if (m->isize) rt_free(m->idx, m->isize * 4ull);
     if (m->cap > 4) rt_free(coded(m) ? m->es - m->cap : m->es, room_bytes(m, m->cap));

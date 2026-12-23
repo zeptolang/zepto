@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Random programs for selfgen/escape.zepto with what escrand.py does not have: lists, maps and sets of many types, optionals, tuples, structs,
+"""Random programs for compiler/ir/escape.zepto with what escrand.py does not have: lists, maps and sets of many types, optionals, tuples, structs,
 enums, closures, nested functions, sorts with keys, zip, heaps. Written by a reviewer who had not seen escrand.py.
 usage: escrand2.py ZC [N=40] [SEED=1]    escrand2.py ZC I print SEED prints one. ZEPTO_RT: the runtime; STRESS_RT=RT.elf (stress.py): also with it.
 JOBS=2, KEEP=DIR. Exit status 1 if a program differs."""

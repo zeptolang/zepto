@@ -1,4 +1,4 @@
-# Short lists whose elements lie side by side, in the frame of the function that makes them (selfgen/flat.zepto, escape.zepto): whoever reads an
+# Short lists whose elements lie side by side, in the frame of the function that makes them (compiler/ir/flat.zepto, escape.zepto): whoever reads an
 # element must be able to do so as long as the program can, also when nobody needs the list any more, or its place holds another one.
 # native/release_test/flatcases.py reads the lines `# flat T`, and runs this with ZEPTO_FLAT=0, 1, all and check, and with ZEPTO_ESCAPE=check.
 

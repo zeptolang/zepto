@@ -13,7 +13,7 @@ void *rt_box(u64 word) {
     return p;
 }
 
-// The header lies inside a new struct (selfgen/embed.zepto), whose block is zeroed.
+// The header lies inside a new struct (compiler/ir/embed.zepto), whose block is zeroed.
 void list_new_at(List *l, i64 len, i64 esz, int kind) {
     l->len = l->cap = len, l->esz = esz, l->kind = kind;
     if (len > 0) l->data = rt_alloc(len * esz, kind);

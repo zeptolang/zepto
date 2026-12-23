@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Random programs for selfgen/escape.zepto: texts, big integers, lists and maps that are carried around loops, swapped, kept now and
+"""Random programs for compiler/ir/escape.zepto: texts, big integers, lists and maps that are carried around loops, swapped, kept now and
 then, given to functions that keep, return or drop them, returned through several functions, caught after errors.
 usage: escrand.py ZC [N] [SEED]      builds N programs (default 60) with the compiler ZC (its runtime: ZEPTO_RT) three times:
 without the step (ZEPTO_ESCAPE=0), with it, and checked (ZEPTO_ESCAPE=check); output and exit status must be the same.

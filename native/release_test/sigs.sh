@@ -1,5 +1,5 @@
 #!/bin/sh
-# Writes sigs.txt, from which selfll/sigs.sh makes selfll/sigs.zepto: the functions of the runtime with their LLVM types and the attributes that
+# Writes sigs.txt, from which compiler/llvm/sigs.sh makes compiler/llvm/sigs.zepto: the functions of the runtime with their LLVM types and the attributes that
 # clang found by itself. To be run on a Mac after every change of native/rt.   usage: sigs.sh
 set -e
 here=$(cd "$(dirname "$0")" && pwd); t=$(mktemp -d); trap 'rm -rf "$t"' EXIT

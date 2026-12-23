@@ -1,4 +1,4 @@
-# `and`, `or` and `not` in a condition go to their targets without a value in between (branch_cond in selfgen/gen.zepto):
+# `and`, `or` and `not` in a condition go to their targets without a value in between (branch_cond in compiler/ir/gen.zepto):
 # what is evaluated, in which order, and where an error lies must stay as it is.
 struct P { name: str, n: int, tags: [str] = [] }
 

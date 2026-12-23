@@ -15,7 +15,7 @@ import irgen
 
 ZCHECK = os.environ.get("ZCHECK") or os.path.join(root, "proofs", ".lake", "build", "bin", "zcheck")
 
-# name, file in selfx86/ (`tidy`: in selfnative/), the text (there once), what it becomes
+# name, file in compiler/x86/ (`tidy`: in compiler/native/), the text (there once), what it becomes
 MISTAKES = [
     ("rex-index", "encode", "((index >> 2) & 2)", "0"),
     ("rex-byte-store", "encode", "let X_MOVB_M = 0x2000088", "let X_MOVB_M = 0x88"),
@@ -82,7 +82,7 @@ def main():
     zc, rt = os.path.abspath(opt["zc"]), os.path.join(root, "build", "rt_amd64.elf")
     tmp = tempfile.mkdtemp(prefix="planted-")
     clean = os.path.join(tmp, "clean")
-    for d in ("selfnative", "selfx86"):
+    for d in ("compiler/native", "compiler/x86"):
         os.makedirs(os.path.join(clean, d))
         for f in glob.glob(os.path.join(root, d, "*.zepto")): shutil.copy(f, os.path.join(clean, d))
 
@@ -106,7 +106,7 @@ def main():
         name, file, old, new = mistake
         dir = os.path.join(tmp, name)
         shutil.copytree(clean, dir)
-        path = os.path.join(dir, "selfnative" if file == "tidy" else "selfx86", file + ".zepto")
+        path = os.path.join(dir, "compiler/native" if file == "tidy" else "compiler/x86", file + ".zepto")
         text = open(path).read()
         if text.count(old) != 1: return name, f"the text is there {text.count(old)} times", 0, ""
         open(path, "w").write(text.replace(old, new))

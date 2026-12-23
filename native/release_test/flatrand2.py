@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Random programs for selfgen/flat.zepto about short lists in frames, and elements that are chosen, given back by functions, by min and max,
+"""Random programs for compiler/ir/flat.zepto about short lists in frames, and elements that are chosen, given back by functions, by min and max,
 and held. Written by a reviewer who had not seen flatrand.py, which had missed min and max of a list in a frame.
 usage: flatrand2.py ZC [N=40] [SEED=1]    ZEPTO_RT: the runtime; RELEASE=1 ZEPTO=bin/zepto: --release instead; STRESS_RT=RT.elf (stress.py): also
 with it; KEEP=DIR keeps what differs. Each program runs with ZEPTO_FLAT=0, as it is, with all and check, and all with ZEPTO_ESCAPE=check."""

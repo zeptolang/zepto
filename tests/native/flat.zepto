@@ -1,4 +1,4 @@
-# Lists whose elements lie side by side (selfgen/flat.zepto): every way in which a program could notice it. Each case has an element type of
+# Lists whose elements lie side by side (compiler/ir/flat.zepto): every way in which a program could notice it. Each case has an element type of
 # its own. The line `# refuse T: why` says that the elements of [T] must stay blocks of their own (a pair may also be copied); `# flat T` that
 # they should lie side by side; `# either T` that it does not matter. native/release_test/flatcases.py reads these lines, compares them with what the compiler decided
 # (ZEPTO_FLAT=say) and runs the program with ZEPTO_FLAT=0, all and check: it must print the same.

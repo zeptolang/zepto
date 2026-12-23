@@ -110,6 +110,8 @@ lib=$(python3 -c 'import os, sys; print(os.path.dirname(os.path.dirname(os.path.
 if command -v clang > /dev/null; then
     sh "$lib/llvm.sh" test testing/shop "$tmp/shoptest" "$(cat "$lib/TARGET")" > "$tmp/got" 2>&1 && "$tmp/shoptest" > "$tmp/got" 2>&1
     echo "exit $?" >> "$tmp/got"; same testing/shop.out
+    # a loop that Apple's clang 21 gets wrong with all its passes (release/llvm.sh)
+    "$zepto" build --release loop_counters.zepto -o "$tmp/counters" && "$tmp/counters" > "$tmp/got" 2>&1; same loop_counters.out
     # errors that inlined functions of the runtime find name the same places
     places=../native/release_test/places
     "$zepto" build $places.zepto -o "$tmp/places" && "$zepto" build --release $places.zepto -o "$tmp/places-release" || bad=1

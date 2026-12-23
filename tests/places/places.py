@@ -6,7 +6,7 @@
 PACKAGE holds bin/zepto and lib/zepto/; WORK is a folder for the programs. Comparing two builds with each other shows no fault that
 both have; here the right output comes from body.py. A find is shortened and printed as a whole program with what is right.
 Last line: PLACES OK or PLACES WRONG, exit 0 or 1; exit 2 if nothing could be tested."""
-import argparse, collections, os, random, re, shutil, subprocess, sys, time
+import argparse, collections, http.client, os, random, re, resource, shutil, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import body as B
 from body import INT, STR, BOOL, FLOAT, LI, LS, MAP, SET, OPT, TUP, PAIR, KIND
@@ -174,27 +174,31 @@ top("default parameter, after a failure", "fn d$K(w_n: int, w_v: $T = $IF) -> $T
 @place("default of a function in a function", "run", "calm")
 def _(k, b): return fn(k, b, f"fn w_f(w_n: int, w_v: {b.T} = {b.ifx()}) -> {b.T} {{ return w_v }}\nreturn w_f(1)")
 
-# --- only in tests: routes and the test block itself
-@place("test", "test", "calm")
+# --- the test block itself, and routes: asked with `call` in a test, or over HTTP in a service that runs
+def ask(method, path, body=None, kept=True): return (method, path, body, kept)  # kept: the value lies in kept{k}, otherwise it is the answer
+def keep(k, b): return f"let kept{k}: [{b.T}] = []\n"
+def body_keeps(k, b, pause=""): d, s, t = b.parts(); return f'{d}{pause}{s}kept{k}.append({t.x(b.b["x"])})\n'
+
+@place("test", "test only", "calm")
 def _(k, b): d, s, t = b.parts(); return f'test "p{k}" {{\n{d}{s}print("@{k}", {t.x(b.b["x"])}, take())\n}}\n', ""
 @place("route", "test", "calm")
-def _(k, b): d, s, t = b.parts(); return f'let kept{k}: [{b.T}] = []\nroute GET "/p{k}" () -> str {{\n{d}{s}kept{k}.append({t.x(b.b["x"])})\nreturn "ok"\n}}\n', f'if call("GET", "/p{k}").status == 200 {{ print("@{k}", kept{k}[0], take()) }}\n'
+def _(k, b): return f'{keep(k, b)}route GET "/p{k}" () -> str {{\n{body_keeps(k, b)}return "ok"\n}}\n', ask("GET", f"/p{k}")
 @place("route that returns", "test", "str", "sure")
-def _(k, b): return f'route POST "/p{k}/{{w_id}}" (w_id: int, w_q: str = "") -> str {{\n{b.fn()}\n}}\n', f'print("@{k}", call("POST", "/p{k}/7").body, take())\n'
+def _(k, b): return f'route POST "/p{k}/{{w_id}}" (w_id: int, w_q: str = "") -> str {{\n{b.fn()}\n}}\n', ask("POST", f"/p{k}/7", None, False)
 @place("parameter of a route", "test", "str", "sure")
-def _(k, b): return f'fn a{k}(req: Request) -> str {{\n{b.fn()}\n}}\nroute GET "/p{k}" (w_v: str = a{k}) -> str {{ return w_v }}\n', f'print("@{k}", call("GET", "/p{k}").body, take())\n'
+def _(k, b): return f'fn a{k}(req: Request) -> str {{\n{b.fn()}\n}}\nroute GET "/p{k}" (w_v: str = a{k}) -> str {{ return w_v }}\n', ask("GET", f"/p{k}", None, False)
 @place("default of a query parameter", "test", "str", "calm")
-def _(k, b): return f'route GET "/p{k}" (w_v: str = {b.ifx()}) -> str {{ return w_v }}\n', f'print("@{k}", call("GET", "/p{k}").body, take())\n'
+def _(k, b): return f'route GET "/p{k}" (w_v: str = {b.ifx()}) -> str {{ return w_v }}\n', ask("GET", f"/p{k}", None, False)
 @place("default of a field in a body", "test", "calm", "column")
-def _(k, b): return f'struct S{k} {{ w_n: int, w_v: {b.T} = {b.ifx()} }}\nlet kept{k}: [{b.T}] = []\nroute POST "/p{k}" (body: S{k}) -> str {{\nkept{k}.append(body.w_v)\nreturn "ok"\n}}\n', f'if call("POST", "/p{k}", body={{"w_n": 1}}).status == 200 {{ print("@{k}", kept{k}[0], take()) }}\n'
-def paused(k, b, pause):
-    d, s, t = b.parts(); return f'let kept{k}: [{b.T}] = []\nroute GET "/p{k}" () -> Events {{\n{d}{pause}{s}kept{k}.append({t.x(b.b["x"])})\nsend("ok")\n}}\n', f'if call("GET", "/p{k}").status == 200 {{ print("@{k}", kept{k}[0], take()) }}\n'
+def _(k, b): return f'struct S{k} {{ w_n: int, w_v: {b.T} = {b.ifx()} }}\n{keep(k, b)}route POST "/p{k}" (body: S{k}) -> str {{\nkept{k}.append(body.w_v)\nreturn "ok"\n}}\n', ask("POST", f"/p{k}", '{"w_n": 1}')
 @place("events, after a pause", "test", "calm")
-def _(k, b): return paused(k, b, "sleep(0.001)\n")
+def _(k, b): return f'{keep(k, b)}route GET "/p{k}" () -> Events {{\n{body_keeps(k, b, "sleep(0.001)" + chr(10))}send("ok")\n}}\n', ask("GET", f"/p{k}")
 @place("events, in try after a pause", "test", "calm")
-def _(k, b): return f'let kept{k}: [{b.T}] = []\nroute GET "/p{k}" () -> Events {{\nlet w_a = 1\ntry {{\nw_a = 2\nsleep(0.001)\nkept{k}.append({b.ifx()})\nw_a += 1\nsleep(0.001)\nfail("x")\n}} catch _ {{ w_a += 10 }}\nif w_a == 13 {{ send("ok") }}\nif w_a != 13 {{ kept{k}.clear() }}\n}}\n', f'if call("GET", "/p{k}").status == 200 {{ print("@{k}", kept{k}[0], take()) }}\n'
+def _(k, b): return f'{keep(k, b)}route GET "/p{k}" () -> Events {{\nlet w_a = 1\ntry {{\nw_a = 2\nsleep(0.001)\nkept{k}.append({b.ifx()})\nw_a += 1\nsleep(0.001)\nfail("x")\n}} catch _ {{ w_a += 10 }}\nif w_a != 13 {{ kept{k}.clear() }}\nsend("ok")\n}}\n', ask("GET", f"/p{k}")
 @place("route, after fetch", "test", "calm")
-def _(k, b): d, s, t = b.parts(); return f'let kept{k}: [{b.T}] = []\nroute GET "/p{k}" () -> str {{\n{d}let w_a = fetch("http://x/{k}")\n{s}kept{k}.append({t.x(b.b["x"])})\nreturn w_a.body\n}}\n', f'fake_fetch("http://x/{k}", Response("four"))\nif call("GET", "/p{k}").body == "four" {{ print("@{k}", kept{k}[0], take()) }}\n'
+def _(k, b): return f'{keep(k, b)}route GET "/p{k}" () -> str {{\n{body_keeps(k, b, f"""let w_a = fetch("http://127.0.0.1:PORT/four"){chr(10)}""")}return w_a.body\n}}\n', ask("GET", f"/p{k}")
+@place("route, in try with fetch", "test", "calm")
+def _(k, b): return f'{keep(k, b)}route GET "/p{k}" () -> str {{\nlet w_a = 1\ntry {{\nw_a = 2\nlet w_b = fetch("http://127.0.0.1:PORT/four")\nkept{k}.append({b.ifx()})\nw_a += len(w_b.body)\nfail("x")\n}} catch _ {{ w_a += 10 }}\nif w_a != 16 {{ kept{k}.clear() }}\nreturn "ok"\n}}\n', ask("GET", f"/p{k}")
 # --- only in a service that runs
 @place("every", "serve", "calm")
 def _(k, b): d, s, t = b.parts(); return f'let ran{k} = false\nevery 0.01 {{\nif not ran{k} {{\nran{k} = true\n{d}{s}print("@{k}", {t.x(b.b["x"])}, take())\n}}\n}}\n', ""
@@ -213,9 +217,16 @@ FIRST = BASE + "let turns = 0\nevery 0.01 {\n    turns += 1\n    if turns == 1 {
 KNOWN = [("f-string", "is not closed"), ("default", "in a function value is not supported yet"), ("function value", "the returned value should be"), ("function value", "the types of these values are not known yet")]
 def known(p, r): return isinstance(r, tuple) and r[0] == "refused" and any(w in p and m in r[1] for w, m in KNOWN)
 
+def asked(k, how, top, mode):
+    """the text for a route: in a test the line that calls it, in a service a second route that shows what came out"""
+    method, path, body, kept = how
+    if mode == "web": return top + f'route GET "/show{k}" () -> str {{ return f"{{{f"kept{k}[0]" if kept else chr(34) * 2}}} {{take()}}" }}\n', ""
+    call = f'call("{method}", "{path}"' + (f", body={body}" if body else "") + ")"
+    return top, f'if {call}.status == 200 {{ print("@{k}", kept{k}[0], take()) }}\n' if kept else f'print("@{k}", {call}.body, take())\n'
+
 class Runner:
     def __init__(self, a):
-        self.a, self.work = a, os.path.abspath(a.work); os.makedirs(self.work, exist_ok=True); self.zepto = os.path.join(a.package, "bin/zepto")
+        self.a, self.work = a, os.path.abspath(a.work); os.makedirs(self.work, exist_ok=True); self.port = 20000 + os.getpid() % 20000; self.zepto = os.path.join(a.package, "bin/zepto")
         self.flip = False; self.count = collections.Counter(); self.refused = collections.Counter(); self.example = {}; self.n = 0
 
     def sh(self, cmd, limit):
@@ -228,18 +239,43 @@ class Runner:
         old = os.path.join(self.work, "first")
         if not os.path.isdir(old):
             open(os.path.join(self.work, "first.zepto"), "w").write(FIRST); self.sh([self.zepto, "build", *(["--target", self.a.target] if self.a.target else []), "first.zepto", "-o", "first.exe"], 300)
-            self.sh([os.path.join(self.work, "first.exe"), str(20000 + os.getpid() % 20000), old], 60)
+            self.sh([os.path.join(self.work, "first.exe"), str(self.port), old], 60)
         os.makedirs(data, exist_ok=True)
         for f in os.listdir(data): os.unlink(os.path.join(data, f))
         for f in os.listdir(old): shutil.copy(os.path.join(old, f), data)
 
+    def web(self, exe, items):
+        """starts the service, asks every route once and then what it left"""
+        data = os.path.join(self.work, "data"); os.makedirs(data, exist_ok=True); lines = []
+        for f in os.listdir(data): os.unlink(os.path.join(data, f))
+        self.count["processes"] += 1; p = subprocess.Popen([exe, str(self.port), data], cwd=self.work, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        def get(method, path, body=None):
+            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20); c.request(method, path, body, {"Content-Type": "application/json"} if body else {}); r = c.getresponse(); t = r.read().decode(); c.close(); return r.status, t
+        try:
+            for _ in range(400):
+                try: get("GET", "/four"); break
+                except OSError: time.sleep(0.02)
+                if p.poll() is not None: break
+            for k, (b, place) in enumerate(items):
+                method, path, body, kept = PLACES[place][0](k, b)[1]
+                status, text = get(method, path, body); shown, rest = get("GET", f"/show{k}")
+                if status == shown == 200: lines.append(f"@{k} " + (rest if kept else text + rest))
+        except (OSError, http.client.HTTPException): pass
+        rc = p.poll()
+        if rc is None: p.terminate()
+        err = p.communicate(timeout=30)[1].decode("utf-8", "replace")
+        return (0 if rc is None else rc), "\n".join(lines), err or f"exit {rc}"
+
     def text(self, items, mode):
         """the program, and for each line the item it belongs to"""
         tops, mains, owner = [], [], []
-        for k, (b, p) in enumerate(items): t, m = PLACES[p][0](k, b); tops.append(B.indent(t)); mains.append(B.indent(m))
+        for k, (b, p) in enumerate(items):
+            t, m = PLACES[p][0](k, b)
+            if isinstance(m, tuple): t, m = asked(k, m, t, mode)
+            tops.append(B.indent(t).replace("PORT", str(self.port))); mains.append(B.indent(m))
         out = [B.PRELUDE]; owner += [None] * B.PRELUDE.count("\n")
         for k, t in enumerate(tops): out.append(t); owner += [k] * t.count("\n")
-        head = {"run": "fn main() {\n", "test": 'fn main() {}\ntest "all" {\n', "serve": BASE + 'let turns = 0\nevery 0.01 {\n    turns += 1\n    if turns > 2 { exit(0) }\n}\nfn main() {\n    serve(port=int(args()[0]), data=args()[1])\n'}[mode]
+        head = {"run": "fn main() {\n", "test": 'route GET "/four" () -> str { return "four" }\nfn main() {}\ntest "all" {\nfake_fetch("http://", Response("four"))\n', "web": 'route GET "/four" () -> str { return "four" }\nfn main() {\n    serve(port=int(args()[0]), data=args()[1])\n', "serve": BASE + 'let turns = 0\nevery 0.01 {\n    turns += 1\n    if turns > 2 { exit(0) }\n}\nfn main() {\n    serve(port=int(args()[0]), data=args()[1])\n'}[mode]
         out.append(head); owner += [None] * head.count("\n")
         for k, m in enumerate(mains): out.append(m); owner += [k] * m.count("\n")
         out.append("}\n"); return "".join(out), owner
@@ -253,10 +289,14 @@ class Runner:
             if os.path.exists(exe): os.unlink(exe)
             rc, out, err = self.sh([self.zepto, "build", *(["--release"] if self.a.release else []), *(["--target", self.a.target] if self.a.target else []), "main.zepto", "-o", "main.exe"], 600)
             if rc == 0 and not os.path.exists(exe): return {}, {}, "no program"
-            if rc == 0:
+            if rc == 0 and mode == "web": rc, out, err = self.web(exe, items)
+            elif rc == 0:
                 data = os.path.join(self.work, "data")
-                if mode == "serve": self.fresh(data)
-                rc, out, err = self.sh([exe] + ([str(20000 + os.getpid() % 20000), data] if mode == "serve" else []), 60); err = err or f"exit {rc}"
+                for again in range(3):  # under emulation about one start in 200 falls over: only what comes three times counts
+                    if mode == "serve": self.fresh(data)
+                    rc, out, err = self.sh([exe] + ([str(self.port), data] if mode == "serve" else []), 60); err = err or f"exit {rc}"
+                    if rc == 0 or not self.a.target: break
+                    self.count["started again"] += 1
         errors = {}
         for m in re.finditer(r"main\.zepto:(\d+):\d+: error: (.*)", out + err):
             k = owner[int(m[1]) - 1] if int(m[1]) <= len(owner) else None
@@ -284,10 +324,11 @@ class Runner:
         """[(body, place, right, got)] of all items whose line is not the right one"""
         bad = []
         native = self.a.release or self.a.target
-        for mode in ("run", "test", "serve"):
+        for mode in ("run", "test", "test only", "serve"):
             part = [(b, p) for b, p in items if PLACES[p][1] == mode]
-            if mode == "run" and self.flip and not native: mode = "test"  # the same, called from a test
-            if mode == "test" and (self.a.release or self.a.target): continue
+            if mode == "test" and (self.flip or native): mode = "web"
+            if mode == "run" and self.flip and not native or mode == "test only" and not native: mode = "test"  # the same, called from a test
+            if mode == "test only": continue
             for (b, p), r in zip(part, self.results(part, mode)):
                 self.count["compared"] += 1
                 if r == b.line: continue
@@ -377,6 +418,7 @@ def shorten(run, b, p, seconds=60):
     return best, last.get(p)
 
 def main():
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # a program that dies under emulation would leave a gigabyte behind, each time
     ap = argparse.ArgumentParser(); ap.add_argument("package"); ap.add_argument("work"); ap.add_argument("--minutes", type=float, default=1); ap.add_argument("--seed", type=int, default=1); ap.add_argument("--bodies", type=int, default=12)
     ap.add_argument("--only"); ap.add_argument("--without"); ap.add_argument("--release", action="store_true"); ap.add_argument("--target"); ap.add_argument("--mask", action="store_true"); ap.add_argument("--show", type=int, default=6); ap.add_argument("--seconds", type=float, default=40)
     a = ap.parse_args(); a.package = os.path.abspath(a.package); Body.mask = a.mask; run = Runner(a); rand = random.Random(a.seed); end = time.time() + a.minutes * 60
@@ -393,21 +435,21 @@ def main():
         # a body the compiler refuses in a plain function says something about this generator, not about a place
         plain = {id(b): r for b, _, _, r in run.test([(b, "function") for b in batch])}; items = []
         for b in batch:
-            r = plain.get(id(b))
+            r = plain.get(id(b)); inner = any(has(b.b[q], w) for q in ("stmts", "x") for w in ("fn", "pass", "sortk")) and rand.random() < 0.97
             if isinstance(r, tuple) and r[0] == "refused": trouble += 1; continue
-            bodies += 1; items += [(b, p) for p in chosen if p != "function" and b.fits(PLACES[p][2])]
+            bodies += 1; items += [(b, p) for p in chosen if p != "function" and b.fits(PLACES[p][2]) and not (inner and "default" in p and p != "variables as default parameters")]  # refused, and dear to find out
             if r is not None: kinds.setdefault(("function", r[0] if isinstance(r, tuple) else "wrong"), []).append((b, r))
         for _, p in items: per[p] += 1
         for b, p, _, r in run.test(items):
             if not known(p, r): kinds.setdefault((p, r[0] if isinstance(r, tuple) else "wrong"), []).append((b, r))
-    print(f"{bodies} bodies in {len(chosen)} places, {run.count['compared']} outputs compared with Python, {run.count['programs']} programs, {trouble} bodies refused everywhere")
+    print(f"{bodies} bodies in {len(chosen)} places, {run.count['compared']} outputs compared with Python, {run.count['programs']} programs, {trouble} bodies refused everywhere" + (f", {run.count['started again']} started again" if run.count['started again'] else ""))
     for (p, m), n in run.refused.most_common(14): print(f"  refused {n:4} {p}: {m}")
     shown = 0
     for (p, kind), l in sorted(kinds.items(), key=lambda x: (x[0][1] == "refused", -len(x[1]))):
         print(f"FIND {kind}: {p}: {len(l)} of {per[p] or bodies} bodies")
         if shown >= a.show: continue
         shown += 1; b, r = min(l, key=lambda x: size(x[0].b["stmts"])); b, got = shorten(run, b, p, a.seconds)
-        t, m = PLACES[p][0](0, b); print("    " + (B.indent(t) + B.indent(m)).replace("\n", "\n    ").rstrip()); print(f"    right: {b.line}\n    got:   {got if got else 'not again: ' + str(r)}")
+        t, m = PLACES[p][0](0, b); t, m = asked(0, m, t, "test") if isinstance(m, tuple) else (t, m); print("    " + (B.indent(t) + B.indent(m)).replace("\n", "\n    ").rstrip()); print(f"    right: {b.line}\n    got:   {got if got else 'not again: ' + str(r)}")
     print("PLACES NOTHING TESTED" if not bodies else "PLACES WRONG" if kinds else "PLACES OK"); sys.exit(2 if not bodies else 1 if kinds else 0)
 
 if __name__ == "__main__": main()

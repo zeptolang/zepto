@@ -585,7 +585,7 @@ def plain(T):
             PAIR: ("pair", PAIR, ("lit", INT, 0), ("lit", STR, ""), ("list", LI)), KIND: ("kind", KIND, "Nil")}[T]
 
 class Make:
-    def __init__(self, rand, size): self.r, self.size, self.names, self.scopes, self.loop, self.ret, self.count = rand, size, {}, [{}], 0, None, 0
+    def __init__(self, rand, size): self.r, self.size, self.names, self.scopes, self.loop, self.ret, self.count, self.floor = rand, size, {}, [{}], 0, None, 0, 0
 
     # names
     def new(self, T, hide=True):
@@ -685,11 +685,12 @@ class Make:
 
     def inside(self, f, loop=None, ret="same"):
         """f in a scope of its own; loop and ret: what break and return may do there"""
-        old = self.loop, self.ret; self.scopes.append({})
+        old = self.loop, self.ret, self.floor; self.scopes.append({})
+        if loop == 0 and ret not in (None, "same"): self.floor = len(self.scopes) - 2  # the body of a function, below it its parameters
         if loop is not None: self.loop = loop
         if ret != "same": self.ret = ret
         try: return f()
-        finally: self.scopes.pop(); self.loop, self.ret = old
+        finally: self.scopes.pop(); self.loop, self.ret, self.floor = old
 
     def valued(self, T, d, n=None): return (self.stmts(self.r.randint(0, 3) if n is None else n, d - 1), self.e(T, d - 1))
 
@@ -765,7 +766,9 @@ class Make:
 
     def change(self, d):
         """an assignment to something that is there"""
-        r = self.r; all_ = [(i, t) for i, t, k in self.visible().values() if k == "var"]
+        r = self.r; own = {i for s in self.scopes[max(0, self.floor):] for i, _, _ in s.values()}
+        # an int? that a function value sets to none, after it was seen with a value outside, is an error when it runs: "the value is none"
+        all_ = [(i, t) for i, t, k in self.visible().values() if k == "var" and (t != OPT or i in own)]
         if not all_: return ("do", ("call", INT, "tick", self.e(INT, d)))
         i, T = r.choice(all_); v = ("var", T, i); E = lambda t: self.e(t, d); way = r.random()
         if way < 0.35: return ("set", v, E(T))

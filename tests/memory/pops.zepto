@@ -3,13 +3,14 @@
 fn main() {
     let nums: {int: int} = {}
     let texts: {int: str} = {}
+    let kept = [f"{i}" for i in range(300000)]  # what is popped stays alive, or there would be room for the squeezed map
     for i in range(300000) {
         nums[i] = i * 3
     }
     for i in range(300000) {
-        texts[i] = f"{i}"
+        texts[i] = kept[i]
     }
-    nums.pop(0)  # this map knows already which entries are gone: it needs memory only when it is squeezed
+    nums.pop(0)  # a map needs memory only when it is squeezed
     let gone = 1
     let failed = [0, 0]
     let hold: [str] = []
@@ -60,6 +61,9 @@ fn main() {
         } else {
             wrong += 1
         }
+    }
+    for i in range(300000) {
+        if kept[i] != f"{i}" { wrong += 1 }
     }
     print(f"{failed} {wrong} {seen + gone} {len(nums) + len(texts) + gone}")
 }

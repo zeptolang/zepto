@@ -199,19 +199,13 @@ fn expr_data(g: NG, e: Expr, t: Type) -> NVal {
             }
             let a = g.operands(all_xs)
             let m = new_map(g, t)
-            let i = 0
-            while i < len(a) {
-                g.rt("map_set", none, [m, g.word(a[i]), g.word(a[i + 1])])
-                i += 2
-            }
+            fill_map(g, m, t, a)
             return NVal(m, t)
         }
         SetLit(_, xs) => {
             let a = g.operands(xs)
             let m = new_map(g, t)
-            for x in a {
-                g.rt("set_add", none, [m, g.word(x)])
-            }
+            fill_map(g, m, t, a)
             return NVal(m, t)
         }
         Unwrap(_, x) => return own(g, e, g.c.borrowed.get(expr_key(e), false), g.unwrap(g.expr(x)))

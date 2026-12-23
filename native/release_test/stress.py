@@ -45,7 +45,7 @@ static __attribute__((noinline)) void grow(List *l, i64 need) {
         ("void list_clear(List *l) {\n    if (in_place(l)) place_left(l);\n", "void list_clear(List *l) {\n    spoil(l);\n"))
     # a place that is given back though nothing was made in it (ZEPTO_ESCAPE=check fills it with 0xDE at the start)
     change("escape.c", ("void list_drop_full(List *l) {\n", 'void list_drop_full(List *l) {\n    if (l->cap < 0) failc("list_drop: nothing was made here");\n'))
-    change("map.c", ("void map_drop_full(Map *m) {\n", 'void map_drop_full(Map *m) {\n    if (m->n == 0xDEDEDEDE && m->cap == 0xDEDEDEDE) failc("map_drop: nothing was made here");\n'))
+    change("map.c", ("void map_drop_full(Map *m) {\n", 'void map_drop_full(Map *m) {\n    if (m->both == 0xDEDEDEDEDEDEDEDE) failc("map_drop: nothing was made here");\n'))
     change("rt.h", ("if (size >= 128) rt_free_block(p, size);", "if (size >= 16) rt_free_block(p, size);"))
     s = open(f"{d}/store.c").read(); open(f"{d}/store.c", "w").write("#define STORE_POISON\n" + s)
     out = os.path.abspath(sys.argv[1])

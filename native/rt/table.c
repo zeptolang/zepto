@@ -20,17 +20,6 @@ extern i64 rt_caught_status, rt_caught_has;
 _Noreturn void failStatus(i64 status, Str *msg);
 List *list_copy(List *l);
 void *map_copy(void *m);
-typedef struct Map { // the struct in map.c
-    i64 count;
-    u32 n, cap;
-    void *es, *idx, *dead;
-    Desc *kd;
-    u32 isize;
-    u8 how, pair, kkind, vkind;
-    u64 used;
-} Map;
-_Static_assert(__builtin_offsetof(Map, n) == 8 && __builtin_offsetof(Map, es) == 16 && __builtin_offsetof(Map, idx) == 24 && __builtin_offsetof(Map, dead) == 32 && __builtin_offsetof(Map, kd) == 40
-               && __builtin_offsetof(Map, isize) == 48 && __builtin_offsetof(Map, how) == 52 && __builtin_offsetof(Map, used) == 56 && sizeof(Map) == 64, "map.c");
 void *map_new(Desc *kd, i64 kkind, i64 vkind);
 i64 map_next(void *m, i64 i, i64 n);
 u64 map_key(void *m, i64 i);
@@ -204,11 +193,11 @@ u64 value_copy(Desc *root_d, u64 root_v) {
                 *w.dst = (u64)map_copy(from);
                 break;
             }
-            Map *to = map_new(from->kd, from->kkind, from->vkind);
+            Map *to = map_new(map_kd(from), map_kkind(from), map_vkind(from));
             *w.dst = (u64)to;
             if (from->count > 0) {
-                u64 *ks = rt_alloc(8 * from->count, from->kkind);
-                u64 *vs = d->kind == K_MAP ? rt_alloc(8 * from->count, from->vkind) : 0;
+                u64 *ks = rt_alloc(8 * from->count, map_kkind(from));
+                u64 *vs = d->kind == K_MAP ? rt_alloc(8 * from->count, map_vkind(from)) : 0;
                 copy_push(&st, (CopyWork){0, (u64)from->count, (u64 *)to, ks, vs});
                 i64 k = 0;
                 for (i64 i = map_next(from, 0, from->count); i >= 0; i = map_next(from, i + 1, from->count), k++) {
@@ -741,7 +730,7 @@ static void rule_push_val(RuleStack *s, Desc *d, u64 v) {
         limit = ((List *)v)->len;
         break;
     case K_MAP:
-        limit = *(i64 *)v;
+        limit = map_len((void *)v);
         break;
     default:
         return;

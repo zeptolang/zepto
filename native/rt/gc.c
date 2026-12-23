@@ -585,6 +585,10 @@ static bool arena_grow(i64 h, u64 used) {
     return true;
 }
 
+u64 rt_gives(u64 size) {
+    return rt_arena_on ? size : size <= MAX_SMALL ? class_size[class_of[(size + 7) >> 3]] : (size + PAGE - 1) & ~(u64)(PAGE - 1);
+}
+
 static void *alloc_heap(u64 size, int kind) {
     if (size > MAX_SMALL) return large(size, kind);
     u64 c = class_of[(size + 7) >> 3];
@@ -811,6 +815,7 @@ static void build_slot_table(void) {
     u64 _w = (w_); \
     u64 _d = _w - lo; \
     if (_d >= span) break; \
+    if (_w - (u64)p < (u64)end - (u64)p) break; /* the header of a list or map that lies in the same struct */ \
     u64 _entry = sa[_d >> SLOT_SHIFT]; \
     if (!_entry) break; \
     Arena *_a; \

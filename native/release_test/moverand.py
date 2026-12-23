@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Random programs that hand lists around: functions that take, keep, change and return them, loops, early ends, errors that
-are caught, constructors that get a variable which is read again or not. A list goes into a struct with its header only if
-nobody uses the old one afterwards (compiler/ir/owned.zepto); a mistake there gives two headers for the same elements. An
-interpreter here says what must be printed.
+"""Random programs that hand lists, maps or sets around: functions that take, keep, change and return them, loops, early ends, errors that
+are caught, constructors that get a variable which is read again or not. A list or a map goes into a struct with its header only
+if nobody uses the old one afterwards (compiler/ir/owned.zepto); a mistake there gives two headers for the same elements. An
+interpreter here says what must be printed. MODE=list, map or set: only these (else a program has one of the three).
 usage: moverand.py ZC RTDIR [SEED] [PROGRAMS] [all]     as aliasrand.py"""
-import random, randrun
+import os, random, randrun
 
 
 class Leave(Exception):
@@ -18,15 +18,25 @@ class S:
     def __init__(self, k, fields): self.k, self.f = k, fields
 
 
+# How each of them is written, from a list of numbers, and the value that the interpreter has for it.
+def plain(xs): return str(xs), list(xs)
+def pairs(xs): return '{' + ', '.join(f'{x}: {x + 1}' for x in xs) + '}', {x: x + 1 for x in xs}
+def group(xs): return '{' + ', '.join(map(str, xs)) + '}' if xs else 'set()', dict.fromkeys(xs)
+MODES = {'list': ('[int]', plain), 'map': ('{int: int}', pairs), 'set': ('{int}', group)}
+
+
 class Gen:
     """Statements and expressions are pairs: the text, and a function that does the same with `env`, the variables."""
 
     def __init__(self, seed):
         r = self.r = random.Random(seed)
+        self.mode = os.environ.get('MODE') or r.choice(['list', 'map', 'map', 'set'])
+        self.type, self.new = MODES[self.mode]
         self.structs = {f'S{i}': [f'f{j}' for j in range(r.randint(1, 3))] for i in range(r.randint(1, 2))}
         self.heavy = {k: r.random() < .3 for k in self.structs}  # a text in the struct
         self.fns = {}  # name: (parameters, result, body)
         self.sigs = {f'g{i}': ([r.choice(['L', 'L', 'S0']) for _ in range(r.randint(1, 3))], r.choice(['L', 'L', 'S0', ''])) for i in range(r.randint(2, 5))}
+        self.helped = r.choice([0, .3, .8])
         self.leaky = r.random() < .2  # fields are given away
         self.slips = r.choice([0, 1, 1, 1, 1, 2, 999])  # how often a list that was handed on is used again: mostly once, for more hide each other
         self.hot = None  # the list of the last slip: what follows changes it and looks at it
@@ -70,20 +80,28 @@ class Gen:
         elif own and k < .4 and (w := self.hand_on(vs, t)): return w, lambda e: e[w]
         elif self.leaky and k < .5 and [n for u, n in vs if u in self.structs]:
             u, v = r.choice([x for x in vs if x[0] in self.structs]); f = r.choice(self.structs[u]); return f'{v}.{f}', lambda e: e[v].f[f]
-        elif own and k < .55: v = r.choice(own); return f'{v}[1:]', lambda e: e[v][1:]
-        elif own and k < .6: v = r.choice(own); return f'({v} + [4])', lambda e: e[v] + [4]
+        elif own and k < .55:
+            v = r.choice(own)
+            if self.mode == 'list': return f'{v}[1:]', lambda e: e[v][1:]
+            return (f'{{q: y for q, y in {v}.items() if q % 2 == 0}}' if self.mode == 'map' else f'{{q for q in {v} if q % 2 == 0}}'), lambda e: {q: y for q, y in e[v].items() if q % 2 == 0}
+        elif own and k < .6:
+            v = r.choice(own)
+            if self.mode == 'list': return f'({v} + [4])', lambda e: e[v] + [4]
+            return f'{v}.copy()', lambda e: dict(e[v])
         elif own and k < .65 and deep < 2:
             c = self.cond(vs); before = set(self.gone); a = self.value(t, vs, deep + 1); after = self.gone; self.gone = before; b = self.value(t, vs, deep + 1); self.gone |= after
-            return f'(if {c[0]} {{ {a[0]} }} else {{ {b[0]} }})', lambda e: a[1](e) if c[1](e) else b[1](e)
+            x, y = [f'({t})' if t[0] == '{' else t for t in (a[0], b[0])]  # a block that holds only a map or a set may be read as another block
+            return f'(if {c[0]} {{ {x} }} else {{ {y} }})', lambda e: a[1](e) if c[1](e) else b[1](e)
         fs = [f for f, (_, u) in self.sigs.items() if u == t]
         if fs and k > .72 and deep < 2: return self.call(r.choice(fs), vs, deep)
         if t in self.structs: return self.make(t, vs, deep)
         xs = [r.randint(0, 99) for _ in range(r.randint(0, 4))]
-        return str(xs), lambda e: list(xs)
+        return self.new(xs)[0], lambda e: self.new(xs)[1]
 
     def make(self, t, vs, deep):
         a = [self.value('L', vs, deep + 1) for _ in self.structs[t]]; fs = self.structs[t]
-        return f'{t}({", ".join(x[0] for x in a)})', lambda e: S(t, dict(zip(fs, [x[1](e) for x in a])))
+        by = f'new{t}' if self.r.random() < self.helped else t  # by a function that does nothing else: the parameters move on into the struct
+        return f'{by}({", ".join(x[0] for x in a)})', lambda e: S(t, dict(zip(fs, [x[1](e) for x in a])))
 
     def call(self, f, vs, deep=0):
         a = [self.value(t, vs, deep + 1) for t in self.sigs[f][0]]
@@ -119,7 +137,7 @@ class Gen:
         last = self.value(res, vs) if res else None
         lines = [f'    if d <= 0 {{ return{" " if res else ""}{first[0]} }}'] + text + ([f'    return {last[0]}'] if last else [])
         self.fns[name] = (ps, self.do([stop, body]), last[1] if last else None)
-        types = {'L': '[int]'}
+        types = {'L': self.type}
         head = ', '.join(f'{p}: {types.get(t, t)}' for p, t in zip(ps, ts))
         self.fns[name] += (f'fn {name}({head}{", " if ps else ""}d: int){" -> " + types.get(res, res) if res else ""} {{\n' + '\n'.join(lines) + '\n}',)
         self.fns[name], self.text = self.fns[name][:3], getattr(self, 'text', []) + [self.fns[name][3]]
@@ -141,7 +159,7 @@ class Gen:
             def go(e): e[n] = f(e)
             return go
         if k < .16 or not own:
-            n = self.name('v'); x = self.value('L', vs); vs.append(('L', n)); return [f'{pad}let {n}: [int] = {x[0]}'], bind(n, x[1])
+            n = self.name('v'); x = self.value('L', vs); vs.append(('L', n)); return [f'{pad}let {n}: {self.type} = {x[0]}'], bind(n, x[1])
         if k < .34:
             t = r.choice(list(self.structs)); n = self.name('s'); x = self.make(t, vs, 0); vs.append((t, n)); to = bind(n, x[1])
             if r.random() < .5: return [f'{pad}let {n} = {x[0]}'], to
@@ -153,8 +171,14 @@ class Gen:
             if self.hot in own and r.random() < .6: n = self.hot; m = 9; p, get = n, lambda e: e[n]
             elif objs and r.random() < .5: t, n = r.choice(objs); f = r.choice(self.structs[t]); p, get = f'{n}.{f}', lambda e: e[n].f[f]
             else: n = r.choice(own); p, get = n, lambda e: e[n]
-            def push(e): l = get(e); self.tick(m); l.extend([c] * m)
-            return [f'{pad}for _ in range({m}) {{ {p}.append({c}) }}'], push
+            less = self.mode != 'list' and r.random() < .3
+            def push(e):
+                l = get(e); self.tick(m)
+                if self.mode == 'list': l.extend([c] * m)
+                elif less: [l.pop(q, None) for q in range(m)]
+                else: l.update((c + q, q if self.mode == 'map' else None) for q in range(m))
+            what = f'{p}.append({c})' if self.mode == 'list' else (f'{p}.pop(q, 0)' if self.mode == 'map' else f'{p}.discard(q)') if less else f'{p}[{c} + q] = q' if self.mode == 'map' else f'{p}.add({c} + q)'
+            return [f'{pad}for {"_" if self.mode == "list" else "q"} in range({m}) {{ {what} }}'], push
         if k < .7:
             t, n = ('L', self.hot) if self.hot in own and r.random() < .4 else r.choice([v for v in vs if v[0] != 'I' and v[1] not in self.gone])
             def show(e): x = e[n]; self.tick(len(self.out) > 300 and 9999); self.out.append(self.show(x))
@@ -215,7 +239,7 @@ class Gen:
         def body(e):
             a0[1](e); s = S(t, dict(zip(self.structs[t], [x[1](e) for x in a]))); self.all[t].append(s); a1[1](e)
             if c[1](e): raise Leave('fail')
-            if new: e[v] = [k]
+            if new: e[v] = self.new([k])[1]
         def go(e):
             for x in range(m):
                 e[i] = x; self.tick()
@@ -229,22 +253,23 @@ class Gen:
                     if y.how != 'continue': raise
         q = pad + '        '
         return ([f'{pad}for {i} in range({m}) {{', f'{pad}    try {{'] + a0[0] + [f'{q}all{t}.append({t}({", ".join(x[0] for x in a)}))'] + a1[0]
-                + [f'{q}if {c[0]} {{ fail("again") }}'] + ([f'{q}{v} = [{k}]'] if new else []) + [f'{pad}    }} catch _ {{'] + a2[0] + [f'{pad}    }}', f'{pad}}}']), go
+                + [f'{q}if {c[0]} {{ fail("again") }}'] + ([f'{q}{v} = {self.new([k])[0]}'] if new else []) + [f'{pad}    }} catch _ {{'] + a2[0] + [f'{pad}    }}', f'{pad}}}']), go
 
     def show(self, x):
-        if not isinstance(x, S): return str(x)
-        return x.k + '(' + ', '.join([f'{f}={v}' for f, v in x.f.items()] + (["note='n'"] if self.heavy[x.k] else [])) + ')'
+        if not isinstance(x, S): return str(x) if self.mode != 'set' else '{' + ', '.join(map(str, x)) + '}' if x else 'set()'
+        return x.k + '(' + ', '.join([f'{f}={self.show(v)}' for f, v in x.f.items()] + (["note='n'"] if self.heavy[x.k] else [])) + ')'
 
     def program(self):
         self.steps, self.out, self.all = 0, [], {k: [] for k in self.structs}
         end = ''
-        try: self.main[1]({'xs': [1, 2, 3], 'd': 3})
+        try: self.main[1]({'xs': self.new([1, 2, 3])[1], 'd': 3})
         except Leave as x: end = x.how
         for k, xs in self.all.items(): self.out += [self.show(x) for x in xs]
-        head = [f'struct {k} {{ ' + ', '.join([f'{f}: [int]' for f in fs] + (['note: str = "n"'] if self.heavy[k] else [])) + ' }' for k, fs in self.structs.items()]
+        head = [f'struct {k} {{ ' + ', '.join([f'{f}: {self.type}' for f in fs] + (['note: str = "n"'] if self.heavy[k] else [])) + ' }' for k, fs in self.structs.items()]
+        head += [f'fn new{k}({", ".join(f"{f}: {self.type}" for f in fs)}) -> {k} {{ return {k}({", ".join(fs)}) }}' for k, fs in self.structs.items()]
         head += [f'let all{k}: [{k}] = []' for k in self.structs] + ['let count = 0'] + self.text
         tail = [f'    for x in all{k} {{ print(x) }}' for k in self.structs]
-        body = ['fn work() {', '    let xs = [1, 2, 3]', '    let d = 3'] + self.main[0] + ['}', 'fn main() {', '    try { work() } catch _ {}'] + tail + ['}', '']
+        body = ['fn work() {', f'    let xs = {self.new([1, 2, 3])[0]}', '    let d = 3'] + self.main[0] + ['}', 'fn main() {', '    try { work() } catch _ {}'] + tail + ['}', '']
         return '\n'.join(head + body), ''.join(x + '\n' for x in self.out)
 
 
@@ -255,4 +280,4 @@ def program(seed):
         except (TooLong, RecursionError): k += 1
 
 
-if __name__ == '__main__': randrun.main(program, r'call void @"?list_put"?\(', 'lists that were moved into structs')
+if __name__ == '__main__': randrun.main(program, r'call void @"?(?:list|map)_put"?\(', 'lists, maps or sets that were moved into structs')

@@ -8,9 +8,8 @@
 #include <sys/resource.h>
 #include <time.h>
 
-#include "../desc.h"
+#include "../map.h"
 
-typedef struct Map Map;
 Map *map_new(Desc *kd, i64 kkind, i64 vkind);
 i64 map_has(Map *m, u64 k);
 u64 *map_find(Map *m, u64 k);
@@ -45,7 +44,6 @@ i64 set_issubset(Map *s, Map *o);
 i64 set_issuperset(Map *s, Map *o);
 i64 eqSet(Map *a, Map *b);
 Str *showInt(i64 v);
-static inline i64 map_len(Map *m) { return *(i64 *)m; }
 
 #ifdef __APPLE__
 i64 rt_os = 1;
@@ -123,6 +121,7 @@ void *rt_alloc(u64 size, int kind) {
     else host_scan += size;
     return calloc(1, size ? size : 1);
 }
+u64 rt_gives(u64 size) { return size < 128 ? size : (size + 63) & ~63ull; }
 void rt_free_block(void *p, u64 size) { (void)size, free(p); }
 bool rt_plenty(u64 bytes) { (void)bytes; return true; } // for the sort of list.c
 void rt_gc(void) {}

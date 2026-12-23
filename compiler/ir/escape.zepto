@@ -35,7 +35,7 @@ let esc_rules_text = """
 strCat T.. | rt_cat T.. | strCatN T]. | strConcatN T]. | showInt T. | fmtInt T..... | fmtStr T..... | strSlice T...... | strSub T...
 strRepeat T.. | str_strip T. | str_next_line T.. | str_ljust T.. | str_rjust T..
 list_new L... | list_for L.... | list_more -... | list_cut -..
-map_new M... | map_next -... | map_next_live -.. | map_key -.. | map_val -.. | map_keys -. | map_values -.. | mapItems -. | map_update -.. | map_copy -. | eqMap -... | eqSet -.. | map_clear -.
+map_empty M.. | map_next -... | map_next_live -.. | map_key -.. | map_val -.. | map_keys -. | map_values -.. | mapItems -. | map_update -.. | map_copy -. | eqMap -... | eqSet -.. | map_clear -. | map_put -.. | map_room -..
 set_union -.. | set_intersection -.. | set_difference -.. | set_symmetric -.. | set_update -.. | set_copy -. | set_pop -. | set_issubset -.. | set_issuperset -..
 list_push -.k | list_pop -. | list_popAt -.. | list_popFront -. | list_insert -..k | list_extend -.. | list_clear -. | list_copy -. | list_reverse -. | reversed -.
 listSlice -...... | listConcat -.. | listRepeat -.. | sortList -... | sorted -... | sortByKeys -.... | bestByKeys -...
@@ -59,7 +59,7 @@ let ESC_TEXT = 1
 let ESC_BIG = 2
 let ESC_LIST = 4   # and more than that: it can change, so it has no copies. If it is kept anywhere, it has no place at all
 let ESC_MAP = 8
-let ESC_WORDS = [0, 8, 6, 0, 12, 0, 0, 0, 20]  # of a place
+let ESC_WORDS = [0, 8, 6, 0, 12, 0, 0, 0, 16]  # of a place
 let ESC_FRAME_MAX = 256    # words for places in one frame
 let ESC_DEEP_MAX = 16      # in one that can call itself, and one more for 32 instructions: recursion must not get much shallower
 
@@ -1301,7 +1301,7 @@ fn esc_rewrite(s: EscFn, fns: [EscFn], check: bool) {
         return put(like, "call", true, 0, if kinds == ESC_TEXT { "text_own" } else { "big_own" }, [r])
     }
     let spoil = (like: Ins, from: int, n: int) => {
-        let bad = put(like, "const", true, -2387225703656530210, "", [])
+        let bad = put(like, "const", true, -2459565876494606883, "", [])  # 0xdd...: a map with this as its last word has an index (map.h), so map_drop reads at its entries and fails
         let at = put(like, "frame", true, from, "", [])
         for x in range(n) {
             let i = Ins("store", a=at, c=bad, imm=8 * x, size=8)
@@ -1310,8 +1310,8 @@ fn esc_rewrite(s: EscFn, fns: [EscFn], check: bool) {
             out.append(i)
         }
     }
-    let empty = (like: Ins, from: int) => {  # the word of a list or a map that says how much room it has
-        let i = Ins("store", a=put(like, "frame", true, from, "", []), c=put(like, "const", true, 0, "", []), imm=8, size=8)
+    let empty = (like: Ins, from: int, list: bool) => {  # the word of a list or a map that says how much room it has
+        let i = Ins("store", a=put(like, "frame", true, from, "", []), c=put(like, "const", true, 0, "", []), imm=if list { 8 } else { 24 }, size=8)
         i.line = like.line
         i.file = like.file
         out.append(i)
@@ -1332,7 +1332,7 @@ fn esc_rewrite(s: EscFn, fns: [EscFn], check: bool) {
             put(like, "call", false, 0, drops[p], [put(like, "frame", true, lists[p], "", [])])
             if check {
                 spoil(like, lists[p], ESC_WORDS[if drops[p] == "list_drop" { ESC_LIST } else { ESC_MAP }])
-                empty(like, lists[p])
+                empty(like, lists[p], drops[p] == "list_drop")
             }
         }
     }
@@ -1340,7 +1340,7 @@ fn esc_rewrite(s: EscFn, fns: [EscFn], check: bool) {
         out = []
         if at == 0 {
             for p, w in enumerate(lists) {
-                if ends.blank[p] { empty(b.ins[0], w) } elif check { spoil(b.ins[0], w, ESC_WORDS[if drops[p] == "list_drop" { ESC_LIST } else { ESC_MAP }]) }
+                if ends.blank[p] { empty(b.ins[0], w, drops[p] == "list_drop") } elif check { spoil(b.ins[0], w, ESC_WORDS[if drops[p] == "list_drop" { ESC_LIST } else { ESC_MAP }]) }
             }
         }
         # Given back before the next call, not at once: the instructions between a call and the use of what it gave, or between a check

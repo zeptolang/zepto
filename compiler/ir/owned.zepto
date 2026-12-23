@@ -7,7 +7,8 @@
 # 1. Is every list that a constructor copies into the struct (list_put) OWNED there? Afterwards two headers would lead to
 #    the same elements, and the one that grows gives them back to the heap: nobody may ever use the old one again.
 # 2. Does a list of the field stay QUIET, so that nobody keeps it who does not hold the struct? Its address keeps the
-#    whole struct alive, with all it leads to. (Not asked if the struct holds nothing else but numbers.)
+#    whole struct alive, with all it leads to. (Not asked if the struct holds nothing else but numbers.) Nor may a function
+#    go on with the list alone while others work, when it got the struct from a call and has let go of it: own_outlives.
 #
 # The registers of a function that are joined by `mov` are a class; what is said is said of classes, by one of them.
 #   a TAKE    an instruction after which somebody else may hold the list of a register: it is stored, returned, or given
@@ -451,6 +452,50 @@ fn own_fresh(o: Owning, f: OwnFact, by: int) -> bool {
     return true
 }
 
+# own_outlives says whether a function still needs the field whose address `i` takes at a call that may need much memory, when
+# nothing in it leads to the struct any more: `for k, v in load().index.items() { work(k) }`. This is asked only of a struct
+# that comes from a call: one that was found in a list or a field is held there.
+fn own_outlives(o: Owning, s: OwnFn, i: Ins) -> bool {
+    let field = own_root(s, i.dst)
+    let whole = own_root(s, i.a)
+    if any([own_root(s, r) == whole for r in s.f.params]) { return false }
+    let reads: {int: int} = {}  # of an instruction: 1 the field, 2 the struct
+    let writes: {int: int} = {}
+    for k, c in enumerate([field, whole]) {
+        let p = s.head[c]
+        while p >= 0 {
+            let n = s.at[p]
+            if s.slot[p] != OWN_DEF {
+                reads[n] = (reads.get(n) ?? 0) | 1 << k
+            } elif s.ins[n].op != "mov" {
+                if k == 1 and s.ins[n].op != "call" { return false }
+                writes[n] = (writes.get(n) ?? 0) | 1 << k
+            }
+            p = s.next[p]
+        }
+    }
+    let live = [0] * len(s.ends)  # at the start of a block
+    let again = true
+    while again {
+        again = false
+        o.work += len(s.ends)
+        if o.work > OWN_WORK { return false }
+        for k in range(len(s.ends) - 1, -1, -1) {
+            let x = own_out(s, live, 0, k)
+            for n in range(s.ends[k] - 1, (if k == 0 { 0 } else { s.ends[k - 1] }) - 1, -1) {
+                let j = s.ins[n]
+                x = x & ~(writes.get(n) ?? 0) | (reads.get(n) ?? 0)
+                if x == 1 and j.op == "call" and (j.sym in o.known or (o.rules.get(j.sym) ?? "").startswith("N")) { return true }
+            }
+            if x != live[k] {
+                live[k] = x
+                again = true
+            }
+        }
+    }
+    return false
+}
+
 # settle decides which fields lie inside, and gives the instructions that lower noted their final form.
 fn settle(g: NG) {
     let e = g.embedded
@@ -474,9 +519,13 @@ fn settle(g: NG) {
             puts.append((p, n))
         }
     }
+    let outlived: {str} = set()
     for u in e.uses {
         let k = o.known.get(u.f.name)
-        if k != none and u.key in heavy { asked.append((u.key, own_number(o, OWN_QUIET, k, own_root(own_fn(o, k), u.i.dst)))) }
+        if k != none and u.key in heavy {
+            asked.append((u.key, own_number(o, OWN_QUIET, k, own_root(own_fn(o, k), u.i.dst))))
+            if u.key not in outlived and own_outlives(o, own_fn(o, k), u.i) { outlived.add(u.key) }
+        }
     }
     own_solve(o)
     for x in puts {
@@ -484,7 +533,7 @@ fn settle(g: NG) {
         p.again = o.facts[x.1].again
         if o.facts[x.1].holds { own_direct(own_fn(o, o.known[p.f.name]), p.call) }
     }
-    place_fields(g, {x.0 for x in asked if not o.facts[x.1].holds})
+    place_fields(g, {x.0 for x in asked if not o.facts[x.1].holds} | outlived)
 }
 
 # own_constant says whether a register is always the same number or address.

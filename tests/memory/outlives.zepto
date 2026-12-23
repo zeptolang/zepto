@@ -1,0 +1,50 @@
+# A map, a set or a list that is read out of a struct does not keep the rest of the struct in memory (run by outlives.py).
+struct Loaded {
+    index: {int: int}
+    names: {str}
+    ids: [int]
+    data: [int]
+}
+
+fn load() -> Loaded {
+    let data = [0] * 5000000
+    let index: {int: int} = {}
+    let names: {str} = set()
+    let ids: [int] = []
+    for i in range(10) {
+        index[i] = i * i
+        names.add(f"n{i}")
+        ids.append(i)
+        data[i] = i
+    }
+    return Loaded(index, names, ids, data)
+}
+
+fn use(n: int) -> int {
+    let rest = [7] * 5000000
+    return n + len(rest)
+}
+
+fn with_map() {
+    let index = load().index
+    print(use(len(index)))
+    print(use(index[3]), index)
+}
+
+fn with_set() {
+    let names = load().names
+    print(use(len(names)))
+    print(use(1), names)
+}
+
+fn with_list() {
+    let ids = load().ids
+    print(use(len(ids)))
+    print(use(ids[3]), ids)
+}
+
+fn main() {
+    with_map()
+    with_set()
+    with_list()
+}

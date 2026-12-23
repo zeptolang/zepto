@@ -13,6 +13,7 @@
 #include "sys.h"
 #include "view.h"
 #include "wait.h"
+#include "jproc.h"
 #include "workers.h"
 
 #if defined(__SANITIZE_ADDRESS__)
@@ -140,11 +141,13 @@ typedef struct Route {
     RouteDef *d;
     List *parts; // of Str *
     i64 left, skipped, here; // webwork.h: how often a reader could not answer it, one after the other
-    bool large;               // once a reader had no memory for it
+    i64 large;                // until this moment, because a reader had no memory for it
 } Route;
 
 static Route *routes;
 static i64 nroutes;
+
+static void had_no_room(Route *r) { r->large = rt_now() + 1000000000; } // webwork.h: too_large
 
 // --- a request ---
 
@@ -785,7 +788,7 @@ enum { OUT_MAX = 1 << 20 }; // with more than this to be written, a connection i
 enum { CORO_STACK_SIZE = 4 << 20, CORO_GUARD = 1 << 16, CORO_RESERVE = 1 << 20, CORO_KEEP = 64 << 10, CORO_POOL_MAX = 64 };
 enum { CORO_COUNTS = 16 << 10 }; // what a stack counts for in the limit for memory: a route that waits has touched so much of it
 static i64 stacks; // that there are
-enum { TAG_LISTEN = 1, TAG_WAIT = 2, TAG_SIG = 3, TAG_DATA = 5, TAG_PEER = 7 };
+enum { TAG_LISTEN = 1, TAG_WAIT = 2, TAG_SIG = 3, TAG_DATA = 5, TAG_PEER = 7, TAG_BELL = 9 };
 enum { CORO_ROUTE = 0, CORO_EVERY = 1 };
 
 struct RespQ {
@@ -2668,12 +2671,12 @@ static _Noreturn void coro_main(void *arg) {
         rt_in_route = true;
         view_direct = view_on && (co->route->d->reads & ROUTE_READS);
         if (worker_me) clock_done();
-        if (worker_me && !view_look()) co->not_here = true;
+        if (worker_me) view_look();
         rt_not_here = worker_me ? web_not_here : 0;
 #ifdef ZEPTO_RUNTIME_TESTS
         pos_look();
 #endif
-        Answer *a = co->not_here ? 0 : attempt(co, co->route, co->req);
+        Answer *a = attempt(co, co->route, co->req);
         rt_in_route = false, rt_not_here = 0;
 #ifdef ZEPTO_RUNTIME_TESTS
         say_pos(a);
@@ -3344,17 +3347,19 @@ static bool serve_one(Conn *c) {
     co->req_http10 = req_http10;
     co->req_keep10 = req_keep10;
     c->active = co;
+    i64 began = workers_n ? rt_now() : 0;
     coro_enter(co);
     if (co->done) {
         bool not_here = co->not_here, no_room = co->no_room;
         coro_reap(co);
         if (!not_here) {
-            if (workers_n) r->left = 0, workers_did(DID_ANSWER);
+            if (workers_n) r->left = 0, workers_took(r - routes, rt_now() - began), workers_did(DID_ANSWER);
             return true;
         }
         r->left++, workers_did(DID_LEAVE);
         c->at = before.at, c->served = before.served, c->last_post = before.last_post, c->t0 = before.t0, c->idle_at = before.idle_at;
-        c->pass = 1, c->must = true, c->no_room = no_room, r->large |= no_room;
+        c->pass = 1, c->must = true, c->no_room = no_room;
+        if (no_room) had_no_room(r);
         return false;
     }
     // Route suspended (rt_wait / sleep / send): freeze pipelining on c until it finishes.
@@ -4120,24 +4125,10 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
     sigs(); // before the fork: clients can already connect, and who does may also stop the service
     workers_start(beside_main);
     if (worker_me) new_poll(), view_reader(worker_me), workers_hello();
-    if (workers_n) poll_peer(0, true);
-    if (L) {
-        EpollEvent ev = {1, TAG_LISTEN};
-        sc(21, 0, poll_fd, 1, listen_fd, (i64)&ev, 0, 0);
-    } else {
-        i64 e[4];
-        kev_u(e, listen_fd, -1, 1, TAG_LISTEN);
-        sc(0, 363, poll_fd, (i64)e, 1, 0, 0, 0);
-    }
+    if (workers_n) poll_peer(0, true), poll_reads(workers_bell(), TAG_BELL);
+    poll_reads(listen_fd, TAG_LISTEN);
     i64 data_fd = rt_data_fd ? rt_data_fd() : -1; // the journal process
-    if (data_fd >= 0 && L) {
-        EpollEvent ev = {1, TAG_DATA};
-        sc(21, 0, poll_fd, 1, data_fd, (i64)&ev, 0, 0);
-    } else if (data_fd >= 0) {
-        i64 e[4];
-        kev_u(e, data_fd, -1, 1, TAG_DATA);
-        sc(0, 363, poll_fd, (i64)e, 1, 0, 0, 0);
-    }
+    poll_reads(data_fd, TAG_DATA);
     main_gc_stack.hi = rt_stack_hi;
     main_gc_stack.saved_sp = 0;
     rt_gc_stack_add(&main_gc_stack);
@@ -4266,6 +4257,10 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             }
             if (tag == TAG_DATA) {
                 rt_data_news();
+                continue;
+            }
+            if (tag == TAG_BELL) {
+                memory_rung();
                 continue;
             }
             if ((tag & 3) == TAG_WAIT) {

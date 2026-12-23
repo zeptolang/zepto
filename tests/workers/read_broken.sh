@@ -32,7 +32,7 @@ try "a reader does not hold what it reads" slow_holds view.c '    at = version_h
 '
 try "what a dead reader held is not taken back" held workers.c '    reader_gone(i);
     if (stops) return;' '    if (stops) return;'
-try "without the template nobody takes it back" held webwork.h 'if (peer_fd(k) < 0) reader_gone(k);' ';'
+try "without the template nobody takes it back" held workers.c 'if (peers[i].fd < 0) reader_gone(i), jproc_ends(i, 0);' 'if (peers[i].fd < 0) jproc_ends(i, 0);'
 try "copies of rows stay when the version changes" "same seed" view.c '    forget_all(); // copies of rows of the version before' '    // copies of rows of the version before'
 try "each process has its own hashes" tokens map.c '    if (!seed[1]) make_seed();
     return hash_value(d, v);' '    extern i64 worker_me;
@@ -45,37 +45,37 @@ try "a request that a reader has left is not read again" clocks web.c '        c
 try "a reader goes on with a route that only main can do" clocks webwork.h '    coro_cur->left = coro_cur->not_here = true,' '    coro_cur->left = true,'
 try "main gives back what a reader could not do" clocks webwork.h '    if (c->must) { // a reader' '    if (0) { // a reader'
 try "a request that changes something runs in a reader" in_turn webwork.h 'bool reads = r && (r->d->reads & ROUTE_READS) && !body;' 'bool reads = r != 0;'
-try "readers go on without main" main_killed workers.c 'if (slots[i].pid) sys_call(129, 37, slots[i].pid, 9, 0, 0, 0, 0);' ';'
+try "readers go on without main" main_killed workers.c 'kill_it(slots[i].pid), jproc_ends(i, 0);' 'jproc_ends(i, 0);'
 try "readers keep the lock and the journal process" main_killed webwork.h '    if (rt_data_not_mine) rt_data_not_mine();
 ' ''
 try "what comes together with the first message is not looked at" first_ones web.c '    if (worker_me) on_peer(0, false); // what has' '    // what has'
 try "no reader takes the place of a dead one" readers_killed workers.c 'if (!slots[i].pid && !stops && now >= slots[i].next' 'if (!slots[i].pid && !stops && !slots[i].born && now >= slots[i].next'
 try "main does not hear of the new reader" readers_killed workers.c '    send_some(main_fd, (const u8 *)&m, sizeof m, 0, 0, pair[0]); //' '    if (!s->quick) send_some(main_fd, (const u8 *)&m, sizeof m, 0, 0, pair[0]); //'
-try "a stop does not wait for readers" stop_slow web.c 'if (workers_n && !worker_me && workers_left()) busy = true;' ''
-try "a stop waits for a reader as long as it takes" stop_slow workers.c '    for (i64 i = 0; i < workers_n; i++) peer_gone(i); // whoever' '    // whoever'
+try "a stop does not wait for readers" stop_slow web.c '(worker_me ? !peer_has_all(0) : workers_left())' '(worker_me && !peer_has_all(0))'
+try "a stop waits for a reader as long as it takes" stop_slow workers.c 'kill_it(slots[i].pid), jproc_ends(i, 0);' 'if (slots[i].pid) sys_call(260, 7, slots[i].pid, 0, 0, 0, 0, 0);'
 try "readers do not hear of a stop" stop_slow webwork.h '        else if (m.kind == MSG_STOP) stop_serving();
 ' ''
-try "descriptors stay open after they were sent" in_turn workers.c '    if (rt_os == 0) sys_close(fd);
-    else fds_add(&q->sent, fd);' '    if (rt_os != 0) fds_add(&q->sent, fd);'
+try "descriptors stay open after they were sent" in_turn workers.c '    if (fd >= 0 && rt_os == 0) sys_close(fd);
+    else if (fd >= 0) fds_add(&q->sent, fd);' '    if (fd >= 0 && rt_os != 0) fds_add(&q->sent, fd);'
 try "the second service has the readers of the first" serve_twice web.c '    if (workers_n) workers_end();
 ' ''
-try "main does not say what it has told" clocks workers.c '    if (!worker_me) return atomic_store_explicit(&words[0].told, least, memory_order_release);' '    if (!worker_me) return clock_done();'
+try "main does not say what it has told" clocks workers.c 'if (!worker_me) return SET_ALL(words[0].told, least);' 'if (!worker_me) return clock_done();'
 try "a version does not say when it was published" clocks workers.c '    return now < least ? now : least;' '    return now ? least : 0;'
 try "a reader tells every time" clocks workers.c '    if (most > least || first > told || first > view_latest()) only_in_main();' '    (void)told;'
 try "a reader looks only at what main tells now" clocks workers.c 'first > told || first > view_latest()' 'first > told'
 try "a reader tells times that have no moment in common" clocks workers.c 'most > least || ' ''
 try "a reader without memory refuses the request itself" limited gc.c 'if (rt_not_here && !saying) since_gc = rt_limit, rt_not_here(true);' ';'
-try "readers do not hear that main needs memory" asked webwork.h '        else if (m.kind == MSG_ROOM) memory_asked(m.who, i);
-' ''
+try "readers do not hear that main needs memory" asked workers.c '{} // recvfrom, MSG_DONTWAIT
+    memory_next();' '{}'
 try "what the others hold does not count" limited workers.c '    rt_held += others;
 ' '    others = 0;
 '
 try "an answer that waits keeps the memory of its request" limited web.c '                rt_arena_end(arena), arena = -1;
 ' ''
-try "main never asks the others for room" asked workers.c 'if (ask && !giving) ask_others(), count_all();' 'if (ask && !giving && worker_me) ask_others(), count_all();'
-try "a reader never asks the others for room" main_gives workers.c 'if (ask && !giving) ask_others(), count_all();' 'if (ask && !giving && !worker_me) ask_others(), count_all();'
-try "main does not hear that a reader needs memory" main_gives workers.c '    if (atomic_load_explicit(&words[worker_me].gave, memory_order_relaxed) < no) give();' '    if (worker_me) give();'
-try "a route that found no room goes to a reader again and again" limited webwork.h 'return r->large && rt_held + rt_limit_one > rt_limit;' 'return r->large && false;'
+try "main never asks the others for room" asked workers.c 'if (!workers_n || giving || main_first()) return;' 'if (!workers_n || giving || main_first() || !worker_me) return;'
+try "a reader never asks the others for room" main_gives workers.c 'if (!workers_n || giving || main_first()) return;' 'if (!workers_n || giving || main_first() || worker_me) return;'
+try "main does not hear that a reader needs memory" main_gives workers.c 'if (GET(words[worker_me].gave) >= no) return;' 'if (GET(words[worker_me].gave) >= no || !worker_me) return;'
+try "a route that found no room goes to a reader again and again" limited webwork.h 'return r->large && rt_held + rt_limit_one > rt_limit && rt_now() < r->large;' 'return r->large && false;'
 try "requests take more than they use when the tables are full" streams_hold gc.c 'return store_shared && rt_held > rt_limit_grow;' 'return false;'
 try "what full tables had is never given back" emptied view.c 'shared_shrink(rt_limit / 32), count();' 'count();'
 try "the pool keeps the address of a stack that is in use" limited web.c '        stack_pool[pool_n].base = 0; // when' '        // when'
@@ -85,9 +85,9 @@ try "main hears signals only after the fork" first_ones web.c '    sigs(); // be
 try "a read without memory for its answer loses the connection" large_waits web.c 'if (msg && !view_direct) fail(msg);' 'if (msg) fail(msg);'
 try "the stop: a reader ends before main has all that it has read" stop_behind web.c '(worker_me ? !peer_has_all(0) : workers_left())' '(!worker_me && workers_left())'
 try "the stop: main closes the connections that readers give it" stop_behind webwork.h 'c->reading = c->body_wait = true;' ';'
-try "nobody ends the readers when their template is dead" template_first workers.c 'if (st) sys_call(129, 37, words[i].pid, 9, 0, 0, 0, 0);' ''
-try "the journal process lets them live on after main" template_first jproc.c 'if (get(&J->orphans[i])) sys_call(' 'if (0) sys_call('
-try "main waits for readers that are dead to take a connection" template_first workers.c '1 << 30, memory_order_relaxed); // nobody' '0, memory_order_relaxed); // nobody'
+try "nobody ends the readers when their template is dead" template_first workers.c 'kill_it(GET(words[i].pid)); // the template' '; // the template'
+try "the journal process lets them live on after main" template_first jproc.c 'kill_it(get(&J->ends[i]));' ';'
+try "main waits for readers that are dead to take a connection" template_first workers.c 'SET(words[i].conns, 1 << 30); // nobody' 'SET(words[i].conns, 0); // nobody'
 try "the log tells of readers that end with main" template_first workers.c '        if (f[0].revents) { // first' '        for (i64 i = 1; i < workers_n; i++) if (f[i].revents && slots[i].pid) reader_ended(i, stops);
         if (f[0].revents) { // first'
 try "a reader writes to the log at once" logged core.c 'if (!rt_err_keeps || !rt_err_keeps(s->p, s->len)) write_all' 'write_all'
@@ -97,5 +97,18 @@ try "the error stands before what the route has written" logged web.c '    run_e
     run_ended();
     return err;'
 try "the day follows no rule" days misc.c '    clock_told(from * 1000, (from + len) * 1000 - 1);' '    (void)from, (void)len;'
+try "the journal process hears of a reader only when the template is dead" template_first workers.c 'SET(words[i].pid, pid), jproc_ends(i, pid); // before' 'SET(words[i].pid, pid); // before'
+try "the number of a process is read twice" template_first jproc.c 'kill_it(get(&J->ends[i]));' 'if (get(&J->ends[i])) sys_call(129, 37, J->ends[i], 9, 0, 0, 0, 0);'
+try "who starts the program does not want to hear of its children" template_first workers.c 'signal_does(rt_os == 0 ? 17 : 20, 0);' ';'
+try "a reader without room for a copy of a row refuses the request itself" rows_with_maps gc.c '    main_instead();
+    if (rt_held + ARENA_BYTES' '    if (rt_held + ARENA_BYTES'
+try "nobody sees what another one is about to take" together workers.c 'SET(words[worker_me].held, rt_held + more);' 'SET(words[worker_me].held, rt_held + 0 * more);'
+try "a route without room is never tried again in a reader" short_once webwork.h ' && rt_now() < r->large;' ';'
+try "short requests wait behind long ones" main_is_free workers.c 'if (runs && !is_long) continue;' ';'
+try "main runs a long route itself when nothing else is there" main_is_free webwork.h 'bool is_long = reads && workers_long(r - routes);' 'bool is_long = false;'
+try "main waits for busy readers at each request that is refused" refused_changes workers.c 'if (rt_held > enough) patient =' 'if (false) patient ='
+try "only main rings, so nobody hears a reader while main works" main_hears_nothing workers.c '    for (i64 k = 0; k < n; k++) net_send(' '    for (i64 k = 0; k < n && !worker_me; k++) net_send('
+try "who rings waits until somebody listens" refused_changes workers.c ', never_wait(b[1]);' ';'
+try "a number of workers that is none" settings jproc.c ": WORKERS_MOST + 1;" ": n;"
 seq "$n" | xargs -P "${JOBS:-3}" -n 1 sh tests/workers/read_broken.sh "$zc" one "$t" > "$t/found"
 sort "$t/found"; [ $bad = 0 ] && [ "$(grep -c "^caught: " "$t/found")" = "$n" ] && echo "ALL $n CAUGHT" || { echo "SOME NOT CAUGHT"; exit 1; }

@@ -277,10 +277,10 @@ def full(size, kind, limit): # the memory is full: everything but new rows must 
     works(s, first + 2 * turn, room=kind != "key"); code = code or s.stop() # (without the switch such a service refuses every change by now)
     if n < many or same != count or code or find != [200, 200]: raise Different(f"full, rows of {size}: {n} rows, {count}, after the start {same}, first searches {find}, exit code {code}\n    {s.said()}")
 
-def full_long(): # full of long texts: one request gives hundreds of them another one of the same length, because the old ones go
+def full_long(): # full of long texts: one request gives hundreds of them another one of the same length, because the old ones go. macOS has larger pages, and room for fewer
     s = Server("new", two("full")[1], 1, ZEPTO_MEMORY="48M"); s.run(*FIVE); n = 0
     while s.run(*[o("log", s="x" * 3000)] * 100)[0] == 200: n += 100
-    bad = [k for k in range(100, 321, 20) if s.run(o("logs text", 2, n=k, m=2990, s="zu"[k // 20 % 2]))[0] != 200]; code = s.stop()
+    bad = [k for k in range(100, 441 if sys.platform == "linux" else 321, 20) if s.run(o("logs text", 2, n=k, m=2990, s="zu"[k // 20 % 2]))[0] != 200]; code = s.stop()
     if n < 10000 or bad or code: raise Different(f"full of long texts: {n} rows, refused: {bad} rows at once, exit code {code}\n    {s.said()}")
 
 def full_beside(): # two thirds are full, some change rows, others read: what requests hold while they wait must not take the room from the changes

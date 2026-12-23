@@ -5,6 +5,14 @@ void rt_err_str(Str *s);
 extern bool (*rt_err_keeps)(const u8 *p, i64 n); // core.c: true if what goes to the log is kept for now
 static i64 turn_events; // how much there was to do in this turn of the loop
 
+static void poll_reads(i64 fd, u64 tag) { // as long as the service runs; fd < 0: nothing
+    EpollEvent ev = {1, tag};
+    i64 e[4];
+    if (fd < 0) return;
+    if (L) sc(21, 0, poll_fd, 1, fd, (i64)&ev, 0, 0);
+    else kev_u(e, fd, -1, 1, tag), sc(0, 363, poll_fd, (i64)e, 1, 0, 0, 0);
+}
+
 // Watches the socket to another process.
 static void poll_peer(i64 i, bool add) {
     static bool writes[WORKERS_MOST];
@@ -44,9 +52,9 @@ static bool always(void) { // in tests: every request that a reader may answer g
 #endif
 }
 
-// A route for which a reader once had no memory: only when there is as much as one request may hold. Else it would fail there again, and what
-// it takes meanwhile is missing here.
-static bool too_large(Route *r) { return r->large && rt_held + rt_limit_one > rt_limit; }
+// A route for which a reader had no memory a moment ago: only when there is as much as one request may hold. Else it would fail there again, and
+// what it takes meanwhile is missing here. Not for good: the next request of this route may need little.
+static bool too_large(Route *r) { return r->large && rt_held + rt_limit_one > rt_limit && rt_now() < r->large; }
 
 // Of a request whose head has come: does another process answer it? Then c->pass says which one (from 1 on).
 static bool elsewhere(Conn *c, Route *r, bool body) {
@@ -59,15 +67,18 @@ static bool elsewhere(Conn *c, Route *r, bool body) {
         return true;
     }
     if (c->must) { // a reader could not
-        if (r) r->here = 64, r->large |= c->no_room;
+        if (r) r->here = 64;
+        if (r && c->no_room) had_no_room(r);
         c->must = c->no_room = false;
         return false;
     }
-    // main answers itself what is there when it has nothing else to do: that is cheaper than giving it away
-    if (!reads || shutting || c->qhead || c->out.n || (turn_events < 2 && !always())) return false;
+    // Main answers itself what is there when it has nothing else to do: that is cheaper than giving it away. But no change and nobody else would
+    // get a turn while it runs a long route.
+    bool is_long = reads && workers_long(r - routes);
+    if (!reads || shutting || c->qhead || c->out.n || (turn_events < 2 && !is_long && !always())) return false;
     if (r->here && !always()) return r->here--, false;
     if (too_large(r)) return false;
-    i64 to = workers_reader();
+    i64 to = workers_reader(is_long);
     if (to) c->pass = 1 + to;
     return to != 0;
 }
@@ -107,7 +118,9 @@ static void conn_filled(void *p) {
 
 static void conn_taken(const Msg *m, i64 fd, const u8 *p) {
     i64 before = nconns;
-    if (fd >= 0) conn_new(fd); // or this process may not have another open file: the client finds its connection closed
+    static bool said;
+    if (fd >= 0) conn_new(fd);
+    else if (!said) said = true, rt_err_str(S("this process may not have more open files (ulimit -n): connections that come from another one break\n"));
     if (worker_me) workers_came(nconns);
     if (nconns == before) return; // there was no memory for it
     Conn *c = conns[nconns - 1];
@@ -137,11 +150,10 @@ static void on_peer(i64 i, bool writes) {
     for (const u8 *p; peer_next(i, &m, &fd, &p);) {
         if (m.kind == MSG_CONN) conn_taken(&m, fd, p);
         else if (m.kind == MSG_STOP) stop_serving();
-        else if (m.kind == MSG_ROOM) memory_asked(m.who, i);
         else if (m.kind == MSG_READER) reader_new(m.who, fd);
     }
     if (there) return poll_peer(i, false);
-    if (worker_me) sys_exit(0); // main has ended
+    if (worker_me) sys_exit(0); // main has ended. The template says nothing about a reader that ends like this
     peer_gone(i); // a reader: the template starts another one, and takes back what this one held
     if (i == 0 && !shutting) rt_err_str(S("the process that starts readers has ended: none of them is replaced from here on\n"));
     for (i64 k = 1; peer_fd(0) < 0 && k < workers_n; k++) reader_alone(k);

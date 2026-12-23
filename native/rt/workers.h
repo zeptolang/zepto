@@ -15,7 +15,6 @@ enum { WORKERS_MOST = 64 };
 extern i64 worker_me; // 0: main, or nobody else serves. From 1 on: a reader
 extern i64 workers_n; // how many serve; 0: this process alone, without all that is here
 
-i64 workers_wanted(void); // ZEPTO_WORKERS, at most WORKERS_MOST
 
 // Returns in main and in every reader. child: in each new process, first of all: it lets go of what is main's alone.
 void workers_start(void (*child)(void));
@@ -48,22 +47,31 @@ extern i64 clock_at; // in a reader: the moment of this run (rt_now), 0 if it ha
 // Memory. The limit is for all of them together: each says what it holds, and rt_held has the sum of all. What a reader has got with the fork is
 // not counted: it is main's until somebody writes to it. Who finds no room asks the others for what they do not need. If that is not enough,
 // a reader leaves the route to main, and main refuses it.
-void memory_asked(i64 no, i64 who); // somebody has; in main: this reader
-void memory_next(void);      // before each request: there can be many until the next message is read
+i64 workers_bell(void);      // a descriptor: somebody asks. Each process can ring that of each other one, also while main hears nothing
+void memory_rung(void);
+void memory_next(void);      // before each request: there can be many until the bell is heard
 void workers_run(bool on);   // a route goes on, or has ended or waits
 void memory_turn(bool rests); // in each turn of the loop. rests: there was nothing to do for a whole second
 
 enum { DID_ANSWER, DID_PASS, DID_LEAVE, DIDS }; // requests that this process has answered, given to another one, and begun in vain
+#ifdef ZEPTO_RUNTIME_TESTS
 void workers_did(i64 what);
+#else
+static inline void workers_did(i64 what) { (void)what; }
+#endif
+
+// Which routes take long (more than 5 ms), as their last run did, whoever ran it.
+void workers_took(i64 route, i64 ns);
+bool workers_long(i64 route);
 
 // How many connections each has, so that the next one goes to who has few. main counts double: it has more to do.
 void workers_count(i64 conns);
 bool workers_least(void); // nobody has less than this process
 void workers_came(i64 conns); // a reader: one that main has given it is counted now
-i64 workers_reader(void); // main: a reader without a route, if there is one, and the one with the fewest. 0: there is none
+i64 workers_reader(bool is_long); // main: the reader that gets the next one. For a long route there always is one, for others only one that is not in a route itself. 0: none
 
 // Messages. For main, 0 is the template and 1 to workers_n - 1 are the readers; for a reader, 0 is main.
-enum { MSG_CONN = 1, MSG_STOP, MSG_READER, MSG_HELLO, MSG_ROOM, MSG_TOOK };
+enum { MSG_CONN = 1, MSG_STOP, MSG_READER, MSG_HELLO, MSG_TOOK };
 enum { CONN_POSTED = 1, CONN_MUST = 2, CONN_ROOM = 4 };
 typedef struct Msg {
     i64 kind, n; // n bytes come with it
@@ -82,6 +90,6 @@ void peer_flush(i64 i);
 bool peer_read(i64 i);       // what there is. False: the other side has ended; what has come before can still be taken
 bool peer_next(i64 i, Msg *m, i64 *fd, const u8 **p); // the next whole message. p is good until the next call for a peer
 void reader_gone(i64 i);     // takes back what a dead reader held. No other one may have its number yet
-void reader_alone(i64 i);    // main: the template is dead, and this reader is there or not. Does what the template did for it
+void reader_alone(i64 i);    // main: the template is dead. If this reader is, too: does what the template did then
 void peer_gone(i64 i);       // closes the socket and what was on its way
 #endif

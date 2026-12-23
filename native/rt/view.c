@@ -1,4 +1,5 @@
 // The tables of a worker on the shared versions (view.h).
+#include "jproc.h"
 #include "limit.h"
 #include "view.h"
 #include "gc.h"
@@ -414,16 +415,15 @@ void view_reader(i64 who) {
     rt_shrink = 0;
 }
 
-bool view_look(void) {
+void view_look(void) {
     at = version_hold(reader, false);
-    if (at->no == seen) return true; // numbers never come again, addresses do
+    if (at->no == seen) return; // numbers never come again, addresses do
     seen = 0;
     forget_all(); // copies of rows of the version before
     for (i64 i = 0; i < ntables; i++) {
         show_table(tables[i], part_of(tables[i]));
     }
     seen = at->no;
-    return true;
 }
 
 void view_leave(void) { version_leave(reader); }

@@ -49,7 +49,7 @@ void view_reset(void); // the view is the newest version, and nothing of a trans
 
 // Other processes that read (workers.h). Each looks at the last version that is on the disk, and holds it only while a route runs.
 void view_reader(i64 who); // this process is one of them, from 1 on
-bool view_look(void);      // before a route. False: no memory
+void view_look(void);      // before a route
 void view_leave(void);     // when nothing points into the shared memory any more
 void view_reader_gone(i64 who); // it has died: takes back what it held. No other one may have its number yet
 

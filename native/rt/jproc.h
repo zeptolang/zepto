@@ -3,7 +3,7 @@
 #define ZEPTO_JPROC_H
 #include "rt.h"
 
-bool jproc_wanted(void); // ZEPTO_WORKERS is a number and not 0
+i64 workers_wanted(void); // ZEPTO_WORKERS. From 1 on there is this process, from 2 on there are readers, too (workers.h)
 
 // Forks the process if ZEPTO_WORKERS asks for it. Called before the data is read, so the process stays small. False: there
 // is none, and the caller writes and syncs itself.
@@ -43,7 +43,8 @@ i64 journal_sync_fd(i64 fd); // journal.c: fsync, 0 or a negative errno
 // For the other processes of a service (workers.c):
 i64 rt_fork(void);             // 0 in the new process, or a negative errno
 bool two_sockets(i32 *s);      // two ends of one stream; no other program gets them
-void ignore_signal(i64 sig);
+void kill_it(i64 pid); // with signal 9; 0: nobody
+void signal_does(i64 sig, i64 what); // 0: what the system does by itself; 1: nothing
 void jproc_not_mine(void);     // in a process that is forked while there is one: lets go of it
-void jproc_ends(i64 i, i64 pid); // when this program has ended, however that happens, the journal process ends that one, too. i: below 64; pid 0: nobody
+void jproc_ends(i64 i, i64 pid); // when this program has ended, however that happens, the journal process ends that one, too. i: below WORKERS_MOST; pid 0: nobody
 #endif

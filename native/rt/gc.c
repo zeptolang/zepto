@@ -102,9 +102,11 @@ static u8 *stack_top;
 static RtStack *gc_stacks;
 static i64 hint; // where the search for a free page starts
 u64 rt_held, st_most_held;
-// Other processes count in the limit, too: what they hold is in rt_held, and this brings it up to date. ask: they shall give back what they do not
-// need, and it waits a moment for that (workers.c).
-void (*rt_others)(bool ask);
+// Other processes count in the limit, too (workers.c). rt_others brings what they hold in rt_held up to date. more: what this one is about to
+// take; they see it from now on. rt_ask: they shall give back what they do not need, and it waits a moment until rt_held is down to
+// `enough`. 0: as much as there is.
+void (*rt_others)(u64 more);
+void (*rt_ask)(u64 enough);
 void (*rt_shrink)(void);
 extern bool rt_in_route;     // web.c: true while a route runs
 static bool saying;          // an error is being written or a change taken back: that may go beyond the limit
@@ -160,9 +162,13 @@ void rt_gc_init(u8 *globals, u8 *globals_end, u8 *rtdata, u8 *rtdata_end, void *
 
 void (*rt_not_here)(bool room); // workers.h
 
+static void main_instead(void) { // in a reader main has the last word. What the route has here is garbage from now on
+    if (rt_not_here && !saying) since_gc = rt_limit, rt_not_here(true);
+}
+
 static _Noreturn void oom(bool limit) { // because of the limit, or the system has no more
     static Str last;
-    if (rt_not_here && !saying) since_gc = rt_limit, rt_not_here(true); // main has the last word. What the route has here is garbage from now on
+    main_instead();
     if (saying) { // not even for the text
         saying = false, last = (Str){13, (const u8 *)"out of memory"};
         fail(&last);
@@ -181,6 +187,7 @@ static _Noreturn void oom_one(void) {
 }
 
 _Noreturn void rt_no_memory(void) { // a table found no room
+    main_instead();
     if (rt_held + ARENA_BYTES <= rt_limit_grow) oom(false);
     saying = true;
     Str *s = rt_sprintf("out of memory: the tables hold %s, and the limit for the whole program is %s", rt_size_text(store_held()), rt_limit_text());
@@ -198,12 +205,22 @@ bool rt_reserve(bool on) { // gives what it was
     return was;
 }
 
+// Is there room for so much more? Whoever takes it says so before looking at the others: of two at the same time none may get it, but never both.
+static u64 enough;
+static bool within(u64 bytes, u64 limit) {
+    if (rt_others) rt_others(bytes);
+    if (rt_held + bytes <= limit) return true;
+    if (rt_others) rt_others(0); // it takes nothing
+    u64 more = bytes + rt_limit / 64; // or the next one would have to ask again
+    enough = limit > more ? limit - more : 0;
+    return false;
+}
+
 // May the heap and the requests have so much more from the system? The server itself may use an eighth more than a route.
 static bool fits(u64 bytes) {
     if (saying) return true;
-    if (rt_others) rt_others(false);
     do {
-        if (rt_held + bytes <= (rt_in_route ? rt_limit : rt_limit + rt_limit / 8)) return true;
+        if (within(bytes, rt_in_route ? rt_limit : rt_limit + rt_limit / 8)) return true;
     } while (rt_limit_look());
     return false;
 }
@@ -233,8 +250,7 @@ static bool worn(void) { return since_gc < rt_limit / 32 && gc_debt - (rt_now() 
 static bool below(const u64 *limit, u64 over, u64 bytes) { // for the tables
     if (saying) return true;
     for (int tried = 0;;) {
-        if (rt_others) rt_others(false);
-        if (rt_held + bytes <= *limit + *limit / 8 * over) return true;
+        if (within(bytes, *limit + *limit / 8 * over)) return true;
         if (rt_limit_look()) continue;
         if (tried == 2) return false;
         if (tried++ == 1) release();
@@ -258,6 +274,7 @@ void rt_gc_try(void) {
 }
 void rt_make_room(void) {
     rt_gc_try();
+    enough = 0;
     release();
 }
 u64 rt_made(void) { return st_allocated + since_gc; }
@@ -1043,7 +1060,7 @@ static void release(void) {
         }
     store_release();
     if (rt_shrink) rt_shrink();
-    if (rt_others) rt_others(true);
+    if (rt_ask) rt_ask(enough);
 }
 
 static void drain(void) {

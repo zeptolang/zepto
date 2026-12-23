@@ -24,6 +24,7 @@
 #include "files.h"
 #include "strings.h"
 #include "wait.h"
+#include "workers.h"
 
 #define RING (1 << 20)
 #define TURNS 64
@@ -37,7 +38,7 @@ typedef struct Shared {
     i64 sync;                               // it was the fsync
     __attribute__((aligned(128))) i64 server_asleep;
     __attribute__((aligned(128))) i64 process_asleep;
-    i64 orphans[64];                         // the server: processes that this one ends when the server has ended
+    i64 ends[WORKERS_MOST];                  // jproc_ends
     char path[8192];
     __attribute__((aligned(128))) u8 ring[RING];
 } Shared;
@@ -76,6 +77,12 @@ static i64 file_of(i64 w) { return w >> PLACE; }
 static i64 place_of(i64 w) { return w & (((i64)1 << PLACE) - 1); }
 
 // --- the bell ---
+
+// The number comes from shared memory, where another process may just have taken it away: it is read once, and 0 would be the whole group, with
+// whoever has started the program.
+void kill_it(i64 pid) {
+    if (pid > 1) sys_call(129, 37, pid, 9, 0, 0, 0, 0);
+}
 
 static void ring_bell(i64 *asleep) {
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
@@ -148,8 +155,8 @@ static _Noreturn void process(void) {
             u8 b[64];
             i64 n = sys_read(P.bell, b, sizeof b);
             if (n <= 0 && n != -E_INTR) { // the server has ended
-                for (i64 i = 0; i < 64; i++)
-                    if (get(&J->orphans[i])) sys_call(129, 37, J->orphans[i], 9, 0, 0, 0, 0);
+                for (i64 i = 0; i < WORKERS_MOST; i++)
+                    kill_it(get(&J->ends[i]));
                 sys_exit(0);
             }
         }
@@ -168,8 +175,8 @@ bool two_sockets(i32 *s) { // socketpair(AF_UNIX, SOCK_STREAM)
     return true;
 }
 
-void ignore_signal(i64 sig) {
-    u64 act[4] = {1, 0, 0, 0}; // SIG_IGN
+void signal_does(i64 sig, i64 what) {
+    u64 act[4] = {(u64)what, 0, 0, 0};
     if (rt_os == 0) sys_linux(134, sig, (i64)act, 0, 8, 0, 0);
     else sys_darwin(46, sig, (i64)act, 0, 0, 0, 0);
 }
@@ -189,16 +196,18 @@ static void no_file_limit(void) { // the server has asked already, and says whic
 
 Str *env_(Str *name);
 
-bool jproc_wanted(void) {
-    if (rec_on) return false; // a recording holds what one process has asked the system for
+i64 workers_wanted(void) {
+    if (rec_on) return 0; // a recording holds what one process has asked the system for
     Str *v = env_(S("ZEPTO_WORKERS"));
-    if (!v || v->len > 4) return false;
     i64 n = 0;
-    for (i64 i = 0; i < v->len; i++) {
-        if (v->p[i] < '0' || v->p[i] > '9') return false;
-        n = n * 10 + v->p[i] - '0';
+    for (i64 i = 0; v && i < v->len; i++) {
+        n = v->p[i] >= '0' && v->p[i] <= '9' ? n * 10 + v->p[i] - '0' : WORKERS_MOST + 1;
+        if (n > WORKERS_MOST) {
+            rt_err_str(rt_sprintf("ZEPTO_WORKERS=%s is not a number up to %d: write for example ZEPTO_WORKERS=4, or 0 for a service without other processes\n", v, (i64)WORKERS_MOST));
+            sys_exit(2);
+        }
     }
-    return n > 0;
+    return n;
 }
 
 i64 rt_fork(void) {
@@ -209,7 +218,7 @@ i64 rt_fork(void) {
 
 bool jproc_start(void) {
     P.pid = 0, P.file = 0; // it has no file until jproc_open: without that the server writes itself
-    if (!jproc_wanted()) return false;
+    if (!workers_wanted()) return false;
     i64 m = rt_os == 0 ? sys_linux(222, 0, sizeof(Shared), 3, 0x21, -1, 0) : sys_darwin(197, 0, sizeof(Shared), 3, 0x1001, -1, 0);
     if (m < 0 && m > -4096) return false;
     J = (Shared *)m;
@@ -221,7 +230,7 @@ bool jproc_start(void) {
         for (i64 fd = 0; fd < 3; fd++) sys_close(fd); // who reads the output of the server must see its end
         sys_close(s[0]);
         // It ends with the server and not before: what stops the server (also Ctrl-C in a terminal) is not for the process.
-        ignore_signal(1), ignore_signal(2), ignore_signal(3), ignore_signal(15);
+        signal_does(1, 1), signal_does(2, 1), signal_does(3, 1), signal_does(15, 1);
         no_file_limit();
         P.bell = s[1];
         process();
@@ -268,7 +277,7 @@ static i64 on_disk(void) {
 i64 jproc_fd(void) { return P.pid ? P.bell : -1; }
 
 void jproc_ends(i64 i, i64 pid) {
-    if (J) set(&J->orphans[i], pid);
+    if (J) set(&J->ends[i], pid);
 }
 
 // The process has died (kill -9, no memory, or it could not open the file). What it has not confirmed is still in the ring.
@@ -430,8 +439,8 @@ void jproc_forget(void) {
 }
 
 void jproc_not_mine(void) {
-    if (P.pid) sys_close(P.bell), sys_munmap(J, sizeof *J);
-    P.pid = 0, J = 0;
+    if (P.pid) sys_close(P.bell);
+    P.pid = 0; // the memory stays, for jproc_ends
 }
 
 void jproc_stop(void) {

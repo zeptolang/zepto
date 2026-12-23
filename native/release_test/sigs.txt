@@ -157,7 +157,6 @@ ids_place	i1	ptr,i64	nounwind
 ids_room	i1	ptr,i64	nounwind
 ids_set	void	ptr,i64,ptr	nounwind
 ids_trim	void	ptr,i64	nounwind
-ignore_signal	void	i64	nounwind
 imod	i64	i64,i64	nounwind
 imul	i64	i64,i64	nounwind
 index_add	i1	ptr,i64,ptr	nounwind
@@ -211,7 +210,6 @@ jproc_rest	i1		nofree norecurse nounwind willreturn
 jproc_settle	void		nounwind
 jproc_start	i1		nounwind
 jproc_stop	void		nounwind
-jproc_wanted	i1		nounwind
 json_add	void	ptr,ptr,i64,i1	nounwind
 json_add_at	void	ptr,ptr,i64,i64	nounwind
 json_add_str	void	ptr,ptr	nounwind
@@ -230,6 +228,7 @@ json_space	void	ptr	nofree norecurse nosync nounwind memory(read, argmem: readwr
 json_str	ptr	ptr	nounwind
 json_value	ptr	ptr,ptr	nounwind
 json_write	ptr	ptr,i64,i64	nounwind
+kill_it	void	i64	nounwind
 listAtCheck	i64	i64,i64	nounwind
 listConcat	ptr	ptr,ptr	nounwind
 listCount	i64	ptr,i64,ptr	nounwind
@@ -303,8 +302,8 @@ media_type_of	ptr	ptr,ptr	nounwind
 memcmp	i32	ptr,ptr,i64	nofree norecurse nosync nounwind memory(argmem: read)
 memcpy	ptr	ptr,ptr,i64	nofree norecurse nosync nounwind memory(argmem: readwrite)
 memmove	ptr	ptr,ptr,i64	nofree norecurse nosync nounwind memory(argmem: readwrite)
-memory_asked	void	i64,i64	nounwind
 memory_next	void		nounwind
+memory_rung	void		nounwind
 memory_turn	void	i1	nounwind
 memset	ptr	ptr,i32,i64	nofree norecurse nosync nounwind memory(argmem: write)
 multipart_form	i1	ptr,ptr,i64,ptr,ptr,ptr,ptr	nounwind
@@ -574,6 +573,7 @@ showBig	ptr	ptr	nounwind
 showBool	ptr	i64	nofree norecurse nosync nounwind willreturn memory(readwrite, argmem: none, inaccessiblemem: none)
 showFloat	ptr	double	nounwind
 showInt	ptr	i64	nounwind
+signal_does	void	i64,i64	nounwind
 sleep_	void	double	nounwind
 slice_cut	ptr	ptr,i64,i64	nounwind
 slice_step	ptr	ptr,i64,i64,i64,i64,i64	nounwind
@@ -747,7 +747,7 @@ view_index	ptr	ptr,i64,ptr	nounwind
 view_latest	i64		nofree norecurse nounwind willreturn memory(readwrite, inaccessiblemem: none)
 view_leave	void		nounwind
 view_let_go	i1	ptr	nounwind
-view_look	i1		nounwind
+view_look	void		nounwind
 view_loosen	void	ptr,ptr	nounwind
 view_may_grow	i1		nounwind
 view_open	i1	i64	nounwind
@@ -788,17 +788,19 @@ web_request	i64	ptr,ptr	nounwind
 web_serve	void	i64,ptr,i64,ptr,ptr,ptr	nounwind
 web_upload	i64	ptr,ptr,i64	nounwind
 weekday_	i64	ptr	nounwind
+workers_bell	i64		nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)
 workers_came	void	i64	nofree norecurse nounwind willreturn memory(readwrite, inaccessiblemem: none)
 workers_count	void	i64	nofree norecurse nounwind willreturn memory(readwrite, inaccessiblemem: none)
-workers_did	void	i64	nofree norecurse nosync nounwind willreturn memory(readwrite, inaccessiblemem: none)
 workers_end	void		nounwind
 workers_hello	void		nounwind
 workers_least	i1		nofree norecurse nounwind memory(readwrite, inaccessiblemem: none)
 workers_left	i1		nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
-workers_reader	i64		nofree norecurse nounwind memory(readwrite, inaccessiblemem: none)
+workers_long	i1	i64	nofree norecurse nounwind willreturn memory(readwrite, inaccessiblemem: none)
+workers_reader	i64	i1	nofree norecurse nounwind memory(readwrite, inaccessiblemem: none)
 workers_run	void	i1	nofree norecurse nounwind willreturn memory(readwrite, inaccessiblemem: none)
 workers_start	void	ptr	nounwind
 workers_stop	void		nounwind
+workers_took	void	i64,i64	nofree norecurse nounwind willreturn memory(readwrite, inaccessiblemem: none)
 workers_wanted	i64		nounwind
 wrap64	i64	ptr	nofree norecurse nosync nounwind willreturn memory(argmem: read)
 write_file	void	ptr,ptr	nounwind

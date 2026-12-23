@@ -11,6 +11,12 @@ table Pile {
     nums: [int] = []
 }
 
+// a reader needs a copy of its own of a row with a map
+table Doc {
+    name: str unique
+    words: {str: int} = {}
+}
+
 struct NewItem {
     key: str
     text: str = ""
@@ -76,12 +82,25 @@ route GET "/said" (what: str, size: int = 0, work: int = 0, fails: bool = false)
     return now_ms() - from + x * 0
 }
 
-// needs so many MB for a moment, and leaves them behind
-route GET "/heap/{id}" (id: int, mb: int) -> int {
+// needs so many MB, as long as it works, and leaves them behind
+route GET "/heap/{id}" (id: int, mb: int, work: int = 0) -> int {
     let i = Item.get(id) ?? fail(404, "no such item")
     let l = [k for k in range(mb * 131072)]
-    return len(l) + i.n
+    let x = 0
+    for k in range(work * 100000) { x = (x * 31 + k) % 1000003 }
+    return len(l) + i.n + x * 0
 }
+
+// the same in one block, and nothing before it
+route GET "/block" (mb: int, work: int) -> int {
+    let s = "x" * (mb * 1048576)
+    let x = 0
+    for k in range(work * 100000) { x = (x * 31 + k) % 1000003 }
+    return len(s) + x * 0
+}
+
+route POST "/docs" (name: str, n: int) -> int { return Doc.add(name=name, words={f"word {k}": k for k in range(n)}).id }
+route GET "/docs" () -> int { return sum([sum([n for _, n in d.words.items()]) for d in Doc]) }
 
 # the same in main, n times 1,000 small pieces, and no large block
 route POST "/parts/{id}" (id: int, n: int) -> int {

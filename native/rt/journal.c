@@ -914,7 +914,7 @@ static bool mostly_history(void) { return !rec_no_compact && journal.lines - jou
 
 // With the switch: a file that has just been written anew, from rows that are in the memory of this worker, is read into the shared memory.
 static i64 share_file(Str *path, i64 size) {
-    if (!jproc_wanted()) return size;
+    if (!workers_wanted()) return size;
     tables_share(journal.seq);
     Loading l = {0, false};
     i64 whole;
@@ -953,10 +953,10 @@ static i64 open_journal(Str *dir, Str *path) {
     i64 whole;
     if (s->version == 2 && named && c.npending == 0 && strEq(schema_text(s), schema_text(schema_declared()))) {
         Loading l = {0, false};
-        if (jproc_wanted()) tables_share(journal.seq);
+        if (workers_wanted()) tables_share(journal.seq);
         e = journal_read(path, -1, load_line, &l, &whole);
         if (e) journal_refuse_damaged(path, dir, e);
-        if (jproc_wanted()) tables_shared();
+        if (workers_wanted()) tables_shared();
         data_check(path);
         journal_warn_edited(&c);
         journal.lines = l.lines, journal.header = 0, journal.migrated = s->migrated;
@@ -970,7 +970,7 @@ static i64 open_journal(Str *dir, Str *path) {
     if (s->version != 0 || k.recs > 0) {
         if (!named) s->migrated.n = 0;
         whole = schema_change(&c);
-        journal.anew = jproc_wanted();
+        journal.anew = workers_wanted();
         return share_file(path, whole);
     }
     // A new folder: there is nothing to change, and every migrate counts as run.
@@ -1009,7 +1009,7 @@ void data_open(Str *dir) {
     journal.fd = -1; // until its file is open
     journal.done = journal.given = journal.seq, journal.moved = journal.anew = false, journal.tried = 0; // the journal process has no line for it, whatever a folder before has left
     Str *path = journal.path = path_join(dir, "tables.jsonl");
-    if (jproc_wanted()) // descriptors 0 to 2 must not be the lock or the data: the journal process closes them
+    if (workers_wanted()) // descriptors 0 to 2 must not be the lock or the data: the journal process closes them
         for (i64 fd; (fd = open_file(S("/dev/null"), oflags(L_RDWR, D_RDWR))) >= 0;)
             if (fd > 2) { sys_close(fd); break; }
     lock_folder(dir, path);
@@ -1020,7 +1020,7 @@ void data_open(Str *dir) {
     i64 size = open_journal(dir, path);
     rt_fail_hook = 0, rt_fail_hook_frame = 0;
     if (store_held() > rt_limit / 16 * 11) rt_limit_look();
-    if (!jproc_wanted() && store_held() > rt_limit) refuse_large(); // no request would find any memory. With the switch it does (view.c)
+    if (!workers_wanted() && store_held() > rt_limit) refuse_large(); // no request would find any memory. With the switch it does (view.c)
     say_full(path);
     journal.fd = open_file(path, oflags(L_CREAT | L_RDWR | L_CLOEXEC, D_CREAT | D_RDWR | D_CLOEXEC));
     i64 r = journal.fd < 0 ? journal.fd : sys_truncate(journal.fd, size); // a half-written last line never happened

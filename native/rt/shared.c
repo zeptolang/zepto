@@ -28,7 +28,7 @@ typedef struct Head {
     Word used; // bytes in blocks
     u64 top;   // the pages from here on nobody ever had. It is not taken back with a commit: the system has given them all the same
     u64 gone;  // so many of the pages before that have gone back to the system. The same holds for it
-    u64 marks; // 1 while `gone` and the marks of the pages do not fit together
+    u64 marks; // 1 while `gone` and the marks of the pages do not fit together: for a writer that dies while others go on. Today all end with it
     Word room[CLASSES]; // the first page of this size that has a free block
     Word runs[BINS];    // the first free run of 2^i pages or more, but fewer than twice as many
 } Head;

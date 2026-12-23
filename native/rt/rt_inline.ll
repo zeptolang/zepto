@@ -21,7 +21,7 @@
 ;;%struct.Str
 %struct.Str = type { i64, ptr }
 ;;%struct.Words
-%struct.Words = type { i64, i64, i64, i64, i64, i64, i8, i8, i64, [3 x i64], [40 x i8], i64, [120 x i8] }
+%struct.Words = type { i64, i64, i64, i64, i64, i64, i8, i8, i64, [64 x i8], i64, [120 x i8], i64, [120 x i8] }
 ;;@J
 @J = external hidden global [8 x i8], align 8
 ;;@P
@@ -103,6 +103,8 @@ define available_externally hidden void @badIndex(i64 %0, i64 %1) noreturn #0 {
 declare hidden ptr @base64_decode_(ptr readonly, i64) nounwind
 ;;@base64_encode_
 declare hidden ptr @base64_encode_(ptr readonly, i64) nounwind
+;;@bells
+@bells = external hidden global [1024 x i8], align 8
 ;;@best
 declare hidden i64 @best(ptr readonly, i64, ptr) nounwind
 ;;@bestByKeys
@@ -618,6 +620,8 @@ declare hidden i1 @data_wait(ptr writeonly) nounwind
 declare hidden i64 @days_between_(ptr readonly, ptr readonly) nounwind
 ;;@dns_lookup
 declare hidden i64 @dns_lookup(ptr, i64, ptr, ptr writeonly) nounwind
+;;@enough
+@enough = external hidden global [8 x i8], align 8
 ;;@enumerate
 declare hidden ptr @enumerate(ptr readonly, i64) nounwind
 ;;@env_
@@ -1113,8 +1117,6 @@ define available_externally hidden void @ids_trim(ptr %0, i64 %1) #0 {
 10:                                               ; preds = %9, %2
   ret void
 }
-;;@ignore_signal
-declare hidden void @ignore_signal(i64) nounwind
 ;;@imod @failc @rt.143b04d3d0ad
 define available_externally hidden i64 @imod(i64 %0, i64 %1) #0 {
   %3 = icmp sgt i64 %0, -1
@@ -1603,8 +1605,21 @@ define available_externally hidden void @jproc_leave() #0 {
 }
 ;;@jproc_news
 declare hidden void @jproc_news() nounwind
-;;@jproc_not_mine
-declare hidden void @jproc_not_mine() nounwind
+;;@jproc_not_mine @P @sys_close
+define available_externally hidden void @jproc_not_mine() #0 {
+  %1 = load i64, ptr @P, align 8
+  %2 = icmp eq i64 %1, 0
+  br i1 %2, label %5, label %3
+
+3:                                                ; preds = %0
+  %4 = load i64, ptr getelementptr inbounds (i8, ptr @P, i64 8), align 8
+  call void @sys_close(i64 %4) nobuiltin nomerge nounwind
+  br label %5
+
+5:                                                ; preds = %3, %0
+  store i64 0, ptr @P, align 8
+  ret void
+}
 ;;@jproc_open
 declare hidden void @jproc_open(ptr, i64, i64, i64) nounwind
 ;;@jproc_put
@@ -1617,8 +1632,6 @@ declare hidden void @jproc_settle() nounwind
 declare hidden i1 @jproc_start() nounwind
 ;;@jproc_stop
 declare hidden void @jproc_stop() nounwind
-;;@jproc_wanted
-declare hidden i1 @jproc_wanted() nounwind
 ;;@json_add
 declare hidden void @json_add(ptr, ptr readonly, i64, i1 zeroext) nounwind
 ;;@json_add_at
@@ -1653,6 +1666,8 @@ declare hidden ptr @json_str(ptr readonly) nounwind
 declare hidden ptr @json_value(ptr, ptr) nounwind
 ;;@json_write
 declare hidden ptr @json_write(ptr readonly, i64, i64) nounwind
+;;@kill_it
+declare hidden void @kill_it(i64) nounwind
 ;;@least
 @least = external hidden global [8 x i8], align 8
 ;;@link_
@@ -2004,27 +2019,10 @@ declare hidden i32 @memcmp(ptr readonly, ptr readonly, i64) nofree norecurse nos
 declare hidden ptr @memcpy(ptr returned writeonly, ptr readonly, i64) nofree norecurse nosync nounwind
 ;;@memmove
 declare hidden ptr @memmove(ptr returned, ptr, i64) nofree norecurse nosync nounwind
-;;@memory_asked
-declare hidden void @memory_asked(i64, i64) nounwind
-;;@memory_next %struct.Words @memory_asked @words @worker_me
-define available_externally hidden void @memory_next() #0 {
-  %1 = load ptr, ptr @words, align 8
-  %2 = getelementptr inbounds i8, ptr %1, i64 40
-  %3 = load atomic i64, ptr %2 monotonic, align 8
-  %4 = load i64, ptr @worker_me, align 8
-  %5 = getelementptr inbounds %struct.Words, ptr %1, i64 %4
-  %6 = getelementptr inbounds i8, ptr %5, i64 24
-  %7 = load atomic i64, ptr %6 monotonic, align 8
-  %8 = icmp slt i64 %7, %3
-  br i1 %8, label %9, label %10
-
-9:                                                ; preds = %0
-  call void @memory_asked(i64 %3, i64 %4) nobuiltin nomerge
-  br label %10
-
-10:                                               ; preds = %9, %0
-  ret void
-}
+;;@memory_next
+declare hidden void @memory_next() nounwind
+;;@memory_rung
+declare hidden void @memory_rung() nounwind
 ;;@memory_turn
 declare hidden void @memory_turn(i1 zeroext) nounwind
 ;;@memset
@@ -2272,8 +2270,8 @@ declare hidden ptr @play_unbegun(i64) nounwind
 declare hidden i1 @play_unsynced(i64, i1 zeroext) nofree norecurse nosync nounwind
 ;;@program
 @program = external hidden global [8 x i8], align 8
-;;@program.1142
-@program.1142 = external hidden global [8 x i8], align 8
+;;@program.1143
+@program.1143 = external hidden global [8 x i8], align 8
 ;;@pw_again
 define available_externally hidden void @pw_again(ptr writeonly %0) nofree norecurse nosync  willreturn #0 {
   %2 = getelementptr inbounds i8, ptr %0, i64 8
@@ -2370,7 +2368,7 @@ define available_externally hidden void @reader_alone(i64 %0) #0 {
   %3 = getelementptr inbounds %struct.Peer, ptr %2, i64 %0
   %4 = load i64, ptr %3, align 8
   %5 = icmp slt i64 %4, 0
-  br i1 %5, label %6, label %14
+  br i1 %5, label %6, label %10
 
 6:                                                ; preds = %1
   call void @view_reader_gone(i64 %0) nobuiltin nomerge nounwind
@@ -2379,22 +2377,10 @@ define available_externally hidden void @reader_alone(i64 %0) #0 {
   store atomic i64 1073741824, ptr %8 monotonic, align 128
   %9 = getelementptr inbounds i8, ptr %8, i64 16
   store atomic i64 0, ptr %9 monotonic, align 16
-  %10 = load ptr, ptr @peers, align 8
-  %11 = getelementptr inbounds %struct.Peer, ptr %10, i64 %0
-  %12 = load i64, ptr %11, align 8
-  %13 = icmp slt i64 %12, 0
-  br i1 %13, label %19, label %14
+  call void @jproc_ends(i64 %0, i64 0) nobuiltin nomerge nounwind
+  br label %10
 
-14:                                               ; preds = %6, %1
-  %15 = load ptr, ptr @words, align 8
-  %16 = getelementptr inbounds %struct.Words, ptr %15, i64 %0
-  %17 = getelementptr inbounds i8, ptr %16, i64 56
-  %18 = load atomic i64, ptr %17 seq_cst, align 8
-  br label %19
-
-19:                                               ; preds = %14, %6
-  %20 = phi i64 [ %18, %14 ], [ 0, %6 ]
-  call void @jproc_ends(i64 %0, i64 %20) nobuiltin nomerge nounwind
+10:                                               ; preds = %6, %1
   ret void
 }
 ;;@reader_gone %struct.Words @view_reader_gone @words
@@ -3759,6 +3745,8 @@ define available_externally hidden ptr @showBool(i64 %0) nofree norecurse nosync
 declare hidden ptr @showFloat(double) nounwind
 ;;@showInt
 declare hidden ptr @showInt(i64) nounwind
+;;@signal_does
+declare hidden void @signal_does(i64, i64) nounwind
 ;;@since_gc
 @since_gc = external hidden global [8 x i8], align 8
 ;;@sleep_
@@ -3859,8 +3847,8 @@ define available_externally hidden i1 @st_json(ptr readonly %0, ptr %1) #0 {
 }
 ;;@st_known
 declare hidden ptr @st_known(ptr readonly) nounwind
-;;@st_mapped.1009
-@st_mapped.1009 = external hidden global [8 x i8], align 8
+;;@st_mapped.1010
+@st_mapped.1010 = external hidden global [8 x i8], align 8
 ;;@st_named
 define available_externally hidden i1 @st_named(ptr readonly %0) nofree nosync #0 {
   %2 = getelementptr inbounds i8, ptr %0, i64 16
@@ -3932,18 +3920,18 @@ declare hidden i1 @store_clone(ptr readonly, i64, ptr writeonly) nounwind
 declare hidden i1 @store_dying(ptr) nounwind
 ;;@store_free
 declare hidden void @store_free(ptr) nounwind
-;;@store_held @st_given @st_mapped.1009 @store_shared
+;;@store_held @st_given @st_mapped.1010 @store_shared
 define available_externally hidden i64 @store_held() nofree norecurse nosync  willreturn #0 {
-  %1 = load i64, ptr @st_mapped.1009, align 8
+  %1 = load i64, ptr @st_mapped.1010, align 8
   %2 = load i64, ptr @st_given, align 8
   %3 = sub i64 %1, %2
   %4 = load i64, ptr @store_shared, align 8
   %5 = add i64 %3, %4
   ret i64 %5
 }
-;;@store_holes @st_given @st_mapped.1009 @st_used @store_shared_free
+;;@store_holes @st_given @st_mapped.1010 @st_used @store_shared_free
 define available_externally hidden i64 @store_holes() nofree norecurse nosync  willreturn #0 {
-  %1 = load i64, ptr @st_mapped.1009, align 8
+  %1 = load i64, ptr @st_mapped.1010, align 8
   %2 = load i64, ptr @st_given, align 8
   %3 = load i64, ptr @st_used, align 8
   %4 = load i64, ptr @store_shared_free, align 8
@@ -4856,7 +4844,7 @@ define available_externally hidden void @view_leave() #0 {
 ;;@view_let_go
 declare hidden i1 @view_let_go(ptr) nounwind
 ;;@view_look
-declare hidden i1 @view_look() nounwind
+declare hidden void @view_look() nounwind
 ;;@view_loosen
 declare hidden void @view_loosen(ptr readonly, ptr) nounwind
 ;;@view_may_grow
@@ -5177,17 +5165,12 @@ declare hidden i64 @weekday_(ptr) nounwind
 @words = external hidden global [8 x i8], align 8
 ;;@worker_me
 @worker_me = external hidden global [8 x i8], align 8
-;;@workers_did %struct.Words @words @worker_me
-define available_externally hidden void @workers_did(i64 %0) nofree norecurse nosync  willreturn #0 {
-  %2 = load ptr, ptr @words, align 8
-  %3 = load i64, ptr @worker_me, align 8
-  %4 = getelementptr inbounds %struct.Words, ptr %2, i64 %3
-  %5 = getelementptr inbounds i8, ptr %4, i64 64
-  %6 = getelementptr inbounds i64, ptr %5, i64 %0
-  %7 = load i64, ptr %6, align 8
-  %8 = add i64 %7, 1
-  store i64 %8, ptr %6, align 8
-  ret void
+;;@workers_bell @bells @worker_me
+define available_externally hidden i64 @workers_bell() nofree norecurse nosync  willreturn #0 {
+  %1 = load i64, ptr @worker_me, align 8
+  %2 = getelementptr inbounds [2 x i64], ptr @bells, i64 %1
+  %3 = load i64, ptr %2, align 8
+  ret i64 %3
 }
 ;;@workers_end
 declare hidden void @workers_end() nounwind
@@ -5241,10 +5224,25 @@ define available_externally hidden i1 @workers_left() nofree norecurse nosync #0
   %14 = phi i1 [ false, %0 ], [ %9, %5 ]
   ret i1 %14
 }
+;;@workers_long %struct.Words @words @workers_n
+define available_externally hidden i1 @workers_long(i64 %0) nofree norecurse  willreturn #0 {
+  %2 = and i64 %0, 63
+  %3 = shl nuw i64 1, %2
+  %4 = load ptr, ptr @words, align 8
+  %5 = ashr i64 %0, 6
+  %6 = load i64, ptr @workers_n, align 8
+  %7 = srem i64 %5, %6
+  %8 = getelementptr inbounds %struct.Words, ptr %4, i64 %7
+  %9 = getelementptr inbounds i8, ptr %8, i64 256
+  %10 = load atomic i64, ptr %9 monotonic, align 8
+  %11 = and i64 %10, %3
+  %12 = icmp eq i64 %11, 0
+  ret i1 %12
+}
 ;;@workers_n
 @workers_n = external hidden global [8 x i8], align 8
 ;;@workers_reader
-declare hidden i64 @workers_reader() nofree norecurse nounwind
+declare hidden i64 @workers_reader(i1 zeroext) nofree norecurse nounwind
 ;;@workers_run %struct.Words @words @worker_me
 define available_externally hidden void @workers_run(i1 zeroext %0) nofree norecurse  willreturn #0 {
   %2 = load ptr, ptr @words, align 8
@@ -5263,6 +5261,41 @@ define available_externally hidden void @workers_run(i1 zeroext %0) nofree norec
 declare hidden void @workers_start(ptr readonly) nounwind
 ;;@workers_stop
 declare hidden void @workers_stop() nounwind
+;;@workers_took %struct.Words @words @workers_n
+define available_externally hidden void @workers_took(i64 %0, i64 %1) nofree norecurse  willreturn #0 {
+  %3 = and i64 %0, 63
+  %4 = shl nuw i64 1, %3
+  %5 = load ptr, ptr @words, align 8
+  %6 = ashr i64 %0, 6
+  %7 = load i64, ptr @workers_n, align 8
+  %8 = srem i64 %6, %7
+  %9 = getelementptr inbounds %struct.Words, ptr %5, i64 %8
+  %10 = getelementptr inbounds i8, ptr %9, i64 256
+  %11 = load atomic i64, ptr %10 monotonic, align 8
+  %12 = and i64 %11, %4
+  %13 = icmp eq i64 %12, 0
+  %14 = icmp slt i64 %1, 5000001
+  %15 = select i1 %14, i1 %13, i1 false
+  br i1 %15, label %16, label %18
+
+16:                                               ; preds = %2
+  %17 = atomicrmw or ptr %10, i64 %4 monotonic, align 8
+  br label %23
+
+18:                                               ; preds = %2
+  %19 = or i1 %14, %13
+  br i1 %19, label %23, label %20
+
+20:                                               ; preds = %18
+  %21 = xor i64 %4, -1
+  %22 = atomicrmw and ptr %10, i64 %21 monotonic, align 8
+  br label %23
+
+23:                                               ; preds = %20, %18, %16
+  ret void
+}
+;;@workers_wanted
+declare hidden i64 @workers_wanted() nounwind
 ;;@wrap64
 define available_externally hidden i64 @wrap64(ptr readonly %0) nofree norecurse nosync  willreturn #0 {
   %2 = load i64, ptr %0, align 8

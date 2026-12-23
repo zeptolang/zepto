@@ -1,7 +1,7 @@
 """The whole server with its journal process (ZEPTO_WORKERS=1) and without it, on macOS and Linux.
      server.py ZC RT RT_TEST [--rounds N] [--only NAME] [--workers N]    N: one process that changes data and N - 1 that only read
 RT_TEST is the runtime built with HOOKS=RT_TEST sh native/rt/build.sh: there the disk can be made slow or fail."""
-import http.client, http.server, json, os, platform, random, re, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
+import ctypes, http.client, http.server, json, os, platform, random, re, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__)); LINUX = sys.platform == "linux"
 ARGS = sys.argv[1:]
@@ -51,7 +51,7 @@ class Server:
     def start(self, exe, folder, workers, pre, env):
         self.folder, self.file, self.port = folder, folder + "/tables.jsonl", free_port()
         self.log = open(folder + ".log", "ab+"); self.log.seek(0, 2); self.log_from = self.log.tell()
-        self.p = subprocess.Popen([*pre, exe, str(self.port), folder], env={**os.environ, "ZEPTO_WORKERS": str(workers), **({"ZEPTO_TEST_PASS": "1"} if workers > 1 else {}), **{k: str(v) for k, v in env.items()}}, stdout=subprocess.DEVNULL, stderr=self.log)
+        self.p = subprocess.Popen([*pre, exe, str(self.port), folder], start_new_session=True, env={**os.environ, "ZEPTO_WORKERS": str(workers), **({"ZEPTO_TEST_PASS": "1"} if workers > 1 else {}), **{k: str(v) for k, v in env.items()}}, stdout=subprocess.DEVNULL, stderr=self.log)
         servers.append(self); end = time.time() + 60
         while True:
             if self.p.poll() is not None: raise RuntimeError(f"the server ended with {self.p.returncode}: {self.said()}")
@@ -457,8 +457,11 @@ def first_ones(exe, test, w):
         a = at_once(6, one) if i % 2 else early(port); check(i % 2 == 0 or kinds(a) == {200}, "the first requests of all", a); most = max([most] + [x[1] for x in a if isinstance(x, tuple)]); p.terminate(); r = p.wait(20); check(r == 0, "the end", r)
     return f"{20 * ROUNDS} starts, the first answers after at most {most * 1000:.0f} ms"
 
-def memory_of(s): # MB of all processes together: what several have counts once (Linux)
+def memory_of(s): # MB of all processes together: what several have counts once (Linux), or in each one that looks at it
     kb = 0
+    if not LINUX:
+        for k in (s.p.pid, *s.kids): b = (ctypes.c_uint64 * 64)(); kb += b[9] / 1024 if ctypes.CDLL("/usr/lib/libproc.dylib").proc_pid_rusage(k, 4, ctypes.byref(b)) == 0 else 0
+        return kb / 1024
     for k in {s.p.pid, *s.kids, *(readers(s) if len(s.kids) > 1 else ())}:
         try: kb += int(re.search(r"Pss:\s*(\d+)", open(f"/proc/{k}/smaps_rollup").read())[1])
         except OSError: pass
@@ -662,21 +665,117 @@ def days(exe, test, w):
 def template_first(exe, test, w):
     """The process that starts readers is killed, and then the program ends. Nobody is left over, also not in a long route, and the port is free."""
     if w < 2: return
-    for sig in (signal.SIGTERM, signal.SIGKILL):
-        s = Server(test, folder("tf"), w); s.add("one"); os.kill(s.kids[1], signal.SIGKILL); time.sleep(.2); check("the process that starts readers has ended" in s.said(), "main says so", s.said())
+    deaf = ("sh", "-c", "trap '' CHLD; exec \"$@\"", "-") # who starts the program does not want to hear of its children: that holds for this one, too
+    for sig, busy, pre in ((signal.SIGTERM, False, ()), (signal.SIGKILL, False, ()), (signal.SIGKILL, True, ()), (signal.SIGTERM, False, deaf)):
+        s = Server(test, folder("tf"), w, pre); s.add("one"); long = threading.Thread(target=lambda: at_once(1, lambda _: s.ask("POST", f"/clock/1?work={work}", {})))
+        if pre: k = s.kids.pop(); os.kill(k, signal.SIGKILL); time.sleep(.3); check("ended by signal 9" in s.said(), "the log of a killed reader", s.said()); s.kids = s.family(w)
+        if busy: work = work_for(s, 3000); long.start(); time.sleep(.1)
+        os.kill(s.kids[1], signal.SIGKILL); time.sleep(.2); check(busy or "the process that starts readers has ended" in s.said(), "main says so", s.said())
         ts = [threading.Thread(target=lambda: at_once(1, lambda _: s.ask("GET", "/slow/1?millions=1000000"))) for _ in range(2 * w)]; [t.start() for t in ts]; time.sleep(.3); s.p.send_signal(sig); s.p.wait(20); t = time.time()
         while time.time() < t + 5:
             with socket.socket() as c:
                 c.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 try: c.bind(("127.0.0.1", s.port)); c.listen(); break
                 except OSError: time.sleep(.005)
-        took = time.time() - t; s.gone(); [t.join() for t in ts]; check(took < (.1 if sig == signal.SIGTERM else 1), f"after {sig.name} the port is free after {took:.2f} s"); s = Server(test, s.folder, w); check(s.ask("GET", "/n/1") == (200, "0"), "the next start"); s.stop()
+        took = time.time() - t; s.gone(); [t.join() for t in (*ts, *([long] if busy else []))]; check(took < (.1 if sig == signal.SIGTERM else 1), f"after {sig.name} the port is free after {took:.2f} s", busy, pre); s = Server(test, s.folder, w); check(s.ask("GET", "/n/1") == (200, "0"), "the next start"); s.stop()
     s = Server(test, folder("tf"), w); s.add("one") # all of them are gone: main does not wait for one of them to take a new connection
     def many(): t = time.time(); [s.ask("GET", "/n/1") for _ in range(200)]; return time.time() - t
     before = min(many() for _ in range(3)); os.kill(s.kids[1], signal.SIGKILL); [os.kill(k, signal.SIGKILL) for k in s.kids[2:]]; time.sleep(.2); after = min(many() for _ in range(3)); check(after < 3 * before, f"200 connections took {before:.2f} s, and {after:.2f} s without readers"); s.stop(); shown = f"200 connections: {before:.2f} s, without readers {after:.2f} s"
-    for _ in range(12): # killed as soon as it answers: that readers end then is nothing for the log
-        s = Server(test, folder("tf"), w); s.kill(); s.gone(); check("reader process" not in s.said(), "the log after kill -9", s.said())
+    for _ in range(12): # killed as soon as it answers: that readers end then is nothing for the log. And nobody else in the group ends with them
+        s = Server(test, folder("tf"), w, ("sh", "-c", '(sleep 30 & echo "beside $!" >&2); exec "$@"', "-")); s.kill(); s.gone(); o = s.said(); k = int(re.search(r"beside (\d+)", o)[1]); there = alive(k); there and os.kill(k, signal.SIGKILL)
+        check("reader process" not in o, "the log after kill -9", o); check(there, "a process beside the service was ended, too")
     return shown
+
+def by(s, method, path, c=None): # the answer, and which process gave it (ZEPTO_TEST_POS)
+    k = c or s.conn(); k.request(method, path, "{}" if method == "POST" else None, {"Content-Type": "application/json"}); r = k.getresponse(); r.read(); c or leave(k); return r.status, int(r.headers["X-Who"])
+
+def work_for(s, ms): # so many times 100,000 steps take a route so long, here and now
+    t = time.time(); s.ask("GET", "/heap/1?mb=0&work=100"); return int(100 * ms / 1000 / (time.time() - t)) + 1
+
+def rows_with_maps(exe, test, w):
+    """Rows with maps near the limit. A reader needs copies of its own, and there may be no room for them: what one process answers, several answer, too."""
+    out = []
+    for n in (MANY, 1) if w else (0,):
+        s = Server(test, folder("maps"), n, ZEPTO_MEMORY="64M"); a = [s.ask("POST", f"/docs?name=d{i}&n=2000", {}) for i in range(40)] + [s.add(f"k{i}", text="t" * 1000000) for i in range(40)]; check(all_ok(a), "the rows", a[-1]); end = time.time() + 2 * ROUNDS ** .5; got = {True: [], False: []}
+        def one(k):
+            c = s.conn(); i = k
+            while time.time() < end: i += 2; got[k < 2].append(s.ask("POST", f"/text/{i % 40 + 1}?size={900000 + i}", {}, c) if k < 2 else s.ask("GET", "/docs", None, c))
+        a = at_once(8, one); check(a == [None] * 8, "clients", [x for x in a if x][:1]); s.stop()
+        for change, l in got.items(): no = [x for x in l if x[0] != 200]; check(len(l) > 20 and len(no) * 200 <= len(l), f"{n}: {len(no)} of {len(l)} {'changes' if change else 'reads'} refused", no[:1], s.said()[-300:])
+        out.append(f"{n}: {len(got[False])} reads, {len(got[True])} changes")
+    return "; ".join(out)
+
+def together(exe, test, w):
+    """Routes in several processes that hold a large block each, begun one after the other: all together stay within the limit, not each one for itself."""
+    if w < 2: return
+    s = Server(test, folder("together"), w, ZEPTO_MEMORY="128M"); s.add("one"); a = [s.add(f"k{i}", text="t" * 1000000) for i in range(75)]; check(all_ok(a), "the rows", a[-1]); before = memory_of(s); work = work_for(s, 1000); done = threading.Event(); most = [0]
+    def look():
+        while not done.is_set(): most[0] = max(most[0], memory_of(s)); time.sleep(.02)
+    t = threading.Thread(target=look); t.start(); a = at_once(w, lambda k: time.sleep(.12 * k) or s.ask("GET", f"/block?mb=15&work={work}")[0]); done.set(); t.join(); s.stop()
+    check(most[0] < 128 + 12 and 200 in a and set(a) <= {200, 500}, f"at most {most[0]:.0f} MB, and the limit is 128 MB", a); return f"{before:.0f} MB before, {most[0]:.0f} at most, {a.count(200)} of {w} answered"
+
+def short_once(exe, test, w):
+    """Requests of a route for which there was no memory: a moment later the readers answer this route again."""
+    if w < 2: return
+    s = Server(test, folder("once"), w, ZEPTO_MEMORY="128M", ZEPTO_TEST_POS=1); s.add("one"); a = [s.add(f"k{i}", text="t" * 1000000) for i in range(90)]; check(all_ok(a), "the rows", a[-1])
+    def share():
+        def one(_): c = s.conn(); return [by(s, "GET", "/heap/1?mb=1", c) for _ in range(30)]
+        a = sum(at_once(8, one), []); check({x[0] for x in a} == {200}, "small ones", a[:3]); return sum(x[1] > 0 for x in a)
+    before = share(); a = at_once(4, lambda _: s.ask("GET", "/heap/1?mb=100")[0]); check(set(a) == {500}, "large ones", a); time.sleep(1.2); after = share(); s.stop(); check(before > 100 and after > before / 2, f"readers answered {before} of 240 before, and {after} afterwards"); return f"by readers {before}, then {after}"
+
+def main_is_free(exe, test, w):
+    """All readers are in long routes. Short reads on connections of main do not wait for them, and main does not take a long one itself while others want something."""
+    if w < 2: return
+    s = Server(test, folder("free"), w, ZEPTO_TEST_POS=1); s.add("one"); at = {}
+    for _ in range(300):
+        c = s.conn(); at.setdefault(by(s, "GET", "/n/1", c)[1], []).append(c)
+        if len({*at} - {0}) == w - 1: break
+    check(len({*at} - {0}) == w - 1, "a connection in each reader", sorted(at)); work = work_for(s, 1500); cs = [s.conn() for _ in range(8)]; [by(s, "POST", "/bump/1", c) for c in cs]; ran = []; slowest = 0
+    ts = [threading.Thread(target=lambda c=l[0]: ran.append((by(s, "GET", f"/heap/1?mb=0&work={work}", c), time.time()))) for k, l in at.items() if k]; [t.start() for t in ts]; time.sleep(.3)
+    def one(k): t = time.time(); a = by(s, "GET", "/n/1", cs[k]); return a, time.time() - t
+    for _ in range(5): a = at_once(8, one); slowest = max(slowest, *(x[1] for x in a))
+    end = time.time(); [t.join() for t in ts]; check(all(x[0][1] > 0 for x in ran), "the long ones ran in readers", ran); check(min(x[1] for x in ran) > end and slowest < .3, f"a short read waited {slowest:.2f} s, and {sum(x[1] < end for x in ran)} of the long ones have ended before"); s.stop()
+    s = Server(test, folder("free"), w, ZEPTO_TEST_POS=1, ZEPTO_TEST_PASS=""); s.add("one"); c = s.conn(); by(s, "POST", "/bump/1", c); work = work_for(s, 800); path = f"/heap/1?mb=0&work={work}"; first = by(s, "GET", path, c); by(s, "POST", "/bump/1", c); got = []
+    t = threading.Thread(target=lambda: got.append(by(s, "GET", path, c))); t.start(); time.sleep(.15); t0 = time.time(); a = s.ask("POST", "/bump/1", {}); took = time.time() - t0; ran = t.is_alive(); t.join(); s.stop()
+    check(first[0] == 200 and got[0][0] == 200 and got[0][1] > 0 and a[0] == 200 and ran and took < .3, f"a change beside a long read took {took:.2f} s", first, got, "still runs:", ran); return f"at most {slowest * 1000:.0f} ms, a change {took * 1000:.0f} ms"
+
+def refused_changes(exe, test, w):
+    """Full tables: a client adds rows, and each one is refused. The changes of the others do not wait for readers in routes that hold memory."""
+    if w < 2: return
+    s = Server(test, folder("refused"), w, ZEPTO_MEMORY="96M"); s.add("one"); n = 0
+    while s.add(f"k{n}", text="t" * 200000)[0] == 201: n += 1
+    check(n > 100, "rows", n); out = []; no = [0]
+    for adds, work in (False, work_for(s, 90)), (True, work_for(s, 90)), (True, work_for(s, 3000)):
+        end = time.time() + 1.5 * ROUNDS ** .5; took = []
+        def one(k):
+            c = s.conn()
+            while time.time() < end:
+                t = time.time()
+                if k == 0: a = s.ask("POST", "/bump/1", {}, c); took.append(time.time() - t); assert a[0] == 200, a; time.sleep(.005)
+                elif k == 1 and adds: no[0] += s.add(f"x{t}", c, "t" * 200000)[0] != 201
+                elif k > 1: s.ask("GET", f"/heap/1?mb=2&work={work}", None, c)
+                else: return
+        a = at_once(w + 1, one); check(a == [None] * (w + 1), "clients", [x for x in a if x][:1]); out.append(sorted(took)[len(took) // 2])
+    check(max(took) < 1.2, f"beside routes of 3 s a change took {max(took):.2f} s") # main asks more often than anybody hears it
+    s.stop(); check(no[0] > 50 and max(out[1:]) < 3 * out[0] + .05, f"a small change took {out[0] * 1000:.0f} ms, and {out[1] * 1000:.0f} ms beside {no[0]} that were refused"); return f"{out[0] * 1000:.0f} and {out[1] * 1000:.0f} ms"
+
+def main_hears_nothing(exe, test, w):
+    """Main is in a long route. A reader that needs memory gets what the others have left behind: they sleep, and hear it at once."""
+    if w < 2: return
+    s = Server(test, folder("hears"), w, ZEPTO_MEMORY="128M", ZEPTO_TEST_POS=1, ZEPTO_TEST_KEEP=1); s.add("one"); a = [s.add(f"k{i}", text="t" * 1000000) for i in range(75)]; check(all_ok(a), "the rows", a[-1]); worst = 0; at = {}
+    for _ in range(300):
+        c = s.conn(); at.setdefault(by(s, "GET", "/n/1", c)[1], []).append(c)
+        if len({*at} - {0}) == w - 1: break
+    for go in range(3):
+        a = [by(s, "GET", f"/heap/1?mb={24 // w}", at[k][0]) for k in range(1, w)]; work = work_for(s, 1500); t = threading.Thread(target=lambda: s.ask("POST", f"/clock/1?work={work}", {})); t.start(); time.sleep(.2)
+        t0 = time.time(); a = by(s, "GET", "/heap/1?mb=15", at[1 + go % (w - 1)][0]); worst = max(worst, time.time() - t0); check(a[0] == 200 and a[1] > 0 and t.is_alive(), "a reader answers it while main works", a, t.is_alive()); t.join()
+    s.stop(); check(worst < .6, f"it took {worst:.2f} s"); return f"at most {worst * 1000:.0f} ms"
+
+def settings(exe, test, w):
+    """ZEPTO_WORKERS that is no number, or too large a one: the program says so and does not start."""
+    if w: return
+    for v in ("four", "65", "-1", "4x", "1" * 30): r = subprocess.run([test, str(free_port()), folder("set")], env={**os.environ, "ZEPTO_WORKERS": v}, capture_output=True, text=True, timeout=20); check(r.returncode == 2 and f"ZEPTO_WORKERS={v} is not a number up to 64" in r.stderr, f"ZEPTO_WORKERS={v}", r.returncode, r.stderr)
+    for v in ("", "0"): s = Server(test, folder("set"), 0, ZEPTO_WORKERS=v); s.stop()
 
 def chunked(f):
     n = 0
@@ -739,7 +838,7 @@ def few_files(exe, test, w):
                     time.sleep(.002)
             except (OSError, http.client.HTTPException): got[1] += 1
             c.close()
-    a = at_once(300, one); check(a == [None] * 300, "clients", [x for x in a if x][:1]); check(not wrong and got[0] > 1000, f"{len(wrong)} of {got[0]} answers belong to others", wrong[:3]); check(readers(s) == before, "the readers go on", before, readers(s), s.said()[-300:]); all_answer(s, w); s.stop(); return f"{got[0]} answers, {got[1]} connections closed"
+    a = at_once(300, one); check(a == [None] * 300, "clients", [x for x in a if x][:1]); check(not wrong and got[0] > 1000, f"{len(wrong)} of {got[0]} answers belong to others", wrong[:3]); check(s.said().count("more open files") <= w, "it says so once in each process", s.said()[-300:]); check(readers(s) == before, "the readers go on", before, readers(s), s.said()[-300:]); all_answer(s, w); s.stop(); return f"{got[0]} answers, {got[1]} connections closed"
 
 def clocks(exe, test, w):
     """Nobody who has not seen a change tells a time that is later than the one that this change has told. Without a clock in it, a change stands between those who asked before and after it."""
@@ -774,7 +873,7 @@ try:
     cpu = "arm64" if platform.machine() in ("arm64", "aarch64") else "amd64"; exes = []
     for rt, name in ((RT, "service"), (RT_TEST, "service-test")):
         exes.append(f"{BOX}/{name}"); subprocess.run([ZC, "build", HERE + "/service.zepto", "-o", exes[-1], "--target", f"{'linux' if LINUX else 'darwin'}/{cpu}", "--rt", rt, "--tls", os.path.dirname(RT) + "/tls_arm64.elf"], check=True)
-    for f in (order, failing, once, twice, big_lines, piles, bell, gone, full, closed, mixed, no_line, rewritten, stopped, journal_killed, server_killed, in_turn, full_pipe, few_files, clocks, tokens, days, logged, large_heads, stop_slow, stop_behind, template_first, first_ones, limited, starved, asked, main_gives, emptied, streams_hold, large_waits, serve_twice, slow_holds, held, main_killed, template_killed, readers_killed):
+    for f in (order, failing, once, twice, big_lines, piles, bell, gone, full, closed, mixed, no_line, rewritten, stopped, journal_killed, server_killed, in_turn, full_pipe, few_files, clocks, tokens, settings, rows_with_maps, together, short_once, main_is_free, refused_changes, main_hears_nothing, days, logged, large_heads, stop_slow, stop_behind, template_first, first_ones, limited, starved, asked, main_gives, emptied, streams_hold, large_waits, serve_twice, slow_holds, held, main_killed, template_killed, readers_killed):
         if ONLY and f.__name__ != ONLY: continue
         for w in (MANY, 0):
             t = time.time(); n = len(bad)

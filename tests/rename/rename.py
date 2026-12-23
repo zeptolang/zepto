@@ -12,7 +12,7 @@ If something else differs, both are run: what B prints, writes and answers must 
 Where the checker refuses a name, that is fine, and noted; a crash, an internal error or another result is a find, and is
 reduced to as few new names as possible.
 
-usage: rename.py PACKAGE WORKDIR [--seed N] [--minutes M] [--sets tests,own,models,services,visible] [--only WORD] [--part I/N]
+usage: rename.py PACKAGE WORKDIR [--seed N] [--minutes M] [--sets tests,own,models,services,visible,errors,zc] [--only WORD] [--part I/N]
                  [--names NAME,NAME | --names first: the names with the most meaning, each in every kind of every program;
                  --names long: names of up to 4,200 characters] [--release] [--trials N] [--join 0.6] [--known FINDS.json,...]
                  [--hot 0.7: the share of the names that mean something to the front of the compiler] [--run: compare by running, always] [--off ROLE:NAME,...]
@@ -198,6 +198,8 @@ def programs(sets):
         for f in sorted(glob.glob(os.environ.get("VISIBLE", "/nowhere") + "/*.zepto")):
             i = f[:-6] + ".in"
             single("visible/" + os.path.basename(f)[:-6], "run", f, [open(i, "rb").read()] if os.path.exists(i) else [])
+    if "errors" in sets:
+        for f in sorted(glob.glob(ROOT + "/tests/errors/*.zepto")): single("errors/" + os.path.basename(f)[:-6], "errors", f)
     if "zc" in sets and os.environ.get("ZC_SRC"): out.append(Program("zc", "build", folder(os.environ["ZC_SRC"])))
     if "services" in sets:
         for d in sorted(glob.glob(os.environ.get("SERVICES", WT + "/bench/bench/services") + "/*/")):
@@ -399,7 +401,7 @@ class Trials:
             a, b, c = (R.choice(words) if R.random() < 0.4 else "".join(R.choice("abcdefghnprstuwyABCDT") for _ in range(R.randint(1, 3))) for _ in range(3))
             if len({a, b, c}) < 3: continue
             way = R.randint(0, 9)
-            if way >= 7:  # a member with the name of a function, type or variable of the program, or the other way round; names that differ in case only
+            if way >= 7 and prog.free:  # a member with the name of a function, type or variable of the program, or the other way round; names that differ in case only
                 old, other = R.choice(prog.free), R.choice(prog.free); x, y = prog.roles[old], prog.roles[other]
                 if way == 9: give(old, other.swapcase() if R.random() < 0.3 else other.capitalize() if other[0].islower() else other.lower())
                 elif old not in to and other not in to and (x <= MEMBER and not y & (MEMBER | {"catch"}) or y <= MEMBER and not x & (MEMBER | TYPE)) and self.allowed(prog, old, other, used, own=True) and other not in prog.named and old not in prog.named:
@@ -439,6 +441,12 @@ class Trials:
         if neutral is None: return ("skip", "no quiet names")
         neutral = {o: neutral[o] for o in to}; names_ = [(neutral[o], to[o]) for o in to]; how = other = None
         b = r.put(prog.with_names(to), tag + "b"); a = r.put(prog.with_names(neutral), tag + "a")
+        if prog.kind == "errors":
+            x, y = (subprocess.run([r.zc, "check", "main.zepto"], cwd=d + "/src", env=r.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60).stdout.decode(errors="replace") for d in (a, b))
+            rx = re.compile("(?<![A-Za-z0-9])(?:" + "|".join(re.escape(q) for q, _ in names_) + ")(?![A-Za-z0-9])"); table = dict(names_); x, y = (rx.sub(lambda m: table[m[0]], z) for z in (x, y))
+            if x == y: return None
+            u, v = x.split("\n"), y.split("\n"); k = next((i for i in range(min(len(u), len(v))) if u[i] != v[i]), min(len(u), len(v)))
+            return ("differs", "quiet: " + "\n           ".join(u[max(0, k - 1):k + 4]) + "\n    named: " + "\n           ".join(v[max(0, k - 1):k + 4]))
         for how in [h for h in hows if h != "run"] if hows else ["arm64", "ll"] + (["amd64"] if self.rand.random() < 0.2 else []):
             y, e = r.compile(prog, b, how); x, f = r.compile(prog, a, how)
             if f: return ("skip", f"{how}: {f}"[:250]) if e or how != "arm64" else ("odd", "refused with quiet names only: " + f[:300])
@@ -569,7 +577,7 @@ def main():
         try: p.scan(scanner, r.work + "/tmp")
         except (ValueError, AssertionError, KeyError) as e: print(f"left out {p.name}: {str(e)[:150]}"); continue
         if show: good.append(p); break
-        d = r.put(p.files, "base"); t = time.time(); why = r.compile(p, d, "arm64")[1]
+        d = r.put(p.files, "base"); t = time.time(); why = p.kind != "errors" and r.compile(p, d, "arm64")[1]
         if why: print(f"left out {p.name}: {why[:160]}"); continue
         p.seconds = time.time() - t; good.append(p)
     if show:

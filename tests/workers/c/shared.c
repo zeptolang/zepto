@@ -78,12 +78,12 @@ static bool commit(u64 version, u64 how, i64 most) {
 
 static u8 *before, *after; static u64 admin;
 static void picture(u8 *to) { // all of the administration but what is allowed to differ
-    memcpy(to, head, sizeof(Head)); Head *h = (Head *)to; h->attempt = h->version = h->notes = h->used.noted = 0, h->top = 0;
+    memcpy(to, head, sizeof(Head)); Head *h = (Head *)to; h->attempt = h->version = h->notes = h->used.noted = 0, h->top = h->gone = h->marks = 0;
     for (int i = 0; i < CLASSES; i++) h->room[i].noted = 0;
     for (int i = 0; i < BINS; i++) h->runs[i].noted = 0;
     memcpy(to + sizeof(Head), pages, npages * sizeof(Page)); memcpy(to + sizeof(Head) + npages * sizeof(Page), shared_area(), 8 * WORDS);
     Page *p = (Page *)(to + sizeof(Head));
-    for (u64 i = 0; i < npages; i++) { p[i].noted = 0; if (KIND(p[i].what) != BLOCKS) memset(p[i].bits, 0, sizeof p[i].bits); if (KIND(p[i].what) != BLOCKS && KIND(p[i].what) != FREE) p[i].links = 0; }
+    for (u64 i = 0; i < npages; i++) { p[i].noted = p[i].gone = 0; if (KIND(p[i].what) != BLOCKS) memset(p[i].bits, 0, sizeof p[i].bits); if (KIND(p[i].what) != BLOCKS && KIND(p[i].what) != FREE) p[i].links = 0; }
     for (u64 i = 1; i < npages; i++) for (u64 len = PAGES(p[i].what), k = 1; k < len; k++) { Page *q = &p[i + k]; q->links = 0; if (k + 1 < len || KIND(p[i].what) == LARGE) q->what = 0; if (k + 1 == len) i += k; } // inside of a run anything may stand
 }
 
@@ -108,10 +108,20 @@ static void steps(u64 start, i64 commits) {
         }
         if (good) { commit(version + 1, how, most); version++; if (rnd() % 2) shared_done(); else shared_repair(version); } // published: it counts, also after a death
         compare("after a commit");
+        if (rnd() % 3 == 0) { // free pages go back, and that dies too
+            left = rnd() % 2 ? (i64)(rnd() % 300) : -1; if (!setjmp(death)) shared_shrink(rnd() % 2 ? 0 : rnd() % (npages * SPAGE)); else deaths++; left = -1;
+            shared_repair(version); compare("after giving pages back");
+        }
     }
     most_notes = room; shared_begin(version + 1); while (n) if (!shared_give(have[--n].p)) { n++; shared_done(); shared_begin(version + 1); } shared_done();
     compare("at the end"); if (shared_used()) DIE("something is left over");
     printf("steps: %lld commits, %lld deaths, %lld times no memory, %lld times no room for notes\n", (long long)commits, (long long)deaths, (long long)(full - notes_full), (long long)notes_full);
+}
+
+static void shrunk(void) { // what is free in pieces of 64 KB is not held any more
+    u64 pages_ = 1, free = shared_free(), keep = rnd() % (npages * SPAGE); shared_shrink(keep); if (shared_free() < (free < keep ? free : keep)) DIE("more has gone back than may go"); shared_shrink(0);
+    for (u64 pg = 1; pg < head->top; pg += PAGES(pages[pg].what)) { u64 k = PAGES(pages[pg].what); if (KIND(pages[pg].what) != FREE || k < 4) pages_ += pg + k < head->top ? k : head->top - pg; }
+    if (shared_held() > pages_ * SPAGE || shared_free() > 3 * npages * SPAGE / 4) DIE("%llu KB held after giving back, and not %llu", (unsigned long long)shared_held() >> 10, (unsigned long long)pages_ * SPAGE >> 10);
 }
 
 static void bound(void) { // ten pages may come and no more, and those that were there before count only once
@@ -124,6 +134,10 @@ static void bound(void) { // ten pages may come and no more, and those that were
     }
     shared_most(~(u64)0); if (!(q[0] = get(30 * SPAGE)) || shared_held() != 31 * SPAGE) DIE("no bound: %llu bytes held", (unsigned long long)shared_held());
     put_back(to_read(q[0])); shared_done(); compare("the bound");
+    shrunk(); if (shared_held() != SPAGE) DIE("all is free, and %llu bytes are held", (unsigned long long)shared_held());
+    shared_begin(2); shared_most(6 * SPAGE); i64 k = 0; while (k < 16 && (q[k] = shared_take(4 * SPAGE - k * SPAGE))) k++; // pages that come back count like new ones
+    if (k != 1 || shared_held() != 5 * SPAGE || shared_take(3 * SPAGE) || !(q[1] = shared_take(2 * SPAGE)) || shared_held() != 7 * SPAGE) DIE("the bound after giving back: %lld blocks, %llu bytes held", (long long)k, (unsigned long long)shared_held());
+    shared_most(~(u64)0); put_back(to_read(q[0])), put_back(to_read(q[1])); shared_done(); shrunk(); compare("the bound after giving back");
 }
 
 static void runs(i64 commits) {
@@ -140,6 +154,7 @@ static void runs(i64 commits) {
             u64 size = kind == 0 ? 1 + rnd() % (rnd() % 4 ? 40000 : 300000) : kind == 1 ? 4 * SPAGE : 4 * SPAGE + 1 + rnd() % (3 * SPAGE); void *w = get(size); if (!w) { none++; continue; } if (n == MOST) DIE("MOST is too small"); have[n] = (Block){to_read(w), size, rnd()}; fill(w, size, have[n].mark); n++;
         }
         shared_done(); if (c % 1000 == 0) compare("large blocks");
+        if (c % 97 == 0) { shrunk(); if (c % 7 == 0) compare("large blocks after giving back"); }
     }
     printf("runs: %lld commits, %lld times no memory\n", (long long)commits, (long long)none);
 }

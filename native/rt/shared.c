@@ -27,6 +27,8 @@ typedef struct Head {
     u64 notes;   // how many there are; 0 between commits
     Word used; // bytes in blocks
     u64 top;   // the pages from here on nobody ever had. It is not taken back with a commit: the system has given them all the same
+    u64 gone;  // so many of the pages before that have gone back to the system. The same holds for it
+    u64 marks; // 1 while `gone` and the marks of the pages do not fit together
     Word room[CLASSES]; // the first page of this size that has a free block
     Word runs[BINS];    // the first free run of 2^i pages or more, but fewer than twice as many
 } Head;
@@ -36,7 +38,8 @@ typedef struct Page {
     u64 links;   // in the list of its size, or of free runs: the next page, and << 32 the one before
     u64 what;    // kind, << 8 size class, << 16 how many blocks are taken, << 32 how many pages
     u64 noted;   // links and what are noted in this attempt
-    u64 none[5];
+    u64 gone;    // 1: free, and the system has it
+    u64 none[4];
 } Page;
 
 // Of a run only the first and the last page say what it is.
@@ -59,7 +62,8 @@ static Note *notes;
 static Page *pages; // the first one is never used, so 0 means none
 static u8 *data;
 static u64 npages, most_notes;
-static u64 most_pages; // `top` may come so far
+static u64 may_come; // so many pages may still come from the system
+static bool in_commit;
 static u64 *last; // the word that was noted last
 
 #ifdef SHARED_TEST
@@ -128,6 +132,7 @@ bool shared_note(u64 *word) {
 
 void shared_begin(u64 version) {
     if (head->notes) damaged("a commit begins in another one");
+    in_commit = true;
     last = 0;
     head->version = version;
     head->attempt++;
@@ -139,11 +144,28 @@ void shared_done(void) {
     shared_step();
     head->notes = 0;
     ORDER();
+    in_commit = false;
+}
+
+static void set_gone(u64 pg, u64 n, u64 gone) { // the others see `marks` as long as it is not done
+    put(&head->marks, 1);
+    ORDER();
+    for (u64 i = pg; i < pg + n; i++)
+        if (pages[i].gone != gone) put(&pages[i].gone, gone), put(&head->gone, gone ? head->gone + 1 : head->gone - 1);
+    ORDER();
+    put(&head->marks, 0);
 }
 
 void shared_repair(u64 published) {
     if (published < head->version) // the last one first: a word that was noted twice gets its oldest value
         for (u64 n = head->notes; n-- > 0;) put((u64 *)((u8 *)head + notes[n].at), notes[n].was);
+    if (head->marks) {
+        u64 n = 0;
+        for (u64 pg = 1; pg < head->top; pg++) n += pages[pg].gone;
+        put(&head->gone, n);
+        ORDER();
+        put(&head->marks, 0);
+    }
     shared_done();
 }
 
@@ -172,6 +194,40 @@ static void pull(Word *list, u64 pg) {
     } else set(list, next);
 }
 
+// --- pages that the system has ---
+
+static void advise(u64 pg, u64 n, i64 what) { sys_call(233, 75, (i64)(data + pg * SPAGE), (i64)(n * SPAGE), what, 0, 0, 0); }
+
+static void come_back(u64 pg, u64 n) {
+    u64 end = pg + n < head->top ? pg + n : head->top;
+    for (u64 i = pg, k; i < end; i += k) {
+        for (k = 1; i + k < end && pages[i + k].gone == pages[i].gone; k++) {}
+        if (!pages[i].gone) continue;
+        if (rt_os) advise(i, k, 8); // MADV_FREE_REUSE: macOS counts them again
+        set_gone(i, k, 0);
+    }
+}
+
+bool shared_in_commit(void) { return in_commit; }
+
+void shared_shrink(u64 keep) {
+    if (!head || in_commit) return;
+    u64 free = shared_free() / SPAGE, stay = (keep + SPAGE - 1) / SPAGE, most = free > stay ? free - stay : 0; // so many may go
+    for (Word *b = head->runs + BINS; most && b-- > head->runs + 2;) // the long ones first, and none of less than 64 KB
+        for (u64 pg = b->v; pg; pg = NEXT(pages[pg].links)) {
+            u64 end = pg + PAGES(pages[pg].what);
+            if (end > head->top) end = head->top;
+            for (u64 i = pg, k; most && i < end; i += k) {
+                for (k = 1; i + k < end && pages[i + k].gone == pages[i].gone; k++) {}
+                if (pages[i].gone) continue;
+                if (k > most) k = most;
+                most -= k;
+                advise(i, k, rt_os ? 7 : 9); // MADV_FREE_REUSABLE, MADV_REMOVE
+                set_gone(i, k, 1);
+            }
+        }
+}
+
 // --- runs of pages ---
 
 static Word *bin(u64 n) { return &head->runs[63 - __builtin_clzll(n)]; }
@@ -182,16 +238,31 @@ static void free_run(u64 pg, u64 n) { // it is in no list, and does not touch an
     push(bin(n), pg);
 }
 
+static u64 to_come(u64 pg, u64 n) { // so many of these pages the system has. It does not count on when they are more than may come
+    u64 end = pg + n, k = end <= head->top ? 0 : pg < head->top ? end - head->top : n;
+    if (end > head->top) end = head->top;
+    for (; head->gone && pg < end && k <= may_come; pg++) k += pages[pg].gone;
+    return k;
+}
+
+static bool suits(u64 pg, u64 n) { return PAGES(pages[pg].what) >= n && to_come(pg, n) <= may_come; }
+
 static u64 take_run(u64 n) { // 0: there is none
     Word *own = bin(n);
     u64 at = own->v, pg = 0;
-    for (i64 tries = 32; at && tries && PAGES(pages[at].what) < n; tries--) at = NEXT(pages[at].links);
-    if (at && PAGES(pages[at].what) >= n) pg = at;
-    for (Word *b = own + 1; !pg && b < head->runs + BINS; b++) pg = b->v; // here all are long enough
+    for (i64 tries = 32; at && tries && !suits(at, n); tries--) at = NEXT(pages[at].links);
+    if (at && suits(at, n)) pg = at;
+    for (Word *b = own + 1; !pg && b < head->runs + BINS; b++) // here all are long enough
+        for (pg = b->v; pg && !suits(pg, n);) pg = NEXT(pages[pg].links);
     for (; !pg && at; at = NEXT(pages[at].links)) // the rest of the first list
-        if (PAGES(pages[at].what) >= n) pg = at;
-    if (!pg || pg + n > most_pages) return 0;
-    if (pg + n > head->top) head->top = pg + n;
+        if (suits(at, n)) pg = at;
+    if (!pg) return 0;
+    u64 come = to_come(pg, n);
+    if (come) {
+        may_come -= come;
+        if (head->gone) come_back(pg, n);
+        if (pg + n > head->top) head->top = pg + n;
+    }
     u64 has = PAGES(pages[pg].what);
     pull(bin(has), pg);
     if (has > n) free_run(pg + n, has - n);
@@ -284,10 +355,10 @@ u64 shared_free(void) {
             u64 end = pg + PAGES(pages[pg].what);
             if (pg < head->top) n += (end < head->top ? end : head->top) - pg;
         }
-    return n * SPAGE;
+    return (n - head->gone) * SPAGE;
 }
-u64 shared_held(void) { return head->top * SPAGE; }
-void shared_most(u64 more) { most_pages = more / SPAGE < npages - head->top ? head->top + more / SPAGE : npages; }
+u64 shared_held(void) { return (head->top - head->gone) * SPAGE; }
+void shared_most(u64 more) { may_come = more / SPAGE; }
 
 // --- the start ---
 
@@ -343,7 +414,7 @@ bool shared_open(u64 bytes) {
         while (sizes[c] < i * 16) c++;
         class_of[i] = (u8)c;
     }
-    head->top = 1, most_pages = npages;
+    head->top = 1, may_come = ~(u64)0 / SPAGE;
     shared_begin(1);
     free_run(1, npages - 1);
     shared_done();
@@ -368,12 +439,16 @@ void *shared_area(void) {
 // --- for tests ---
 
 const char *shared_check(void (*each)(void *arg, const void *p, u64 size), void *arg) {
-    u64 used = 0, rooms = 0, free = 0;
-    if (head->notes) return "there are notes";
+    u64 used = 0, rooms = 0, free = 0, gone = 0;
+    if (head->notes || head->marks) return "there are notes";
     for (u64 pg = 1, n; pg < npages; pg += n) {
         u64 what = pages[pg].what, c = CLASS(what), live = 0;
         n = PAGES(what);
         if (!n || pg + n > npages) return "a run has no length";
+        for (u64 i = pg; i < pg + n; i++) {
+            if (pages[i].gone && (KIND(what) != FREE || i >= head->top)) return "a page is in use, or never was, and counts as given back";
+            gone += pages[i].gone;
+        }
         if (KIND(what) != FREE && pg + n > head->top) return "a block lies in pages that nobody has counted";
         if (KIND(what) == FREE) {
             free++;
@@ -397,6 +472,7 @@ const char *shared_check(void (*each)(void *arg, const void *p, u64 size), void 
         } else return "a page is of no kind";
     }
     if (used != head->used.v) return "the sum of all blocks is wrong";
+    if (gone != head->gone) return "the number of pages that were given back is wrong";
     for (u64 l = 0; l < CLASSES + BINS; l++) {
         bool run = l >= CLASSES;
         u64 before = 0, *count = run ? &free : &rooms;

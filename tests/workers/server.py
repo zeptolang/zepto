@@ -451,7 +451,7 @@ def limited(exe, test, w):
         def look():
             while LINUX and time.time() < end: most[0] = max(most[0], memory_of(s)); time.sleep(.02)
         t = threading.Thread(target=look); t.start(); a = at_once(8, one); t.join(); check(a == [None] * 8, f"{n}: clients", a); check(most[0] < 64 * 20 / 16 + 8, f"{n}: more memory than the limit allows: {most[0]:.0f} MB")
-        check(not n or len(other) * (200 if n > 1 else 50) < sum(good), f"{n}: {len(other)} of {sum(good)} refused", other[:2]); s.stop(); held = re.findall(r"held (\d+) KB", s.said()); left = sum(int(x) for x in re.findall(r"process [1-9]\d*: .*?left (\d+)", s.said())); check(left < 40, f"{n}: a route that has found no room in readers {left} times is still tried there"); out.append(f"{n}: {good[0]} changes, {good[1]} reads, {len(other)} refused, {left} left, {most[0]:.0f} MB, KB of each at most: {held}, {''.join(re.findall('the tables.*', s.said()))}")
+        check(not n or len(other) * (200 if n > 1 else 50) < sum(good), f"{n}: {len(other)} of {sum(good)} refused", other[:2]); s.stop(); held = re.findall(r"held (\d+) KB", s.said()); left = sum(int(x) for x in re.findall(r"process [1-9]\d*: .*?left (\d+)", s.said())); check(left < 40, f"{n}: a route that has found no room in readers {left} times is still tried there"); out.append(f"{n}: {good[0]} changes, {good[1]} reads, {len(other)} refused, {left} left, {most[0]:.0f} MB, KB of each at most: {held}, {''.join(re.findall('the tables: .*', s.said()))}")
     return "; ".join(out)
 
 def asked(exe, test, w):
@@ -466,6 +466,17 @@ def asked(exe, test, w):
         a = [s.add(f"l{k}", text="t" * 1000000) for k in range(20)]; check(all_ok(a), f"{i}: 20 more rows of 1 MB", sum(x[0] != 201 for x in a), a[:1]); s.stop()
         held = [int(x) >> 10 for x in re.findall(r"held (\d+) KB", s.said())]; check(sum(held) > 64, "the readers held too little for this test", held); out.append(sum(held))
     return f"{out} MB held at most"
+
+def emptied(exe, test, w):
+    """Tables that were full and are empty again: what they had is there for the routes, and goes back to the system."""
+    out = []
+    for n in (MANY, 1) if w else (0,):
+        s = Server(test, folder("emptied"), n, ZEPTO_MEMORY="64M", ZEPTO_TEST_COUNTS=1); s.add("one"); k = 0
+        while k < 100 and s.add(f"k{k}", text="t" * 1000000)[0] == 201: k += 1
+        full = memory_of(s) if LINUX else 0; a = [s.ask("POST", f"/gone/{i + 2}", {}) for i in range(k)]; check(all_ok(a) and k > 40, f"{n}: {k} rows come and go", [x for x in a if x[0] != 200][:1])
+        a = [s.ask("GET", "/heap/1?mb=8") for _ in range(30)]; check(a == [(200, a[0][1])] * 30, f"{n}: large routes afterwards", sum(x[0] != 200 for x in a), [x for x in a if x[0] != 200][:1])
+        a = [s.add(f"l{i}", text="u" * 1000000) for i in range(k - 4)]; check(all_ok(a), f"{n}: as many rows once more", sum(x[0] != 201 for x in a), a[-1]); s.stop(); out.append(f"{n}: {k} rows, {full:.0f} MB, {''.join(re.findall('the tables: .*', s.said()))}")
+    return "; ".join(out)
 
 def large_waits(exe, test, w):
     """Large answers that wait for a slow disk while there is little memory: some are refused, but each request has an answer."""
@@ -594,7 +605,7 @@ try:
     cpu = "arm64" if platform.machine() in ("arm64", "aarch64") else "amd64"; exes = []
     for rt, name in ((RT, "service"), (RT_TEST, "service-test")):
         exes.append(f"{BOX}/{name}"); subprocess.run([ZC, "build", HERE + "/service.zepto", "-o", exes[-1], "--target", f"{'linux' if LINUX else 'darwin'}/{cpu}", "--rt", rt, "--tls", os.path.dirname(RT) + "/tls_arm64.elf"], check=True)
-    for f in (order, failing, once, twice, big_lines, piles, bell, gone, full, closed, mixed, rewritten, stopped, journal_killed, server_killed, in_turn, clocks, tokens, stop_slow, first_ones, limited, asked, large_waits, serve_twice, slow_holds, held, main_killed, template_killed, readers_killed):
+    for f in (order, failing, once, twice, big_lines, piles, bell, gone, full, closed, mixed, rewritten, stopped, journal_killed, server_killed, in_turn, clocks, tokens, stop_slow, first_ones, limited, asked, emptied, large_waits, serve_twice, slow_holds, held, main_killed, template_killed, readers_killed):
         if ONLY and f.__name__ != ONLY: continue
         for w in (MANY, 0):
             t = time.time(); n = len(bad)

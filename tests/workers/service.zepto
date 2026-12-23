@@ -80,6 +80,8 @@ route POST "/text/{id}" (id: int, size: int) -> int {
     return size
 }
 
+route POST "/gone/{id}" (id: int) -> int { (Item.get(id) ?? fail(404, "no such item")).delete(); return id }
+
 route GET "/whole/{id}" (id: int) -> str { return (Item.get(id) ?? fail(404, "no such item")).text }
 
 route GET "/with/{n}" (n: int) -> [str] {

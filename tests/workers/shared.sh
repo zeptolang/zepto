@@ -50,10 +50,25 @@ try "free runs do not become one" 'if (KIND(after) == FREE) pull' 'if (false) pu
 try "the run before is not joined" 'if (KIND(before) == FREE || KIND(before) == FREE_END) pg' 'if (KIND(before) == FREE) pg'
 try "a large block keeps the mark of a free end" '        put(&page(pg + n - 1)->what, INSIDE);
 ' ''
-try "new pages are not counted" '    if (pg + n > head->top) head->top = pg + n;
+try "new pages are not counted" '        if (pg + n > head->top) head->top = pg + n;
 ' ''
-try "the bound is not looked at" 'if (!pg || pg + n > most_pages) return 0;' 'if (!pg) return 0;'
-try "the bound does not count what is there already" 'npages - head->top ? head->top + more / SPAGE' 'npages - head->top ? 1 + more / SPAGE'
+try "the bound is not looked at" '>= n && to_come(pg, n) <= may_come;' '>= n;'
+try "the bound counts what is there already" 'k = end <= head->top ? 0 : pg < head->top ? end - head->top : n;' 'k = n;'
+try "the bound does not count pages that were given back" 'k += pages[pg].gone;' 'k += 0 * pages[pg].gone;'
+try "pages that come do not count for the bound" '        may_come -= come;
+' ''
+try "a page that is taken again counts as given back" '        if (head->gone) come_back(pg, n);' '        if (0) come_back(pg, n);'
+try "more is given back than may go" '                if (k > most) k = most;
+' ''
+try "only the first of the pages comes back" '        set_gone(i, k, 0);' '        set_gone(i, 1, 0);'
+try "pages in use are given back" 'u64 end = pg + PAGES(pages[pg].what);
+            if (end > head->top) end = head->top;' 'u64 end = pg + PAGES(pages[pg].what) + 1;
+            if (end > head->top) end = head->top;'
+try "pages that nobody ever had are given back" '            if (end > head->top) end = head->top;
+            for (u64 i = pg, k; most && i < end; i += k) {' '            for (u64 i = pg, k; most && i < end; i += k) {'
+try "a death while pages are marked is not noticed" '    if (head->marks) {' '    if (0) {'
+try "nobody hears that pages are being marked" '    put(&head->marks, 1);
+    ORDER();' '    ORDER();'
 try "no room for notes is not looked at" 'if (!calm() || size > npages' 'if (size > npages'
 try "no memory, although a longer run is free" 'for (Word *b = own + 1; !pg && b <' 'for (Word *b = own + 1; !pg && !at && b <'
 try "no memory, although the list has one that is long enough" 'for (; !pg && at; at' 'for (; !pg && at && 0; at'

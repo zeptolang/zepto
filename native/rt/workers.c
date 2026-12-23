@@ -515,6 +515,7 @@ void workers_start(void (*child)(void)) {
         ignore_signal(1), ignore_signal(2), ignore_signal(3), ignore_signal(15);
         child();
         rt_others = 0; // it holds next to nothing, and speaks for nobody
+        rt_shrink = 0; // only main changes the shared memory
         rt_make_room(); // what reading the data has left behind would go into every reader
         template_runs(s[1]);
         return;

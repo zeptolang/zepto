@@ -105,6 +105,7 @@ u64 rt_held, st_most_held;
 // Other processes count in the limit, too: what they hold is in rt_held, and this brings it up to date. ask: they shall give back what they do not
 // need, and it waits a moment for that (workers.c).
 void (*rt_others)(bool ask);
+void (*rt_shrink)(void);
 extern bool rt_in_route;     // web.c: true while a route runs
 static bool saying;          // an error is being written or a change taken back: that may go beyond the limit
 static u64 own, coming;      // what only the running route held at the last collection; a large block that is about to be made
@@ -313,7 +314,8 @@ static u8 *take(u64 n, int state, int cls, int kind, Arena **out, u64 *page) {
             if (!fits(ARENA_BYTES)) { // look again after a collection, and after free pages have gone back to the system
                 if (tried == 0 && !worn()) {
                     collect(0);
-                    if (too_little() && rt_others) rt_others(true); // before anything is refused, they give back what they do not need
+                    if (too_little() && rt_shrink) rt_shrink(); // before anything is refused, all give back what they do not need
+                    if (too_little() && rt_others) rt_others(true);
                     if (too_little()) oom(true);
                 } else if (tried <= 1) release(), tried = 1;
                 else oom(true);
@@ -1041,6 +1043,7 @@ static void release(void) {
             rt_held -= ar_top[h], ar_top[h] = 0;
         }
     store_release();
+    if (rt_shrink) rt_shrink();
     if (rt_others) rt_others(true);
 }
 

@@ -108,7 +108,7 @@ static void forget_dead(void) {
 
 // --- the limit of the program ---
 
-// What the shared memory has from the system counts in it (limit.h), and never goes back. So of the limit
+// What the shared memory has from the system counts in it (limit.h), and goes back only when something else needs it. So of the limit
 //   up to 14/16  the tables may grow
 //   up to 17/16  they may take pages for a while: old rows stay until the disk has the new ones
 //   from 14/16   what they have is not charged to the routes until it is 16/16, or one busy second with full tables would leave them
@@ -131,7 +131,13 @@ static u64 count(void) {
     return left;
 }
 
+static void shrink(void) { // something else finds no room
+    if (shared_in_commit()) return;
+    versions_clean(), shared_shrink(rt_limit / 32), count(); // full tables that lose some rows can take a few new ones
+}
+
 void view_close(void) {
+    rt_shrink = 0;
     shared_close();
     rt_held -= charged, charged = store_shared = store_shared_free = 0;
 }
@@ -405,6 +411,7 @@ i64 view_latest(void) { return atomic_load_explicit(&at->latest, memory_order_ac
 void view_reader(i64 who) {
     reader = READERS + who - 1, seen = 0;
     shared_only_read();
+    rt_shrink = 0;
 }
 
 bool view_look(void) {
@@ -532,5 +539,6 @@ bool view_open(i64 stored) {
     versions_synced(SYNCS, (u64)(told = stored)); // always: these versions are new, also if another folder was open before
     while (rt_limit_look()) {}
     look();
+    rt_shrink = shrink;
     return true;
 }

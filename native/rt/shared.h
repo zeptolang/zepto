@@ -36,8 +36,10 @@ void shared_repair(u64 published);
 
 u64 shared_size(const void *p);   // how much room a block has
 u64 shared_used(void);            // bytes in blocks
-u64 shared_free(void);            // of these, those in whole pages that are free. It looks at every run of them
-u64 shared_held(void);            // bytes in all pages that ever had a block: the system does not get them back
+u64 shared_free(void);            // those in whole pages that are free and have not gone back. It looks at every run of them
+u64 shared_held(void);            // bytes in all pages that the system has given and not got back
+bool shared_in_commit(void);
+void shared_shrink(u64 keep);     // free pages go back to the system, but for so many bytes, where 64 KB or more are in one piece. In a commit it does nothing
 void shared_most(u64 more);       // shared_held may grow by so much from here on, then shared_take finds no memory. At first there is no such bound
 // What is wrong with it, or 0; for tests. each: called for every block.
 const char *shared_check(void (*each)(void *arg, const void *p, u64 size), void *arg);

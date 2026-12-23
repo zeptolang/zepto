@@ -17,3 +17,4 @@ unique_columns.zepto:2:72: error: `a` stands twice in `unique(...)`
 unique_columns.zepto:2:86: error: a column of type [int] cannot be `unique`
     table T { a: int, l: [int], b: int, unique(a), unique(a, c), unique(a, a), unique(a, l) }
                                                                                          ^
+    help: it compares int, big, float, bool, str, and tuples and enums of these: add such a column for what must differ

@@ -112,6 +112,9 @@ if command -v clang > /dev/null; then
     echo "exit $?" >> "$tmp/got"; same testing/shop.out
     # a loop that Apple's clang 21 gets wrong with all its passes (release/llvm.sh)
     "$zepto" build --release loop_counters.zepto -o "$tmp/counters" && "$tmp/counters" > "$tmp/got" 2>&1; same loop_counters.out
+    # nor may it get it wrong when this clang has lost another switch of LLVM's own
+    printf '%s\n' '#!/bin/sh' "case \"\$*\" in *-hotcoldsplit-threshold*) echo \"clang: Unknown command line argument '-hotcoldsplit-threshold=1000000'.\" >&2; exit 1 ;; esac" 'exec clang "$@"' > "$tmp/oldclang"; chmod +x "$tmp/oldclang"
+    ZEPTO_CLANG="$tmp/oldclang" "$zepto" build --release loop_counters.zepto -o "$tmp/counters" && "$tmp/counters" > "$tmp/got" 2>&1; same loop_counters.out
     # errors that inlined functions of the runtime find name the same places
     places=../native/release_test/places
     "$zepto" build $places.zepto -o "$tmp/places" && "$zepto" build --release $places.zepto -o "$tmp/places-release" || bad=1

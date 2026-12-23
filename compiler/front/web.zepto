@@ -293,6 +293,10 @@ fn partial_method(c: Checker, e: CallX, t: Type, name: str, np: Pos) -> Type {
             return ty_void
         }
         for a in s.fields {
+            if a.name == "id" and to.sdecl!.table {
+                c.err(e.pos, f"take `id` out of `{s.name}`: a row keeps the `id` that `add` gave it", "`id` cannot be changed")
+                return ty_void
+            }
             let b: Param? = none
             for f in to.sdecl!.fields {
                 if f.name == a.name and b == none { b = f }

@@ -86,6 +86,13 @@ let ll_own_lists = {"list_for", "list_for_at"} | ll_parts
 let ll_or_none = {"str_next_line", "str_next_line_at"} | ll_parts  # 0 at the end: compared with it before it is read
 let ll_place_words = 12  # of a list in the frame (escape.c: ListPlace)
 
+# ll_written is how many words of the frame a function of the runtime may write that gets a place as its first argument.
+fn ll_written(sym: str) -> int {
+    if sym == "map_new_at" or sym == "map_drop" { return 20 }
+    if sym == "list_new_in" or sym == "list_for_at" or sym == "list_drop" { return ll_place_words }
+    return if sym.endswith("_at") { 8 } else { 1 }  # a text or a big; else an array of the program, which lies beside all places
+}
+
 # llf_keeps: after i still only registers hold the list r, which i uses: i copies it to one, reads its header, compares it
 # with none or is one of the two functions that comp_sized calls for it. Everything else gives the list away.
 fn llf_keeps(i: Ins, r: int) -> bool {
@@ -116,17 +123,18 @@ struct LLFacts {
     fn meet(self, t: LLFacts) -> bool {
         let changed = false
         # Two registers may hold one list on one way and two lists on the other. Then nothing says any more that who gives away one
-        # of them gives away the other.
+        # of them gives away the other, so it counts as given away now.
         let apart = [f for f in self.facts if f.0 == llf_e and f not in t.facts] + [f for f in t.facts if f.0 == llf_e and f not in self.facts]
         for f in [f for f in self.facts if f not in t.facts] {
             self.facts.remove(f)
             changed = true
         }
         for f in apart {
-            if self.owned(f.1) and self.owned(f.2) {
-                self.give_away(f.1)
-                self.give_away(f.2)
-                changed = true
+            for r in [f.1, f.2] {
+                if self.owned(r) {
+                    self.give_away(r)
+                    changed = true
+                }
             }
         }
         for i in range(len(self.done)) {
@@ -182,8 +190,9 @@ struct LLFacts {
                 if self.owned(r) and not llf_keeps(i, r) { self.give_away(r) }
                 # Something else comes to the place of a list in the frame, or the list is given back.
                 if i.op == "call" {
+                    let size = if r == i.args[0] { ll_written(i.sym) } else { 1 }
                     for w in [f.3 for f in self.facts if f.0 == llf_f and f.1 == r] {
-                        for l in [f.1 for f in self.facts if f.0 == llf_p and f.3 >= 0 and f.3 <= w and w < f.3 + ll_place_words] { self.give_away(l) }
+                        for l in [f.1 for f in self.facts if f.0 == llf_p and f.3 >= 0 and w < f.3 + ll_place_words and w + size > f.3] { self.give_away(l) }
                     }
                 }
             }
@@ -270,6 +279,8 @@ struct LLFacts {
     }
 
     # texts are the texts whose data pointer a register holds: they never change. Only a text has it in the second word of its header.
+    # What this does not see: a text in the frame is gone when the next one is written to its place. That it is not needed any more
+    # is the promise of selfgen/escape.zepto alone (ZEPTO_ESCAPE=check, escplant.py).
     fn texts(self) -> {int} { return {f.2 for f in self.facts if f.0 == llf_h and f.3 == 8} }
 
     fn any_own(self) -> bool { return any([f.0 == llf_p for f in self.facts]) }

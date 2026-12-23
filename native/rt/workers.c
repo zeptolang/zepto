@@ -13,6 +13,7 @@ void (*rt_not_here)(void);
 
 typedef struct Words { // of one process, to be read by all
     _Alignas(128) _Atomic i64 conns;
+    i64 did[DIDS];
 } Words;
 static Words *words;
 static i64 template_pid; // for main; 0: there is none (any more)
@@ -28,6 +29,8 @@ i64 workers_wanted(void) {
     for (i64 i = 0; i < v->len; i++) n = n * 10 + v->p[i] - '0';
     return n < WORKERS_MOST ? n : WORKERS_MOST;
 }
+
+void workers_did(i64 what) { words[worker_me].did[what]++; }
 
 static i64 weight(i64 who) { return atomic_load_explicit(&words[who].conns, memory_order_relaxed); }
 
@@ -387,6 +390,10 @@ void workers_end(void) {
     if (template_pid)
         while (sys_call(260, 7, template_pid, (i64)&st, 0, 0, 0, 0) == -E_INTR) {} // it ends after the readers
     for (i64 i = 0; i < workers_n; i++) peer_gone(i);
+#ifdef ZEPTO_RUNTIME_TESTS
+    if (env_(S("ZEPTO_TEST_COUNTS")))
+        for (i64 i = 0; i < workers_n; i++) rt_err_str(rt_sprintf("process %d: answered %d, passed on %d, left %d\n", i, words[i].did[DID_ANSWER], words[i].did[DID_PASS], words[i].did[DID_LEAVE]));
+#endif
     sys_munmap(words, sizeof(Words) * (u64)workers_n);
     words = 0, workers_n = template_pid = 0;
 }

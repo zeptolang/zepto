@@ -350,6 +350,8 @@ bool view_back(void) {
 
 static u64 seen; // the number of the version that the tables show
 
+u64 view_version(void) { return at->no; }
+
 void view_reader(i64 who) {
     reader = READERS + who - 1, seen = 0;
     shared_only_read();

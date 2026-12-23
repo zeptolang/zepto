@@ -29,6 +29,9 @@ static inline void only_in_main(void) {
     if (rt_not_here) rt_not_here();
 }
 
+enum { DID_ANSWER, DID_PASS, DID_LEAVE, DIDS }; // requests that this process has answered, given to another one, and begun in vain
+void workers_did(i64 what);
+
 // How many connections each has, so that the next one goes to who has few. main counts double: it has more to do.
 void workers_count(i64 conns);
 bool workers_least(void); // nobody has less than this process

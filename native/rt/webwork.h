@@ -26,6 +26,16 @@ static _Noreturn void web_not_here(void) {
     leave_route();
 }
 
+static bool always(void) { // in tests: every request that a reader may answer goes to one
+#ifdef ZEPTO_RUNTIME_TESTS
+    static i64 on;
+    if (!on) on = env_(S("ZEPTO_TEST_PASS")) ? 1 : -1;
+    return on > 0;
+#else
+    return false;
+#endif
+}
+
 // Of a request whose head has come: does another process answer it? Then c->pass says which one (from 1 on).
 static bool elsewhere(Conn *c, Route *r, bool body) {
     if (!r && !body) return false;
@@ -42,7 +52,7 @@ static bool elsewhere(Conn *c, Route *r, bool body) {
         return false;
     }
     // main answers itself what is there when it has nothing else to do: that is cheaper than giving it away
-    if (!reads || shutting || c->qhead || c->out.n || turn_events < 2) return false;
+    if (!reads || shutting || c->qhead || c->out.n || (turn_events < 2 && !always())) return false;
     if (r->here) return r->here--, false;
     i64 to = workers_reader();
     if (to) c->pass = 1 + to;
@@ -60,6 +70,7 @@ static void pass_on(Conn *c) {
         sc(0, 363, poll_fd, (i64)e, 2, 0, 0, 0);
     }
     i64 fd = c->fd, to = c->pass - 1;
+    workers_did(DID_PASS);
     c->fd = -1; // it belongs to the message
     peer_send(to, &m, fd, c->in.p + c->at);
     poll_peer(to, false);

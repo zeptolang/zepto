@@ -1151,6 +1151,29 @@ static __attribute__((noinline)) void stack_clear(void) {
     __asm__ volatile("" : : "r"(old) : "memory");
 }
 
+#ifdef ZEPTO_RUNTIME_TESTS
+// ZEPTO_TEST_POS: each answer says its place in the order of all runs (header X-Pos), and `every` on stderr. If the routes ran one after
+// another in this order, every answer would be the same. A run that made a version stands at its beginning, others by the clock behind it.
+static i64 pos_from;    // the clock of the start, the same in all processes; -1: nobody asks
+static u64 pos_version; // before the run went on for the last time
+static void pos_look(void) {
+    if (!pos_from) pos_from = env_(S("ZEPTO_TEST_POS")) ? rt_now() / 1000 : -1;
+    if (pos_from > 0 && view_on) pos_version = view_version();
+}
+static i64 pos_now(void) {
+    u64 v = view_version();
+    return (i64)(v << 40) + (v == pos_version ? rt_now() / 1000 - pos_from + 1 : 0);
+}
+static __attribute__((noinline)) void say_pos(Answer *a) {
+    if (!a || pos_from < 0 || !view_on) return;
+    static const Desc sd = {K_STR, 0};
+    void *m = map_new((Desc *)&sd, SCAN, SCAN);
+    for (i64 i = 0, j; a->headers && (j = map_next(a->headers, i, *(i64 *)a->headers)) >= 0; i = j + 1) map_set(m, map_key(a->headers, j), map_val(a->headers, j));
+    map_set(m, (u64)S("X-Pos"), (u64)rt_sprintf("%d", pos_now()));
+    a->headers = m;
+}
+#endif
+
 static void err_log(Str *s) {
     if (rt_err_log_hook) rt_err_log_hook(s->p, s->len);
     else rt_write_all(2, s->p, s->len);
@@ -1387,6 +1410,9 @@ static void coro_enter(Coro *co) {
     rt_gc_set_stack(co->gc_stack.hi);
 #ifdef RT_ASAN
     __sanitizer_start_switch_fiber(&main_asan_fake, co->stack + CORO_GUARD, CORO_STACK_SIZE - CORO_GUARD);
+#endif
+#ifdef ZEPTO_RUNTIME_TESTS
+    pos_look();
 #endif
     u64 made = rt_made();
     rt_coro_switch(&main_gc_stack.saved_sp, to_sp);
@@ -2585,8 +2611,14 @@ static _Noreturn void coro_main(void *arg) {
         view_direct = view_on && (co->route->d->reads & ROUTE_READS);
         if (worker_me && !view_look()) co->not_here = true;
         rt_not_here = worker_me ? web_not_here : 0;
+#ifdef ZEPTO_RUNTIME_TESTS
+        pos_look();
+#endif
         Answer *a = co->not_here ? 0 : attempt(co, co->route, co->req);
         rt_in_route = false, rt_not_here = 0;
+#ifdef ZEPTO_RUNTIME_TESTS
+        say_pos(a);
+#endif
         if (co->rec) rec_done(co->rec, 0, false);
         TryFrame f;
         if (!rt_try_enter(&f)) {
@@ -2620,6 +2652,9 @@ static _Noreturn void coro_main(void *arg) {
             if (data_gone(co)) failc(DATA_GONE);
             if (rec_run) rec_room();
             if (rt_tx_commit) rt_tx_commit();
+#ifdef ZEPTO_RUNTIME_TESTS
+            if (pos_from > 0 && view_on) err_log(rt_sprintf("every %d %d\n", pos_now(), (i64)(ej - everys_st)));
+#endif
             rt_try_leave(&f);
             rt_route_frame = saved;
             if (co->rec) rec_done(co->rec, 0, true);
@@ -3253,8 +3288,11 @@ static bool serve_one(Conn *c) {
     if (co->done) {
         bool not_here = co->not_here;
         coro_reap(co);
-        if (!not_here) return r->left = 0, true;
-        r->left++;
+        if (!not_here) {
+            if (workers_n) r->left = 0, workers_did(DID_ANSWER);
+            return true;
+        }
+        r->left++, workers_did(DID_LEAVE);
         c->at = before.at, c->served = before.served, c->last_post = before.last_post, c->t0 = before.t0, c->idle_at = before.idle_at;
         c->pass = 1, c->must = true;
         return false;
@@ -4007,6 +4045,9 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
         return;
     }
     listen_on(port, host);
+#ifdef ZEPTO_RUNTIME_TESTS
+    pos_look(); // the same clock in all processes
+#endif
     workers_start(beside_main);
     poll_fd = L ? sc(20, 0, 0x80000, 0, 0, 0, 0, 0) : sc(0, 362, 0, 0, 0, 0, 0, 0);
     if (worker_me) view_reader(worker_me);

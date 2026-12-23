@@ -1,6 +1,6 @@
 """The same requests to the same program (same.zepto) with the tables of one process and with the shared ones (ZEPTO_WORKERS=1): every answer,
 what it prints, the exit code and the data file must be the same. On macOS and Linux.
-     same.py ZC RT_TEST [--seeds 1-6] [--only NAME] [--jobs 2]
+     same.py ZC RT_TEST [--seeds 1-6] [--only NAME] [--jobs 2] [--workers N]    N processes in place of one with shared tables
 RT_TEST is the runtime built with HOOKS=RT_TEST sh native/rt/build.sh, or that of view.sh. The random requests start the program again and
 again, so that the first search in a column, which makes its index, often comes in the middle of a transaction."""
 import http.client, json, os, random, re, resource, shutil, signal, socket, subprocess, sys, tempfile, threading, time
@@ -10,7 +10,7 @@ HERE = os.path.dirname(os.path.abspath(__file__)); ARGS = sys.argv[1:]
 def option(name, default):
     if name not in ARGS: return default
     i = ARGS.index(name); v = ARGS[i + 1]; del ARGS[i:i + 2]; return v
-SEEDS, ONLY, JOBS = option("--seeds", "1-6"), option("--only", ""), int(option("--jobs", 2))
+SEEDS, ONLY, JOBS, MANY = option("--seeds", "1-6"), option("--only", ""), int(option("--jobs", 2)), option("--workers", "1")
 ZC, RT = (os.path.abspath(a) for a in ARGS)
 BOX = tempfile.mkdtemp(prefix="same-"); running = set(); resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
@@ -37,7 +37,7 @@ class Server:
     def start(self, exe, folder, workers, more, env):
         self.port = free_port()
         os.makedirs(folder, exist_ok=True); self.p = subprocess.Popen([BOX + "/" + exe, str(self.port), folder] + [*more], stdout=self.out, stderr=self.err,
-                                  env={**os.environ, "ZEPTO_WORKERS": str(workers), "ZEPTO_TEST_FSYNC": self.flag, **{k: str(v) for k, v in env.items()}})
+                                  env={**os.environ, "ZEPTO_WORKERS": MANY if workers else "0", "ZEPTO_TEST_PASS": "1", "ZEPTO_TEST_FSYNC": self.flag, **{k: str(v) for k, v in env.items()}})
         running.add(self.p); self.c = None; end = time.time() + 60
         while self.p.poll() is None and time.time() < end:
             try: self.c = self.conn(); self.c.connect(); return True

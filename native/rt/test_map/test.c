@@ -550,50 +550,6 @@ static void kinds(void) {
     for (i64 i = 0; i < 1000; i++) set_add(s, (u64)i);
     CHECK(host_atomic < 40000); // 8 bytes for an element, 4 for a slot, and what was thrown away while it grew
 }
-u64 map_packed(Map *m);
-void map_pack(Map *m, u8 *out);
-void map_spread(Map *m, const u64 *dead, i64 n);
-// A row that gets its map back (parts.c) has it as before if there is no memory to give the entries their old places.
-static void spread(void) {
-    what = "spread";
-    i64 failed = 0;
-    for (int pair = 0; pair < 2; pair++)
-        for (i64 n = 1; n < 200; n++)
-            for (u64 most = 0;; most += 8 + most / 8) {
-                step = n;
-                Map *m = map_new(&D_int, ATOMIC, ATOMIC);
-                u64 dead[4] = {0};
-                for (i64 i = 0; i < n; i++) {
-                    if (pair) map_set(m, (u64)i * 7, (u64)i);
-                    else set_add(m, (u64)i * 7);
-                    if (i % 7 == 3) dead[i >> 6] |= (u64)1 << (i & 63);
-                }
-                for (i64 i = 3; i < n; i += 7) set_discard(m, (u64)i * 7);
-                u8 *b = malloc((u64)map_packed(m));
-                map_pack(m, b);
-                Map *c = (Map *)b;
-                host_most = most;
-                bool no = TRY(map_spread(c, dead, n));
-                host_most = ~0ull;
-                failed += no;
-                i64 len = map_len(m), at = 0;
-                for (int again = 0; again < 2; again++) { // and as before after every key was set once more
-                    CHECK(map_len(c) == len);
-                    for (i64 i = 0; i < n; i++) {
-                        CHECK(map_has(c, (u64)i * 7) == (i % 7 != 3));
-                        if (i % 7 == 3) continue;
-                        if (!no) CHECK(map_key(c, i) == (u64)i * 7);
-                        if (pair) CHECK(map_at(c, (u64)i * 7) == (u64)i), map_set(c, (u64)i * 7, (u64)i);
-                        else set_add(c, (u64)i * 7);
-                    }
-                }
-                for (i64 i = 0; (i = map_next(c, i, len)) >= 0; i++) at++;
-                CHECK(at == len);
-                free(b);
-                if (!no) break;
-            }
-    CHECK(failed > 1000);
-}
 #endif
 
 // A map with far more entries than the others, and one that lives long with few.
@@ -1008,7 +964,6 @@ int main(int argc, char **argv) {
     corners();
 #ifdef PLAIN_ALLOC
     kinds();
-    spread();
     if (!weak) big(20000);
     no_room();
     spread();

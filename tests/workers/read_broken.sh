@@ -89,6 +89,7 @@ try "the stop: main closes the connections that readers give it" stop_behind web
 try "nobody ends the readers when their template is dead" template_first workers.c 'kill_it(GET(words[i].pid)); // the template' '; // the template'
 try "the journal process lets them live on after main" template_first jproc.c 'kill_it(get(&J->ends[i]));' ';'
 try "main waits for readers that are dead to take a connection" template_first workers.c 'SET(words[i].conns, 1 << 30); // nobody' 'SET(words[i].conns, 0); // nobody'
+# Certain on Linux only: a Mac lets a stopped process finish the poll() that it is in, and that sees the end of main alone.
 try "the log tells of readers that end with main" template_first workers.c '        if (f[0].revents) { // first' '        for (i64 i = 1; i < workers_n; i++) if (f[i].revents && slots[i].pid) reader_ended(i, stops);
         if (f[0].revents) { // first'
 try "a reader writes to the log at once" logged core.c 'if (!rt_err_keeps || !rt_err_keeps(s->p, s->len)) write_all' 'write_all'

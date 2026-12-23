@@ -26,6 +26,12 @@ def command(pid):
     try: return open(f"/proc/{pid}/cmdline").read() if LINUX else subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout
     except OSError: return ""
 
+def dead_children(pid): # that nobody has asked for how they ended
+    if not LINUX: return [x.split()[0] for x in subprocess.run(["ps", "-axo", "pid=,ppid=,stat="], capture_output=True, text=True).stdout.splitlines() if x.split()[1] == str(pid) and "Z" in x.split()[2]]
+    return [k for k in children(pid) if not alive(k)]
+
+def files_of(pid): return len(os.listdir(f"/proc/{pid}/fd")) if LINUX else subprocess.run(["lsof", "-a", "-p", str(pid), "-d", "0-999"], capture_output=True, text=True).stdout.count("\n")
+
 def children(pid):
     if not LINUX: return [int(x) for x in subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True).stdout.split()]
     out = []
@@ -89,6 +95,9 @@ class Server:
         check(not any(alive(k) for k in self.kids), "a process is left over", self.kids)
 
 def folder(name): d = tempfile.mkdtemp(prefix=name + "-", dir=BOX); return d
+
+def translated(exe): # an x86-64 program on a Mac with ARM64. There MADV_FREE_REUSABLE does nothing and says that it has: memory given back still counts
+    return not LINUX and platform.machine() == "arm64" and open(exe, "rb").read(8)[4:] == b"\x07\0\0\1"
 
 def leave(k): # an answer has come, so nothing is lost. A connection that is closed the usual way keeps its port for 30 s, and a Mac has 16,000 of them
     if k.sock: k.sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
@@ -589,13 +598,14 @@ def serve_twice(exe, test, w):
     cpu = "arm64" if platform.machine() in ("arm64", "aarch64") else "amd64"; two = f"{BOX}/twice"
     if not os.path.exists(two): subprocess.run([ZC, "build", HERE + "/twice.zepto", "-o", two, "--target", f"{'linux' if LINUX else 'darwin'}/{cpu}", "--rt", RT_TEST, "--tls", os.path.dirname(RT) + "/tls_arm64.elf"], check=True)
     d = folder("twice"); port = free_port(); p = subprocess.Popen([two, str(port), d + "/a", d + "/b"], env={**os.environ, "ZEPTO_WORKERS": str(w), "ZEPTO_TEST_PASS": "1"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    s = Server.__new__(Server); s.port, s.p = port, p; servers.append(s); kids = []
+    s = Server.__new__(Server); s.port, s.p = port, p; servers.append(s); kids = []; files = ()
     for go in (1, 2):
         end = time.time() + 20; up = None
         while time.time() < end and (not up or json.loads(up[1])[0] < go): # in the first moment after the signal the first one may still answer
             try: up = s.ask("GET", "/which")
             except (OSError, http.client.HTTPException): time.sleep(.005)
         check(up and json.loads(up[1]) == [go, 0, go - 1], f"{w}: what a route sees of the globals, service {go}", up); now = s.family(w); check(len(now) == (0 if not w else 1 if w == 1 else w + 1) and not any(alive(k) for k in kids), f"{w}: only the processes of service {go}", now, kids); kids += now
+        time.sleep(.1); files = (0, *files[-1:], files_of(p.pid)); check(not dead_children(p.pid) and (go == 1 or files[2] <= files[1] + 1), f"{w}: main keeps nothing of the processes of the first service (one file more is its folder)", dead_children(p.pid), files)
         for i in range(3): new = s.ask("POST", f"/items?key=k{i}", {}); a = [(new[0], ""), s.ask("GET", f"/n/{new[1]}"), s.ask("POST", f"/bump/{new[1]}", {}), s.ask("GET", f"/n/{new[1]}"), s.ask("POST", "/mark", {}), s.ask("GET", "/marks")]; n = 3 * (go - 1) + i + 1; check(a == [(201, ""), (200, "0"), (200, "1"), (200, "1"), (200, str(n)), (200, f"[{n}, {n}]")] , f"{w}: service {go}, item {i}", a)
         if w > 1: threading.Thread(target=lambda: at_once(1, lambda _: s.ask("GET", "/slow?millions=1000000")), daemon=True).start(); time.sleep(.2) # its reader does not see the second one
         p.send_signal(signal.SIGTERM)
@@ -704,6 +714,11 @@ def template_first(exe, test, w):
     for _ in range(12): # killed as soon as it answers: that readers end then is nothing for the log. And nobody else in the group ends with them
         s = Server(test, folder("tf"), w, ("sh", "-c", '(sleep 30 & echo "beside $!" >&2); exec "$@"', "-")); s.kill(); s.gone(); o = s.said(); k = int(re.search(r"beside (\d+)", o)[1]); there = alive(k); there and os.kill(k, signal.SIGKILL)
         check("reader process" not in o, "the log after kill -9", o); check(there, "a process beside the service was ended, too")
+    # The same with readers in a long route: they are ended by a signal, and the process that starts readers sees all ends at once.
+    s = Server(test, folder("tf"), w); s.add("one"); ts = [threading.Thread(target=lambda: at_once(1, lambda _: s.ask("GET", "/slow/1?millions=1000000"))) for _ in range(4 * w)]; [t.start() for t in ts]; time.sleep(.3)
+    os.kill(s.kids[1], signal.SIGSTOP); s.kill(); end = time.time() + 5
+    while any(map(alive, s.kids[2:])) and time.time() < end: time.sleep(.01)
+    check(not any(map(alive, s.kids[2:])), "the readers end without the one that has started them"); os.kill(s.kids[1], signal.SIGCONT); s.gone(); [t.join() for t in ts]; check("reader process" not in s.said(), "the log when all end at once", s.said())
     return shown
 
 def by(s, method, path, c=None): # the answer, and which process gave it (ZEPTO_TEST_POS)
@@ -752,11 +767,12 @@ def together(exe, test, w):
     """Routes in several processes that hold a large block each, begun one after the other: all together stay within the limit, not each one for itself. (In main a
     route that reads may take most of the eighth above it, as without the switch.)"""
     if w < 2: return
+    kept = 16 if translated(test) else 0
     s = Server(test, folder("together"), w, ZEPTO_MEMORY="128M"); s.add("one"); a = [s.add(f"k{i}", text="t" * 1000000) for i in range(75)]; check(all_ok(a), "the rows", a[-1]); before = memory_of(s); work = work_for(s, 1000); done = threading.Event(); most = [0]
     def look():
         while not done.is_set(): most[0] = max(most[0], memory_of(s)); time.sleep(.02)
     t = threading.Thread(target=look); t.start(); a = at_once(w, lambda k: time.sleep(.12 * k) or s.ask("GET", f"/block?mb=30&work={work}")[0]); done.set(); t.join(); s.stop()
-    check(most[0] < 128 + 16 + 6 and 200 in a and set(a) <= {200, 500}, f"at most {most[0]:.0f} MB, and the limit is 128 MB", a); return f"{before:.0f} MB before, {most[0]:.0f} at most, {a.count(200)} of {w} answered"
+    check(most[0] < 128 + 16 + 6 + kept and 200 in a and set(a) <= {200, 500}, f"at most {most[0]:.0f} MB, and the limit is 128 MB", a); return f"{before:.0f} MB before, {most[0]:.0f} at most, {a.count(200)} of {w} answered"
 
 def short_once(exe, test, w):
     """Requests of a route for which there was no memory: after one of them the readers go on with this route, after many a moment later."""

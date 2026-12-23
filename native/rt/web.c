@@ -3978,6 +3978,14 @@ static void accept_all(void) {
     }
 }
 
+// macOS: takes a stop signal that waits for the program, 0 if there is none. A blocked signal goes on waiting after kqueue has told of it.
+static i64 sig_take(void) {
+    u32 mask = (1 << (2 - 1)) | (1 << (15 - 1)), waits = 0, sig = 0;
+    sc(0, 52, (i64)&waits, 0, 0, 0, 0, 0); // sigpending
+    if (waits & mask) sc(0, 330, (i64)&mask, (i64)&sig, 0, 0, 0, 0); // __sigwait
+    return sig;
+}
+
 static void sigs(void) {
     u64 mask = (1 << (2 - 1)) | (1 << (15 - 1)); // SIGINT, SIGTERM
     if (L) {
@@ -3991,6 +3999,8 @@ static void sigs(void) {
         i64 e[8];
         kev_u(e, 2, -6, 1, TAG_SIG), kev_u(e + 4, 15, -6, 1, TAG_SIG); // EVFILT_SIGNAL
         sc(0, 363, poll_fd, (i64)e, 2, 0, 0, 0);
+        i64 early = sig_take(); // it came after an earlier serve(): kqueue tells only of those that come from now on
+        if (early) sc(0, 37, sc(0, 20, 0, 0, 0, 0, 0, 0), early, 1, 0, 0, 0); // kill(getpid(), early)
     }
 }
 
@@ -4230,6 +4240,8 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
                 if (L) {
                     u8 info[128];
                     sys_read(sig_fd, info, sizeof info);
+                } else {
+                    while (sig_take()) {}
                 }
                 if (!shutting) {
                     shutting = true;

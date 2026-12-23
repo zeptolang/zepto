@@ -16,7 +16,6 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 - `fetch` reads an answer completely, so a service cannot pass on the events of another one as they come.
 - One request runs at a time: a report that goes over a million rows holds up all others until it is done.
 - A body without a `Content-Type` is read as JSON.
-- On macOS a program that calls `serve()` a second time misses a stop signal (`SIGTERM`, `SIGINT`) that came between the two calls. Send it again. Linux is not affected.
 - `every` does nothing, without a message, in a program that never calls `serve`.
 - A cookie with characters outside ASCII reads as `none`. In a form a `bool` is only `on`, `true` or `false`.
 

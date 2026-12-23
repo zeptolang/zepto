@@ -534,14 +534,16 @@ def main_gives(exe, test, w):
     check(sum(x for x, _ in did[1:]) >= 10 and not sum(y for _, y in did[1:]), "readers left routes to main, answered and left", did); return f"held at most {re.findall(r'held (.*?) at most', s.said())}"
 
 def emptied(exe, test, w):
-    """Tables that were full and are empty again: what they had is there for the routes, and goes back to the system."""
+    """Tables that were full and are empty again: what they had is there for the routes of all processes, as soon as they need it."""
     out = []
     for n in (MANY, 1) if w else (0,):
         s = Server(test, folder("emptied"), n, ZEPTO_MEMORY="64M", ZEPTO_TEST_COUNTS=1); s.add("one"); k = 0
         while k < 100 and s.add(f"k{k}", text="t" * 1000000)[0] == 201: k += 1
         full = memory_of(s) if LINUX else 0; a = [s.ask("POST", f"/gone/{i + 2}", {}) for i in range(k)]; check(all_ok(a) and k > 40, f"{n}: {k} rows come and go", [x for x in a if x[0] != 200][:1])
-        a = [s.ask("GET", "/heap/1?mb=8") for _ in range(30)]; check(a == [(200, a[0][1])] * 30, f"{n}: large routes afterwards", sum(x[0] != 200 for x in a), [x for x in a if x[0] != 200][:1])
-        a = [s.add(f"l{i}", text="u" * 1000000) for i in range(k - 4)]; check(all_ok(a), f"{n}: as many rows once more", sum(x[0] != 201 for x in a), a[-1]); s.stop(); out.append(f"{n}: {k} rows, {full:.0f} MB, {''.join(re.findall('the tables: .*', s.said()))}")
+        work = work_for(s, 60); a = [x for y in at_once(4, lambda _: [s.ask("GET", f"/heap/1?mb=11&work={work}") for _ in range(10)]) for x in y]; check(a == [(200, a[0][1])] * 40, f"{n}: large routes afterwards", sum(x[0] != 200 for x in a), [x for x in a if x[0] != 200][:1])
+        a = [s.add(f"l{i}", text="u" * 1000000) for i in range(k - 4)]; check(all_ok(a), f"{n}: as many rows once more", sum(x[0] != 201 for x in a), a[-1]); s.stop()
+        did = [sum(int(x[i]) for x in re.findall(r"process [1-9]\d*: answered (\d+), passed on \d+, left (\d+)", s.said())) for i in (0, 1)]; check(n == 1 or n == 0 or did[0] >= 15 and did[1] <= 3, f"{n}: readers have room for large routes: answered, left to main", did)
+        out.append(f"{n}: {k} rows, {full:.0f} MB, readers answered and left {did}, {''.join(re.findall('the tables: .*', s.said()))}")
     return "; ".join(out)
 
 def streams_hold(exe, test, w):

@@ -1,0 +1,74 @@
+# `and`, `or` and `not` in a condition go to their targets without a value in between (branch_cond in selfgen/gen.zepto):
+# what is evaluated, in which order, and where an error lies must stay as it is.
+struct P { name: str, n: int, tags: [str] = [] }
+
+let seen: [str] = []
+
+fn yes(s: str) -> bool {
+    seen.append(s)
+    return true
+}
+
+fn no(s: str) -> bool {
+    seen.append(s.upper())
+    return false
+}
+
+fn way(k: int, s: str) -> bool { return if k % 2 == 1 { yes(s) } else { no(s) } }
+
+fn trace(k: int) -> str {
+    seen = []
+    let out: [int] = []
+    if way(k, "a") and way(k // 2, "b") or way(k // 4, "c") { out.append(1) } else { out.append(0) }
+    if not (way(k, "d") or way(k // 2, "e")) and way(k // 4, "f") { out.append(1) } else { out.append(0) }
+    if not not way(k, "g") or not (way(k // 2, "h") and not way(k // 4, "i")) { out.append(1) } else { out.append(0) }
+    if (way(k, "j") or way(k // 2, "k")) and (way(k // 4, "l") or way(k // 8, "m")) { out.append(1) } else { out.append(0) }
+    return f"{out} {''.join(seen)}"
+}
+
+fn texts(s: str, p: P?) -> str {
+    let out = ""
+    if s == "ab" or s == "" or s.startswith("xyz") and s != "xyz1" { out += "1" }
+    if s != "ab" and s != "a" and not s.startswith("x") { out += "2" }
+    if p != none and p.name == s and (p.n > 2 or "t" in p.tags) { out += "3" }
+    if p == none or p.n == 0 and not (p.name == "zero" or len(p.tags) == 0) { out += "4" }
+    if not (len(s) > 2 and s[0] == "x" and s[-1] in "0123") { out += "5" }
+    return out
+}
+
+fn loops(xs: [int], limit: int) -> [int] {
+    let i = 0
+    let sum = 0
+    while i < len(xs) and xs[i] >= 0 and (sum < limit or xs[i] == 1) {
+        sum += xs[i]
+        i += 1
+    }
+    let some = [x for x in xs if x > 1 and x % 2 == 0 or not (x > -2)]
+    let j = 10
+    while not (j < 4 or j % 5 == 1) { j -= 1 }
+    return [i, sum, j] + some
+}
+
+fn caught(xs: [int], i: int) -> str {
+    try {
+        if i >= 0 and xs[i] > 2 or 10 // (i - 1) == 3 { return "yes" }
+    } catch e {
+        return e
+    }
+    return "no"
+}
+
+fn must(n: int) -> int {
+    if n > 0 or fail(f"not {n}") { return n }
+    return -1
+}
+
+fn main() {
+    for k in range(16) { print(trace(k)) }
+    for s in ["ab", "", "a", "xyz", "xyz1", "xyz9", "zero", "word"] {
+        print(s, texts(s, none), texts(s, P(s, 3)), texts(s, P(s, 0, ["t"])), texts(s, P("zero", 0, ["u"])))
+    }
+    print(loops([3, 4, 1, 1, 5], 7), loops([1, 2, -1, 4], 100), loops([], 1), loops([-3, 6], 1))
+    for i in range(-1, 4) { print(caught([1, 5], i)) }
+    try { print(must(3), must(0)) } catch e { print(e) }
+}

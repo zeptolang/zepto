@@ -113,6 +113,7 @@ _Noreturn void failf(const char *fmt, ...) {
     }
     longjmp(*fail_jb, 1);
 }
+bool rt_short_float(const u8 *s, i64 n, f64 *out) { (void)s, (void)n, (void)out; return false; }
 i64 rt_parse_float(const u8 *s, i64 n, f64 *out) {
     (void)s;
     (void)n;

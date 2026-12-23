@@ -112,6 +112,7 @@ i64 imod(i64 a, i64 b) { return a % b; }
 
 // --- memory ---
 #ifdef PLAIN_ALLOC
+bool rt_arena_on; // strings.c switches it off for a text that stays; there are no requests here
 static u64 host_scan, host_atomic; // bytes asked for
 static u64 host_most = ~0ull; // a larger block: "out of memory"
 void *rt_alloc(u64 size, int kind) {

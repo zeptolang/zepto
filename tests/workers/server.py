@@ -722,7 +722,7 @@ def robbed(exe, test, w):
 
 def recording_stops(exe, test, w):
     """A recording whose file is full while the program starts: it stops, and the program goes on. Were there readers from here on, they would look at tables that nobody shares."""
-    if w < 2: return
+    if w < 2 or not LINUX: return # on macOS the shared memory counts as a file, and would be too large for the limit
     small = (sys.executable, "-c", "import os, resource, sys; resource.setrlimit(resource.RLIMIT_FSIZE, (1 << 18, 1 << 18)); os.execv(sys.argv[1], sys.argv[1:])"); seen = {}
     def go(size): # so many bytes of arguments, which the recording holds. True: it has stopped
         f = folder("rs"); s = Server(test, f, None, small, ["x" * min(60000, size - i) for i in range(0, size, 60000)], ZEPTO_WORKERS=w, ZEPTO_RECORD=f + "-rec"); early = "recording stopped" in s.said(); s.add("one"); [s.ask("POST", "/bump/1", {}) for _ in range(3)]
@@ -789,14 +789,14 @@ def refused_changes(exe, test, w):
     s.stop(); check(no[0] > 50 and max(out[1:]) < 3 * out[0] + .05, f"a small change took {out[0] * 1000:.0f} ms, and {out[1] * 1000:.0f} ms beside {no[0]} that were refused"); return f"{out[0] * 1000:.0f} and {out[1] * 1000:.0f} ms"
 
 def stands_still(exe, test, w):
-    """Full tables, readers in long routes that hold memory, and now and then a row that is refused: main waits long for them only about once in a second."""
+    """Full tables, readers in long routes that hold memory, and now and then a change that is refused: main waits long for them only about once in a second."""
     if w < 2: return
     s = Server(test, folder("stands"), w, ZEPTO_MEMORY="128M", ZEPTO_TEST_COUNTS=1); s.add("one"); n = no = 0
     while s.add(f"k{n}", text="t" * 200000)[0] == 201: n += 1
-    for i in range(20): s.ask("POST", f"/gone/{i + 2}", {}) # there would be room, if the readers did not hold so much
-    work = work_for(s, 6000); ts = [threading.Thread(target=lambda: s.ask("GET", f"/heap/1?mb=5&work={work}")) for _ in range(w - 1)]; [t.start() for t in ts]; time.sleep(.5); end = time.time() + 4; c = s.conn()
-    while time.time() < end: no += s.add(f"x{time.time()}", c, "t" * 200000)[0] != 201; time.sleep(.12)
-    [t.join() for t in ts]; s.stop(); stood = int(re.search(r"stood still (\d+) times", s.said())[1]); check(no > 10 and 1 < stood < 8, f"main has waited {stood} times for more than 50 ms in 4 s, and {no} rows were refused"); return f"{stood} times, {no} refused"
+    for i in range(60): s.ask("POST", f"/gone/{i + 2}", {}) # there would be room for 8 MB more, if the readers held nothing
+    work = work_for(s, 6000); ts = [threading.Thread(target=lambda: s.ask("GET", f"/heap/1?mb=3&work={work}")) for _ in range(w - 1)]; [t.start() for t in ts]; time.sleep(.5); end = time.time() + 4; c = s.conn()
+    while time.time() < end: no += s.ask("POST", "/text/1?size=8000000", {}, c)[0] != 200; time.sleep(.12)
+    [t.join() for t in ts]; s.stop(); stood = int(re.search(r"stood still (\d+) times", s.said())[1]); check(no > 10 and 1 < stood < 8, f"main has waited {stood} times for more than 50 ms in 4 s, and {no} changes were refused"); return f"{stood} times, {no} refused"
 
 def reader_writes(exe, test, w):
     """What a reader can write to and others see: small words, and not the lines on their way to the file."""

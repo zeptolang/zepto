@@ -1049,13 +1049,13 @@ static void conn_close_ptr(Conn *c) {
     c->idx = -1;
 }
 
-// The client leaves too much unread: until it has taken that, it is not read and gets no more answers.
 // A client may send many requests without a wait for the answers. When a turn of the loop has lasted so long, each connection gets
 // one request served in it and no more, or everybody else would wait until all of them are done.
 enum { TURN = 10000000 };
 static i64 turn; // when this one began, or when its changes were on the disk, in nanoseconds
 static bool turn_over(void) { return rt_now() - turn > TURN; }
 
+// The client leaves too much unread: until it has taken that, it is not read and gets no more answers.
 static bool full(Conn *c) { return c->out.n - c->sent + c->queued > OUT_MAX; }
 
 // There is something to do for work: the next request, or the rest or the early end of a body that is read away.
@@ -3553,7 +3553,6 @@ static void work_now(void *p);
 static void work(Conn *c) {
     if (c && !c->closed && !c->active) guarded(c, work_now);
 }
-
 
 static void work_now(void *p) {
     Conn *c = p;

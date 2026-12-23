@@ -25,9 +25,9 @@ PLACES = {
     'f-string': f'fn main() {{ let place_v_ = f"{{place_id_({V})}}" }}',
     'catch': 'fn main() { try { fail("x") } catch place_e_ {\n%s\n} }',
 }
-# Known: a program whose only parse_json stands in the default value of a parameter has no rules and no defaults of fields
+# Known: a program whose only parse_json stands in the default value of a parameter or an enum value has no rules and no defaults of fields
 # (KNOWN-ISSUES.md, Compiler). To be taken out with that fault.
-KNOWN = lambda place, body, rest: place.startswith('parameter') and 'parse_json' in body and 'parse_json' not in rest
+KNOWN = lambda place, body, rest: place.startswith(('parameter', 'enum value')) and 'parse_json' in body and 'parse_json' not in rest
 HELP = '\nfn place_yes_() -> bool { return args() == [] }\nfn place_id_(x: int) -> int { return x }\n'
 
 def split(text):

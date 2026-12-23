@@ -142,6 +142,10 @@ def long_values(): # they have blocks of their own, which stay when a row change
         first = [o("node", s=f"again {stress}")]
     both("long values, and a new start", d, Server.rows)
 
+def like_addresses(): # numbers that would be addresses in the shared memory, wherever the system has put it
+    ns = [k << 33 | 64 for k in range(256)] + [(1 << top) - (k << 33) | 64 for top in (47, 48) for k in range(1, 128)] # it has 16 GB of addresses
+    both("numbers like addresses", two("numbers"), lambda s: [s.run(*FIVE), s.run(*[o("leaf", 1, n, 3, s="data") for n in ns]), *[s.run(*[o("data", i + 1, s=t) for i in range(len(ns))]) for t in "abc"], s.run(*[o("leaf gone", i + 1) for i in range(0, len(ns), 2)])] + s.rows())
+
 def after_serve(): # what the program changes when serve() has returned lives on in the memory
     d = two("after"); both("after serve()", d, lambda s: [s.run(*FIVE)]); both("after serve(), rows that were read", d, lambda s: s.rows())
     mb = []; both("after serve(), 600 MB of changes", two("much"), lambda s: [s.run(*FIVE), s.ask("POST", "/set?n=-3000"), setattr(s, "end", lambda: mb.append((s.workers, s.mb)))])
@@ -263,6 +267,12 @@ def full(size, kind, limit): # the memory is full: everything but new rows must 
     s = Server("new", d, 1, **env); same = s.run(o("count")); find = [s.run(*[o("much", n=1 << 18)] * 30, x)[0] for x in (o("by code", o=3), o("logs index", s="nowhere"))] # the first search makes an index, and what the request has made before must not count
     works(s, first + 2 * turn, room=kind != "key"); code = code or s.stop() # (without the switch such a service refuses every change by now)
     if n < many or same != count or code or find != [200, 200]: raise Different(f"full, rows of {size}: {n} rows, {count}, after the start {same}, first searches {find}, exit code {code}\n    {s.said()}")
+
+def full_long(): # full of long texts: one request gives hundreds of them another one of the same length, because the old ones go
+    s = Server("new", two("full")[1], 1, ZEPTO_MEMORY="48M"); s.run(*FIVE); n = 0
+    while s.run(*[o("log", s="x" * 3000)] * 100)[0] == 200: n += 100
+    bad = [k for k in range(100, 321, 20) if s.run(o("logs text", 2, n=k, m=2990, s="zu"[k // 20 % 2]))[0] != 200]; code = s.stop()
+    if n < 10000 or bad or code: raise Different(f"full of long texts: {n} rows, refused: {bad} rows at once, exit code {code}\n    {s.said()}")
 
 def full_beside(): # two thirds are full, some change rows, others read: what requests hold while they wait must not take the room from the changes
     s = Server("new", two("beside")[1], 1, ZEPTO_MEMORY="64M"); s.run(*FIVE); n = 13000; [s.run(*[o("log", s="x" * 3400)] * 100) for _ in range(n // 100)]; over = time.time() + 5; out = []
@@ -406,7 +416,7 @@ def main():
     text = open(HERE + "/same.zepto").read(); old = "\n".join(l for l in text.split("\n") if not l.startswith("migrate "))
     def build(name, t): os.mkdir(f"{BOX}/{name}.src"); open(f"{BOX}/{name}.src/main.zepto", "w").write(t); subprocess.run([ZC, "build", f"{BOX}/{name}.src", "-o", f"{BOX}/{name}", "--rt", RT, "--tls", TLS], check=True)
     for name, t in (("new", text), ("old", old)): build(name, t)
-    lo, hi = map(int, SEEDS.split("-")); cases = [(f.__name__, f) for f in (first_search, migrated, far_apart, long_values, after_serve, second_folder, unwritable, half_stored, far_back, let_go, waits, full_at_once, full_beside, full_lines, refused, tried, moving, anew)] + [(f"full {a}", lambda a=a: full(*a)) for a in ((20, "log", 48), (3000, "log", 48), (10000, "wide", 48), (30, "key", 32))] + [(f"seed {s}", lambda s=s: play(s)) for s in range(lo, hi + 1)]
+    lo, hi = map(int, SEEDS.split("-")); cases = [(f.__name__, f) for f in (first_search, migrated, far_apart, long_values, like_addresses, after_serve, second_folder, unwritable, half_stored, far_back, let_go, waits, full_at_once, full_long, full_beside, full_lines, refused, tried, moving, anew)] + [(f"full {a}", lambda a=a: full(*a)) for a in ((20, "log", 48), (3000, "log", 48), (10000, "wide", 48), (30, "key", 32))] + [(f"seed {s}", lambda s=s: play(s)) for s in range(lo, hi + 1)]
     cases = [c for c in cases if ONLY in c[0] and BUT not in c[0]]; bad = []
     def one(c):
         if FIRST and bad: return

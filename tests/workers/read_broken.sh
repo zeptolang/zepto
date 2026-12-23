@@ -65,14 +65,16 @@ try "a reader tells every time" clocks workers.c '    if (most > least || first 
 try "a reader looks only at what main tells now" clocks workers.c 'first > told || first > view_latest()' 'first > told'
 try "a reader tells times that have no moment in common" clocks workers.c 'most > least || ' ''
 try "a reader without memory refuses the request itself" limited gc.c 'if (rt_not_here && !saying) since_gc = rt_limit, rt_not_here(true);' ';'
-try "readers do not hear that main needs memory" asked webwork.h '        else if (m.kind == MSG_ROOM) memory_gave(m.who);
+try "readers do not hear that main needs memory" asked webwork.h '        else if (m.kind == MSG_ROOM) memory_asked(m.who, i);
 ' ''
 try "what the others hold does not count" limited workers.c '    rt_held += others;
 ' '    others = 0;
 '
 try "an answer that waits keeps the memory of its request" limited web.c '                rt_arena_end(arena), arena = -1;
 ' ''
-try "main never asks the others for room" asked workers.c 'if (ask && !worker_me) ask_readers();' 'if (ask && !worker_me && asks < 0) ask_readers();'
+try "main never asks the others for room" asked workers.c 'if (ask && !giving) ask_others();' 'if (ask && !giving && worker_me) ask_others();'
+try "a reader never asks the others for room" main_gives workers.c 'if (ask && !giving) ask_others();' 'if (ask && !giving && !worker_me) ask_others();'
+try "main does not hear that a reader needs memory" main_gives workers.c '    if (atomic_load_explicit(&words[worker_me].gave, memory_order_relaxed) < no) give();' '    if (worker_me) give();'
 try "a route that found no room goes to a reader again and again" limited webwork.h 'return r->large && rt_held + rt_limit_one > rt_limit;' 'return r->large && false;'
 try "requests take more than they use when the tables are full" streams_hold gc.c 'return store_shared && rt_held > rt_limit_grow;' 'return false;'
 try "what full tables had is never given back" emptied view.c 'shared_shrink(rt_limit / 32), count();' 'count();'

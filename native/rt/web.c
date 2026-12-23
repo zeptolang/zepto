@@ -3824,9 +3824,15 @@ static void flush_queued(Conn *c, i64 synced, bool lost_pass, bool run_next) {
             }
             c->hold_at = c->out.n;
             q->a = a, q->conn = c;
-            bool fine = !tried(respond_queued, q);
+            Str *why = tried(respond_queued, q);
+            if (why) { // there is no memory for the answer
+                bool was = rt_reserve(true);
+                err_log(rt_sprintf("%s: %s\n", S(worker_me ? "an answer was refused" : "a connection was closed"), why));
+                if (worker_me) q->a = plain_500, why = tried(respond_queued, q); // in main it may be that of a change, which is done
+                rt_reserve(was);
+            }
             if (q->arena >= 0) rt_arena_end(q->arena);
-            if (!fine) return last_words(c); // there is no memory for the answer
+            if (why) return last_words(c);
             if (q->waitclose) c->waitclose = true;
             unread(c, q->waits);
         }
@@ -4191,7 +4197,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
         }
         if (n == 0) stack_pool_trim_idle();
         turn_events = n;
-        if (workers_n) workers_count(nconns), memory_turn(n == 0 && wait_ns == 1000000000LL);
+        if (workers_n) workers_count(nconns), memory_turn(n == 0 && wait_ns == 1000000000LL), poll_peers();
         for (i64 k = 0; k < n; k++) {
             u64 tag;
             bool rd = false, wr = false, err_hup = false;

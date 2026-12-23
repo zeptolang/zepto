@@ -15,7 +15,9 @@ i64 worker_me, workers_n;
 typedef struct Words { // of one process, to be read by all
     _Alignas(128) _Atomic i64 conns;
     _Atomic u64 held; // what counts in the limit
-    _Atomic i64 gave; // the last time that main has asked, and this reader has given back what it did not need
+    _Atomic i64 gave; // the last time that somebody has asked, and this process has given back what it did not need
+    _Atomic i64 asked; // of main: how often one of them has asked
+    _Atomic bool stops; // of main: from here on readers end, and nobody takes their place
     i64 did[DIDS];
 #ifdef ZEPTO_RUNTIME_TESTS
     u64 most;
@@ -107,7 +109,6 @@ extern void (*rt_others)(bool ask); // gc.c
 void rt_make_room(void);
 u64 rt_since_gc(void);
 static u64 others; // so much of rt_held is what the other processes hold
-static i64 asks;   // how often main has asked
 static void rest(i64 us);
 
 static void say_held(void) { // and what is left is what this process holds
@@ -125,33 +126,54 @@ static void add_others(void) {
     rt_held += others;
 }
 
-static void ask_readers(void) {
-    static i64 not_before;
-    i64 want = 0, gave = 0;
-    if (rt_now() < not_before) return;
-    bool was = rt_reserve(true); // a message may need a few bytes
-    asks++;
-    for (i64 i = 1; i < workers_n; i++)
-        if (peer_fd(i) >= 0 && atomic_load_explicit(&words[i].held, memory_order_relaxed) > 1 << 19) want++, peer_send(i, &(Msg){.kind = MSG_ROOM, .who = asks}, -1, 0);
-    rt_reserve(was);
-    for (i64 k = 0; gave < want && k < 100; k++) { // who is in a route does not hear it before that ends
-        rest(100), gave = 0;
-        for (i64 i = 1; i < workers_n; i++) gave += atomic_load_explicit(&words[i].gave, memory_order_acquire) == asks;
-    }
-    if (gave < want) not_before = rt_now() + 100000000; // it is a long one, and main does nothing else meanwhile
+static void gave(i64 no) {
+    if (atomic_load_explicit(&words[worker_me].gave, memory_order_relaxed) < no) atomic_store_explicit(&words[worker_me].gave, no, memory_order_release);
 }
 
+static bool holds(i64 i) { return atomic_load_explicit(&words[i].held, memory_order_relaxed) > 1 << 19; }
+
+static void tell_readers(i64 no, i64 but) {
+    for (i64 i = 1; i < workers_n; i++)
+        if (i != but && peer_fd(i) >= 0 && holds(i)) peer_send(i, &(Msg){.kind = MSG_ROOM, .who = no}, -1, 0);
+}
+
+static void ask_others(void) {
+    static i64 not_before;
+    i64 want[WORKERS_MOST], n = 0;
+    if (rt_now() < not_before) return;
+    for (i64 i = 0; i < workers_n; i++)
+        if (i != worker_me && holds(i)) want[n++] = i;
+    if (!n) return;
+    i64 no = atomic_fetch_add_explicit(&words[0].asked, 1, memory_order_relaxed) + 1;
+    if (!worker_me) tell_readers(no, 0);
+    else peer_send(0, &(Msg){.kind = MSG_ROOM, .who = no}, -1, 0); // main tells the other readers
+    for (i64 k = 0; n && k < (worker_me ? 500 : 100); k++) { // who is in a route does not hear it before that ends
+        rest(100);
+        gave(atomic_load_explicit(&words[0].asked, memory_order_relaxed)); // it has done so before it asked: two that ask do not wait for each other
+        while (n && atomic_load_explicit(&words[want[n - 1]].gave, memory_order_acquire) >= no) n--;
+    }
+    if (n) not_before = rt_now() + 100000000; // it is a long one, and this process does nothing else meanwhile
+}
+
+static bool giving; // this process gives back what it does not need, and wants nothing
 static void memory_look(bool ask) {
     if (!workers_n) return;
     say_held();
-    if (ask && !worker_me) ask_readers();
+    if (ask && !giving) ask_others();
     add_others();
 }
 
-void memory_gave(i64 no) {
+static void give(void) {
+    giving = true;
     rt_make_room();
+    giving = false;
     memory_look(false);
-    atomic_store_explicit(&words[worker_me].gave, no, memory_order_release);
+}
+
+void memory_asked(i64 no, i64 who) {
+    if (!worker_me) tell_readers(no, who);
+    if (atomic_load_explicit(&words[worker_me].gave, memory_order_relaxed) < no) give();
+    gave(no);
 }
 
 void memory_turn(bool rests) {
@@ -164,8 +186,7 @@ void memory_turn(bool rests) {
     if (keeps > 0) return; // a reader gives back only what main asks for
 #endif
     if (rests ? rt_made() == made : rt_held <= rt_limit_grow || rt_since_gc() < rt_limit / 256) return;
-    rt_make_room();
-    memory_look(false);
+    give();
     made = rt_made();
 }
 
@@ -309,9 +330,11 @@ void peer_send(i64 i, const Msg *m, i64 fd, const u8 *p) {
         return;
     }
     if (n < 0) n = 0;
+    bool was = rt_reserve(true); // without it both sides would lose more than a request
     Out *o = rt_alloc(sizeof(Out), SCAN);
     o->fd = fd, o->at = n;
     buf_add(&o->b, (const u8 *)m, sizeof *m), buf_add(&o->b, p, m->n);
+    rt_reserve(was);
     if (q->last) q->last->next = o;
     else q->first = o;
     q->last = o;
@@ -342,12 +365,14 @@ bool peer_read(i64 i) {
     Peer *q = &peers[i];
     if (!read_here && !(read_here = sys_mmap(READ_ONCE))) failc("out of memory");
     i64 got, fd, took = 0;
+    bool was = rt_reserve(true);
     while ((got = receive_some(q->fd, read_here, READ_ONCE, &fd)) > 0) {
         if (fd >= 0) fds_add(&q->arrived, fd), took++;
         if (q->at == q->in.n) q->at = q->in.n = 0;
         buf_add(&q->in, read_here, got);
         if (q->in.n - q->at >= 1 << 20) break; // the rest in the next turn
     }
+    rt_reserve(was);
     if (took && rt_os != 0) peer_send(i, &(Msg){.kind = MSG_TOOK, .who = took}, -1, 0);
     return got > 0 || would_wait(got);
 }
@@ -478,7 +503,10 @@ static void template_runs(i64 main_fd) { // returns in the readers
         for (i64 i = 1; i < workers_n; i++) f[i] = (Poll){(i32)slots[i].life, 1, 0}; // -1 is skipped
         if (wait_for(f, workers_n, until ? (until > now ? until - now : 0) : -1) <= 0) continue;
         for (i64 i = 1; i < workers_n; i++)
-            if (f[i].revents && slots[i].pid) reader_ended(i, stops);
+            if (f[i].revents && slots[i].pid) {
+                stops |= atomic_load_explicit(&words[0].stops, memory_order_acquire); // a reader may be faster than the message to this process
+                reader_ended(i, stops);
+            }
         if (!f[0].revents) continue;
         Msg m;
         i64 none, got = receive_some(main_fd, (u8 *)&m, sizeof m, &none);
@@ -534,6 +562,7 @@ static void rest(i64 us) {
 }
 
 void workers_stop(void) {
+    if (workers_n) atomic_store_explicit(&words[0].stops, true, memory_order_release);
     for (i64 i = 0; i < workers_n; i++)
         if (peers[i].fd >= 0) peer_send(i, &(Msg){.kind = MSG_STOP}, -1, 0);
 }

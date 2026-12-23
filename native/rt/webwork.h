@@ -21,6 +21,11 @@ static void poll_peer(i64 i, bool add) {
     }
 }
 
+static void poll_peers(void) { // what could not be sent whole goes on when there is room, whoever sent it
+    for (i64 i = 0; i < (worker_me ? 1 : workers_n); i++)
+        if (peer_fd(i) >= 0 && peer_waits(i)) poll_peer(i, false);
+}
+
 // The run goes on in main, from its start. Nobody has seen anything of this one, because a reader's routes change nothing.
 static _Noreturn void web_not_here(bool room) {
     coro_cur->left = coro_cur->not_here = true, coro_cur->no_room = room;
@@ -128,7 +133,7 @@ static void on_peer(i64 i, bool writes) {
     for (const u8 *p; peer_next(i, &m, &fd, &p);) {
         if (m.kind == MSG_CONN) conn_taken(&m, fd, p);
         else if (m.kind == MSG_STOP) stop_serving();
-        else if (m.kind == MSG_ROOM) memory_gave(m.who);
+        else if (m.kind == MSG_ROOM) memory_asked(m.who, i);
         else if (m.kind == MSG_READER) reader_new(m.who, fd);
     }
     if (there) return poll_peer(i, false);

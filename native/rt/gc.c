@@ -501,7 +501,8 @@ static bool ar_held[AR_N];
 
 bool rt_in_arena(const void *p) { return ar_base && (u64)p - (u64)ar_base < AR_N * AR_SIZE; }
 
-// Shared tables may fill all but a sixteenth of the limit (view.c): then a request has only what it uses, and leaves nothing behind.
+// Shared tables may fill all but a sixteenth of the limit (view.c): then a request has only what it uses. (To give all of it back after each
+// request would cost a third more for one that makes 100 KB; whoever finds no room asks for it: release.)
 static bool narrow(void) { return store_shared && rt_held > rt_limit_grow; }
 
 i64 rt_arena_begin(void) {
@@ -521,10 +522,9 @@ void rt_arena_end(i64 h) {
     u8 *base = ar_base + h * AR_SIZE;
     rt_cat_forget(base, base + ar_used[h]);
     memset(base, 0, ar_used[h]); // zero before the pages may be given back: macOS may keep them
-    u64 keep = narrow() ? 0 : AR_KEEP;
-    if (ar_top[h] > keep) {
-        sys_call(233, 75, (i64)(base + keep), (i64)(ar_top[h] - keep), 4, 0, 0, 0); // MADV_DONTNEED
-        rt_held -= ar_top[h] - keep, ar_top[h] = keep;
+    if (ar_top[h] > AR_KEEP) {
+        sys_call(233, 75, (i64)(base + AR_KEEP), (i64)(ar_top[h] - AR_KEEP), 4, 0, 0, 0); // MADV_DONTNEED
+        rt_held -= ar_top[h] - AR_KEEP, ar_top[h] = AR_KEEP;
     }
     ar_used[h] = 0, ar_held[h] = false;
     if (rt_arena_cur == h) rt_arena_cur = -1;

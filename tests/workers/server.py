@@ -384,6 +384,7 @@ def readers_killed(exe, test, w):
     if w < 2: return
     s = Server(test, folder("rk"), w, ZEPTO_MEMORY="64M", ZEPTO_TEST_POS="1"); s.add("one"); s.add("large"); r = Reads(s); slowest = 0
     for i in range(ROUNDS * 2):
+        if i == 0: time.sleep(1.1) # one that has lived for more than a second is replaced on another path
         count_up(s, r, 100); old = readers(s); victims = random.sample(old, 1 if i % 3 else len(old)); [os.kill(k, (9, 6)[i % 2]) for k in victims]; t = time.time()
         while time.time() < t + 5 and (len(now := readers(s)) != w - 1 or set(now) & set(victims)): time.sleep(.005)
         check(len(now) == w - 1 and not set(now) & set(victims), "a new reader in the place of the one that ended", old, victims, now); slowest = max(slowest, time.time() - t); all_answer(s, w)
@@ -477,6 +478,22 @@ def emptied(exe, test, w):
         a = [s.ask("GET", "/heap/1?mb=8") for _ in range(30)]; check(a == [(200, a[0][1])] * 30, f"{n}: large routes afterwards", sum(x[0] != 200 for x in a), [x for x in a if x[0] != 200][:1])
         a = [s.add(f"l{i}", text="u" * 1000000) for i in range(k - 4)]; check(all_ok(a), f"{n}: as many rows once more", sum(x[0] != 201 for x in a), a[-1]); s.stop(); out.append(f"{n}: {k} rows, {full:.0f} MB, {''.join(re.findall('the tables: .*', s.said()))}")
     return "; ".join(out)
+
+def streams_hold(exe, test, w):
+    """Full tables, and streams that hold memory as long as they run, beside changes and reads: each has only what it uses, so there is room for all."""
+    if w < 2: return
+    s = Server(test, folder("streams"), MANY, ZEPTO_MEMORY="64M"); s.add("one"); n = 1; good = [0, 0, 0]; bad = [0, 0]; most = 24
+    while s.add(f"k{n}", text="t" * 20000)[0] == 201: n += 1
+    end = time.time() + 3; ran = threading.Event()
+    def one(k):
+        c = s.conn(); r = random.Random(k)
+        if k < most:
+            c.request("GET", "/hold?n=4000"); a = c.getresponse(); good[2] += a.status == 200 and a.fp.readline() != b""; ran.wait(30); return c.close()
+        while time.time() < end:
+            i = r.randint(2, n); a = s.ask("GET", f"/pieces/{i}?n=4000", None, c) if k % 2 else s.ask("POST", f"/text/{i}?size=20000", {}, c); (good if a[0] == 200 else bad)[k % 2] += 1
+        if k == most: time.sleep(1); ran.set()
+    a = at_once(most + 12, one); check(a == [None] * (most + 12) and good[2] == most, f"{good[2]} of {most} streams have begun", [x for x in a if x][:1]); check(good[0] > 50 and good[1] > 50 and bad[0] * 100 < good[0] and not bad[1], "beside them", good, "and refused", bad); s.stop()
+    return f"{n} rows, {good[0]} changes, {good[1]} reads"
 
 def large_waits(exe, test, w):
     """Large answers that wait for a slow disk while there is little memory: some are refused, but each request has an answer."""
@@ -605,7 +622,7 @@ try:
     cpu = "arm64" if platform.machine() in ("arm64", "aarch64") else "amd64"; exes = []
     for rt, name in ((RT, "service"), (RT_TEST, "service-test")):
         exes.append(f"{BOX}/{name}"); subprocess.run([ZC, "build", HERE + "/service.zepto", "-o", exes[-1], "--target", f"{'linux' if LINUX else 'darwin'}/{cpu}", "--rt", rt, "--tls", os.path.dirname(RT) + "/tls_arm64.elf"], check=True)
-    for f in (order, failing, once, twice, big_lines, piles, bell, gone, full, closed, mixed, rewritten, stopped, journal_killed, server_killed, in_turn, clocks, tokens, stop_slow, first_ones, limited, asked, emptied, large_waits, serve_twice, slow_holds, held, main_killed, template_killed, readers_killed):
+    for f in (order, failing, once, twice, big_lines, piles, bell, gone, full, closed, mixed, rewritten, stopped, journal_killed, server_killed, in_turn, clocks, tokens, stop_slow, first_ones, limited, asked, emptied, streams_hold, large_waits, serve_twice, slow_holds, held, main_killed, template_killed, readers_killed):
         if ONLY and f.__name__ != ONLY: continue
         for w in (MANY, 0):
             t = time.time(); n = len(bad)

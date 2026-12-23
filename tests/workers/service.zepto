@@ -145,6 +145,21 @@ route GET "/ticks" () -> Events {
     }
 }
 
+// a read that makes n small pieces
+route GET "/pieces/{id}" (id: int, n: int) -> int {
+    let l = [f"{k} small" for k in range(n)]
+    return len(l) + (Item.get(id) ?? fail(404, "no such item")).n
+}
+
+// it holds n small pieces as long as it runs
+route GET "/hold" (n: int) -> Events {
+    let l = [f"{k} small" for k in range(n)]
+    while true {
+        send(str(len(l)))
+        sleep(0.05)
+    }
+}
+
 route POST "/leave" (key: str) {
     Item.add(key=key)
     exit(3)

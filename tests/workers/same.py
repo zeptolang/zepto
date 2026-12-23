@@ -66,9 +66,10 @@ class Server:
     def stop(self):
         self.mb = 0
         if self.p.poll() is None:
+            if sys.platform == "linux": self.mb = next(int(l.split()[1]) >> 10 for l in open(f"/proc/{self.p.pid}/status") if l.startswith("VmHWM")) # ru_maxrss begins there with what this program once had
             self.p.send_signal(signal.SIGTERM)
             late = threading.Timer(60, self.p.kill); late.start(); _, code, used = os.wait4(self.p.pid, 0); late.cancel()
-            self.p.returncode = os.waitstatus_to_exitcode(code); self.mb = used.ru_maxrss >> (20 if sys.platform == "darwin" else 10) # at most
+            self.p.returncode = os.waitstatus_to_exitcode(code); self.mb = self.mb or used.ru_maxrss >> 20 # at most
         running.discard(self.p); self.out.close(), self.err.close(); return self.p.returncode
 
 def lines(path): return open(path, "rb").read().split(b"\n", 1)[-1] # the first one has a key of its own in every folder
@@ -170,6 +171,7 @@ def second_folder(): # serve() again with another folder, on which the migrates 
                 def go(w):
                     s = Server("new", d[w], w, more=[b[w]] + [c[w], str(port)] * refused, **({"ZEPTO_TEST_SYNC_MS": 100} if lose else {})); out = [s.run(*first)] if first else []
                     if lose: out.append(s.ask("POST", "/set?n=-1"))
+                    s.ask("GET", "/seen") # between listen() and the first turn of the loop a SIGTERM still ends the program as if it knew nothing of it
                     s.p.send_signal(signal.SIGTERM); end = time.time() + 40; s.c.close(); a = (0, "")
                     if lose: s.until(False), s.until(True), s.lose() # at once: an fsync for nothing would meet it
                     while s.p.poll() is None and time.time() < end and "from migrate" not in str(a[1]): time.sleep(.02); a = s.ask("GET", "/nodes")

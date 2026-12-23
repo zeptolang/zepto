@@ -127,7 +127,6 @@ try "the limit: the file is read as a whole before it is shared" table.c 'if (sh
 try "the limit: routes pay for all that the tables have for a while" view.c 'now = held < 14 * part ? held : held < 16 * part ? 14 * part : held - 2 * part' 'now = held'
 try "the limit: a commit without memory does not wait for the disk" table.c 'if (view_on && !w && data_wait(&stored)) {' 'if (view_on && !w && !data_wait(&stored)) {'
 try "the limit: an index that finds no room is not tried again" view.c '    rt_make_room(); // what requests, or' '    // what requests, or'
-try "the limit: requests take and keep more than they use" gc.c 'return store_shared && rt_held > rt_limit_grow;' 'return false;'
 try "the limit: own copies of rows count as if the tables grew" store.c 'store_shared ? 0 : bytes' 'bytes'
 try "the limit: a line gets its end when the commit has begun" table.c '    if (line) journal_end(&l);
     Version *w = view_on ? view_commit(tx.first) : 0;' '    Version *w = view_on ? view_commit(tx.first) : 0;

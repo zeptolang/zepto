@@ -17,7 +17,7 @@
 # Calls. A loop of a release build may call what cannot make a list shorter or put another list, text or struct in the place of
 # one: functions of the runtime (lp_calm, lp_grows) and those of the program that do nothing else, by themselves and by what
 # they call (lp_effects). What they store counts as stored by the loop. Such a call may take memory, so the copy loads the
-# data pointer of a list where the loop does. If lists can grow, each length that the loop reads is an atom of its own time, its
+# data pointer of a list where the loop does, and the length too: llcheck.zepto does not have to know what a call leaves alone. If lists can grow, each length that the loop reads is an atom of its own time, its
 # era: a later one is not less than an earlier one of the same list, and none is less than the length that the tests see
 # (least). Eras have numbers that only grow on every way through a round, and no fact goes from one round to the next.
 #
@@ -1124,7 +1124,7 @@ struct LpLoop {
         return match v {
             LpNum(s) => {
                 let r = -1
-                if i.op == "load" and i.hdr and len(s.deps) == 1 {
+                if i.op == "load" and i.hdr and not self.calls and len(s.deps) == 1 {
                     let a = self.atoms[list(s.deps)[0]]
                     if a.kind == "len" { r = self.places[a.a].len }
                 }

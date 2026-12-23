@@ -6,18 +6,38 @@ struct Box {
     xs: [int]
     n: int
     q: Inner
-    all: [Inner]
+    rows: [[int]]
 }
 
 let last = [3, 1, 4, 1, 5]
 let most = 4
+let made = [0]
 
 fn more(a: [int], v: int) { if v % 3 == 0 { a.append(v) } }
 fn fewer(a: [int], v: int) { if v % 3 == 2 and len(a) > 1 { a.pop() } }
 fn number(p: Box, v: int) { if v % 4 == 1 { p.n = v * 3 } }
-fn new_list(p: Box, v: int) { if v % 4 == 1 { p.xs = [v, v] } }
-fn new_inner(p: Box, v: int) { if v % 4 == 1 { p.q = Inner([v]) } }
-fn new_first(p: Box, v: int) { if v % 4 == 1 { p.all[0] = Inner([v]) } }
+# lists with two names: such a list does not lie inside its struct
+fn new_list(p: Box, v: int) {
+    if v % 4 == 1 {
+        let xs = [v, v]
+        p.xs = xs
+        made = xs
+    }
+}
+fn new_inner(p: Box, v: int) {
+    if v % 4 == 1 {
+        let xs = [v]
+        p.q = Inner(xs)
+        made = xs
+    }
+}
+fn new_first(p: Box, v: int) {
+    if v % 4 == 1 {
+        let xs = [v]
+        p.rows[0] = xs
+        made = xs
+    }
+}
 fn new_row(g: [[int]], v: int) { if v % 4 == 1 { g[0] = [v] } }
 fn new_global(v: int) { if v % 4 == 1 { last = [v, v, v] } }
 fn new_most(v: int) { if v % 4 == 1 { most = v + 5 } }
@@ -103,6 +123,20 @@ fn grown_back_else(a: [int], n: int) -> int {  # the same, by the other of two w
     for i in range(n) {
         let k = len(a)
         if i < 6 { t += 1 } else { a.append(i) }
+        t += a[k - len(a)]
+    }
+    return t
+}
+fn from_six(a: [int], v: int) { if v >= 6 { a.append(v) } }
+fn from_six_far(a: [int], v: int) -> int {
+    from_six(a, v)
+    return v
+}
+fn grown_back_call(a: [int], n: int) -> int {  # the same, two calls further down
+    let t = 0
+    for i in range(n) {
+        let k = len(a)
+        t += from_six_far(a, i)
         t += a[k - len(a)]
     }
     return t
@@ -252,7 +286,7 @@ fn field_list(a: [int], p: Box, n: int, what: int) -> int {
 fn first(a: [int], p: Box, n: int, what: int) -> int {
     let t = 0
     for i in range(n) {
-        t += p.all[0].xs[i] + far(a, p, i, what)
+        t += p.rows[0][i] + far(a, p, i, what)
     }
     return t
 }
@@ -311,7 +345,7 @@ fn list_of(k: int) -> [int] { return [(i * 7 + 3) % 5 for i in range(k)] }
 fn main() {
     for k in [1, 3, 6, 9] {
         for n in [0, 1, 3, 6, 10] {
-            for f in range(21) {
+            for f in range(22) {
                 last = [3, 1, 4, 1, 5]
                 most = 4
                 let a = list_of(k)
@@ -334,10 +368,11 @@ fn main() {
                         elif f == 13 { shorter_here(a, n) }
                         elif f == 14 { cleared(a, n) }
                         elif f == 15 { named(a, n, more) + named(a, n, fewer) }
-                        elif f == 16 { end_far(a, Box([], 0, Inner([]), [Inner([])]), n) }
+                        elif f == 16 { end_far(a, Box([], 0, Inner([]), [[1]]), n) }
                         elif f == 17 { shorter_far(a, n) }
                         elif f == 18 { grown_back_else(a, n) }
                         elif f == 19 { down_to(a, list_of(3), n) }
+                        elif f == 20 { grown_back_call(a, n) }
                         else { catches(a, n) }
                     r = str(t)
                 } catch e { r = "error: " + e }
@@ -348,7 +383,7 @@ fn main() {
                     last = [3, 1, 4, 1, 5, 9, 2]
                     most = 4
                     let a = list_of(k)
-                    let p = Box(list_of(k + 1), 2, Inner(list_of(k + 2)), [Inner(list_of(k + 1))])
+                    let p = Box(list_of(k + 1), 2, Inner(list_of(k + 2)), [list_of(k + 1)])
                     let g = [list_of(k), list_of(4)]
                     let r = ""
                     try {
@@ -362,7 +397,7 @@ fn main() {
                             else { last_row(g, n) }
                         r = str(t)
                     } catch e { r = "error: " + e }
-                    print(k, n, what, f, r, len(a), p.n, len(p.xs), len(p.q.xs), len(p.all[0].xs), len(g), len(g[0]), len(last), most)
+                    print(k, n, what, f, r, len(a), p.n, len(p.xs), len(p.q.xs), len(p.rows[0]), len(g), len(g[0]), len(last), most)
                 }
             }
         }

@@ -19,7 +19,7 @@ PLANTS = {
          '        if len(plant_catch) == 0 { plant_hdr[key] = len(self.f.cls) }\n'),
         ('compiler/ir/gen.zepto', '        self.block(handler, no_reg)\n', '        plant_catch.append(1)\n        self.block(handler, no_reg)\n        plant_catch.pop()\n'),
         ('compiler/llvm/llcheck.zepto', 'struct LLFacts {\n', 'let plant_hdr: {(str, int, int): int} = {}\nlet plant_catch: [int] = []\n\nstruct LLFacts {\n')]),
-    'a loop that appends reads the list only once': ('proof', [('compiler/ir/loops.zepto', 'let lp_quiet = {"strEq", "strCmp"}', 'let lp_quiet = {"strEq", "strCmp", "list_push"}')]),
+    'a loop that appends reads the list only once': ('proof', [('compiler/ir/loops.zepto', 'let lp_quiet = {"strEq", "strCmp"}', 'let lp_quiet = {"strEq", "strCmp", "list_push"}'), ('compiler/ir/loops.zepto', 'let lp_grows = {"list_push", "list_extend"}', 'let lp_grows = {"list_extend"}')]),
     'a list in the frame goes although a function has given it back': ('proof', [('compiler/ir/escape.zepto', 'if esc_takes(fns[g], j) and fns[g].back[j] {', 'if false {')]),
     'a list in the frame goes although it is the value of get': ('proof', [('compiler/ir/escape.zepto', '| map_getOr -..> |', '| map_getOr -... |')]),
     'a place begins inside of a text': ('proof', [('compiler/ir/escape.zepto', 'used += ESC_WORDS[kind]\n', 'used += ESC_WORDS[kind] - (if kind == ESC_TEXT { 2 } else { 0 })\n')]),

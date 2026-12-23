@@ -30,15 +30,18 @@ def places():
         if not re.search(r"^(?:\w+ )*_Noreturn (?:\w+ )*void " + s + r"\([^;]*\{", c, re.M): out.append(f"native/rt: {s} is no _Noreturn function any more")
     # law hdr_store: a list is written through elem_store or a literal, everything else goes to a new object, a box or a global
     # Which file calls how often what writes into memory: `Ins("store"`, `store(`, `elem_store(`, `storeg`, without the functions of these names.
+    # texts.zepto: `array_of`, a new place in the frame for the parts of a text
     # (embed.zepto: the fields of a new struct; the headers behind them are written by list_put and list_new_at)
-    # escape.zepto: only with ZEPTO_ESCAPE=check, into a place in the frame that holds no value which is read again
-    known = {"data.zepto": 10, "embed.zepto": 2, "escape.zepto": 1, "gen.zepto": 5, "ncalls.zepto": 2, "obj.zepto": 3, "tables.zepto": 5, "test.zepto": 4, "web.zepto": 6}
+    # escape.zepto: with ZEPTO_ESCAPE=check into a place in the frame that holds no value which is read again; and `cap`, not a length nor a
+    # data pointer, of the places for lists and maps, where a function begins and no list is there yet
+    known = {"data.zepto": 8, "embed.zepto": 2, "escape.zepto": 2, "gen.zepto": 5, "ncalls.zepto": 2, "obj.zepto": 3, "tables.zepto": 5, "test.zepto": 4, "texts.zepto": 1, "web.zepto": 6}
     for f in sorted(glob.glob(os.path.join(root, "selfgen/*.zepto"))):
         n, want = len(re.findall(r'Ins\("storeg?"|[.](?:elem_)?store\(', open(f).read())), known.get(os.path.basename(f), 0)
         if n != want: out.append(f"{f}: {n} places write memory, {want} were looked at: does one of them write a length or a data pointer of a list, a string or a map that a program holds?")
     # law hdr: `optimize` and the checker take a load marked `hdr` for the length or the data pointer of a list, a string or a map. Any other
     # place in memory changes without a call. Which file asks how often for such a load, and which instructions carry the mark.
-    known = {"data.zepto": 6, "gen.zepto": 3}
+    # chars.zepto: `is_literal` and `literal_eq`, all through the text that is compared
+    known = {"chars.zepto": 4, "data.zepto": 7, "gen.zepto": 3}
     for f in sorted(glob.glob(os.path.join(root, "selfgen/*.zepto"))):
         n, want = len(re.findall(r"[.]hdr\(", open(f).read())), known.get(os.path.basename(f), 0)
         if n != want: out.append(f"{f}: {n} loads of a header, {want} were looked at: does one of them read something else than the length or the data pointer of a list, a string or a map?")

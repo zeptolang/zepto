@@ -32,7 +32,7 @@ struct Func {
     frame_words: int = 0
     noregs: bool = false
     where_name: str = ""
-    texts: [int] = []  # of every parameter: 1 a text, 2 a big, 0 anything else (for selfgen/escape.zepto, not in the text)
+    texts: [int] = []  # of every parameter: 1 a text, 2 a big, 4 a list, 8 a map or a set, 0 anything else (for selfgen/escape.zepto, not in the text)
 }
 
 struct DataRel {

@@ -4,6 +4,8 @@
 // A slice of a string shares its bytes: it is a new header pointing into the old ones.
 #include "rt.h"
 #include "strings.h"
+#include "copy.h"
+#include "simd.h"
 #include "unicase.h"
 #include "uni.h"
 
@@ -11,6 +13,9 @@
 #define MAX_INT ((i64)0x7fffffffffffffff)
 
 // --- small helpers ---
+
+static const u8 first_bytes[32] = {255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255};
+static const u8 first_ones[32] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
 
 // Lazily initialized .bss table for the empty string and all 256 one-byte strings.
 // Zero initialized writable .data and zero pointer relocations.
@@ -69,38 +74,6 @@ static inline Str *two_byte(const u8 *p) {
     return h;
 }
 
-static inline void copy_bytes(u8 *d, const u8 *s, i64 n) {
-    if (n <= 8) {
-        if (n >= 4) {
-            u32 a, b;
-            __builtin_memcpy(&a, s, 4);
-            __builtin_memcpy(&b, s + n - 4, 4);
-            __builtin_memcpy(d, &a, 4);
-            __builtin_memcpy(d + n - 4, &b, 4);
-        } else if (n > 0) {
-            d[0] = s[0];
-            d[n >> 1] = s[n >> 1];
-            d[n - 1] = s[n - 1];
-        }
-        return;
-    }
-    if (n <= 32) {
-        u64 a, b;
-        __builtin_memcpy(&a, s, 8);
-        __builtin_memcpy(&b, s + n - 8, 8);
-        __builtin_memcpy(d, &a, 8);
-        __builtin_memcpy(d + n - 8, &b, 8);
-        if (n > 16) {
-            __builtin_memcpy(&a, s + 8, 8);
-            __builtin_memcpy(&b, s + n - 16, 8);
-            __builtin_memcpy(d + 8, &a, 8);
-            __builtin_memcpy(d + n - 16, &b, 8);
-        }
-        return;
-    }
-    memcpy(d, s, (size_t)n);
-}
-
 // A slice of n bytes. (A copy of the short ones, behind their headers, was not faster and took 12% more memory where a
 // program keeps many: the compiler's own names.)
 static inline Str *view_alloc(const u8 *p, i64 n) {
@@ -151,43 +124,6 @@ static inline Str *pool_slice(StrPool *pool, const u8 *base, i64 a, i64 b, i64 t
     return r;
 }
 
-static inline int eq_many(const u8 *p, const u8 *q, i64 n) { // n >= 2
-    if (n >= 8) {
-        i64 i = 0;
-        for (; i + 8 <= n; i += 8) {
-            u64 x, y;
-            __builtin_memcpy(&x, p + i, 8);
-            __builtin_memcpy(&y, q + i, 8);
-            if (x != y) return 0;
-        }
-        if (i < n) {
-            u64 x, y;
-            __builtin_memcpy(&x, p + n - 8, 8);
-            __builtin_memcpy(&y, q + n - 8, 8);
-            if (x != y) return 0;
-        }
-        return 1;
-    }
-    if (n >= 4) {
-        u32 x, y, x2, y2;
-        __builtin_memcpy(&x, p, 4);
-        __builtin_memcpy(&y, q, 4);
-        __builtin_memcpy(&x2, p + n - 4, 4);
-        __builtin_memcpy(&y2, q + n - 4, 4);
-        return ((x ^ y) | (x2 ^ y2)) == 0;
-    }
-    u16 x, y;
-    __builtin_memcpy(&x, p, 2);
-    __builtin_memcpy(&y, q, 2);
-    return x == y && p[n - 1] == q[n - 1];
-}
-
-static inline int eq_bytes(const u8 *p, const u8 *q, i64 n) {
-    if (n == 0) return 1;
-    if (n == 1) return p[0] == q[0];
-    return eq_many(p, q, n);
-}
-
 Str *rt_cat(Str *a, Str *b) {
     i64 al = a->len, bl = b->len;
     if (bl == 0) return a;
@@ -199,95 +135,93 @@ Str *rt_cat(Str *a, Str *b) {
     return r;
 }
 
-static inline i64 find_byte(const u8 *s, i64 n, u8 c) {
+// The place of the first byte c, or -1.
+static __attribute__((noinline)) i64 find_byte(const u8 *s, i64 n, u8 c) {
+    v16 want = v_all(c);
+    if (n < 16) {
+        if (n <= 0) return -1;
+        u64 m = v_mask(v_eq(v_load_part(s, n), want)) & v_first(n);
+        return m ? v_at(m) : -1;
+    }
     i64 i = 0;
-    u64 mask = (u64)c * 0x0101010101010101ull;
-    for (; i + 8 <= n; i += 8) {
-        u64 w;
-        __builtin_memcpy(&w, s + i, 8);
-        u64 x = w ^ mask;
-        u64 has0 = (x - 0x0101010101010101ull) & ~x & 0x8080808080808080ull;
-        if (has0) {
-#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-            return i + (__builtin_ctzll(has0) >> 3);
-#else
-            return i + (__builtin_clzll(has0) >> 3);
-#endif
-        }
+    for (; i + 64 <= n; i += 64) {
+        v16 a = v_or(v_eq(v_load(s + i), want), v_eq(v_load(s + i + 16), want));
+        v16 b = v_or(v_eq(v_load(s + i + 32), want), v_eq(v_load(s + i + 48), want));
+        if (v_any(v_or(a, b))) break;
     }
-    for (; i < n; i++)
-        if (s[i] == c) return i;
-    return -1;
+    for (; i + 16 <= n; i += 16) {
+        u64 m = v_mask(v_eq(v_load(s + i), want));
+        if (m) return i + v_at(m);
+    }
+    if (i == n) return -1;
+    u64 m = v_mask(v_eq(v_load(s + n - 16), want)); // the bytes before i hold none
+    return m ? n - 16 + v_at(m) : -1;
 }
 
-// The last c in s[0..n), or -1. Each byte of zero is exact, unlike in find_byte: the highest one counts here, and a borrow
-// of the bytes below would reach it.
-static i64 find_last_byte(const u8 *s, i64 n, u8 c) {
-    u64 mask = (u64)c * 0x0101010101010101ull;
-    for (; n >= 8; n -= 8) {
-        u64 w;
-        __builtin_memcpy(&w, s + n - 8, 8);
-        u64 x = w ^ mask;
-        u64 zero = ~(((x & 0x7F7F7F7F7F7F7F7Full) + 0x7F7F7F7F7F7F7F7Full) | x) & 0x8080808080808080ull;
-        if (zero) return n - 1 - (__builtin_clzll(zero) >> 3);
-    }
-    while (--n >= 0)
-        if (s[n] == c) return n;
-    return -1;
-}
-
-// Borrow-free SWAR byte count: accumulates 8 lanes per iteration up to 255 rounds before horizontal sum.
 static i64 count_byte(const u8 *s, i64 n, u8 c) {
+    v16 want = v_all(c);
     i64 total = 0, i = 0;
-    u64 mask = (u64)c * 0x0101010101010101ull;
-    while (i + 8 <= n) {
-        i64 end = i + 255 * 8;
-        if (end > n) end = n;
-        u64 acc = 0;
-        for (; i + 8 <= end; i += 8) {
-            u64 w;
-            __builtin_memcpy(&w, s + i, 8);
-            u64 x = w ^ mask;
-            u64 lo = x & 0x7F7F7F7F7F7F7F7Full;
-            u64 nz = ((lo + 0x7F7F7F7F7F7F7F7Full) | x) & 0x8080808080808080ull;
-            acc += (nz ^ 0x8080808080808080ull) >> 7;
+    while (n - i >= 64) { // a lane counts to 255
+        i64 end = n - i > 255 * 32 ? i + 255 * 32 : i + ((n - i) & ~(i64)63);
+        v16 a = v_all(0), b = a;
+        for (; i + 64 <= end; i += 64) {
+            a = v_sub(v_sub(a, v_eq(v_load(s + i), want)), v_eq(v_load(s + i + 16), want));
+            b = v_sub(v_sub(b, v_eq(v_load(s + i + 32), want)), v_eq(v_load(s + i + 48), want));
         }
-        acc = (acc & 0x00FF00FF00FF00FFull) + ((acc >> 8) & 0x00FF00FF00FF00FFull);
-        acc += acc >> 16;
-        acc += acc >> 32;
-        total += (i64)(acc & 0xFFFF);
+        total += (i64)(v_sum(a) + v_sum(b));
     }
-    for (; i < n; i++) total += (s[i] == c);
+    if (n - i >= 16) {
+        v16 a = v_all(0);
+        for (; n - i >= 16; i += 16) a = v_sub(a, v_eq(v_load(s + i), want));
+        total += (i64)v_sum(a);
+    }
+    if (i < n) total += (i64)v_sum(v_and(v_eq(v_load_part(s + i, n - i), want), v_load(first_ones + 16 - (n - i))));
     return total;
 }
 
+// Where t (m bytes) begins in s, or -1: 16 places at a time by the first and the last byte of t.
 static __attribute__((noinline)) i64 index_of_long(const u8 *s, i64 n, const u8 *t, i64 m) {
     if (m == 0) return 0;
     if (m > n) return -1;
-    u8 c = t[0], z = t[m - 1];
-    i64 i = 0, last = n - m;
-    while (i <= last) {
-        i64 d = find_byte(s + i, last - i + 1, c);
-        if (d < 0) return -1;
-        i += d;
-        if (s[i + m - 1] == z && eq_bytes(s + i, t, m)) return i;
-        i++;
+    v16 a = v_all(t[0]), z = v_all(t[m - 1]);
+    i64 places = n - m + 1;
+    for (i64 i = 0; i < places; i += 16) {
+        u64 k;
+        if (i + 16 <= places) {
+            k = v_mask(v_and(v_eq(v_load(s + i), a), v_eq(v_load(s + i + m - 1), z)));
+        } else {
+            i64 r = places - i;
+            k = v_mask(v_and(v_eq(v_load_part(s + i, r), a), v_eq(v_load_part(s + i + m - 1, r), z))) & v_first(r);
+        }
+        for (k &= V_ONES; k; k &= k - 1) {
+            i64 j = i + v_at(k);
+            if (same_bytes(s + j + 1, t + 1, m - 2)) return j;
+        }
     }
     return -1;
 }
 
-// The place of t in s, or -1. One byte is what programs look for most: that is done where it is asked for.
+// One byte is what programs look for most: that is done where it is asked for.
 static inline i64 index_of(const u8 *s, i64 n, const u8 *t, i64 m) {
     return m == 1 ? find_byte(s, n, t[0]) : index_of_long(s, n, t, m);
 }
 
+// Where t begins for the last time in s, or -1.
 static i64 last_index_of(const u8 *s, i64 n, const u8 *t, i64 m) {
     if (m == 0) return n;
     if (m > n) return -1;
-    if (m == 1) return find_last_byte(s, n, t[0]);
-    u8 c = t[0], z = t[m - 1];
-    for (i64 i = n - m + 1; (i = find_last_byte(s, i, c)) >= 0;)
-        if (s[i + m - 1] == z && eq_bytes(s + i, t, m)) return i;
+    v16 a = v_all(t[0]), z = v_all(t[m - 1]);
+    for (i64 end = n - m + 1; end > 0; end -= 16) { // the places before end
+        i64 i = end >= 16 ? end - 16 : 0;
+        u64 k;
+        if (end >= 16) k = v_mask(v_and(v_eq(v_load(s + i), a), v_eq(v_load(s + i + m - 1), z)));
+        else k = v_mask(v_and(v_eq(v_load_part(s, end), a), v_eq(v_load_part(s + m - 1, end), z))) & v_first(end);
+        for (k &= V_ONES; k;) {
+            i64 b = 63 - __builtin_clzll(k), j = i + b / V_BITS;
+            if (m <= 2 || same_bytes(s + j + 1, t + 1, m - 2)) return j;
+            k ^= 1ull << b;
+        }
+    }
     return -1;
 }
 
@@ -351,6 +285,7 @@ static inline i64 wide_len(const u8 *p, i64 n) {
     u8 b = p[0];
     if (n >= 2 && is_two(p)) return 2;
     if (n >= 3 && b > 0xE0 && b < 0xF0 && b != 0xED && (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80) return 3;
+    if (n >= 4 && b > 0xF0 && b < 0xF4 && (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80 && (p[3] & 0xC0) == 0x80) return 4;
     i32 r;
     return decode(p, n, &r);
 }
@@ -410,20 +345,62 @@ static i64 encode(i32 r, u8 *p) {
     return 4;
 }
 
-i64 rt_runecount(Str *s) {
-    const u8 *p = s->p;
-    i64 n = s->len, i = 0;
-    for (; i + 8 <= n; i += 8) {
-        u64 w;
-        __builtin_memcpy(&w, p + i, 8);
-        if (w & 0x8080808080808080ull) break;
-    }
-    for (; i < n; i++)
-        if (p[i] >= 0x80) break;
-    if (i == n) return n;
-    i64 c = i;
-    for (; i < n; c++) i += p[i] < 0x80 ? 1 : wide_len(p + i, n - i);
+static __attribute__((noinline)) i64 count_chars(const u8 *p, i64 n) { // of any bytes, one character after the other
+    i64 c = 0;
+    for (i64 i = 0; i < n; c++) i += p[i] < 0x80 ? 1 : wide_len(p + i, n - i);
     return c;
+}
+
+// What is wrong with the 16 bytes v that follow the 16 bytes b, if both are UTF-8: a byte that has to continue a
+// character does not, or continues none, or the lead before it forbids this one (as decode). An unfinished character at the end is
+// not seen. *follow are the bytes that continue one.
+static inline v16 utf8_wrong(v16 v, v16 b, v16 *follow) {
+    v16 p1 = v_prev(v, b, 1), p2 = v_prev(v, b, 2), p3 = v_prev(v, b, 3);
+    v16 f = v_eq(v_and(v, v_all(0xC0)), v_all(0x80));
+    v16 due = v_or(v_ge(p1, v_all(0xC2)), v_or(v_ge(p2, v_all(0xE0)), v_ge(p3, v_all(0xF0))));
+    v16 a0 = v_ge(v, v_all(0xA0)), n90 = v_ge(v, v_all(0x90));
+    v16 bad = v_xor(due, f);
+    bad = v_or(bad, v_or(v_not_and(a0, v_eq(p1, v_all(0xE0))), v_and(a0, v_eq(p1, v_all(0xED)))));
+    bad = v_or(bad, v_or(v_not_and(n90, v_eq(p1, v_all(0xF0))), v_and(n90, v_eq(p1, v_all(0xF4)))));
+    bad = v_or(bad, v_or(v_ge(v, v_all(0xF5)), v_eq(v_and(v, v_all(0xFE)), v_all(0xC0))));
+    *follow = f;
+    return bad;
+}
+
+// The bytes from the first one that is not ASCII, rounded down to 16; or n.
+static inline i64 ascii_len(const u8 *p, i64 n) {
+    v16 high = v_all(0x80);
+    if (n < 16) return n <= 0 || !v_any(v_ge(v_and(v_load_part(p, n), v_load(first_bytes + 16 - n)), high)) ? n : 0;
+    i64 i = 0;
+    for (; i + 64 <= n; i += 64) {
+        v16 a = v_or(v_load(p + i), v_load(p + i + 16)), b = v_or(v_load(p + i + 32), v_load(p + i + 48));
+        if (v_any(v_ge(v_or(a, b), high))) break;
+    }
+    for (; i + 16 <= n; i += 16)
+        if (v_any(v_ge(v_load(p + i), high))) return i;
+    return i == n || !v_any(v_ge(v_load(p + n - 16), high)) ? n : i;
+}
+
+// The characters of a text that is not all ASCII: every byte that does not continue one, if it is UTF-8.
+static __attribute__((noinline)) i64 count_wide(const u8 *p, i64 n, i64 i) {
+    v16 zero = v_all(0), one = v_all(1), before = zero, bad = zero, f;
+    i64 less = 0;
+    for (; i + 16 <= n; i += 16) {
+        v16 v = v_load(p + i);
+        bad = v_or(bad, utf8_wrong(v, before, &f));
+        less += (i64)v_sum(v_and(f, one));
+        before = v;
+    }
+    // The rest, with zeros behind it: they show an unfinished character.
+    v16 v = i < n ? v_and(v_load_part(p + i, n - i), v_load(first_bytes + 16 - (n - i))) : zero;
+    bad = v_or(bad, utf8_wrong(v, before, &f));
+    less += (i64)v_sum(v_and(f, one));
+    return v_any(bad) ? count_chars(p, n) : n - less;
+}
+
+i64 rt_runecount(Str *s) {
+    i64 n = s->len, i = ascii_len(s->p, n);
+    return i == n ? n : count_wide(s->p, n, i);
 }
 
 // 0 = ASCII non-space, 1 = ASCII space (' ', '\t'..'\r'), 2 = non-ASCII (>= 0x80)
@@ -479,24 +456,35 @@ static i32 to_lower(i32 r) {
     return case_map(uc_lower, sizeof uc_lower / sizeof uc_lower[0], r);
 }
 
+// The ASCII letters of v that change: those from `from` on, 26 of them.
+static inline v16 letters(v16 v, u8 from) { return v_not_and(v_ge(v, v_all(from + 26)), v_ge(v, v_all(from))); }
+
 // strings.ToUpper / ToLower: rune by rune; an invalid byte becomes U+FFFD.
 static Str *map_case(Str *s, int upper) {
     const u8 *p = s->p;
-    i64 n = s->len, i, change = 0;
-    for (i = 0; i < n; i++) {
-        if (p[i] >= 0x80) break;
-        if (upper ? p[i] >= 'a' && p[i] <= 'z' : p[i] >= 'A' && p[i] <= 'Z') change = 1;
-    }
-    if (i == n) {
-        if (!change) return s;
+    i64 n = s->len, i;
+    u8 from = upper ? 'a' : 'A';
+    if (ascii_len(p, n) == n) {
+        v16 bit = v_all(0x20);
+        if (n < 16) {
+            if (n == 0) return s;
+            v16 v = v_and(v_load_part(p, n), v_load(first_bytes + 16 - n)), c = letters(v, from);
+            if (!v_any(c)) return s;
+            u8 b[16];
+            v_store(b, v_xor(v, v_and(c, bit)));
+            return str_new(b, n);
+        }
+        for (i = 0; i + 16 <= n; i += 16)
+            if (v_any(letters(v_load(p + i), from))) break;
+        if (i + 16 > n && !v_any(letters(v_load(p + n - 16), from))) return s;
         u8 *q;
         Str *r = str_buf(n, &q);
-        for (i = 0; i < n; i++) {
-            u8 c = p[i];
-            if (upper && c >= 'a' && c <= 'z') c -= 32;
-            if (!upper && c >= 'A' && c <= 'Z') c += 32;
-            q[i] = c;
+        for (i = 0; i + 16 <= n; i += 16) {
+            v16 v = v_load(p + i);
+            v_store(q + i, v_xor(v, v_and(letters(v, from), bit)));
         }
+        v16 v = v_load(p + n - 16);
+        v_store(q + n - 16, v_xor(v, v_and(letters(v, from), bit)));
         return r;
     }
     i64 len = 0;
@@ -692,39 +680,126 @@ i64 strRuneLen(Str *s, i64 i) {
 
 Str *strSub(Str *s, i64 i, i64 n) { return view(s->p + i, n); }
 
-List *strChars(Str *s) {
-    i64 rc = rt_runecount(s);
-    List *l = list_new(rc, 8, SCAN);
-    Str **a = l->data;
+// Characters as numbers (selfgen/chars.zepto): one of a single byte is this byte, 0 to 255; a longer one is its bytes, the
+// first one highest, so more than 255; the empty text is -1. The small functions are compiled into programs too
+// (release/rt_inline.sh).
+// Characters of three and four bytes come again and again too: the texts made last are kept, each at the place of its number.
+// They never lie in the memory of a request, which ends before others that have got the same text from here.
+#define WIDE 2048
+static struct {
+    i64 c;
+    Str *s;
+} wide_tab[WIDE];
+static inline i64 wide_at(i64 c) { return ((u32)c * 0x9E3779B1u >> 16) & (WIDE - 1); }
+
+static __attribute__((noinline)) Str *char_make(i64 c) {
+    if (c < 0) return empty();
+    u8 b[4];
+    i64 w = c < 0x10000 ? 2 : c < 0x1000000 ? 3 : 4;
+    for (i64 k = 0; k < w; k++) b[k] = (u8)(c >> (8 * (w - 1 - k)));
+    if (w == 2 && is_two(b)) return two_byte(b);
+    bool arena = rt_arena_on;
+    rt_arena_on = false;
+    Str *s = str_new(b, w);
+    rt_arena_on = arena;
+    i64 at = wide_at(c);
+    wide_tab[at].c = c, wide_tab[at].s = s;
+    return s;
+}
+static inline Str *wide_char(i64 c) {
+    i64 at = wide_at(c);
+    return wide_tab[at].c == c ? wide_tab[at].s : char_make(c);
+}
+
+__attribute__((noinline)) Str *char_str_long(i64 c) {
+    if (c >= 0x10000) return wide_char(c);
+    Str *h = &two_tab.h[(c >> 8 & 0x1F) << 6 | (c & 0x3F)];
+    return c >= 0xC280 && c < 0xE000 && (c & 0xC0) == 0x80 && h->len ? h : char_make(c);
+}
+Str *char_str(i64 c) { return (u64)c < 256 ? one_byte((u8)c) : char_str_long(c); }
+
+// The order of two characters as texts: less than 0, 0 or more than 0. Their first bytes decide, wherever these stand.
+static inline i64 first_high(i64 c) { return c < 256 ? c * (1 << 24) : c < 0x10000 ? c << 16 : c < 0x1000000 ? c << 8 : c; }
+i64 charCmp(i64 a, i64 b) { return first_high(a) - first_high(b); }
+
+// The character that begins at byte i, which is there: its number, and above the 32 bits of it the number of its bytes.
+i64 strCharAt(Str *s, i64 i) {
+    const u8 *p = s->p + i;
+    if (s->len - i >= 2 && is_two(p)) return (i64)2 << 32 | p[0] << 8 | p[1];
+    i64 w = wide_len(p, s->len - i), c = 0;
+    for (i64 k = 0; k < w; k++) c = c << 8 | p[k];
+    return w << 32 | c;
+}
+i64 char_ord(i64 c) { // of 256 or more, or -1
+    if (c < 0) return ord(empty());
+    i64 r = c & 0x3F, high = c < 0x10000 ? 0x1F : c < 0x1000000 ? 0x0F : 0x07;
+    for (int k = 6; (c >>= 8) != 0; k += 6) r |= (c & (c < 256 ? high : 0x3F)) << k;
+    return r;
+}
+i64 char_code(i64 n) { // the number of chr(n)
+    if ((u64)n < 0x80) return n;
+    Str *s = chr(n);
+    return strCharAt(s, 0) & 0xFFFFFFFF;
+}
+i64 strIsChar(Str *s, i64 c) {
+    if ((u64)c < 256) return s->len == 1 && s->p[0] == (u8)c;
+    return strEq(s, char_str_long(c));
+}
+i64 strHasChar(Str *s, i64 c) {
+    if ((u64)c < 256) return find_byte(s->p, s->len, (u8)c) >= 0;
+    return strHas(s, char_str_long(c));
+}
+// Whether c is one of the characters of ASCII whose bits are set; none stands for the empty text.
+i64 char_in(i64 c, i64 lo, i64 hi, i64 none) {
+    if ((u64)c < 128) return ((u64)(c < 64 ? lo : hi) >> (c & 63)) & 1;
+    return c < 0 ? none : 0;
+}
+
+// The texts of the characters of s in a, which has room for them: returns how many.
+static inline i64 chars_into(Str *s, Str **a, i64 room) {
     const u8 *p = s->p;
-    i64 n = s->len;
-    if (rc == n) {
-        if (n > 0 && __builtin_expect(!rt_str_tab.one[0].len, 0)) one_init();
-        for (i64 i = 0; i < n; i++) a[i] = &rt_str_tab.one[p[i]];
-        return l;
-    }
-    // Longer characters: blocks of headers with their bytes behind them, ATOMIC as in small_split.
-    struct wide { Str h; u8 b[8]; } *w = 0;
-    i64 room = 0;
-    for (i64 i = 0, k = 0; i < n; k++) {
-        i64 m = p[i] < 0x80 ? 1 : wide_len(p + i, n - i);
-        if (m == 1) {
-            a[k] = one_byte(p[i]);
-        } else if (m == 2) {
-            a[k] = two_byte(p + i);
+    i64 n = s->len, k = 0, made = 0;
+    StrPool pool = {0, 0};
+    if (__builtin_expect(!rt_str_tab.one[0].len, 0)) one_init();
+    for (i64 i = 0; i < n; k++) {
+        if (p[i] < 0x80) {
+            a[k] = &rt_str_tab.one[p[i++]];
+            continue;
+        }
+        i64 m = wide_len(p + i, n - i);
+        if (m <= 2) {
+            a[k] = m == 1 ? one_byte(p[i]) : two_byte(p + i);
         } else {
-            if (room == 0) {
-                room = rc - k < 170 ? rc - k : 170;
-                w = rt_alloc((u64)room * sizeof(struct wide), ATOMIC);
-            }
-            for (i64 j = 0; j < m; j++) w->b[j] = p[i + j];
-            w->h.len = m;
-            w->h.p = w->b;
-            a[k] = &w->h;
-            w++, room--;
+            i64 c = p[i] << 16 | p[i + 1] << 8 | p[i + 2];
+            if (m == 4) c = c << 8 | p[i + 3];
+            i64 at = wide_at(c);
+            if (wide_tab[at].c == c) a[k] = wide_tab[at].s;
+            else if (made < 256 + k / 32) a[k] = char_make(c), made++;
+            else a[k] = pool_slice(&pool, p, i, i + m, room - k); // a text of very many characters: too many for the table
         }
         i += m;
     }
+    return k;
+}
+
+List *strChars(Str *s) {
+    const u8 *p = s->p;
+    i64 n = s->len;
+    bool plain = ascii_len(p, n) == n;
+    List *l;
+    if (n <= 24) { // a word: one block with room for as many characters as it has bytes
+        l = rt_alloc(sizeof(List) + (u64)n * sizeof(Str *), SCAN);
+        l->len = l->cap = n, l->esz = 8, l->kind = SCAN, l->data = l + 1;
+    } else {
+        l = list_new(plain ? n : rt_runecount(s), 8, SCAN);
+    }
+    Str **a = l->data;
+    if (!plain) {
+        l->len = chars_into(s, a, l->cap);
+        return l;
+    }
+    if (__builtin_expect(!rt_str_tab.one[0].len, 0)) one_init();
+    for (i64 i = 0; i < n; i++) a[i] = &rt_str_tab.one[p[i]];
     return l;
 }
 
@@ -732,19 +807,22 @@ List *strChars(Str *s) {
 
 // Building a string with s += x in a loop is linear: a result with a first part of 256 bytes or more gets a buffer of twice
 // its size, and a string that still ends where the used part of its buffer ends is extended in place. Only bytes that no
-// string refers to yet are written. There are 8 buffers, and the one that was not used for the longest time goes first: a
-// text stays linear while fewer than 8 others are extended between two of its own steps. Only + comes here. An f-string
-// is a plain copy of its parts (strConcatN) and takes no buffer from a text that grows.
+// string refers to yet are written. There are 8 buffers. The one that costs least to lose goes first: its worth is its length
+// and what the lost ones were worth, counted from its last step. So short texts drive out a long one only after they have
+// cost as much as its copy, and all steps together stay linear while no more than 8 long texts grow at the same time.
+// Only + and variables that grow (below) come here. An f-string is a plain copy of its parts (strConcatN).
 #define NCAT 8
 static u8 *cat_p[NCAT];
-static i64 cat_len[NCAT], cat_cap[NCAT];
-static u64 cat_used[NCAT], cat_clock;
+static i64 cat_len[NCAT], cat_cap[NCAT], cat_last; // cat_last: where the last step was, most often that of the next one
+static u64 cat_worth[NCAT], cat_lost;              // 0 for one that is free
 
 // The collector (gc.c) takes these pointers away while it marks, and brings back those that something else points to.
 void rt_cat_swap(u64 hold[NCAT]) {
     static bool away;
     for (i64 i = 0; i < NCAT; i++) {
-        if (away) cat_p[i] = (u8 *)hold[i];
+        if (away) {
+            if (!(cat_p[i] = (u8 *)hold[i])) cat_worth[i] = 0;
+        }
         else hold[i] = (u64)cat_p[i], cat_p[i] = 0;
     }
     away = !away;
@@ -753,32 +831,47 @@ void rt_cat_swap(u64 hold[NCAT]) {
 // The memory of a request (gc.c) is given back: buffers in it are forgotten.
 void rt_cat_forget(u8 *lo, u8 *hi) {
     for (i64 i = 0; i < NCAT; i++)
-        if (cat_p[i] >= lo && cat_p[i] < hi) cat_p[i] = 0, cat_len[i] = cat_cap[i] = 0, cat_used[i] = 0;
+        if (cat_p[i] >= lo && cat_p[i] < hi) cat_p[i] = 0, cat_worth[i] = 0;
+}
+
+// cat_find is the buffer whose used part is these bytes, or -1; cat_room is one for another text.
+static inline __attribute__((always_inline)) i64 cat_find(const u8 *p, i64 len) {
+    i64 j = cat_last;
+    if (cat_p[j] == p && cat_len[j] == len) return j;
+    for (j = NCAT - 1; j >= 0; j--)
+        if (cat_p[j] == p && cat_len[j] == len) break;
+    return j;
+}
+static inline __attribute__((always_inline)) i64 cat_room(void) {
+    i64 k = cat_last;
+    if (cat_worth[k] == 0) return k;
+    for (i64 j = 0; j < NCAT; j++)
+        if (cat_worth[j] < cat_worth[k]) k = j;
+    if (cat_worth[k]) cat_lost = cat_worth[k];
+    return k;
+}
+static inline __attribute__((always_inline)) void cat_put(i64 j, u8 *p, i64 len, i64 cap) {
+    cat_p[j] = p, cat_len[j] = len, cat_cap[j] = cap, cat_worth[j] = cat_lost + (u64)len, cat_last = j;
 }
 
 static inline __attribute__((always_inline)) Str *cat_grow(Str *a, Str **more, i64 n, i64 len) { // a is long, len is the length of a and the n others
-    i64 al = a->len, i = -1, old = 0;
-    for (i64 j = 0; j < NCAT; j++) {
-        if (cat_p[j] == a->p && cat_len[j] == al) {
-            i = j;
-            break;
-        }
-        if (cat_used[j] < cat_used[old]) old = j;
-    }
-    if (i < 0 || len > cat_cap[i]) { // as Go's append: a bigger buffer
-        if (i < 0) i = old;
-        u8 *p = rt_alloc((u64)(2 * len), ATOMIC);
+    i64 al = a->len, j = cat_find(a->p, al), cap;
+    u8 *p;
+    if (j < 0 || len > (cap = cat_cap[j])) { // as Go's append: a bigger buffer
+        cap = 2 * len;
+        p = rt_alloc((u64)cap, ATOMIC); // may collect: the buffers change
         memcpy(p, a->p, (size_t)al);
-        cat_p[i] = p, cat_cap[i] = 2 * len;
+        if (j < 0) j = cat_room();
+    } else {
+        p = cat_p[j];
     }
-    u8 *q = cat_p[i] + al;
+    u8 *q = p + al;
     for (i64 k = 0; k < n; k++) {
         copy_bytes(q, more[k]->p, more[k]->len);
         q += more[k]->len;
     }
-    cat_len[i] = len;
-    cat_used[i] = ++cat_clock;
-    return view_alloc(cat_p[i], len);
+    cat_put(j, p, len, cap);
+    return view_alloc(p, len);
 }
 
 static __attribute__((noinline)) Str *cat_long(Str *a, Str *b) { return cat_grow(a, &b, 1, a->len + b->len); }
@@ -817,6 +910,135 @@ Str *strCatN(Str **parts, i64 n) {
     i64 len = 0;
     for (i64 i = 0; i < n; i++) len += parts[i]->len;
     return len == parts[0]->len ? parts[0] : cat_grow(parts[0], parts + 1, n - 1, len);
+}
+
+// --- a variable that grows ---
+
+// See Growing in strings.h. The room behind a text that was given out belongs to one owner, or two would write there: to the
+// buffers of s + x. There whoever goes on with the text finds it: this variable, another one (a, b = b, a), a function that
+// takes a page and gives back a longer one, or +. The variable has a buffer only while no text of its value lies there.
+#define GROW_COPY 4096 // the first text of a value is a copy up to this length, and the buffer serves again
+#define GROW_LARGE (64 << 10)
+
+static void grow_own(Growing *g) { // its buffer is gone: the first one serves again
+    g->p = g->at = g->end = g->own, g->how = sizeof g->own | (g->how & GROW_READ);
+}
+// Both put n bytes behind the value: those at s, or room for them if s is 0. If the value lies in no buffer it is `made`.
+static __attribute__((noinline)) void grow_slow(Growing *g, Str *made, const u8 *s, i64 n) {
+    const u8 *old = g->p;
+    u8 *q = g->p;
+    i64 len = g->at - old, size = g->how & ~GROW_BITS, how = g->how & GROW_BITS, j = -1;
+    if (len == 0 && made) {
+        old = made->p, len = made->len;
+        if (len >= 256) j = cat_find(old, len);
+        if (j >= 0) q = cat_p[j], size = cat_cap[j] & ~GROW_BITS, how |= GROW_GONE;
+    }
+    if (len + n > size) { // there may be no memory, and the program catches that: g and the buffers change only behind it
+        size = (2 * (len + n) + 79) & ~GROW_BITS;
+        q = rt_alloc((u64)size, ATOMIC);
+        how = (how & ~GROW_GONE) | (size > GROW_LARGE ? GROW_GONE : 0);
+    }
+    if (j >= 0) cat_p[j] = 0, cat_worth[j] = 0, cat_last = j;
+    if (q != old) copy_bytes(q, old, len);
+    if (s) copy_bytes(q + len, s, n);
+    g->p = q, g->at = q + len + n, g->end = q + size, g->made = 0, g->how = size | how;
+}
+static __attribute__((noinline)) void grow_more(Growing *g, Str *made, const u8 *s, i64 n) {
+    if (n <= 0) return;
+    if (!made || made->len < 256 || g->at != g->p) return grow_slow(g, made, s, n);
+    // most often the text that was given out last, with room behind it
+    i64 len = made->len, j = cat_last, cap = cat_cap[j] & ~GROW_BITS;
+    u8 *q = cat_p[j];
+    if (q != made->p || cat_len[j] != len || len + n > cap) return grow_slow(g, made, s, n);
+    cat_p[j] = 0, cat_worth[j] = 0;
+    if (s) copy_bytes(q + len, s, n);
+    g->how = cap | (g->how & GROW_BITS) | GROW_GONE;
+    g->p = q, g->at = q + len + n, g->end = q + cap, g->made = 0;
+}
+static __attribute__((noinline)) Str *grow_make(Growing *g) {
+    u8 *p = g->p;
+    i64 n = g->at - p;
+    if (n < 256) return g->made = n == 0 ? empty() : n == 1 ? one_byte(p[0]) : str_new(p, n);
+    if (n <= GROW_COPY && !(g->how & GROW_READ)) {
+        g->how |= GROW_READ;
+        return g->made = str_new(p, n);
+    }
+    i64 cap = g->end - p;
+    bool much = !(g->how & GROW_GONE) && cap > 4 * n;
+    if (much) { // a short text would hold a large buffer: it gets another one, and this one serves again
+        cap = 2 * n, p = rt_alloc((u64)cap, ATOMIC);
+        copy_bytes(p, g->p, n);
+    }
+    Str *s = view_alloc(p, n); // may collect: the buffers change
+    cat_put(cat_room(), p, n, cap);
+    if (much) g->at = g->end = g->p;
+    else grow_own(g);
+    return g->made = s;
+}
+// The value ends, and there is something in `how`.
+__attribute__((noinline)) void grow_end(Growing *g) {
+    if (g->how & GROW_GONE) grow_own(g);
+    g->how &= ~GROW_BITS;
+}
+void grow_new(Growing *g) { g->p = g->at = g->own, g->end = g->own + sizeof g->own, g->how = sizeof g->own, g->made = 0; }
+void grow_clear(Growing *g) {
+    if (g->how & GROW_BITS) grow_end(g);
+    g->at = g->p, g->end = g->p + (g->how & ~GROW_BITS), g->made = 0;
+}
+void grow_set(Growing *g, Str *s) {
+    if (g->how & GROW_BITS) grow_end(g);
+    g->at = g->end = g->p, g->made = s;
+    if (s->len >= 256) g->how |= GROW_READ; // see grow_part
+}
+Str *grow_text(Growing *g) { return g->made ? g->made : grow_make(g); }
+i64 grow_len(Growing *g) { return g->made ? g->made->len : g->at - g->p; }
+static __attribute__((noinline)) void grow_part(Growing *g, Str *s) { // a long part, or no room for it
+    if (g->at != g->p || (g->made && g->made->len)) return grow_more(g, g->made, s->p, s->len);
+    g->end = g->p, g->made = s; // the empty text and s: s itself, no copy
+    if (s->len >= 256) g->how |= GROW_READ; // it may be a text that grows from hand to hand
+}
+void grow_add(Growing *g, Str *s) {
+    u8 *at = g->at;
+    i64 n = s->len;
+    if (n >= g->end - at || n >= 256) return grow_part(g, s);
+    g->at = at + n, g->made = at == g->p ? s : 0; // the first part is a text already
+    copy_bytes(at, s->p, n);
+}
+// All parts or, if there is no memory for them, none: for a program that may catch that.
+void grow_parts(Growing *g, Str **parts, i64 n) {
+    Str *made = g->made;
+    if (g->at == g->p && (!made || made->len == 0) && parts[0]->len >= 256) { // it may be a text that grows from hand to hand
+        made = *parts++, n--, g->how |= GROW_READ;
+        g->end = g->p; // the value is still empty, and the next step goes on with `made`
+    }
+    i64 len = 0;
+    for (i64 i = 0; i < n; i++) len += parts[i]->len;
+    if (len == 0) {
+        if (made != g->made) g->made = made;
+        return;
+    }
+    if (g->end - g->at < len) grow_more(g, made, 0, len);
+    else g->at += len, g->made = 0;
+    u8 *q = g->at - len;
+    for (i64 i = 0; i < n; i++) {
+        copy_bytes(q, parts[i]->p, parts[i]->len);
+        q += parts[i]->len;
+    }
+}
+void grow_word(Growing *g, u64 w, i64 n) {
+    if (g->end - g->at < 8) return grow_more(g, g->made, (u8 *)&w, n);
+    __builtin_memcpy(g->at, &w, 8);
+    g->at += n, g->made = 0;
+}
+static __attribute__((noinline)) void grow_wide(Growing *g, i64 c) {
+    u8 b[4];
+    i64 w = c < 0 ? 0 : c < 256 ? 1 : c < 0x10000 ? 2 : c < 0x1000000 ? 3 : 4;
+    for (i64 k = 0; k < w; k++) b[k] = (u8)(c >> (8 * (w - 1 - k)));
+    grow_more(g, g->made, b, w);
+}
+void grow_char(Growing *g, i64 c) {
+    if ((u64)c >= 256 || g->at == g->end) return grow_wide(g, c);
+    *g->at++ = (u8)c, g->made = 0;
 }
 
 // strings.Repeat's checks: the length of count copies of a string of len bytes.
@@ -955,21 +1177,18 @@ i64 str_count(Str *s, Str *x) {
     return count_of(s->p, s->len, x->p, x->len);
 }
 
-// not static: str_startswith is inlined into programs too (release/rt_inline.sh)
-__attribute__((noinline)) i64 eq_text(const u8 *p, const u8 *q, i64 n) { return eq_many(p, q, n); }
-
 // Small enough to be compiled into programs (--release): most tests end at the first byte, or the last.
 i64 str_startswith(Str *s, Str *x) {
     i64 n = x->len;
     if (s->len < n) return 0;
     if (n == 0) return 1;
-    return s->p[0] == x->p[0] && (n == 1 || eq_text(s->p, x->p, n));
+    return s->p[0] == x->p[0] && (n == 1 || rt_same_bytes(s->p, x->p, n));
 }
 i64 str_endswith(Str *s, Str *x) { // by its last byte
     i64 n = x->len, at = s->len - n;
     if (at < 0) return 0;
     if (n == 0) return 1;
-    return s->p[s->len - 1] == x->p[n - 1] && (n == 1 || eq_text(s->p + at, x->p, n));
+    return s->p[s->len - 1] == x->p[n - 1] && (n == 1 || rt_same_bytes(s->p + at, x->p, n));
 }
 Str *str_removeprefix(Str *s, Str *x) { return str_startswith(s, x) ? slice(s, x->len, s->len) : s; }
 Str *str_removesuffix(Str *s, Str *x) { return str_endswith(s, x) ? slice(s, 0, s->len - x->len) : s; }
@@ -991,7 +1210,7 @@ u64 *str_partition(Str *s, Str *sep) {
 
 // strings.Replace
 Str *str_replace_(Str *s, Str *old, Str *new, i64 n) {
-    if ((old->len == new->len && eq_bytes(old->p, new->p, old->len)) || n == 0) return s;
+    if ((old->len == new->len && rt_same_bytes(old->p, new->p, old->len)) || n == 0) return s;
     i64 first = 0, m;
     if (old->len == 0) {
         m = rt_runecount(s) + 1;
@@ -1050,10 +1269,10 @@ typedef struct {
     const u8 *p; // where the byte that was at p[0] of the text is now
 } SmallSplit;
 
-static inline SmallSplit small_split(const u8 *p, i64 from, i64 to, i64 cnt) {
+static inline SmallSplit small_split(const u8 *p, i64 from, i64 to, i64 cnt, i64 copy) { // copies up to so many bytes
     SmallSplit r;
     i64 bytes = to - from;
-    if (__builtin_expect(bytes <= SPLIT_COPY, 1)) {
+    if (__builtin_expect(bytes <= copy, 1)) {
         r.l = rt_alloc(sizeof(List) + (u64)cnt * sizeof(Str *), SCAN);
         r.strs = rt_alloc((u64)cnt * sizeof(Str) + (u64)bytes, ATOMIC);
         u8 *b = (u8 *)(r.strs + cnt);
@@ -1080,14 +1299,14 @@ static inline Str *small_piece(Str *h, const u8 *p, i64 n) {
 }
 
 static List *split_make_small_ranges(const u8 *p, const i64 *st, const i64 *en, i64 cnt) {
-    SmallSplit r = small_split(p, st[0], en[cnt - 1], cnt);
+    SmallSplit r = small_split(p, st[0], en[cnt - 1], cnt, SPLIT_COPY);
     Str **a = r.l->data;
     for (i64 i = 0; i < cnt; i++) a[i] = small_piece(&r.strs[i], r.p + st[i], en[i] - st[i]);
     return r.l;
 }
 
 static List *split_make_small_pos(const u8 *p, i64 slen, const i64 *pos, i64 k) {
-    SmallSplit r = small_split(p, 0, slen, k + 1);
+    SmallSplit r = small_split(p, 0, slen, k + 1, SPLIT_COPY);
     Str **a = r.l->data;
     i64 prev = 0;
     for (i64 i = 0; i < k; i++) {
@@ -1224,20 +1443,21 @@ static List *split_byte(Str *s, u8 sep, i64 n) {
     const u8 *p = s->p;
     i64 slen = s->len;
     if (n == 1) return split_single(s);
-    i64 pos[64];
+    i64 pos[64 + 16];
     i64 max_splits = n < 0 ? slen : (n - 1 < slen ? n - 1 : slen);
     i64 cap = max_splits < 64 ? max_splits : 64;
-    i64 k = 0, at = 0;
-    while (k < cap) {
-        i64 m = find_byte(p + at, slen - at, sep);
-        if (m < 0) {
-            if (k == 0) return split_single(s);
-            return split_make_small_pos(p, slen, pos, k);
-        }
-        pos[k++] = at + m;
-        at += m + 1;
+    i64 k = 0;
+    v16 want = v_all(sep);
+    for (i64 at = 0; at < slen; at += 16) {
+        i64 left = slen - at;
+        u64 m = v_mask(v_eq(left >= 16 ? v_load(p + at) : v_load_part(p + at, left), want)) & V_ONES;
+        if (left < 16) m &= v_first(left);
+        for (; m; m &= m - 1) pos[k++] = at + v_at(m);
+        if (k >= cap) break;
     }
-    if (k == max_splits) {
+    bool more = k >= cap; // there may be places that are not in pos
+    if (more) k = cap;
+    if (!more || k == max_splits) {
         if (k == 0) return split_single(s);
         return split_make_small_pos(p, slen, pos, k);
     }
@@ -1290,223 +1510,155 @@ List *str_split__(Str *s, Str *sep, i64 n) {
 }
 
 List *str_split_(Str *s, Str *sep) {
-    if (sep->len == 1) { // at most 64 separators, as most lines have, need little of what split_byte keeps ready
-        i64 pos[64], k = 0, at = 0, m;
-        while ((m = find_byte(s->p + at, s->len - at, sep->p[0])) >= 0) {
-            if (k == 64) return gen_split(s, sep, -1);
-            pos[k++] = at + m;
-            at += m + 1;
-        }
-        return k == 0 ? split_single(s) : split_make_small_pos(s->p, s->len, pos, k);
-    }
     if (sep->len == 0) failc("empty separator (use list(s) for the characters)");
     rt_long_job(s->len);
     return gen_split(s, sep, -1);
 }
 
-// strings.Fields: single-pass with zero-table ASCII fast path and inline UTF-8 fallback.
-static inline u32 load_u32(const u8 *p) {
-    u32 w;
-    __builtin_memcpy(&w, p, 4);
-    return w;
-}
-
-// The words of a text of ASCII, eight bytes at a time: st and en get their places (room for 64 and those of one step more).
-// -1 if the text has another byte or more than 64 words.
-static i64 words_ascii(const u8 *p, i64 n, i64 *st, i64 *en) {
-    const u64 ones = 0x0101010101010101ull, high = ones << 7;
-    i64 ks = 0, ke = 0;
-    u64 was = 1; // the byte before is no part of a word
-    for (i64 at = 0; at < n; at += 64) {
-        u64 spaces = 0; // bit i: byte at + i
-        i64 to = n - at < 64 ? n - at : 64;
-        for (i64 i = 0; i < to; i += 8) {
-            const u8 *q = p + at + i;
-            i64 left = to - i;
-            u64 w;
-            if (left >= 8) {
-                __builtin_memcpy(&w, q, 8);
-            } else { // the last bytes, and spaces behind them
-                if (left >= 4) w = load_u32(q) | (u64)load_u32(q + left - 4) << (8 * (left - 4));
-                else w = (u64)q[0] | (u64)q[left >> 1] << (8 * (left >> 1)) | (u64)q[left - 1] << (8 * (left - 1));
-                w |= ones * ' ' << (8 * left);
-            }
-            if (w & high) return -1;
-            u64 x = w | high, sp = ~((w ^ ones * ' ') + ones * 0x7f) & high; // no byte borrows from or carries into the next
-            if ((~(x - ones * '!') & high) != sp) sp |= (x - ones * '\t') & ~(x - ones * ('\r' + 1)) & high;
-            spaces |= ((sp >> 7) * 0x0102040810204080ull >> 56) << i;
+// The bytes of the first `left` of 16 at p + at that belong to white space, as strings.Fields sees it; the others behind the
+// text count as white space too. Beside ASCII there are the characters of is_space: they begin with C2, E1, E2 or E3, and the first or
+// the last of their bytes may lie outside of the 16.
+static __attribute__((noinline)) u64 wide_spaces(const u8 *p, i64 n, i64 at, v16 v) {
+    u64 m = 0; // the white space beyond ASCII begins with C2, E1, E2 or E3; it can have begun up to two bytes before
+    u64 b = v_mask(v_or(v_eq(v, v_all(0xC2)), v_not_and(v_ge(v_sub(v, v_all(0xE1)), v_all(3)), v_all(255)))) & V_ONES;
+    for (i64 j = at < 2 ? 0 : at - 2;; j++) {
+        if (j >= at) {
+            if (!b) return m;
+            j = at + v_at(b), b &= b - 1;
         }
-        if (to < 64) spaces |= ~0ull << to;
-        u64 before = spaces << 1 | was;
-        was = spaces >> 63;
-        for (u64 b = ~spaces & before; b; b &= b - 1) st[ks++] = at + __builtin_ctzll(b);
-        for (u64 b = spaces & ~before; b; b &= b - 1) en[ke++] = at + __builtin_ctzll(b);
-        if (ks > 64) return -1;
+        i32 r;
+        if (j >= n) return m;
+        i64 w = decode(p + j, n - j, &r);
+        if (w > 1 && is_space(r))
+            for (i64 k = j < at ? at : j; k < j + w && k < at + 16; k++) m |= v_first(1) << (V_BITS * (k - at));
     }
-    if (ke < ks) en[ke] = n; // the text ends with a word of the last full step
-    return ks;
 }
 
+static inline u64 spaces(const u8 *p, i64 n, i64 at) {
+    i64 left = n - at;
+    v16 v = left >= 16 ? v_load(p + at) : v_load_part(p + at, left);
+    u64 m = v_mask(v_or(v_eq(v, v_all(' ')), v_not_and(v_ge(v_sub(v, v_all('\t')), v_all('\r' + 1 - '\t')), v_all(255))));
+    if (__builtin_expect(v_any(v_ge(v, v_all(0x80))), 0)) m |= wide_spaces(p, n, at, v);
+    return left < 16 ? m | ~v_first(left) : m;
+}
+
+// The rest of str_split for more than 64 words: those in st and en, and what comes from byte at on.
+static LONG_JOB List *split_words(Str *s, i64 *st, i64 *en, i64 ks, i64 ke, i64 at, u64 was) {
+    const u8 *p = s->p;
+    i64 n = s->len;
+    SplitBuf sb;
+    sb_init(&sb, n);
+    for (;;) {
+        for (i64 i = 0; i < ke; i++) sb_push(&sb, p + st[i], en[i] - st[i]);
+        if (ks > ke) st[0] = st[ke]; // a word that has not ended yet
+        ks -= ke, ke = 0;
+        if (at >= n) break;
+        u64 sp = spaces(p, n, at) & v_first(16);
+        u64 before = sp << V_BITS | (was ? v_first(1) : 0);
+        was = sp >> (V_BITS * 15);
+        for (u64 b = ~sp & before & V_ONES; b; b &= b - 1) st[ks++] = at + v_at(b);
+        for (u64 b = sp & ~before & V_ONES; b; b &= b - 1) en[ke++] = at + v_at(b);
+        at += 16;
+    }
+    if (ks) sb_push(&sb, p + st[0], n - st[0]);
+    return sb_finish(&sb);
+}
+
+// A long text gets its stack cleared before the arrays below exist: what stands in their unused part would be found by
+// the collector (the list that a join just read, for example, and with it all its texts).
 static LONG_JOB List *str_split_job(Str *s) {
     const u8 *p = s->p;
     i64 n = s->len;
-    i64 st[64], en[64];
-    i64 k = 0, i = 0;
-    while (i < n) {
-        while (i < n) {
-            u8 c = p[i];
-            if (c == ' ') {
-                i++;
-                continue;
-            }
-            if ((u8)(c - 0x21) < 0x5F) break;
-            if (c < 0x80) {
-                if ((u8)(c - 9) <= 4) {
-                    i++;
-                    continue;
-                }
-                break;
-            }
-            i32 r;
-            i64 w = decode(p + i, n - i, &r);
-            if (!is_space(r)) break;
-            i += w;
-        }
-        if (i == n) break;
-        i64 start = i;
-        while (i < n) {
-            u8 c = p[i];
-            if ((u8)(c - 0x21) < 0x5F) {
-                i++;
-                continue;
-            }
-            if (c == ' ') break;
-            if (c < 0x80) {
-                if ((u8)(c - 9) <= 4) break;
-                i++;
-                continue;
-            }
-            i32 r;
-            i64 w = decode(p + i, n - i, &r);
-            if (is_space(r)) break;
-            i += w;
-        }
-        if (k < 64) {
-            st[k] = start;
-            en[k] = i;
-            k++;
-            if (i < n && p[i] == ' ') i++;
-        } else {
-            SplitBuf sb;
-            sb_init(&sb, n);
-            for (i64 t = 0; t < 64; t++) sb_push(&sb, p + st[t], en[t] - st[t]);
-            sb_push(&sb, p + start, i - start);
-            if (i < n && p[i] == ' ') i++;
-            while (i < n) {
-                while (i < n) {
-                    u8 c = p[i];
-                    if (c == ' ') {
-                        i++;
-                        continue;
-                    }
-                    if ((u8)(c - 0x21) < 0x5F) break;
-                    if (c < 0x80) {
-                        if ((u8)(c - 9) <= 4) {
-                            i++;
-                            continue;
-                        }
-                        break;
-                    }
-                    i32 r;
-                    i64 w = decode(p + i, n - i, &r);
-                    if (!is_space(r)) break;
-                    i += w;
-                }
-                if (i == n) break;
-                i64 ws = i;
-                while (i < n) {
-                    u8 c = p[i];
-                    if ((u8)(c - 0x21) < 0x5F) {
-                        i++;
-                        continue;
-                    }
-                    if (c == ' ') break;
-                    if (c < 0x80) {
-                        if ((u8)(c - 9) <= 4) break;
-                        i++;
-                        continue;
-                    }
-                    i32 r;
-                    i64 w = decode(p + i, n - i, &r);
-                    if (is_space(r)) break;
-                    i += w;
-                }
-                sb_push(&sb, p + ws, i - ws);
-                if (i < n && p[i] == ' ') i++;
-            }
-            return sb_finish(&sb);
-        }
+    i64 st[64 + 16], en[64 + 16];
+    i64 ks = 0, ke = 0; // words that have begun and that have ended
+    u64 was = 1; // the byte before is no part of a word
+    for (i64 at = 0; at < n; at += 16) {
+        u64 sp = spaces(p, n, at) & v_first(16);
+        u64 before = sp << V_BITS | (was ? v_first(1) : 0);
+        was = sp >> (V_BITS * 15);
+        for (u64 b = ~sp & before & V_ONES; b; b &= b - 1) st[ks++] = at + v_at(b);
+        for (u64 b = sp & ~before & V_ONES; b; b &= b - 1) en[ke++] = at + v_at(b);
+        if (__builtin_expect(ks > 64, 0)) return split_words(s, st, en, ks, ke, at + 16, was);
     }
-    if (k == 0) return list_new(0, 8, SCAN);
-    if (k == 1 && st[0] == 0 && en[0] == n) return split_single(s);
-    return split_make_small_ranges(p, st, en, k);
+    if (ke < ks) en[ke] = n;
+    if (ks == 0) return list_new(0, 8, SCAN);
+    if (ks == 1 && st[0] == 0 && en[0] == n) return split_single(s);
+    return split_make_small_ranges(p, st, en, ks);
 }
 
+// strings.Fields
 List *str_split(Str *s) {
-    i64 st[64 + 32], en[64 + 32];
-    i64 n = s->len, k = words_ascii(s->p, n, st, en);
-    if (__builtin_expect(k < 0, 0)) {
-        rt_long_job(n);
-        return str_split_job(s);
-    }
-    if (k == 0) return list_new(0, 8, SCAN);
-    if (k == 1 && st[0] == 0 && en[0] == n) return split_single(s);
-    return split_make_small_ranges(s->p, st, en, k);
+    rt_long_job(s->len);
+    return str_split_job(s);
 }
 
 // A line ends with \n, \r\n or \r.
 // The bytes before the first \n or \r, or all n.
-static inline i64 line_len(const u8 *s, i64 n) {
+static __attribute__((noinline)) i64 line_len(const u8 *s, i64 n) {
+    v16 lf = v_all('\n'), cr = v_all('\r');
     i64 i = 0;
-    for (; i + 8 <= n; i += 8) {
-        u64 w;
-        __builtin_memcpy(&w, s + i, 8);
-        u64 a = w ^ 0x0A0A0A0A0A0A0A0Aull, b = w ^ 0x0D0D0D0D0D0D0D0Dull;
-        u64 z = (((a - 0x0101010101010101ull) & ~a) | ((b - 0x0101010101010101ull) & ~b)) & 0x8080808080808080ull;
-        if (z) return i + (__builtin_ctzll(z) >> 3); // the lowest mark is right, those above it need not be
+    for (; i + 16 <= n; i += 16) {
+        v16 v = v_load(s + i);
+        u64 m = v_mask(v_or(v_eq(v, lf), v_eq(v, cr)));
+        if (m) return i + v_at(m);
     }
-    while (i < n && s[i] != '\n' && s[i] != '\r') i++;
-    return i;
+    if (i == n) return n;
+    v16 v = v_load_part(s + i, n - i);
+    u64 m = v_mask(v_or(v_eq(v, lf), v_eq(v, cr))) & v_first(n - i);
+    return m ? i + v_at(m) : n;
+}
+
+// The next lines of s from byte `from` on, until there are `most` of them or they have more than `bytes` bytes; the lines
+// get their places in st and en, which have room for 17 more. Returns where the line after them begins, or n if there is
+// none.
+static inline __attribute__((always_inline)) i64 lines_from(const u8 *p, i64 n, i64 from, i64 *st, i64 *en, i64 *count, i64 most, i64 bytes) {
+    v16 lf = v_all('\n'), cr = v_all('\r');
+    i64 k = 0, i = from;
+    st[0] = from;
+    for (;;) {
+        u64 m = 0;
+        for (; i + 16 <= n; i += 16) {
+            v16 v = v_load(p + i);
+            m = v_mask(v_or(v_eq(v, lf), v_eq(v, cr))) & V_ONES;
+            if (m) break;
+        }
+        if (i >= n) break;
+        if (i + 16 > n) {
+            v16 v = v_load_part(p + i, n - i);
+            m = v_mask(v_or(v_eq(v, lf), v_eq(v, cr))) & v_first(n - i) & V_ONES;
+        }
+        for (; m; m &= m - 1) {
+            i64 e = i + v_at(m);
+            if (e < st[k]) continue; // the second byte of \r\n
+            en[k++] = e;
+            st[k] = p[e] == '\r' && e + 1 < n && p[e + 1] == '\n' ? e + 2 : e + 1;
+        }
+        i += 16;
+        if (i >= n) break;
+        if (__builtin_expect(k >= most || i - from >= bytes, 0) && k > 0) {
+            if (k > most) k = most;
+            *count = k;
+            return st[k];
+        }
+    }
+    if (st[k] < n) en[k++] = n;
+    *count = k;
+    return n;
 }
 
 static LONG_JOB List *str_splitlines_job(Str *s) {
     const u8 *p = s->p;
     i64 n = s->len;
     if (n == 0) return list_new(0, 8, SCAN);
-    i64 st[64], en[64];
-    i64 k = 0, at = 0;
-    while (at < n) {
-        i64 i = at + line_len(p + at, n - at);
-        i64 next = i == n ? n : (p[i] == '\r' && i + 1 < n && p[i + 1] == '\n' ? i + 2 : i + 1);
-        if (k < 64) {
-            st[k] = at;
-            en[k] = i;
-            k++;
-            at = next;
-        } else {
-            SplitBuf sb;
-            sb_init(&sb, n);
-            for (i64 t = 0; t < 64; t++) sb_push(&sb, p + st[t], en[t] - st[t]);
-            sb_push(&sb, p + at, i - at);
-            at = next;
-            while (at < n) {
-                i64 e = at + line_len(p + at, n - at);
-                sb_push(&sb, p + at, e - at);
-                if (e == n) break;
-                if (p[e] == '\r' && e + 1 < n && p[e + 1] == '\n') e++;
-                at = e + 1;
-            }
-            return sb_finish(&sb);
+    i64 st[64 + 17], en[64 + 17], k;
+    i64 at = lines_from(p, n, 0, st, en, &k, 64, n);
+    if (at < n) {
+        SplitBuf sb;
+        sb_init(&sb, n);
+        for (;;) {
+            for (i64 t = 0; t < k; t++) sb_push(&sb, p + st[t], en[t] - st[t]);
+            if (at >= n) return sb_finish(&sb);
+            at = lines_from(p, n, at, st, en, &k, 64, n);
         }
     }
     if (k == 1 && st[0] == 0 && en[0] == n) return split_single(s);
@@ -1528,6 +1680,129 @@ i64 rt_line_end(Str *s, i64 a, i64 *next) {
 Str *str_next_line(Str *s, i64 *at) {
     i64 a = *at;
     return a < s->len ? slice(s, a, rt_line_end(s, a, at)) : 0;
+}
+
+// Loops over a split: `for x in s.split()` and its like take a part of the pieces at a time, as a small list, so a long
+// text needs no list of all. *at is where the next part begins, 0 at first, and -1 when nothing is left; a part without a
+// piece is 0. A part has at most PART pieces and ends when it has PART_BYTES. Before the first part of a long text the stack is cleared as for a
+// long job: the loop runs for long, and the collector would find in it what the program had before.
+#define PART 64
+#define PART_BYTES 4096
+
+// A part with a long piece, which stays a slice. The short ones beside it are copied: they must not keep the whole text.
+static __attribute__((noinline)) List *part_long(Str *s, const i64 *st, const i64 *en, i64 cnt) {
+    i64 bytes = 0;
+    for (i64 i = 0; i < cnt; i++)
+        if (en[i] - st[i] <= SB_BLOCK / 2) bytes += en[i] - st[i];
+    SmallSplit r = small_split(s->p, 0, 0, cnt, 0);
+    r.strs = rt_alloc((u64)cnt * sizeof(Str) + (u64)bytes, ATOMIC);
+    Str **a = r.l->data;
+    u8 *b = (u8 *)(r.strs + cnt);
+    for (i64 i = 0; i < cnt; i++) {
+        i64 n = en[i] - st[i];
+        if (n > SB_BLOCK / 2) {
+            a[i] = view_alloc(s->p + st[i], n);
+            continue;
+        }
+        copy_bytes(b, s->p + st[i], n);
+        a[i] = small_piece(&r.strs[i], b, n);
+        b += n;
+    }
+    return r.l;
+}
+static List *part_of(Str *s, const i64 *st, const i64 *en, i64 cnt) {
+    if (cnt == 1 && st[0] == 0 && en[0] == s->len) return split_single(s);
+    if (en[cnt - 1] - st[0] > SB_BLOCK && s->len <= SB_COPY) return part_long(s, st, en, cnt);
+    SmallSplit r = small_split(s->p, st[0], en[cnt - 1], cnt, s->len <= SB_COPY ? SB_BLOCK : 0);
+    Str **a = r.l->data;
+    for (i64 i = 0; i < cnt; i++) a[i] = small_piece(&r.strs[i], r.p + st[i], en[i] - st[i]);
+    return r.l;
+}
+
+static LONG_JOB List *split_part(Str *s, i64 *at) {
+    const u8 *p = s->p;
+    i64 n = s->len, from = *at;
+    i64 st[PART + 16], en[PART + 16];
+    i64 ks = 0, ke = 0; // words that have begun and that have ended
+    u64 was = 1;        // a part ends at white space
+    for (i64 i = from; i < n; i += 16) {
+        u64 sp = spaces(p, n, i) & v_first(16);
+        u64 before = sp << V_BITS | (was ? v_first(1) : 0);
+        was = sp >> (V_BITS * 15);
+        for (u64 b = ~sp & before & V_ONES; b; b &= b - 1) st[ks++] = i + v_at(b);
+        for (u64 b = sp & ~before & V_ONES; b; b &= b - 1) en[ke++] = i + v_at(b);
+        if (__builtin_expect(ke > 0 && (ke >= PART || i - from >= PART_BYTES), 0)) {
+            if (ke > PART) ke = PART;
+            *at = en[ke - 1];
+            return part_of(s, st, en, ke);
+        }
+    }
+    *at = -1;
+    if (ks == 0) return 0;
+    if (ke < ks) en[ke] = n;
+    return part_of(s, st, en, ks);
+}
+
+static LONG_JOB List *split_part_at(Str *s, Str *sep, i64 *at) {
+    const u8 *p = s->p;
+    i64 n = s->len, from = *at, k = 0;
+    i64 st[PART + 16 + 1], en[PART + 16 + 1];
+    st[0] = from;
+    if (sep->len == 1) {
+        v16 want = v_all(sep->p[0]);
+        for (i64 i = from; i < n; i += 16) {
+            i64 left = n - i;
+            u64 m = v_mask(v_eq(left >= 16 ? v_load(p + i) : v_load_part(p + i, left), want)) & V_ONES;
+            if (left < 16) m &= v_first(left);
+            for (; m; m &= m - 1) en[k] = i + v_at(m), st[k + 1] = en[k] + 1, k++;
+            if (k > 0 && (k >= PART || i - from >= PART_BYTES)) goto full;
+        }
+    } else {
+        for (i64 i = from, d; (d = index_of(p + i, n - i, sep->p, sep->len)) >= 0;) {
+            en[k] = i + d, i += d + sep->len, st[k + 1] = i, k++;
+            if (k >= PART || i - from >= PART_BYTES) goto full;
+        }
+    }
+    en[k] = n, *at = -1;
+    return part_of(s, st, en, k + 1);
+full:
+    if (k > PART) k = PART;
+    *at = st[k];
+    return part_of(s, st, en, k);
+}
+
+static LONG_JOB List *splitlines_part(Str *s, i64 *at) {
+    i64 n = s->len;
+    if (n == 0) return 0;
+    i64 st[PART + 17], en[PART + 17], k;
+    i64 next = lines_from(s->p, n, *at, st, en, &k, PART, PART_BYTES);
+    *at = next < n ? next : -1;
+    return part_of(s, st, en, k);
+}
+
+// A short text gives the list of all its pieces at once.
+#ifndef PART_ALL // (the test sets a small one)
+#define PART_ALL SPLIT_COPY
+#endif
+static inline List *all_parts(List *l, i64 *at) {
+    *at = -1;
+    return l->len ? l : 0;
+}
+List *str_split_part(Str *s, i64 *at) {
+    if (s->len <= PART_ALL) return all_parts(str_split_job(s), at);
+    if (*at == 0) rt_long_job(s->len);
+    return split_part(s, at);
+}
+List *str_split_part_(Str *s, Str *sep, i64 *at) {
+    if (sep->len == 0) failc("empty separator (use list(s) for the characters)");
+    if (s->len <= PART_ALL) return all_parts(gen_split(s, sep, -1), at);
+    if (*at == 0) rt_long_job(s->len);
+    return split_part_at(s, sep, at);
+}
+List *str_splitlines_part(Str *s, i64 *at) {
+    if (s->len <= PART_ALL) return all_parts(str_splitlines_job(s), at);
+    if (*at == 0) rt_long_job(s->len);
+    return splitlines_part(s, at);
 }
 
 // --- stripping ---
@@ -1566,7 +1841,7 @@ static __attribute__((noinline)) i64 right_space_slow(const u8 *p, i64 lo, i64 n
 }
 
 // Most texts have nothing to trim, which their first and last byte show.
-static inline bool no_space(u8 b) { return b < 0x80 && !space_cls[b]; }
+static inline bool no_space(u8 b) { return (u8)(b - 0x21) < 0x5F; } // ASCII, and no white space
 
 static inline i64 left_space_p(const u8 *p, i64 n) { // the start after trimming white space from p[0:n]
     return n > 0 && no_space(p[0]) ? 0 : left_space_slow(p, n);
@@ -1576,9 +1851,14 @@ static inline i64 right_space_p(const u8 *p, i64 lo, i64 n) { // the end after t
     return n > lo && no_space(p[n - 1]) ? n : right_space_slow(p, lo, n);
 }
 
-Str *str_strip(Str *s) {
+static __attribute__((noinline)) Str *strip_slow(Str *s) {
     i64 a = left_space_p(s->p, s->len);
     return slice(s, a, right_space_p(s->p, a, s->len));
+}
+Str *str_strip(Str *s) {
+    i64 n = s->len;
+    if (n == 0 || (no_space(s->p[0]) && no_space(s->p[n - 1]))) return s;
+    return strip_slow(s);
 }
 Str *str_lstrip(Str *s) { return slice(s, left_space_p(s->p, s->len), s->len); }
 Str *str_rstrip(Str *s) { return slice(s, 0, right_space_p(s->p, 0, s->len)); }
@@ -1642,19 +1922,29 @@ Str *str_rstrip_(Str *s, Str *c) {
 // bytes_ is the reverse of str_bytes: a str of exactly these bytes, which need not be UTF-8.
 Str *bytes_(List *xs) {
     u8 *b;
-    Str *s = str_buf(xs->len, &b);
-    for (i64 i = 0; i < xs->len; i++) {
-        i64 x = ((i64 *)xs->data)[i];
-        if (x < 0 || x > 255) failf("bytes: %d is not a byte (0..255)", x);
-        b[i] = (u8)x;
+    i64 n = xs->len, i = 0;
+    Str *s = str_buf(n, &b);
+    const u64 *a = xs->data;
+    for (; n - i >= 16; i += 16) {
+        u64 all = 0;
+        for (int k = 0; k < 16; k++) all |= a[i + k];
+        if (all > 255) break;
+        v_store(b + i, v_narrow(a + i));
+    }
+    for (; i < n; i++) {
+        if (a[i] > 255) failf("bytes: %d is not a byte (0..255)", (i64)a[i]);
+        b[i] = (u8)a[i];
     }
     return s;
 }
 
 List *str_bytes(Str *s) {
-    List *l = list_new(s->len, 8, ATOMIC);
-    i64 *a = l->data;
-    for (i64 i = 0; i < s->len; i++) a[i] = s->p[i];
+    i64 n = s->len, i = 0;
+    List *l = list_new(n, 8, ATOMIC);
+    u64 *a = l->data;
+    const u8 *p = s->p;
+    for (; n - i >= 16; i += 16) v_widen(a + i, v_load(p + i));
+    for (; i < n; i++) a[i] = p[i];
     return l;
 }
 
@@ -1818,22 +2108,49 @@ static const u64 cutoff_tab[37] = {
     (u64)-1 / 34 + 1, (u64)-1 / 35 + 1, (u64)-1 / 36 + 1,
 };
 
+// Eight digits, the first in the lowest byte: whether they are digits, and their number.
+static inline bool eight_digits(u64 v) {
+    return (((v + 0x4646464646464646ull) | (v - 0x3030303030303030ull)) & 0x8080808080808080ull) == 0;
+}
+static inline u64 of_digits(u64 v) {
+    v = (v & 0x0f0f0f0f0f0f0f0full) * (10 << 8 | 1) >> 8;
+    v = (v & 0x00ff00ff00ff00ffull) * (100ull << 16 | 1) >> 16;
+    return (v & 0x0000ffff0000ffffull) * (10000ull << 32 | 1) >> 32;
+}
+
 static inline int fast_dec(const u8 *p, i64 n, i64 *out) {
-    if (n == 0) return 0;
-    int neg = 0;
-    i64 i = 0;
-    u8 c0 = p[0];
-    if (c0 == '-' || c0 == '+') {
-        neg = (c0 == '-');
-        i = 1;
-        if (n == 1) return 0;
+    if (n <= 0) return 0;
+    bool neg = false;
+    if (p[0] < '0') {
+        if (p[0] != '-' && p[0] != '+') return 0;
+        neg = p[0] == '-';
+        p++, n--;
+        if (n == 0) return 0;
     }
-    if (n - i > 18) return 0;
-    u64 v = 0;
-    for (; i < n; i++) {
-        u8 d = (u8)(p[i] - '0');
-        if (d > 9) return 0;
-        v = v * 10 + d;
+    u64 v = 0, w;
+    if (n < 4) {
+        u32 a = (u8)(p[0] - '0'), b = (u8)(p[n >> 1] - '0'), c = (u8)(p[n - 1] - '0');
+        if (a > 9 || b > 9 || c > 9) return 0;
+        v = n == 1 ? a : n == 2 ? a * 10 + c : a * 100 + b * 10 + c;
+    } else if (n < 8) {
+        u32 a, b;
+        __builtin_memcpy(&a, p, 4);
+        __builtin_memcpy(&b, p + n - 4, 4);
+        w = (u64)a << (8 * (8 - n)) | (u64)b << 32 | 0x3030303030303030ull >> (8 * n); // zeros before them
+        if (!eight_digits(w)) return 0;
+        v = of_digits(w);
+    } else {
+        if (n > 18) return 0;
+        for (; n >= 8; p += 8, n -= 8) {
+            __builtin_memcpy(&w, p, 8);
+            if (!eight_digits(w)) return 0;
+            v = v * 100000000 + of_digits(w);
+        }
+        for (; n; p++, n--) {
+            u8 d = (u8)(*p - '0');
+            if (d > 9) return 0;
+            v = v * 10 + d;
+        }
     }
     *out = neg ? (i64)(0 - v) : (i64)v;
     return 1;
@@ -2000,13 +2317,14 @@ static int parse_float_(Str *s0, f64 *out) {
 
 f64 strToFloat(Str *s) {
     f64 f;
+    if (__builtin_expect(rt_short_float(s->p, s->len, &f), 1)) return f;
     if (!parse_float_(uni_plain_digits(str_strip(s)), &f)) failf("invalid number for float: %s", quote(s));
     return f;
 }
 
 void *parse_float(Str *s) {
     f64 f;
-    if (!parse_float_(uni_plain_digits(str_strip(s)), &f)) return 0;
+    if (!rt_short_float(s->p, s->len, &f) && !parse_float_(uni_plain_digits(str_strip(s)), &f)) return 0;
     u64 u;
     memcpy(&u, &f, 8);
     return rt_box(u);

@@ -26,5 +26,20 @@ fn main() {
     if k == 7 { print(key({"a": 1}, "b")) }
     if k == 8 { print(part("a-b", "")) }
     if k == 9 { print(chr(0 - k)) }
+    # an error in the body of a loop over a split, above the line of the split; and one of the split itself
+    if k == 11 {
+        print([int(w)
+            for w in "1 2 x".split()])
+    }
+    if k == 12 {
+        for w in "a b"
+            .strip()
+            .split("") { print(w) }
+    }
+    if k == 13 {
+        for i, w in enumerate("1 2 x"
+            .split(
+                " "), 3) { print(i, int(w)) }
+    }
     print("no error")
 }

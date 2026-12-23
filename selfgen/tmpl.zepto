@@ -248,6 +248,14 @@ fn template(g: NG, e: Expr, name: str, argv: [Expr], t: Type) -> NVal {
             return NVal(g.rt("rt_runecount", ty_int, [g.conv_at(of[0], cs!, 0).r]), t)
         }
     }
+    if name == "len" and len(argv) == 1 {
+        let n = growing_len(g, argv[0])
+        if n != no_reg { return NVal(n, t) }
+    }
+    let c = char_call(g, name, argv)
+    if c != no_reg { return NVal(c, t) }
+    let pre = literal_prefix(g, name, argv)
+    if pre != none { return NVal(literal_value(g, g.expr(pre.0).r, pre.1, true, 1), t) }
     return template_with(g, e, name, argv, g.operands(argv), t)
 }
 

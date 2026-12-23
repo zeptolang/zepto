@@ -11,6 +11,7 @@ READ = {
     **{f'{n} result': NEW for n in ('enumerate', 'listConcat', 'listRepeat', 'listSlice', 'list_copy', 'list_for', 'list_new', 'mapItems', 'map_keys', 'map_values', 'rangeList', 'read_lines_',
                                     'reversed', 'sorted', 'strChars', 'str_bytes', 'str_split', 'str_split_', 'str_split__', 'str_splitlines', 'zip2', 'zip3')},
     **{f'{n} 0': 'calls itself, or another one that gives the elements more room; only the header is written' for n in ('heappush', 'list_push')},
+    **{f'{n} 0': 'its own address is only compared with that of its data: in_place of escape.h' for n in ('list_clear', 'list_extend', 'list_insert', 'list_more')},
     'list_popFront 0': 'only the header is read and written; clang takes a volatile access (LONE) for a place that keeps the address',
     **{f'{n}': 'a number, only used to compute sizes' for n in ('list_for 0', 'list_for 3', 'list_more 1', 'list_more 2')},
     'sortList 0': 'its elements are copied and written back', 'sortByKeys 0': 'as sortList', 'sortByKeys 1': 'the keys are copied; the compiler made this list for the sort',

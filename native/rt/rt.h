@@ -199,6 +199,7 @@ Str *bigText(Big *a, i64 base); // digits of |a| in lower case, like new(Big).Ab
 Str *formatFloat(f64 f, i64 fmt, i64 prec);
 // rt_parse_float is strconv.ParseFloat(s, 64): it returns 0 for a correct number, 1 for one out of range (*out is then +-inf), 2 for bad syntax.
 i64 rt_parse_float(const u8 *s, i64 n, f64 *out);
+bool rt_short_float(const u8 *p, i64 n, f64 *out); // the same for most numbers; false: ask rt_parse_float
 Str *showFloat(f64 f);
 f64 roundTo(f64 f, i64 n);
 u64 bigHash(Big *a);

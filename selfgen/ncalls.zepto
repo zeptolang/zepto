@@ -388,42 +388,6 @@ fn str_method_of(t: Type) -> FnDecl? {
     return none
 }
 
-fn print_call(g: NG, argv: [Expr], named: [NamedArg], name: str) -> NVal {
-    let n = len(argv) - 2
-    let a = g.operands(argv)
-    if len(named) > 0 and named[0].name == "end" { a[n], a[n + 1] = a[n + 1], a[n] }
-    for i in range(n) {
-        let k = prune(a[i].t).k
-        if name == "eprint" or k != KStr and k != KInt and k != KFloat and k != KBool {
-            a[i] = NVal(to_str(g, a[i]), ty_str)
-        }
-    }
-    if name == "eprint" {
-        for i in range(n) {
-            if i > 0 { g.rt("rt_err_str", none, [a[n].r]) }
-            g.rt("rt_err_str", none, [a[i].r])
-        }
-        g.rt("rt_err_str", none, [a[n + 1].r])
-        return NVal(no_reg, ty_void)
-    }
-    for i in range(n) {
-        if i > 0 { g.rt("rt_out_str", none, [a[n].r]) }
-        let k = prune(a[i].t).k
-        let fname = if k == KStr {
-            "rt_out_str"
-        } elif k == KInt {
-            "rt_out_int"
-        } elif k == KFloat {
-            "rt_out_float"
-        } else {
-            "rt_out_bool"
-        }
-        g.rt(fname, none, [a[i].r])
-    }
-    g.rt("rt_out_str", none, [a[n + 1].r])
-    return NVal(no_reg, ty_void)
-}
-
 # alt_value is a variant or a built-in used as a function value (Ident.alt, Field.alt of the Go checker):
 # the function value (a0, a1, ...) => name(a0, a1, ...). The checker has checked it as such (lambda_of in
 # self/expr.zepto), but with every part at the place of the name, so that what it noted about one argument or

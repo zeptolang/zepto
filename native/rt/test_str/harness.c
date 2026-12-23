@@ -83,8 +83,9 @@ static void arena_reset(void) {
 
 // strings.c keeps the buffers of s += x (ATOMIC blocks) across cases, as the collector would:
 // ATOMIC blocks live outside the arena and are never freed.
+bool rt_arena_on = true;
 void *rt_alloc(u64 size, int kind) {
-    if (kind == ATOMIC) {
+    if (kind == ATOMIC || !rt_arena_on) {
         void *p = calloc(1, size ? size : 1);
         if (!p) abort();
         return p;
@@ -93,8 +94,8 @@ void *rt_alloc(u64 size, int kind) {
 }
 
 Str *str_buf(i64 len, u8 **p) {
-    Str *s = rawalloc(sizeof(Str));
-    u8 *b = rawalloc((size_t)len);
+    Str *s = rt_alloc(sizeof(Str), SCAN);
+    u8 *b = rt_arena_on ? rawalloc((size_t)len) : rt_alloc((u64)len, ATOMIC);
     s->len = len;
     s->p = b;
     *p = b;
@@ -129,6 +130,9 @@ void list_push(List *l, u64 w) {
     }
     ((u64 *)l->data)[l->len++] = w;
 }
+
+bool rt_same_bytes(const u8 *a, const u8 *b, i64 n) { return memcmp(a, b, (size_t)n) == 0; }
+i64 strEq(Str *a, Str *b) { return a->len == b->len && rt_same_bytes(a->p, b->p, a->len); }
 
 void *rt_box(u64 w) {
     u64 *p = rawalloc(8);

@@ -28,6 +28,8 @@ fn lower_tests(g: NG, has_schema: bool) {
         g.m.data_rel.append(DataRel(at + 16, name, 0))
     }
     g.captured = set()
+    g.chars = set()
+    g.growing = set()
     g.start("test_noop_init", [], ty_void)
     g.quiet = true
     if has_schema {
@@ -40,6 +42,8 @@ fn lower_tests(g: NG, has_schema: bool) {
     g.m.init_fn = "test_noop_init"
 
     g.captured = set()
+    g.chars = set()
+    g.growing = set()
     g.start("test_main", [], ty_void)
     g.quiet = true
     let it = Ins("addr", new_reg(g.f, 0), sym=sym)

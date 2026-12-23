@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Random programs for selfgen/escape.zepto: texts and big integers that are carried around loops, swapped, kept now and
+"""Random programs for selfgen/escape.zepto: texts, big integers, lists and maps that are carried around loops, swapped, kept now and
 then, given to functions that keep, return or drop them, returned through several functions, caught after errors.
 usage: escrand.py ZC [N] [SEED]      builds N programs (default 60) with the compiler ZC (its runtime: ZEPTO_RT) three times:
 without the step (ZEPTO_ESCAPE=0), with it, and checked (ZEPTO_ESCAPE=check); output and exit status must be the same.
@@ -9,6 +9,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 LITS = ['""', '"a"', '"xy"', '"héé"', '"0123456789"', '"-17"', '" pad "', '"' + 'k' * 47 + '"', '"' + 'm' * 48 + '"', '"' + 'n' * 49 + '"', '"a,b,,c"', '"two words here"']
 BIGS = ['big(0)', 'big(1)', 'big(-1)', 'big(9223372036854775807)', '(big(1) << 64)', '(big(3) << 190)', '(big(-5) << 254)', 'big(10)']
+
+TYPES = dict(s='str', b='big', i='int', l='[str]', m='{str: str}')
 
 class Gen:
     def __init__(g, r): g.r = r; g.fns = []; g.n = 0
@@ -62,7 +64,54 @@ class Gen:
         return r.choice([lambda: f'{g.text(d + 1)} {r.choice(["==", "!=", "<", ">="])} {g.text(d + 1)}', lambda: f'{g.big(d + 1)} {r.choice(["==", "<", ">"])} {g.big(d + 1)}',
                          lambda: f'{g.int(d + 1)} % {r.randrange(2, 5)} == {r.randrange(2)}', lambda: f'{g.text(d + 1)} in seen', lambda: f'{g.text(d + 1)} in {g.text(d + 1)}'])()
 
-    def of(g, t, d=0): return {'s': g.text, 'b': g.big, 'i': g.int}[t](d)
+    def of(g, t, d=0): return {'s': g.text, 'b': g.big, 'i': g.int, 'l': g.list, 'm': g.map}[t](d)
+
+    def list(g, d=0):
+        r = g.r; v = g.v['l']; x = r.choice(v) if v else '[""]'; a = lambda: g.text(d + 1)
+        if d > 2 or r.random() < .25: return x
+        k = r.randrange(12); fs = [f for f in g.fns if f[2] == 'l']
+        if k < 5: return '[' + ', '.join(a() for _ in range(r.choice([1, 2, 3, 7, 8, 9, 12] if k == 0 else [1, 2, 3]))) + ']'
+        if k == 5: return f'{x}.copy()'
+        if k == 6: return f'{x}[{r.randrange(-2, 3)}:]'
+        if k == 7: return f'({x} + {g.list(d + 1)})[:20]'
+        if k == 8: return f'sorted({x}{r.choice(["", ", reverse=true", ", key=e => len(e)"])})'
+        if k == 9: return f'({a()}).split(",")'
+        if k == 10: return f'[e + {a()} for e in {x}[:9]]'
+        return g.call(r.choice(fs), d) if fs else x
+
+    def map(g, d=0):
+        r = g.r; v = g.v['m']; x = r.choice(v) if v else '{"": ""}'; fs = [f for f in g.fns if f[2] == 'm']
+        if d > 2 or r.random() < .25: return x
+        k = r.randrange(7)
+        if k < 4: return '{' + ', '.join(f'{g.text(d + 1)}: {g.text(d + 1)}' for _ in range(r.choice([1, 2, 3, 4, 5, 9]))) + '}'
+        if k == 4: return f'{x}.copy()'
+        if k == 5: return f'{{e: {g.text(d + 1)} for e in {g.list(d + 1)}[:9]}}'
+        return g.call(r.choice(fs), d) if fs else x
+
+    def held(g, depth):
+        """What is done with a list or a map: they change, and two names can mean the same one."""
+        r = g.r; t = r.choice('lm'); k = r.randrange(24)
+        if k < 5 or not g.v[t]:
+            e = r.choice(['[]', g.list()] if t == 'l' else ['{}', g.map()]); x = g.new(t); g.v[t].append(x)
+            return [f'let {x}: {dict(l="[str]", m="{str: str}")[t]} = {e}']
+        x = r.choice(g.v[t]); less = [f'if len({x}) > 40 {{ {x}.clear() }}']
+        if k == 5: return [f'{x} = {g.of(t)}']
+        if k == 6: y = r.choice(g.v[t]); return [f'{x}, {y} = {y}, {x}']
+        if k == 7: return [f'{dict(l="lists", m="maps")[t]}.append({x})']
+        if k == 8: return [f'if {g.cond()} {{ {dict(l="lists", m="maps")[t]}.append({x}) }}']
+        if k == 9: return [f'shelf.{dict(l="items", m="table")[t]} = {x}']
+        if k == 10: f = g.new('g'); return [f'let {f} = () => ' + (f'{x}.append({g.text(1)})' if t == 'l' else f'{x}.pop({g.text(1)}, "")')] + [f'{f}()'] * r.randrange(3) + less
+        if k == 11: return [f'show(str({x}))']
+        if k == 12: return [f'if {x} == {r.choice(g.v[t])} {{ show("equal") }}']
+        if k == 13 and depth < 3:
+            save = {k: list(v) for k, v in g.v.items()}; i = g.new('i'); g.v['s'].append(i); g.fixed.add(i)
+            out = [f'for {i} in {x} {{' if t == 'l' else f'for {i}, {i}v in {x}.items() {{', f'    if len({x}) > 60 {{ break }}'] + g.block(depth + 1, True) + ['}']; g.v = save
+            return out
+        if t == 'l': return [[f'{x}.append({g.text()})'], [f'{x}.append({g.text()})', f'{x}.append({g.text()})'], [f'{x}[0] = {g.text()}'], [f'{x}.insert({r.randrange(-2, 4)}, {g.text()})'],
+                             [f'{x}.extend({g.list()})'], [f'if len({x}) > 0 {{ show({x}.pop({r.choice(["", "0"])})) }}'], [f'{x}.reverse()'], [f'{x}.sort()'],
+                             [f'show(",".join({x}))'], [f'for _ in range(12) {{ {x}.append({g.text()}) }}']][k - 14] + less
+        return [[f'{x}[{g.text()}] = {g.text()}'], [f'for e in {g.list()}[:12] {{ {x}[e] = {g.text()} }}'], [f'{x}[{g.text()}] = {g.text()}'], [f'show({x}.get({g.text()}, {g.text()}))'], [f'show({x}.pop({g.text()}, "none"))'],
+                [f'{x}.update({g.map()})'], [f'if {g.text()} in {x} {{ show("in") }}'], [f'show(",".join(sorted({x}.keys())))'], [f'show(",".join({x}.values()))'], [f'for i in range(14) {{ {x}[str(i)] = {g.text()} }}']][k - 14] + less
 
     def call(g, f, d): return f'{f[0]}({", ".join([("deep - 1" if g.inside else "3")] + [g.of(t, d + 1) for t in f[1]])})'
 
@@ -76,6 +125,7 @@ class Gen:
 
     def stmt(g, depth, loop):
         r = g.r; k = r.randrange(27); t = r.choice('ssb')
+        if r.random() < g.holds: return g.held(depth)
         if k < 4 or not g.v[t]:
             e = g.of(t); x = g.new(t); g.v[t].append(x); return [f'let {x} = {e}']
         x = r.choice(g.v[t])
@@ -134,28 +184,29 @@ class Gen:
         return out + ['    }']
 
     def program(g):
-        r = g.r; out = ['struct Box { name: str, sum: big }', 'let box = Box("", big(0))', 'let kept: [str] = []', 'let nums: [big] = []', 'let mapped: {str: str} = {}', 'let seen: {str} = set()',
+        r = g.r; g.holds = r.choice([0, .3, .6]); out = ['struct Shelf { items: [str], table: {str: str} }', 'let shelf = Shelf([], {})', 'let lists: [[str]] = []', 'let maps: [{str: str}] = []', 'struct Box { name: str, sum: big }', 'let box = Box("", big(0))', 'let kept: [str] = []', 'let nums: [big] = []', 'let mapped: {str: str} = {}', 'let seen: {str} = set()',
                         'let pairs: [(str, big)] = []', 'let last = ""', 'let total = big(0)', 'let shown = 0', 'let steps = 0', '',
                         'fn cut(b: big) -> big {', '    if b > (big(1) << 300) or b < (big(-1) << 300) { return b % (big(1) << 130) }', '    return b', '}', '',
                         'fn show(s: str) {', '    shown += 1', '    if shown < 200 { print(s[:200]) }', '}', '']
         for k in range(r.randrange(3, 8)):
-            ps = [r.choice('ssbi') for _ in range(r.randrange(1, 4))]; ret = r.choice('ssb'); name = f'f{k}'
-            g.v = {'s': [], 'b': [], 'i': ['deep']}; g.fixed = set(); g.ret = ret; g.inside = True; g.tries = r.random() < .25; names = []
-            for t in ps: x = g.new(t); g.v[t].append(x); names.append(f'{x}: {dict(s="str", b="big", i="int")[t]}')
-            zero = {'s': '"."', 'b': 'big(7)'}[ret]
+            ps = [r.choice('ssbi' if not g.holds else 'ssbillmm') for _ in range(r.randrange(1, 4))]; ret = r.choice('ssb' if not g.holds else 'ssblm'); name = f'f{k}'
+            g.v = {'s': [], 'b': [], 'l': [], 'm': [], 'i': ['deep']}; g.fixed = set(); g.ret = ret; g.inside = True; g.tries = r.random() < .25; names = []
+            for t in ps: x = g.new(t); g.v[t].append(x); names.append(f'{x}: {TYPES[t]}')
+            zero = {'s': '"."', 'b': 'big(7)', 'l': '["z"]', 'm': '{"z": "."}'}[ret]
             if r.random() < .25: g.fns.append((name, ps, ret))  # can call itself
             body = g.block(0, False)
-            tail = [f'    show({y})' if t == 's' else f'    if {y} < big(0) {{ show("negative") }}' for y, t in zip([n.split(':')[0] for n in names], ps) if t != 'i' and r.random() < .5]
-            if r.random() < .6: body = [f'    let res = {g.of(ret)}'] + g.carried(ret, 'res') + body + g.carried(ret, 'res') + tail
+            tail = [f'    show({y})' if t == 's' else f'    show(str({y}))' if t in 'lm' else f'    if {y} < big(0) {{ show("negative") }}' for y, t in zip([n.split(':')[0] for n in names], ps) if t != 'i' and r.random() < .5]
+            if r.random() < .6 and ret in 'sb': body = [f'    let res = {g.of(ret)}'] + g.carried(ret, 'res') + body + g.carried(ret, 'res') + tail
             g.v = {k2: [x for x in v if any(n.startswith(x + ':') for n in names) or x == 'deep'] for k2, v in g.v.items()}
-            out += [f'fn {name}({", ".join(["deep: int"] + names)}) -> {dict(s="str", b="big")[ret]} {{', '    steps += 1', f'    if deep <= 0 or steps > 2000 {{ return {zero} }}'] + body + [f'    return {"res" if body[0].startswith("    let res") else g.of(ret)}', '}', '']
+            out += [f'fn {name}({", ".join(["deep: int"] + names)}) -> {TYPES[ret]} {{', '    steps += 1', f'    if deep <= 0 or steps > 2000 {{ return {zero} }}'] + body + [f'    return {"res" if body[0].startswith("    let res") else g.of(ret)}', '}', '']
             if (name, ps, ret) not in g.fns: g.fns.append((name, ps, ret))
         out += ['fn main() {']
         for part in range(3):
-            g.v = {'s': [], 'b': [], 'i': ['shown']}; g.fixed = set(); g.ret = None; g.inside = False; g.tries = False
+            g.v = {'s': [], 'b': [], 'l': [], 'm': [], 'i': ['shown']}; g.fixed = set(); g.ret = None; g.inside = False; g.tries = False
             out[-1:] = [f'fn part{part}() {{'] + g.block(0, False) + g.block(0, False) + [f'    show({g.call(f, 0)})' if f[2] == 's' else f'    show(str({g.call(f, 0)}))' for f in g.fns] + ['}', '', 'fn main() {']
         out += [f'    try {{ part{part}() }} catch e {{ show(e) }}' for part in range(3)] + [
                 '    print(len(kept), len(nums), len(seen), last[:300], box.name[:300], box.sum % big(1000003), total % big(1000003))',
+                '    print(len(lists), len(maps), shelf.items[:50], len(shelf.table))', '    for l in lists[:200] { print(str(l)[:300]) }', '    for m in maps[:200] { print(str(m)[:300]) }',
                 '    for k in kept[:300] { print(k[:300]) }', '    for n in nums[:300] { print(n % big(1000000007)) }', '    for k, v in list(mapped.items())[:100] { print(k[:300], v[:300]) }',
                 '    for p in pairs[:100] { print(p.0[:300], p.1 % big(1000000007)) }', '    for k in sorted(list(seen))[:100] { print(k[:300]) }', '}']
         return '\n'.join(out) + '\n'

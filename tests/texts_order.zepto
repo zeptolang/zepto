@@ -1,0 +1,29 @@
+# A part of an f-string, of a sum or of print keeps its value when a later one changes the variable, also in its width.
+fn main() {
+    let h = 1
+    print(f"""{h}{7:{if true {
+        h = 5
+        3
+    } else { 0 }}}|""")
+    let u = "a" + str(h) + f"{7:{if true {
+        h = 6
+        3
+    } else { 0 }}}"
+    print(u, h, f"{7:{if true {
+        h = 7
+        3
+    } else { 0 }}}", h)
+    let old = "old"
+    print(f"{old}{if true {
+        old = "new"
+        1
+    } else { 0 }}", old)
+    let both = f"{old}|{if true {
+        old = "last"
+        1
+    } else { 0 }}"
+    print(both, "x" + str(h) + if true {
+        h = 8
+        "y"
+    } else { "" }, h)
+}

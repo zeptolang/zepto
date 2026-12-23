@@ -1,9 +1,11 @@
 // Start-up, system calls, errors, output, and the int and float helpers of runtime/rt.go.
 #include "desc.h"
 #include "fetch.h"
+#include "copy.h"
 #include "limit.h"
 #include "record.h"
 #include "rt.h"
+#include "strings.h"
 #include "sys.h"
 
 i64 rt_os; // 0 Linux, 1 macOS
@@ -306,10 +308,81 @@ static i64 fmt_int(u8 *end, i64 v) { // writes backwards from end, returns the l
     return end - p;
 }
 
+static const u64 powers10[20] = {
+    1ull, 10ull, 100ull, 1000ull, 10000ull, 100000ull, 1000000ull, 10000000ull, 100000000ull, 1000000000ull, 10000000000ull,
+    100000000000ull, 1000000000000ull, 10000000000000ull, 100000000000000ull, 1000000000000000ull, 10000000000000000ull,
+    100000000000000000ull, 1000000000000000000ull, 10000000000000000000ull};
+static i64 int_len(i64 v) { // of its text
+    u64 u = (v < 0 ? 0 - (u64)v : (u64)v) | 1; // 0 has one digit too; no power of ten above 1 is odd
+    i64 t = (64 - __builtin_clzll(u)) * 1233 >> 12;
+    return t + (u >= powers10[t]) + (v < 0);
+}
+
+// The digits of v < 10^8 as one word, the first one in the lowest byte: 4 + 4 digits, then 2 + 2, then 1 + 1, side by side.
+static u64 digits8(u64 v) {
+    u64 high = v / 10000, x = high | (v - high * 10000) << 32;
+    u64 q = (x * 10486 >> 20) & 0x0000007F0000007Full;
+    x = q | (x - q * 100) << 16;
+    q = (x * 103 >> 10) & 0x000F000F000F000Full;
+    return q | (x - q * 10) << 8;
+}
+
+// The length of the text of v >= 100 or v < 0, and in *w this text if it has at most eight digits and no sign, else 0.
+static i64 long_int_text(i64 v, u64 *w) {
+    if ((u64)v >= 100000000) return *w = 0, int_len(v);
+    u64 d = digits8((u64)v);
+    i64 zeros = __builtin_ctzll(d | 1ull << 63) & ~7;
+    *w = (d | 0x3030303030303030ull) >> zeros;
+    return 8 - (zeros >> 3);
+}
 void rt_out_int(i64 v) {
     u8 b[24];
     i64 n = fmt_int(b + 24, v);
     rt_out(b + 24 - n, n);
+}
+
+// The length of the text of v, and in *w this text, its first byte lowest, if it is short, else 0.
+static i64 int_text(i64 v, u64 *w) {
+    if ((u64)v < 10) return *w = '0' + (u64)v, 1;
+    if ((u64)v >= 100) return long_int_text(v, w);
+    u64 t = (u64)v * 103 >> 10;
+    *w = (t | ((u64)v - 10 * t) << 8) + 0x3030;
+    return 2;
+}
+
+// print: all its parts, with what stands between and behind them, straight into the buffer. a[i] is a whole number if bit i
+// of ints is set, else a Str *.
+void rt_out_parts(const i64 *a, i64 n, i64 ints) {
+    u64 is_int = (u64)ints;
+    if (rt_out_hook) {
+        for (i64 i = 0; i < n; i++, is_int >>= 1) {
+            if (is_int & 1) rt_out_int(a[i]);
+            else rt_out_str((Str *)a[i]);
+        }
+        return;
+    }
+    rt_seen = true;
+    i64 at = out_n;
+    for (i64 i = 0; i < n; i++, is_int >>= 1) {
+        i64 k;
+        if (is_int & 1) {
+            if (at + 24 > (i64)sizeof out_buf) out_n = at, flushOut(), at = out_n; // no number is longer than 20
+            u64 w;
+            k = int_text(a[i], &w);
+            if (w) __builtin_memcpy(out_buf + at, &w, 8);
+            else fmt_int(out_buf + at + k, a[i]);
+        } else {
+            Str *s = (Str *)a[i];
+            k = s->len;
+            if (at + k > (i64)sizeof out_buf) {
+                out_n = at, rt_out_str(s), at = out_n;
+                continue;
+            }
+            copy_bytes(out_buf + at, s->p, k);
+        }
+        at += k;
+    }
+    out_n = at;
 }
 
 void rt_out_bool(i64 v) {
@@ -369,6 +442,13 @@ Str *showInt(i64 v) {
         __builtin_memcpy(dst + n - 4, &w2, 4);
     }
     return s;
+}
+
+void grow_int(Growing *g, i64 v) {
+    u64 w;
+    i64 n = int_text(v, &w);
+    if (w) return grow_word(g, w, n);
+    grow_add(g, showInt(v));
 }
 
 Str *showBool(i64 v) {

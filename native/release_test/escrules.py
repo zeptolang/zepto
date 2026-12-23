@@ -17,7 +17,17 @@ READ = {
     **{f'{n} 2': 'the descriptor of the elements' for n in ('listCount', 'listFind', 'listHas', 'listIndex', 'listRemove')},
     **{f'{n} 1': 'a key that is looked up; add_set of map.c copies a new one' for n in ('map_at', 'map_find', 'map_getOr', 'map_has', 'map_pop', 'map_popOr', 'map_setdefault', 'map_set', 'set_add', 'set_discard', 'set_remove')},
     **{f'{n} 1': 'an element that is only compared' for n in ('listCount', 'listFind', 'listHas', 'listIndex', 'listRemove')},
-    'rt_none_check 0': 'compared with none',
+    **{f'{n} 0': 'its own address is only compared with that of its data: in_place, in_frame' for n in ('list_clear', 'list_extend', 'list_insert', 'list_more', 'list_popFront', 'map_clear')},
+    **{x: 'a number, only used to compute sizes' for x in ('list_for 0', 'list_for 3', 'list_for_at 1', 'list_more 1', 'list_more 2')},
+    **{x: 'a descriptor: it lies in the data of the program, never in a frame' for x in ('best 2', 'eqMap 2', 'heapify 1', 'heappop 1', 'heappush 2', 'map_new 0', 'map_new_at 0', 'rt_show 0', 'setFrom 1', 'sortByKeys 2',
+                                                                                              'sortList 1', 'sorted 1', )},
+    **{f'{n} {i}': 'the list or map itself: only its own words change, nothing keeps it or its data' for n, k in (('heappush', 1), ('list_push', 1), ('map_set', 1), ('map_setdefault', 1), ('map_update', 1), ('set_add', 1),
+                                                                                                                  ('set_update', 1), ('sortByKeys', 2), ('sortList', 1)) for i in range(k)},
+    **{x: 'two values that are only compared' for x in ('rt_eq 1', 'rt_eq 2', 'rt_cmp 1', 'rt_cmp 2')},
+    'rt_show 1': 'the text is made of copies',
+    **{f'grow_{n} 0': 'a variable that grows, always in a frame: it holds the address of its own first buffer, and no text lies there (grow_make copies below 256 bytes)'
+       for n in ('clear', 'int', 'new', 'set', 'text')},
+    'grow_word 1': 'up to 8 bytes as a number', 'strIsChar 0': 'only compared (strEq)',
     'str_next_line_at 1': 'the variable with the position',
     **{f'{n}_at {i}': PLACE for n, k in (('fmtStr', 1), ('rt_cat', 2), ('strCat', 2), ('strCatN', 1), ('strConcatN', 1), ('strRepeat', 1), ('strSlice', 1), ('strSub', 1),
                                          ('str_ljust', 1), ('str_next_line', 1), ('str_rjust', 1), ('str_strip', 1)) for i in range(k)},
@@ -48,7 +58,7 @@ def main():
     c_types = {n: [a.strip() for a in a.split(',')] for n, a in re.findall(r'(?m)^(?:\w+ )+\**(\w+)\(([^()]*)\) \{', src)}
     bad, used, seen = [], set(), 0
     for n, r in sorted(rules.items()):
-        for name, off in ((n, 0), (n + '_at', 1)):
+        for name, off in ((n, 0), ('list_new_in' if n == 'list_new' else n + '_at', 1)):
             if name not in ps:
                 if off == 0 or r[0] in 'TB': bad.append(f'{name}: the runtime has no such function')
                 continue

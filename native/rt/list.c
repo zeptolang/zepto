@@ -1,5 +1,6 @@
 // Lists, as in runtime/rt.go. Elements are 8-byte words, or single bytes in a list of bool.
 #include "desc.h"
+#include "escape.h"
 #include "strings.h"
 
 _Noreturn void badIndex(i64 i, i64 n);
@@ -32,7 +33,8 @@ static __attribute__((noinline)) void grow(List *l, i64 need) {
     if (cap < need) cap = need;
     void *d = rt_alloc(cap * l->esz, l->kind);
     if (l->len > 0) memcpy(d, l->data, l->len * l->esz);
-    if (l->cap) rt_free(l->data, l->cap * l->esz);
+    if (in_place(l)) place_left(l);
+    else if (l->cap) rt_free(l->data, l->cap * l->esz);
     l->data = d, l->cap = cap;
 }
 
@@ -51,9 +53,14 @@ static inline u64 room_for(u64 n) {
 List *list_for(u64 n, i64 esz, int kind, u64 first) {
     List *l = rt_alloc(sizeof(List), SCAN);
     l->esz = esz, l->kind = kind;
-    l->len = n < first ? n : first, l->cap = n < first ? room_for(n) : first;
-    if (n > 0) l->data = rt_alloc(l->cap * esz, kind);
+    list_first_room(l, n, first);
     return l;
+}
+
+void list_first_room(List *l, u64 n, u64 first) {
+    u64 cap = n < first ? room_for(n) : first;
+    if (n > 0) l->data = rt_alloc(cap * l->esz, l->kind);
+    l->len = n < first ? n : first, l->cap = cap;
 }
 
 // The source of the elements may have become longer, by one element each time: then only the length changes, until the room is full.
@@ -65,7 +72,8 @@ void list_more(List *l, u64 n, u64 times) {
         if (cap < old + old / 2) cap = old + old / 2;
         void *d = rt_alloc(cap * l->esz, l->kind);
         if (old > 0) memcpy(d, l->data, old * l->esz);
-        if (l->cap) rt_free(l->data, l->cap * l->esz);
+        if (in_place(l)) place_left(l);
+        else if (l->cap) rt_free(l->data, l->cap * l->esz);
         l->data = d, l->cap = cap;
     }
     l->len = len;
@@ -128,7 +136,10 @@ void list_reverse(List *l) {
     }
 }
 
-void list_clear(List *l) { l->len = l->cap = 0, l->data = 0; }
+void list_clear(List *l) {
+    if (in_place(l)) place_left(l);
+    l->len = l->cap = 0, l->data = 0;
+}
 
 void list_insert(List *l, i64 i, u64 x) {
     if (i < 0) {

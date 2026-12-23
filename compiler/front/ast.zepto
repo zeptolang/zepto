@@ -255,4 +255,5 @@ struct Program {
     migrates: [MigrateDecl] = []
     tests: [TestDecl] = []
     everys: [EveryDecl] = []
+    left_out: {str: str} = {}  # functions of the prelude that the program does without, and the type of its own that is the reason
 }

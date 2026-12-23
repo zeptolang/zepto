@@ -133,7 +133,7 @@ Best of seven runs, seconds, the same algorithms in three languages (Go 1.27, GC
 | counting in a map | 0.05 | 0.04 | 0.34 | 0.04 (hand-written table) |
 | longest common subsequence | 0.27 | 0.16 | 0.32 | 0.09 |
 
-`tests/perf` has the programs. Integer overflow and list indexes are checked in both kinds of build, and both give the same results and the same errors. Four small kernels say little about other programs: on programs that nobody tuned Zepto for, Go is ahead so far.
+`tests/perf` has the programs. Integer overflow and list indexes are checked in both kinds of build, and both give the same results and the same errors, except right at the limit for memory: it can run out one step earlier in one of them, and a program that catches "out of memory" with `try` and goes on can end with a wrong result, in either build (see [KNOWN-ISSUES.md](KNOWN-ISSUES.md)). Four small kernels say little about other programs: on programs that nobody tuned Zepto for, Go is ahead so far.
 
 ## Examples
 

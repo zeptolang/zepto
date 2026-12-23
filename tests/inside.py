@@ -33,7 +33,7 @@ fn main() {
 route GET "/" (req: Request) -> str { return req.text() }
 ''')
     got = built_in(ir.emit(zepto, p))
-    check({"Json", "Response", "$tls", "m_Request_text"} <= set(got), "a program that uses them has them:", got)
+    check({"Json", "Response", "$tls", "m_Request.text"} <= set(got), "a program that uses them has them:", got)
 
 names = [n for f in (here / "testing/shop").glob("*.zepto") for n in re.findall(r'(?m)^test "([^"\\]*)"', f.read_text())]
 for test in (False, True):

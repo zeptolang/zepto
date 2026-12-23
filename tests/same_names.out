@@ -1,0 +1,12 @@
+1 1002 A.b A_b.value A.b_value
+e g f_g f_e f_h(5) true E_f.h E.f_h2 8
+f_g "f_g"
+f_h 6 {"f_h": {"n": 6}}
+f_e "f_e"
+e "e"
+g "g"
+[f_e, f_g, f_h(9)] A(x=3) E_f_h2(x=4)
+runtime error: index out of range [7] with length 2
+    at same_names.zepto:43 in E_f_fails
+    at same_names.zepto:30 in A_b_fails
+    at same_names.zepto:86 in main

@@ -1,0 +1,48 @@
+# In a default value `pi`, `inf` and the built-in functions are meant, not a global of this name: an error, not a wrong value.
+let pi = 5.0
+let inf, limit = (1.0, 2)
+let abs = (x: int) => 55
+let max = 10
+let str = (kind: str, x: str) => kind + x
+let made = []
+let sqrt = made[0]
+
+fn fill() {
+    made.append((x: float) => 7.0)
+}
+
+struct Circle {
+    r: float = pi
+    top: float? = inf
+
+    fn grow(self, by: float = 2.0 * pi) -> float {
+        return self.r * by
+    }
+}
+
+table Wheel { name: str, size: float = pi }
+
+enum Shape {
+    round(r: float = pi)
+    flat
+
+    fn text(self, end: str = f"{inf}") -> str {
+        return end
+    }
+}
+
+fn given(a: float = pi, b: [float] = [1.0, inf], c: fn() -> float = () => pi) -> float {
+    return a + b[0] + c()
+}
+
+fn count(n: int = pi) -> int {
+    return n
+}
+
+fn far(n: int = abs(-3), m: int = max(1, 2), by: fn(int) -> int = abs, s: str = str("a", "b"), r: float = sqrt(4.0)) -> int {
+    return n + m + by(-3)
+}
+
+fn main() {
+    print(given(), Circle().grow(), Wheel.add(name="a").size, round(), flat.text(), count(), far())
+}

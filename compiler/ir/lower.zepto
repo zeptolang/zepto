@@ -142,8 +142,9 @@ fn global_slots(g: NG, q: LetPat) {
     }
 }
 
+# method_go is the symbol of a method. The dot stands in no name of a program, so `A_b.c` and `A.b_c` differ.
 fn method_go(m: FnDecl) -> str {
-    return "m_" + m.owner!.str() + "_" + m.name
+    return "m_" + m.owner!.str() + "." + m.name
 }
 
 # calls_builtin tells whether the program calls the built-in function of this name.
@@ -153,7 +154,7 @@ fn calls_builtin(g: NG, name: str) -> bool {
         match e {
             Call(_, callee, _, _) => {
                 match callee {
-                    Ident(p, n) => { if n == name and g.sym_at(p, n) == none { found = true } }
+                    Ident(p, n) => { if n == name and g.c.is_lang(p, n) { found = true } }
                     _ => {}
                 }
             }

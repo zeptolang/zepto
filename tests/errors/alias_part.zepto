@@ -1,0 +1,13 @@
+# A struct made under another name of its type is as new as one made under its own.
+struct Part { xs: [int], n: int = 1 }
+
+type Piece = Part
+
+table Item { part: Part }
+
+fn main() {
+    let r = Item.add(part=Piece([5]))
+    let q = if r.id > 0 { r.part } else { Piece([0]) }
+    q.xs.append(9)
+    print(r.part)
+}

@@ -346,8 +346,8 @@ struct Context {
                         }
                     }
                 }
-                Call(p, _, args, _) => {
-                    let info = self.c.calls.get(call_key(p, len(args)))
+                Call(p, callee, args, _) => {
+                    let info = self.c.calls.get(call_key(p, callee, len(args)))
                     if info != none and info.method != none {
                         self.link(i, self.methods.get(fn_key(info.method!), i))
                     }

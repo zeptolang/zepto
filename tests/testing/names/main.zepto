@@ -1,0 +1,109 @@
+# Tables, routes and what they call, with names that are the same once their parts are joined.
+table A_b {
+    x: int(0..5)
+
+    fn c(self) -> str {
+        return f"A_b.c {self.x}"
+    }
+}
+
+table A {
+    b_x: int(10..15)
+    x: int unique
+    b: A_b.id cascade
+
+    fn b_c(self) -> str {
+        return f"A.b_c {self.x}"
+    }
+}
+
+struct New_a { b: int(0..3) }
+struct New { a_b: int(4..9) }
+
+fn route_0() -> str {
+    return "function route_0"
+}
+
+fn bind_0() -> str {
+    return "function bind_0"
+}
+
+fn test_0() -> str {
+    return "function test_0"
+}
+
+fn migrate_0() -> str {
+    return "function migrate_0"
+}
+
+fn every_0() -> str {
+    return "function every_0"
+}
+
+fn routes() -> str {
+    return "function routes"
+}
+
+fn a_b(id: int) -> A_b {
+    return A_b.get(id) ?? fail(404, "no A_b")
+}
+
+fn a(id: int) -> A {
+    return A.get(id) ?? fail(404, "no A")
+}
+
+route GET "/a_b/{id}" (row: A_b = a_b) -> str {
+    return row.c() + ", " + route_0()
+}
+
+route GET "/a/{id}" (row: A = a) -> str {
+    return row.b_c() + ", " + bind_0()
+}
+
+route POST "/new_a" (body: New_a) -> int {
+    return body.b
+}
+
+route POST "/new" (body: New) -> int {
+    return body.a_b
+}
+
+every 3600 {
+    print(every_0())
+}
+
+migrate "nothing" {
+    print(migrate_0())
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}
+
+test "methods of tables" {
+    A_b.add(x=1)
+    A.add(b_x=10, x=2, b=1)
+    assert call("GET", "/a_b/1").body == "A_b.c 1, function route_0"
+    assert call("GET", "/a/1").body == "A.b_c 2, function bind_0"
+    assert [r.c() for r in A_b] == ["A_b.c 1"]
+    assert [r.b_c() for r in A] == ["A.b_c 2"]
+    assert test_0() + every_0() + migrate_0() + routes() == "function test_0function every_0function migrate_0function routes"
+}
+
+test "rules of fields" {
+    assert call("POST", "/new_a", body={"b": 3}).body == "3"
+    assert call("POST", "/new", body={"a_b": 9}).body == "9"
+    print(call("POST", "/new_a", body={"b": 4}).body)
+    print(call("POST", "/new", body={"a_b": 3}).body)
+    A_b.add(x=1)
+    try {
+        A_b.add(x=6)
+    } catch e {
+        print(e)
+    }
+    try {
+        A.add(b_x=9, x=1, b=1)
+    } catch e {
+        print(e)
+    }
+}

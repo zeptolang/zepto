@@ -55,7 +55,7 @@ struct EarlyFinder {
 
     fn fails(self, x: Expr) -> str {
         match x {
-            Call(_, Ident(_, name), args, _) if name == "fail" and all([plain_value(a) != "" for a in args]) => return "fail " + " ".join([plain_value(a) for a in args])
+            Call(_, Ident(p, name), args, _) if name == "fail" and self.c.is_lang(p, name) and all([plain_value(a) != "" for a in args]) => return "fail " + " ".join([plain_value(a) for a in args])
             _ => return ""
         }
     }

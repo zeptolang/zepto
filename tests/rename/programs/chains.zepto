@@ -1,0 +1,38 @@
+# Calls in a chain, functions and variants as values, and dates, Json, redirect and routes of the program in one place.
+struct Counter { total: int
+    fn plus(self, many: int) -> fn(int) -> Counter { return (extra: int) => Counter(self.total + many * 10 + extra) }
+    fn text_of(self) -> str { return f"<{self.total}>" } }
+enum Step { up(size: int), jump(size: int, high: int), rest
+    fn cost(self) -> int { return match self { up(size) => size
+        jump(size, high) => size * high
+        rest => 0 } } }
+struct Wanted { day_text: str, size: int }
+struct Plan { day_text: str, steps: [Step], left_over: Date? = none }
+let makers: {str: fn(int) -> Step} = {"up": up, "far": (size: int) => jump(size, 2)}
+let limit_of = 3
+
+fn twice(work: fn(int) -> int) -> fn(int) -> int { return (value: int) => work(work(value)) }
+fn adder(more: int) -> fn(int) -> int { return (value: int) => value + more }
+fn weigh(found: Json) -> int { return match found { JInt(value) => value
+    JList(parts) => sum([weigh(part) for part in parts])
+    JMap(parts) => sum([weigh(part) for key_text, part in parts.items()])
+    _ => 1 } }
+fn plan_of(day_text: str) -> Plan { return Plan(day_text, [up(1), rest], parse_date(day_text)) }
+
+route GET "/plan/{day_text}" (day_text: str) -> Plan { return plan_of(day_text) }
+route POST "/plan" (day_text: str = body, size: int(1..9) = body) -> Response { let next_plan = plan_of(day_text)
+    return if next_plan.left_over == none { Response(f"no day {size}", status=422) } else { redirect("/plan/" + day_text) } }
+route POST "/weigh" (req: Request) -> int { return weigh(parse_json(req.text())) }
+
+test "chains" {
+    let half = Counter(1).plus(2); print(half(3), Counter(1).plus(2)(3).plus(1)(1).text_of(), twice(adder(4))(1), twice(twice(adder(1)))(0))
+    print([makers["up"](4), makers["far"](5)], list(map(up, [1, 2])), [step.cost() for step in [up(3), jump(2, 5), rest]])
+    let two: fn(int, int) -> Step = jump; print(two(1, limit_of), two(1, 2) == jump(1, 2), sorted([5, 3, 4], key=(value: int) => 0 - value))
+    print(plan_of("2026-02-03"), plan_of("2026-02-30"), to_json(plan_of("2026-12-31")), weigh(parse_json("{\"a\": [1, 2, \"x\"], \"b\": 7}")))
+}
+test "routes" {
+    for day_text in ["2026-02-03", "soon"] { let reply = call("POST", "/plan", body=Wanted(day_text, 4)); print(reply.status, reply.headers, reply.body, call("GET", "/plan/" + day_text).body) }
+    print(call("POST", "/plan", body=Wanted("x", 44)).body, call("POST", "/weigh", body="[1, [2, 3], null]").body)
+}
+
+fn main() { serve(port=int(args()[0]), data=args()[1]) }

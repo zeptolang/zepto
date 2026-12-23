@@ -40,7 +40,24 @@ fn beside(names: [str], n: int) -> int {
     return t
 }
 
+fn found(m: {int: [int]}, n: int) -> int {
+    let v = m.get(n, [1, 2, 3, n, n, n, n, n, n, n, n])
+    let s = 0
+    for i in range(len(v)) { s += v[i] }
+    return s
+}
+
+fn longest(a: [int], b: [int]) -> [int] { return if len(a) > len(b) { a } else { b } }
+
+fn given_back(xs: [int], n: int) -> int {
+    let v = longest(xs, [n, n, n, n, n, n, n, n, n, n, n])
+    let s = 0
+    for i in range(len(v)) { s += v[i] }
+    return s
+}
+
 fn main() {
+    print(found({1: [4]}, 1), found({1: [4]}, 2), given_back([1], 2), given_back([1] * 20, 3))
     print(other([1, 2, 3], false, 8))
     let a = [i * 2 for i in range(5)]
     let b = a

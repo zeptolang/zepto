@@ -246,6 +246,38 @@ def refused(c, path):
         s.close()
 
 
+def behind(c, path):
+    """A large answer behind one that the client has not taken yet: the room for both is made while the route can still fail. It
+    was made after that, and without it the connection was closed: no answer, and no line in the log."""
+    s = service(path)
+    try:
+        k = http.client.HTTPConnection("127.0.0.1", s.port, timeout=20)
+        refused_ = 0
+        while refused_ < 3:
+            k.request("POST", "/small?n=300")
+            a = k.getresponse()
+            a.read()
+            refused_ += a.status != 200
+        k.close()
+        all_ = []
+        for i in range(6):
+            got = b""
+            with socket.socket() as k:
+                k.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+                k.settimeout(20)
+                k.connect(("127.0.0.1", s.port))
+                k.sendall(b"GET /big?kb=70 HTTP/1.1\r\nHost: a\r\n\r\nGET /big?kb=3000 HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
+                try:
+                    while more := k.recv(65536): got += more
+                except OSError:
+                    pass
+            all_.append((re.findall(rb"HTTP/1.1 (\d+)", got), got.count(b"b" * 1024)))
+        ok = [([b"200", b"200"], 3070), ([b"200", b"500"], 70)]
+        c(all(a in ok for a in all_), "a large answer behind another one, with full memory: whole, or a 500, never nothing", all_)
+    finally:
+        s.close()
+
+
 def main():
     path, opts = args()
     c = Checks("test_full")
@@ -256,6 +288,7 @@ def main():
     streams(c, binary)
     unread(c, binary)
     refused(c, binary)
+    behind(c, binary)
     c.done()
 
 

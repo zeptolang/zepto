@@ -2541,7 +2541,7 @@ static void say_error(void *p) {
     if (rt_route_trace) rt_write_all(2, rt_route_trace->p, rt_route_trace->len);
 }
 
-static Str *lasting(Str *s) { return s && is_shared(s) ? str_new(s->p, s->len) : s; }
+static Str *lasting(Str *s) { return s && (is_shared(s) || is_shared(s->p)) ? str_new(s->p, s->len) : s; } // also a part of a text
 
 // An answer that waits may not point into the shared rows: they are there only as long as the route runs.
 static void answer_lasts(Answer *a) {

@@ -26,6 +26,8 @@ static _Noreturn void rethrow(Str *e) {
     if (rt_caught_has) rt_fail_status = rt_caught_status, rt_fail_has = 1;
     fail(e);
 }
+extern bool view_on;    // view.h
+void commit_undo(void); // versions.h
 _Noreturn void badIndex(i64 i, i64 n);
 void flushOut(void);
 void rt_err_str(Str *s);
@@ -1073,10 +1075,11 @@ static bool repair(void) {
     return !journal.broken;
 }
 
-i64 journal_write(JournalLine *l) {
+void journal_end(JournalLine *l) { buf_c(&l->b, "]\n"); }
+
+static i64 put_line(JournalLine *l) {
     // An fsync that fails here is not reported again to data_sync, so none is tried while lines of others wait for theirs.
     if (journal.broken && (journal.done != journal.seq || !repair())) return -2;
-    buf_c(&l->b, "]\n");
     if (rec_run) rec_wrote(l->b.p, l->b.n);
     i64 r = jproc_put(l->b.p, l->b.n);
     if (r == E_LOST) return -2;
@@ -1086,8 +1089,8 @@ i64 journal_write(JournalLine *l) {
         r = write_fully(journal.fd, l->b.p, l->b.n);
     } else if (r == 0) journal.moved = true, journal.given = journal.seq + 1;
     if (r < 0) {
+        cut_file(journal.size); // before a text is made: there may be no memory for it
         Str *e = path_error("write", journal.path, r);
-        cut_file(journal.size);
         bool arena = rt_arena_on;
         rt_arena_on = false;
         journal.why = rt_sprintf("cannot store the data: %s", e);
@@ -1098,6 +1101,19 @@ i64 journal_write(JournalLine *l) {
     journal.lines++, journal.seq++;
     if (rec_run) rec_stored(l->b.p, l->b.n);
     return journal.seq;
+}
+
+i64 journal_write(JournalLine *l) {
+    if (!view_on) return put_line(l);
+    TryFrame f; // the next version is not published yet: it goes, whatever ends this
+    Str *e = rt_try_enter(&f);
+    if (e) {
+        commit_undo();
+        rethrow(e);
+    }
+    i64 no = put_line(l);
+    rt_try_leave(&f);
+    return no;
 }
 
 // record.c, a recording is played back: a line that a run stored which the recording does not hold. 0, or what is wrong.

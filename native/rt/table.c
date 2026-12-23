@@ -604,6 +604,7 @@ i64 tx_commit(void) {
     }
     JournalLine l = {0};
     for (Rec *k = tx.first; line && k; k = k->next) journal_row(&l, k->t->d, k->id, k->deleted ? 0 : k->r);
+    if (line) journal_end(&l);
     Version *w = view_on ? view_commit(tx.first) : 0; // everything that needs memory comes before the line
     i64 stored;
     if (view_on && !w && data_wait(&stored)) { // old rows wait for the disk: with little memory everybody has to

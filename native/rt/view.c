@@ -110,14 +110,17 @@ static void forget_dead(void) {
 // What the shared memory has from the system counts in it (limit.h), and never goes back. So of the limit
 //   up to 14/16  the tables may grow
 //   up to 17/16  they may take pages for a while: old rows stay until the disk has the new ones
-//   from 15/16   what they have is not charged to the routes, or one busy second with full tables would leave them nothing for good
-// With the 1/16 that routes always have, all together stay below 18/16, which is what a server may have (gc.c).
+//   from 14/16   what they have is not charged to the routes until it is 16/16, or one busy second with full tables would leave them
+//                nothing for good. They have 2/16 as without the switch, and always 1/16
+// A commit takes no page that would bring all together above 18/16. The server itself keeps its eighth on top of what a route may
+// have (gc.c), or it could not answer when everything is used up: for a while all together may be 20/16, never more. If nobody has
+// set the limit that is 94% of the container.
 static u64 charged; // so much of store_shared is in rt_held
 
 // A commit cannot collect, so it is told before how far it may go.
 static u64 count(void) {
     extern u64 st_most_held;
-    u64 held = shared_held(), free = held - shared_used(), part = rt_limit / 16, now = held < 15 * part ? held : 15 * part, over = held - now;
+    u64 held = shared_held(), free = held - shared_used(), part = rt_limit / 16, now = held < 14 * part ? held : held < 16 * part ? 14 * part : held - 2 * part, over = held - now;
     rt_held += now - charged, charged = now, store_took += held - store_shared;
     if (rt_held + over > st_most_held) st_most_held = rt_held + over;
     store_shared = held, store_shared_free = free > over ? free - over : 0;
@@ -254,7 +257,7 @@ static Version *commit(Rec *changes) {
 Version *view_commit(Rec *changes) {
     for (i64 tried = 0; !view_lame; tried++) {
         u64 end = count(), most = rt_limit_grow + (store_shared_free > rt_limit / 32 ? rt_limit / 32 : 0);
-        u64 held = rt_held - (store_held() - store_shared), part = most > held ? most - held : 0; // without the rows of this worker: they go
+        u64 held = rt_held - charged + store_shared - (store_held() - store_shared), part = most > held ? most - held : 0; // without the rows of this worker: they go
         if (part < end) shared_most(part);
         Version *w = commit(changes);
         if (w || tried) return w;
@@ -267,7 +270,7 @@ Version *view_commit(Rec *changes) {
     return 0;
 }
 
-static bool build(Table *t, i64 c) { // an index, by a commit of its own
+static bool built(Table *t, i64 c) { // an index, by a commit of its own
     Space s;
     only_in_main();
     count();
@@ -287,6 +290,12 @@ static bool build(Table *t, i64 c) { // an index, by a commit of its own
     at = version_forward(RUNS); // the rest of the view shows the same in the version before, and goes on
     t->v.part = part_of(t);
     return true;
+}
+
+static bool build(Table *t, i64 c) {
+    if (built(t, c)) return true;
+    rt_make_room(); // what requests, or reading the file, have left behind counts, too
+    return built(t, c);
 }
 
 Index *view_index(Table *t, i64 c, Rec *changes) {

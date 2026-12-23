@@ -15,6 +15,7 @@
 #include "rt.h"
 
 void *store_alloc(u64 size); // not zeroed; 0 if the system has no memory left
+void *store_alloc_now(u64 size); // the same without a collection
 u64 store_size(u64 size);    // what a block of this size really has room for
 u64 store_room(void *p);     // the same for a block that is there
 void store_free(void *p);

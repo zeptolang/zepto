@@ -52,6 +52,8 @@ u64 store_took;
 #define ARENA_OF(p) ((SArena *)((u64)(p) & ~(ALIGN - 1)))
 #define PAGE_OF(p) (((u64)(p) & (ALIGN - 1)) >> PAGE_SHIFT)
 
+// Rows that several workers share lie elsewhere (view.c counts them): what is here goes with the request and is no growth of the tables.
+static void took(u64 bytes) { store_took += store_shared ? 0 : bytes; }
 static _Noreturn void broken(const char *what) {
     static const char say[] = "internal error in the memory of the tables: ";
     i64 n = 0;
@@ -84,7 +86,7 @@ static SArena *map_arena(u64 npages) {
     SArena *a = (SArena *)base;
     a->a.base = base, a->a.npages = npages, a->a.store = 1;
     for (i64 i = 0; i < HEAD_PAGES; i++) a->a.state[i] = P_HEAD;
-    st_mapped += size, rt_held += size, store_took += size;
+    st_mapped += size, rt_held += size, took(size);
     i64 i = store_narenas++;
     for (; i > 0 && store_arenas[i - 1] > &a->a; i--) store_arenas[i] = store_arenas[i - 1];
     store_arenas[i] = &a->a;
@@ -148,6 +150,9 @@ static u64 free_run(SArena *a, u64 n) {
     return 0;
 }
 
+static bool now; // no collection
+static bool more_room(u64 bytes) { return now ? rt_held + bytes <= rt_limit : rt_room(bytes); }
+
 // n free pages in a row (at most half an arena) as one block of a state, or 0.
 static u8 *take_pages(u64 n, u8 state) {
     SArena *a;
@@ -159,7 +164,7 @@ static u8 *take_pages(u64 n, u8 state) {
         u64 more = first ? 0 : ARENA_BYTES; // what this takes from the system
         for (u64 p = first; first && p < first + n; p++) more += (a->given[p >> 6] >> (p & 63) & 1) * PAGE;
         if (more == 0 || room) break;
-        if (!rt_room(more)) return 0; // it may have collected and given pages back: look again
+        if (!more_room(more)) return 0; // it may have collected and given pages back: look again
     }
     if (!first) {
         if (!(a = map_arena(ARENA_PAGES))) return 0;
@@ -171,7 +176,7 @@ static u8 *take_pages(u64 n, u8 state) {
     bool given = false;
     for (u64 p = first; p < first + n; p++) {
         u64 bit = (u64)1 << (p & 63);
-        if (a->given[p >> 6] & bit) given = true, st_given -= PAGE, rt_held += PAGE, store_took += PAGE;
+        if (a->given[p >> 6] & bit) given = true, st_given -= PAGE, rt_held += PAGE, took(PAGE);
         a->free[p >> 6] &= ~bit, a->idle[p >> 6] &= ~bit, a->given[p >> 6] &= ~bit;
         a->a.state[p] = p == first ? state : P_CONT, a->a.back[p] = (u16)(p - first);
     }
@@ -218,7 +223,7 @@ static __attribute__((noinline)) u8 *new_page(i64 c) {
         init();
         return 0;
     }
-    if (rt_held > rt_limit_grow && st_waiting > rt_limit / 64) { // the places of rows that went, before another page
+    if (!now && rt_held > rt_limit_grow && st_waiting > rt_limit / 64) { // the places of rows that went, before another page
         rt_gc_try();
         if (room[c]) return room[c];
     }
@@ -239,7 +244,7 @@ static __attribute__((noinline)) void *large(u64 size) {
         if (!(p = take_pages(n, P_LARGE))) return 0;
     } else { // a mapping of its own; if it had the pages of an ordinary arena it would be taken for one
         u64 all = n + HEAD_PAGES + (n + HEAD_PAGES == ARENA_PAGES);
-        SArena *a = rt_room(all * PAGE) ? map_arena(all) : 0;
+        SArena *a = more_room(all * PAGE) ? map_arena(all) : 0;
         if (!a) return 0;
         a->a.state[HEAD_PAGES] = P_LARGE;
         p = (u8 *)a + HEAD_PAGES * PAGE;
@@ -260,7 +265,7 @@ u64 store_size(u64 size) {
 
 void *store_alloc(u64 size) {
 #ifdef STORE_POISON
-    rt_gc_poll(); // the tests collect here too: near the limit for memory a collection may run in any allocation
+    if (!now) rt_gc_poll(); // the tests collect here too: near the limit for memory a collection may run in any allocation
 #endif
     if (__builtin_expect(size > SMALL_MAX, 0)) return large(size);
     i64 c = size_no[(size + 7) >> 3];
@@ -278,6 +283,13 @@ void *store_alloc(u64 size) {
     st_used += sizes[c];
     if (st_used > st_most) st_most = st_used;
     return page + (w * 64 + b) * sizes[c];
+}
+
+void *store_alloc_now(u64 size) {
+    now = true;
+    void *p = store_alloc(size);
+    now = false;
+    return p;
 }
 
 // n blocks of a page are free now: it had `had` before.

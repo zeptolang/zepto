@@ -1,5 +1,6 @@
 // Finding rows (index.h): the trees of trees.c in the memory of the tables, with every node changed in place.
 #include "index.h"
+#include "gc.h"
 #include "shared.h"
 #include "store.h"
 #include "view.h"
@@ -21,7 +22,7 @@ static bool ready(Space *s, i64 nodes) {
 
 static void *take(Space *s, u64 size) {
     (void)s;
-    void *p = store_alloc(size);
+    void *p = rt_gc_dead ? store_alloc_now(size) : store_alloc(size); // a collection that looks after own rows would change the trees, too (view.c)
     if (!p) p = spare[--nspare], spare[nspare] = 0; // the collector reads this place
     return p;
 }

@@ -16,6 +16,12 @@ static _Noreturn void view_wrong(const char *what, Table *t, i64 id) {
     for (;;) sys_call(129, 37, sys_call(172, 20, 0, 0, 0, 0, 0, 0), 9, 1, 0, 0, 0);
 }
 
+void view_halt(void) { // in a collection: nothing may be made now
+    static const char say[] = "VIEW: a collection in the middle of a change of a tree\n";
+    sys_write(2, (const u8 *)say, sizeof say - 1);
+    for (;;) sys_call(129, 37, sys_call(172, 20, 0, 0, 0, 0, 0, 0), 9, 1, 0, 0, 0);
+}
+
 // Blocks that waited, were kept and are freed: also when their piece of memory goes away with them.
 static void keep_check(void) {
     void *b[12];

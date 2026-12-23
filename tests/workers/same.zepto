@@ -1,6 +1,7 @@
 # For same.py: many kinds of columns, references with and without cascade, rows in variables. A request is a list of operations in one
 # transaction. The lines that begin with `migrate` are left out when same.py builds the program that writes the old data.
 enum Kind { New, Old, Other }
+enum Seen { Never, Often(by: {str: int}) }
 
 struct Spot {
     x: int
@@ -46,6 +47,9 @@ table Leaf {
 migrate "count" (row: Node) { row.qty += 1; nodes.append(row) }
 migrate "one more" { last = Node.add(name="from migrate"); nodes.append(last!); for l in Leaf { l.data.append("m") } }
 
+table Mark { seen: Seen = Never }
+table Key { a: int unique, b: int unique, c: str unique, s: str }
+
 table Log {
     text: str
     leaf_id: Leaf.id? cascade
@@ -58,6 +62,7 @@ let leaves: [Leaf] = []
 let last: Node? = none
 let spots: [Spot] = []
 let later = 0
+let ballast: [str] = []
 
 fn node(id: int) -> Node { return Node.get(id) ?? fail(404, "no such node") }
 fn leaf(id: int) -> Leaf { return Leaf.get(id) ?? fail(404, "no such leaf") }
@@ -75,7 +80,14 @@ fn one(o: Op) -> str {
     if k == "leaf" { return str(Leaf.add(node_id=o.id, other_id=o.o, n=o.n, data=[o.s] * (o.m % 9)).id) }
     if k == "log" { return str(Log.add(text=o.s, leaf_id=o.o).id) }
     if k == "log text" { log_of(o.id).text = o.s }
-    if k == "logs text" { for i in range(o.id, o.id + o.n) { log_of(i).text = o.s * o.m } } # much with a small request
+    if k == "logs text" { for i in range(o.id, o.id + o.n) { log_of(i).text = o.s * (o.m + i % 13) } } # much with a small request
+    if k == "key" { return str(Key.add(a=o.n, b=-o.n, c=f"c{o.n}", s=o.s).id) }
+    if k == "key text" { (Key.get(o.id) ?? fail(404, "no such key")).s = o.s }
+    if k == "key gone" { (Key.get(o.id) ?? fail(404, "no such key")).delete() }
+    if k == "mark" { return str(Mark.add(seen=if o.n == 0 { Never } else { Often({"a": o.n, "b": 1}) }).id) }
+    if k == "logs sum" { let sum = 0; for l in Log { sum += l.id * len(l.text) }; return str(sum) }
+    if k == "logs index" { let l = Log.find(text=o.s); return if l == none { "none" } else { str(l.id) } }
+    if k == "ballast" { ballast.append("x" * o.n) }
     if k == "log gone" { log_of(o.id).delete() }
     if k == "wide" { let s = "x" * o.m; return str(Node.add(name=f"{o.n}{s}", tag=s, pos=(o.n, s)).id) }
     if k == "wide again" { let n = node(o.id); n.tag = "y" * o.m }
@@ -123,7 +135,7 @@ fn one(o: Op) -> str {
     if k == "hold leaf" { leaves.append(leaf(o.id)) }
     if k == "hold all" { nodes = [n for n in Node] }
     if k == "last" { last = Node.find(name=o.s) }
-    if k == "forget" { nodes = []; leaves = []; last = none }
+    if k == "forget" { nodes = []; leaves = []; last = none; ballast = [] }
     if k == "held name" { nodes[o.n % len(nodes)].name = o.s }
     if k == "held qty" { nodes[o.n % len(nodes)].qty += 1 }
     if k == "held spot" { nodes[o.n % len(nodes)].spots.append(Spot(1, [o.s])) }
@@ -145,7 +157,7 @@ fn one(o: Op) -> str {
     if k == "others" { return str([l.id for l in Leaf.all(other_id=o.o)]) }
     if k == "by n" { return str([l.id for l in Leaf.all(n=o.n)]) }
     if k == "logs" { return str([l.id for l in Log.all(leaf_id=o.o)]) + str([l.id for l in Log.all(text=o.s)]) }
-    if k == "count" { return str([len(Node), len(Leaf), len(Log), len(Node.all(kind=kind(o.n)))]) }
+    if k == "count" { return str([len(Node), len(Leaf), len(Log), len(Key), len(Node.all(kind=kind(o.n)))]) }
     if k == "loop" {
         let s = 0
         for n in Node { n.qty = (n.qty + o.n) % 100; s += n.qty }
@@ -169,6 +181,7 @@ route GET "/nodes" () -> [Node] { return [n for n in Node] }
 route GET "/leaves" () -> [Leaf] { return [n for n in Leaf] }
 route GET "/logs" () -> [Log] { return [n for n in Log] }
 route GET "/memos" () -> [int] { return [n.memo.get("a", -1) + n.memo.get("b", -1) + len(n.spots) for n in Node] } # to look something up in a map writes into it
+route GET "/seen" () -> [int] { return [match l.seen { Never => 0, Often(by) => by.get("b", -1) + by.get("a", -1) } for l in Mark] } # the same in a value of an enum
 route GET "/held" () -> [(int, str, str?, int, int, [str])] {
     return [(n.id, n.name, n.tag, n.qty, len(n.spots), n.spot.marks) for n in nodes]
 }
@@ -177,7 +190,8 @@ route GET "/held2" () -> [(int, int, [str])] {
 }
 
 route POST "/set" (n: int) -> int { if n < 0 { later = -n }; (Log.get(1) ?? Log.add(text="")).text = str(n); return n }
-route GET "/text" (id: int) -> Response { let t = Log.get(id)!.text; return Response(t, type=t, headers={"X-Text": t}) }
+route GET "/text" (id: int) -> Response { let t = Log.get(id)!.text; let s = if id % 2 == 0 or id > 40 { t } else { t[:-1] }; return Response(s, type=s, headers={"X-Text": s}) } # or a part of it: that has the bytes of the row, too
+route GET "/line" (id: int) -> str { let t = Log.get(id)!.text; return if id % 2 == 0 { t } else { t.strip() } }
 route POST "/text" (id: int, n: int) -> int { let r = Log.get(id) ?? Log.add(text=""); r.text = f"{n}:" + "abcdefghijklmnopqrstuvwxyz"[n % 26] * (if id > 40 { 200000 } else { 1900 + n % 50 }); return r.id } # the text of the row itself
 route GET "/slow" (ms: int) -> int { let end = now_ms() + ms; let n = 0; while now_ms() < end { n += 1 }; return ms }
 

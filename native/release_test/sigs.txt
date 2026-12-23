@@ -396,6 +396,7 @@ rt_cat_forget	void	ptr,ptr	nofree norecurse nosync nounwind willreturn memory(re
 rt_cat_swap	void	ptr	nofree norecurse nosync nounwind willreturn memory(readwrite, inaccessiblemem: none)
 rt_catch_alrm	void		nounwind
 rt_catch_overflow	void		nounwind
+rt_clock_linux	void	i64,ptr	nounwind
 rt_cmp	i64	ptr,i64,i64	nounwind
 rt_coro_prep	ptr	ptr,ptr,ptr	nounwind memory(argmem: write)
 rt_eq	i64	ptr,i64,i64	nounwind
@@ -404,6 +405,7 @@ rt_errno_name	ptr	i64	nofree norecurse nosync nounwind willreturn memory(read, a
 rt_errno_text	ptr	i64	nounwind
 rt_fetch_test	void		nofree norecurse nosync nounwind willreturn memory(write, argmem: none, inaccessiblemem: none)
 rt_free_block	void	ptr,i64	nounwind
+rt_gc_for	void	i32	nofree norecurse nosync nounwind willreturn memory(write, argmem: none, inaccessiblemem: none)
 rt_gc_from	void	ptr	nounwind
 rt_gc_init	void	ptr,ptr,ptr,ptr,ptr	nounwind
 rt_gc_owe	void	i64	nofree norecurse nosync nounwind willreturn memory(readwrite, argmem: none, inaccessiblemem: none)
@@ -443,6 +445,7 @@ rt_read_to_end	ptr	i64,i64,ptr	nounwind
 rt_regex	i64	ptr,ptr	nounwind
 rt_reserve	i1	i1	nofree norecurse nosync nounwind willreturn memory(readwrite, argmem: none, inaccessiblemem: none)
 rt_room	i1	i64	nounwind
+rt_room_to_answer	i1		nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)
 rt_room_to_grow	i1		nounwind
 rt_run_tests	void	ptr	noreturn nounwind
 rt_runecount	i64	ptr	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
@@ -651,7 +654,7 @@ web_answer	ptr	i64,ptr,ptr,ptr	nounwind
 web_bad_param	void	ptr,ptr	noreturn nounwind
 web_body	ptr	ptr	nounwind
 web_call	ptr	ptr,ptr,ptr,ptr,ptr,ptr,ptr,ptr	nounwind
-web_call_reset	void		nofree norecurse nosync nounwind willreturn memory(write, argmem: none, inaccessiblemem: none)
+web_call_reset	void		nounwind
 web_check_query	void	ptr	nounwind
 web_check_size	void	ptr	nounwind
 web_events_begin	i64	ptr	nounwind

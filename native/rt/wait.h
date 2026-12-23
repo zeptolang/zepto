@@ -36,6 +36,7 @@ extern i64 (*rt_wait_loop)(FdWait *w, i64 n, i64 ms);
 i64 rt_wait_poll(FdWait *w, i64 n, i64 ms);
 
 i64 rt_now(void); // nanoseconds of a clock that only goes forward; its zero means nothing
+void rt_clock_linux(i64 id, i64 *ts); // clock_gettime, without a system call where the kernel offers that
 
 // WHAT rt_wait_loop HAS TO DO ABOUT THE DESCRIPTORS
 //   - They belong to the caller: non-blocking, never one of the server's. The caller may close one right

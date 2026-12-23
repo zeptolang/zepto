@@ -161,7 +161,6 @@ _Noreturn void failStatus(i64 status, Str *msg) {
 _Noreturn void overflow(void) { failc("overflow"); }
 _Noreturn void rt_bad_bound(i64 x) { failf("negative slice bound %d", x); }
 _Noreturn void badIndex(i64 i, i64 n) { failf("index %d/%d", i, n); }
-_Noreturn void rt_bad_bound(i64 x) { failf("negative slice bound %d", x); }
 
 Str *rt_cat(Str *a, Str *b) {
     u8 *p;

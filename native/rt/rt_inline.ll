@@ -1896,7 +1896,7 @@ declare hidden ptr @parse_int(ptr) nounwind
 ;;@parts_apart
 declare hidden void @parts_apart(ptr, ptr readonly, i64, ptr, ptr readonly, ptr readonly) nounwind
 ;;@parts_back
-declare hidden i64 @parts_back(ptr, i64, i64) nounwind
+declare hidden i64 @parts_back(ptr readonly, i64, i64) nounwind
 ;;@parts_drop
 declare hidden void @parts_drop(ptr) nounwind
 ;;@parts_keep
@@ -1916,6 +1916,8 @@ define available_externally hidden ptr @parts_keep(ptr returned %0) nofree norec
 }
 ;;@parts_of
 declare hidden ptr @parts_of(ptr readonly, i64, ptr readonly) nounwind
+;;@parts_ready
+declare hidden void @parts_ready(ptr, i64, i64) nounwind
 ;;@parts_roots %struct.Part @rt_gc_scan
 define available_externally hidden void @parts_roots(ptr %0) #0 {
   %2 = icmp eq ptr %0, null
@@ -2684,6 +2686,8 @@ declare hidden void @rt_cat_swap(ptr) nofree norecurse nosync nounwind willretur
 declare hidden void @rt_catch_alrm() nounwind
 ;;@rt_catch_overflow
 declare hidden void @rt_catch_overflow() nounwind
+;;@rt_clock_linux
+declare hidden void @rt_clock_linux(i64, ptr) nounwind
 ;;@rt_cmp
 declare hidden i64 @rt_cmp(ptr readonly, i64, i64) nounwind
 ;;@rt_coro_prep
@@ -2754,6 +2758,14 @@ define available_externally hidden void @rt_fetch_test() nofree norecurse nosync
 declare hidden void @rt_free_block(ptr, i64) nounwind
 ;;@rt_gc
 declare hidden void @rt_gc()
+;;@rt_gc_for @went_on @who
+define available_externally hidden void @rt_gc_for(i32 %0) nofree norecurse nosync  willreturn memory(write, argmem: none, inaccessiblemem: none) #0 {
+  store i32 %0, ptr @who, align 4
+  %2 = icmp ne i32 %0, 1
+  %3 = zext i1 %2 to i8
+  store i8 %3, ptr @went_on, align 1
+  ret void
+}
 ;;@rt_gc_from
 declare hidden void @rt_gc_from(ptr) nounwind
 ;;@rt_gc_init
@@ -2982,6 +2994,16 @@ define available_externally hidden i1 @rt_reserve(i1 zeroext %0) nofree norecurs
 }
 ;;@rt_room
 declare hidden i1 @rt_room(i64) nounwind
+;;@rt_room_to_answer @rt_held @rt_limit
+define available_externally hidden i1 @rt_room_to_answer() nofree norecurse nosync  willreturn memory(read, argmem: none, inaccessiblemem: none) #0 {
+  %1 = load i64, ptr @rt_held, align 8
+  %2 = load i64, ptr @rt_limit, align 8
+  %3 = lshr i64 %2, 3
+  %4 = add i64 %2, 4194304
+  %5 = add i64 %4, %3
+  %6 = icmp ule i64 %1, %5
+  ret i1 %6
+}
 ;;@rt_room_to_grow
 declare hidden i1 @rt_room_to_grow() nounwind
 ;;@rt_room_to_grow.seen
@@ -4309,7 +4331,7 @@ define available_externally hidden void @web_bad_param(ptr %0, ptr %1) noreturn 
 }
 ;;@web_body @failStatus @rt.9bea430be722 @str_new
 define available_externally hidden ptr @web_body(ptr readonly %0) #0 {
-  %2 = getelementptr inbounds i8, ptr %0, i64 104
+  %2 = getelementptr inbounds i8, ptr %0, i64 96
   %3 = load i8, ptr %2, align 8
   %4 = trunc i8 %3 to i1
   br i1 %4, label %5, label %7
@@ -4320,22 +4342,23 @@ define available_externally hidden ptr @web_body(ptr readonly %0) #0 {
   unreachable
 
 7:                                                ; preds = %1
-  %8 = getelementptr inbounds i8, ptr %0, i64 96
+  %8 = getelementptr inbounds i8, ptr %0, i64 88
   %9 = load ptr, ptr %8, align 8
   ret ptr %9
 }
 ;;@web_call
 declare hidden ptr @web_call(ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr) nounwind
-;;@web_call_reset @coro_cur @rt_fetch_changed @rt_in_route
-define available_externally hidden void @web_call_reset() nofree norecurse nosync  willreturn memory(write, argmem: none, inaccessiblemem: none) #0 {
+;;@web_call_reset @coro_cur @rt_fetch_changed @rt_gc_for @rt_in_route
+define available_externally hidden void @web_call_reset() #0 {
   store ptr null, ptr @coro_cur, align 8
   store i8 0, ptr @rt_in_route, align 1
+  call void @rt_gc_for(i32 0) nobuiltin nomerge nounwind
   store ptr null, ptr @rt_fetch_changed, align 8
   ret void
 }
 ;;@web_check_query @failStatus @rt.ee1e7a69d7e0 @str_new
 define available_externally hidden void @web_check_query(ptr readonly %0) #0 {
-  %2 = getelementptr inbounds i8, ptr %0, i64 107
+  %2 = getelementptr inbounds i8, ptr %0, i64 99
   %3 = load i8, ptr %2, align 1
   %4 = trunc i8 %3 to i1
   br i1 %4, label %5, label %7
@@ -4350,7 +4373,7 @@ define available_externally hidden void @web_check_query(ptr readonly %0) #0 {
 }
 ;;@web_check_size @failStatus @rt.9bea430be722 @str_new
 define available_externally hidden void @web_check_size(ptr readonly %0) #0 {
-  %2 = getelementptr inbounds i8, ptr %0, i64 104
+  %2 = getelementptr inbounds i8, ptr %0, i64 96
   %3 = load i8, ptr %2, align 8
   %4 = trunc i8 %3 to i1
   br i1 %4, label %5, label %7
@@ -4385,7 +4408,7 @@ define available_externally hidden i64 @web_events_begin(ptr readonly %0) #0 {
 ;;@web_inside
 define available_externally hidden void @web_inside(ptr writeonly %0, i64 %1) nofree norecurse nosync  willreturn memory(argmem: write) #0 {
   %3 = icmp ne i64 %1, 0
-  %4 = getelementptr inbounds i8, ptr %0, i64 106
+  %4 = getelementptr inbounds i8, ptr %0, i64 98
   %5 = zext i1 %3 to i8
   store i8 %5, ptr %4, align 2
   ret void
@@ -4472,6 +4495,10 @@ declare hidden void @web_serve(i64, ptr, i64, ptr, ptr, ptr) nounwind
 declare hidden i64 @web_upload(ptr, ptr, i64) nounwind
 ;;@weekday_
 declare hidden i64 @weekday_(ptr) nounwind
+;;@went_on
+@went_on = external hidden global [1 x i8], align 1
+;;@who
+@who = external hidden global [4 x i8], align 4
 ;;@wrap64
 define available_externally hidden i64 @wrap64(ptr readonly %0) nofree norecurse nosync  willreturn memory(argmem: read) #0 {
   %2 = load i64, ptr %0, align 8

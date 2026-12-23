@@ -538,6 +538,20 @@ def bounded():  # the folder stays within ZEPTO_RECORD_MB, the log that is writt
             except FileNotFoundError: pass  # the service has just deleted an old log
     assert 6 << 20 < most <= (8 << 20) + (300 << 10), most  # and one window of the file, or one request
 
+def outrun():  # a service that still records deletes all logs that it began since the list was taken, before one of them is looked at
+    s = Service("outrun", 'route POST "/n" (req: Request) -> int { return len(req.body) }\n' + MAIN, mb=4)
+    with s: [s.ask("POST", "/n", os.urandom(20000).hex().encode()) for _ in range(30)]
+    logs = sorted(f for f in os.listdir(s.rec) if f.endswith(".zrec")); assert len(logs) > 1, logs
+    kept, bin = s.w + "/kept", s.w + "/bin"; shutil.copytree(s.rec, kept); os.mkdir(bin); real = shutil.which("ls")
+    # The first ls sees the first log alone. Before the second one, or just behind it, that is gone, and so is all that followed.
+    for second in (f'rm -f "{s.rec}"/*.zrec; {real} "$@"', f'cp "{kept}/{logs[1]}" "{s.rec}"; {real} "$@"; rm -f "{s.rec}"/*.zrec'):
+        for other in (False, True):  # the next number belongs to another process, which has just begun
+            shutil.rmtree(s.rec); os.mkdir(s.rec); shutil.copy(f"{kept}/{logs[0]}", s.rec); first = open(f"{kept}/{logs[0]}", "rb").read(24)
+            if other: open(f"{s.rec}/{logs[1]}", "wb").write(first + b"another!")
+            open(bin + "/ls", "w").write(f'#!/bin/sh\nif [ -f "{s.w}/was" ]; then {second}; else : > "{s.w}/was"; {real} "$@"; fi\n'); os.chmod(bin + "/ls", 0o755)
+            code, out = tool("replay", s.rec, s.main, PATH=bin + ":" + os.environ["PATH"]); assert code == 0, out; has(out, "POST /n"); lacks(out, "NOT ALL", "not played"); os.remove(s.w + "/was")
+    shutil.copy(f"{kept}/{logs[0]}", s.rec); code, out = tool("replay", s.rec, s.main); has(out, "NOT ALL", f"the log that followed {int(logs[0][:6])} is missing")  # nothing goes on here: it is missing
+
 def unread():  # a log that this user may not read is told, and diff does not end with 0
     s = Service("unread", 'route GET "/a" (n: int) -> int { return n }\n' + MAIN)
     for k in range(2):
@@ -768,17 +782,19 @@ def interrupted():  # Ctrl-C and TERM at any moment: no folder with a copy of th
     tmp = s.w + "/tmp"; os.mkdir(tmp); rnd = random.Random(3); env = {**os.environ, "TMPDIR": tmp}; bad = []; ended = 0
     # Most signals come just as the playbacks begin, where a new process may still make a file: the compiler is a cache then, for speed.
     fast = s.w + "/zc"; open(fast, "w").write(f'#!/bin/sh\nif [ "$1" = build ]; then ln "{s.w}/app" "$4"; elif [ "$2" != everys ]; then exec "{os.path.abspath(zc)}" "$@"; fi\n'); os.chmod(fast, 0o755)
-    def once(shell, sig, args, wait, aimed=False):
-        p = subprocess.Popen([shell, sh, *args], env={**env, "ZEPTO_ZC": fast} if aimed else env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
-        while aimed and p.poll() is None and not any(os.path.exists(f"{tmp}/{d}/sorted") for d in os.listdir(tmp)): time.sleep(0.0005)
+    bin = s.w + "/bin"; os.mkdir(bin); open(bin + "/mktemp", "w").write(f'#!/bin/sh\nd=$({shutil.which("mktemp")} "$@") && sleep 0.3 && echo "$d"\n'); os.chmod(bin + "/mktemp", 0o755)  # slow to say the name
+    def once(shell, sig, args, wait, aimed=None, **more):  # aimed: the signal comes when there is this file, or with "" the folder
+        p = subprocess.Popen([shell, sh, *args], env={**env, **({"ZEPTO_ZC": fast} if aimed else {}), **more}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+        while aimed is not None and p.poll() is None and not any(os.path.exists(f"{tmp}/{d}/{aimed}") for d in os.listdir(tmp)): time.sleep(0.0005)
         time.sleep(wait); early = p.poll() is None
         try: os.killpg(p.pid, sig) if sig == signal.SIGINT else p.send_signal(sig)  # Ctrl-C reaches every program of the terminal
         except ProcessLookupError: pass
         return early, p.wait(30)
     for shell in [x for x in ("/bin/sh", "/bin/dash") if os.path.exists(x)]:
         t = time.time(); assert once(shell, 0, ["diff", s.main, s.main, s.rec], 0)[1] == 0; whole = time.time() - t
-        for k in range(120):
-            aimed = k >= 20; early, code = once(shell, (signal.SIGINT, signal.SIGTERM)[k % 2], ["diff", s.main, s.main, s.rec], rnd.random() * (0.05 if aimed else whole), aimed); ended += early
+        for k in range(122):
+            sig, args, aimed = (signal.SIGINT, signal.SIGTERM)[k % 2], ["diff", s.main, s.main, s.rec], "sorted" if k >= 20 else None
+            early, code = once(shell, sig, args, 0, "", PATH=bin + ":" + env["PATH"]) if k >= 120 else once(shell, sig, args, rnd.random() * (0.05 if aimed else whole), aimed); ended += early
             left = os.listdir(tmp); bad += [(shell, k, code, left)] if left else []; [shutil.rmtree(tmp + "/" + d, ignore_errors=True) for d in left]
             assert code in (0, 130, 143, -2, -15), code
     assert not bad, f"{len(bad)} left something: {bad[:3]}"; assert ended > 100, ended
@@ -794,7 +810,7 @@ def interrupted():  # Ctrl-C and TERM at any moment: no folder with a copy of th
     while running() and time.time() < end: time.sleep(0.2)
     assert not running(), running()
 
-ALL = [near, cuts, interrupted, hashes, rows, killed, tests, secrets, passwords, bodies, files, limit, window, folder, endless, later, everys, exported, itself, pauses, pruned, places, open_stream, kept, forms, holes, two, overtaken, live, first_env, asked, chain, nested, shapes, letters, ends, more, bounded, unread, unlisted, memory, unwritten, filling, crowded, hashed, refused]
+ALL = [near, cuts, interrupted, hashes, rows, killed, tests, secrets, passwords, bodies, files, limit, window, folder, endless, later, everys, exported, itself, pauses, pruned, places, open_stream, kept, forms, holes, two, overtaken, outrun, live, first_env, asked, chain, nested, shapes, letters, ends, more, bounded, unread, unlisted, memory, unwritten, filling, crowded, hashed, refused]
 def one(f):
     for k in range(8):
         try: f(); return None

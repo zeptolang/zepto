@@ -92,8 +92,8 @@ snapshot() {
         [ $tries -lt 20 ] || say "the service deletes its logs in $dir faster than they can be copied; give it more room (ZEPTO_RECORD_MB), or stop it first"
     done
     # A log begun meanwhile, or caught by cp in the moment in which its first record was written: its head alone says that the
-    # one before it is whole.
-    for n in $(ls "$dir" | sed -n 's/^\([0-9]*\)\.zrec$/\1/p'); do
+    # one before it is whole. (The newest first: it stays the longest.)
+    for n in $(ls "$dir" | sed -n 's/^\([0-9]*\)\.zrec$/\1/p' | reversed); do
         f=$dir/$n.zrec to=$tmp/rec/$n.zrec
         case " $(echo $names) " in
         *" $n "*) [ -f "$to" ] || continue
@@ -101,6 +101,16 @@ snapshot() {
             [ $(wc -c < "$to") -lt 32 ] || [ -n "$(first "$f")" ] || continue ;;
         esac
         head -c 32 "$f" > "$to" 2> /dev/null || rm -f "$to"
+    done
+    # Those begun meanwhile can all be gone again. The oldest go first: then the newest one that was copied is gone too, and a
+    # head like its own, under the next free number, says that the service went on.
+    for n in $names; do
+        f=$tmp/rec/$n.zrec
+        [ -n "$(first "$f")" ] || continue
+        [ ! -f "$dir/$n.zrec" ] || break
+        while [ -e "$tmp/rec/$n.zrec" ]; do n=$(printf %06d "$(expr "$n" + 1)"); done
+        head -c 32 "$f" > "$tmp/rec/$n.zrec"
+        break
     done
     cp "$dir.key" "$tmp/rec.key" || exit 2
     shown=$dir recording=$tmp/rec${only:+/$only}
@@ -180,7 +190,8 @@ trap clear_up EXIT
 trap 'trap "" HUP INT TERM; exit 129' HUP
 trap 'trap "" HUP INT TERM; exit 130' INT
 trap 'trap "" HUP INT TERM; exit 143' TERM
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/zepto-XXXXXX") || exit 2
+# Ctrl-C reaches mktemp too: it must not end between making the folder and saying its name.
+tmp=$(trap "" HUP INT TERM; exec mktemp -d "${TMPDIR:-/tmp}/zepto-XXXXXX") || exit 2
 snapshot
 logs > "$tmp/logs"
 [ -s "$tmp/logs" ] || say "$shown holds no recording (*.zrec)"

@@ -45,6 +45,8 @@ PLANTS = {
     'every global variable gets its list once': [(F, 'out = z.stored.get(i.imm) == 1', 'out = true')],
     'a field holds the same list for ever': [(F, 'own_root(s, i.a), i.imm) > 1 }', 'own_root(s, i.a), i.imm) > 9 }')],
     'what min and max give does not lie in the list': [(F, 'if i.sym == "best" or i.sym == "bestOr" { i.sym = "flat_" + i.sym }', '')],
+    'a list in a map lies nowhere': [(F, 'elif i.op == "call" and i.sym not in z.o.known { i.args }', 'elif false { i.args }')],
+    'a new head leaves the old address': [(F, '        e.put(Ins("store", a=to, imm=16, c=e.number(0), size=8, hdr=true))\n', '')],
     'an element that a method gives comes from nowhere': [(F, 'if (z.inside.get(k << 32 | own_root(s, r)) ?? 0) >> tid & 1 == 1 {', 'if flat_role(z, k, r, FLAT_LIST) == tid {')],
     'a copy of a list costs nothing': [(F, 'if z.live >> x.0 & 1 == 1 { flat_refuse(z, x.0, "does not pay: elements are copied', 'if false { flat_refuse(z, x.0, "does not pay: elements are copied')],
     'a request is no function value': [(F, 'if f.name in o.valued { next[k].append(n - 1) }', 'if f.name in o.valued and not f.name.startswith("bind_") { next[k].append(n - 1) }')],

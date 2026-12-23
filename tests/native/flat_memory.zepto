@@ -370,6 +370,56 @@ fn boards(k: int) {
     print(a.from_, b.from_, c.from_, d.from_, e.from_, f.from_, g.from_, h.from_)
 }
 
+# refuse Entry33: eight tables, one after the other, and one entry of each
+struct Entry33 { at: int, n: int, size: int }
+fn table33(n: int, k: int) -> {int: [Entry33]} { return {0: [Entry33(i, n, i * n % 1009) for i in range(k)]} }
+fn seventh(m: {int: [Entry33]}) -> Entry33 { return m[0][7] }
+fn tables(k: int) {
+    let a = seventh(table33(1, k))
+    let b = seventh(table33(2, k))
+    let c = seventh(table33(3, k))
+    let d = seventh(table33(4, k))
+    let e = seventh(table33(5, k))
+    let f = seventh(table33(6, k))
+    let g = seventh(table33(7, k))
+    let h = seventh(table33(8, k))
+    print("tables", a.size, b.size, c.size, d.size, e.size, f.size, g.size, h.size)
+    print(a.n, b.n, c.n, d.n, e.n, f.n, g.n, h.n)
+}
+
+# flat [int]: a row gets a new list, and nobody needs what the old one held
+struct Rows34 { rows: [[int]] }
+fn long34(xs: [int], n: int) { for i in range(n) { xs.append(i) } }
+fn emptied(r: Rows34, n: int) -> int {
+    let t = 0
+    for i in range(len(r.rows)) {
+        long34(r.rows[i], n)
+        t += len(r.rows[i])
+        r.rows[i] = []
+    }
+    return t
+}
+# The new list lies where another one was before: the place was taken out, or the lists were cleared.
+fn again34(n: int) -> int {
+    let xs: [[int]] = []
+    let t = 0
+    for i in range(40) {
+        for j in range(20) {
+            xs.append([])
+            if j == i % 20 { long34(xs[j], n) }
+        }
+        t += len(xs[i % 20])
+        xs.clear()
+        for j in range(20) { xs.append([]) }
+        long34(xs[-1], n)
+        t += len(xs.pop())
+        xs.append([])
+        t += sum([len(x) for x in xs])
+        xs.clear()
+    }
+    return t
+}
+
 fn main() {
     popped()
     popped_front()
@@ -394,5 +444,7 @@ fn main() {
     seeking(1500)
     fields(300000)
     boards(250000)
+    tables(250000)
+    print("emptied", emptied(Rows34([[] for i in range(100)]), 100000), again34(200000))
     print("kept", rec30(Set30(kept30(0), 1), 1500), len(kept30(1)))
 }

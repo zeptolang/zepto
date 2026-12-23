@@ -980,7 +980,7 @@ fn flat_way(z: FlatWork, k: int, x: int, tid: int, element: bool) -> (bool, [int
     return (made, from_, again)
 }
 
-# flat_inside: what leads to a list, by way of fields and elements, also in the functions that get it: by function and class one bit for each type.
+# flat_inside: what leads to a list, by way of fields, elements and values of maps, also in the functions that get it: by function and class one bit for each type.
 fn flat_inside(z: FlatWork) {
     let todo: [(int, int)] = []
     for x, tid in z.roles.items() {
@@ -996,7 +996,10 @@ fn flat_inside(z: FlatWork) {
         let p = s.head[x & 0xffffffff]
         while p >= 0 {
             let i = s.ins[s.at[p]]
-            if s.slot[p] == OWN_DEF and (i.op == "load" or i.op == "add") and i.a != -1 { todo.append((k << 32 | own_root(s, i.a), new)) }
+            if s.slot[p] == OWN_DEF {
+                let from_ = if (i.op == "load" or i.op == "add") and i.a != -1 { [i.a] } elif i.op == "call" and i.sym not in z.o.known { i.args } else { [] }
+                for r in from_ { todo.append((k << 32 | own_root(s, r), new)) }  # out of a map, too
+            }
             p = s.next[p]
         }
         for j, r in enumerate(s.f.params) {
@@ -1432,8 +1435,9 @@ fn flat_store(e: FlatEdit, x: FlatSite, i: Ins) {
     }
     if not e.t.list {
         e.fill(to, words)
-    } elif empty >= 0 {  # its head is made in its place
+    } elif empty >= 0 {  # its head is made in its place, where the address of the elements of another list may still stand
         e.c.edits[empty] = []
+        e.put(Ins("store", a=to, imm=16, c=e.number(0), size=8, hdr=true))
         e.call("list_new_at", [to] + e.c.s.ins[empty].args)
     } else {
         e.call("list_put", [to, v])

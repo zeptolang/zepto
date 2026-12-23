@@ -5,7 +5,7 @@ struct Fills {
     g: NG
     row: Sym?  # the variable of the row; none: a migrate that runs one time, for all tables
     whole: bool = false  # the body of `for row in Task` in such a migrate: `return` and `break` leave the other rows out
-    now: {str}? = set()  # what has a value here; none: nothing comes here, or the row is deleted
+    now: {str}? = set()  # what has a value here, "*" if the row is deleted: it needs none; none: nothing comes here
     left: [{str}] = []  # the same at every place where the body is left early
     breaks: [[{str}]] = []  # for each loop around this place, the same at its `break`s
     returns: bool = false
@@ -36,6 +36,7 @@ struct Fills {
                     self.expr(t)
                     match t {
                         Field(_, of, col, _) if self.is_row(of) => self.give(col)
+                        Ident(_, _) if self.is_row(t) => { self.row = none }  # another row from here on
                         _ => {}
                     }
                 }
@@ -124,10 +125,10 @@ struct Fills {
                 self.block(then)
                 self.other(had, () => { if els != none { self.block(els) } })
             }
-            Match(_, x, arms) => {
+            Match(p, x, arms) => {
                 self.expr(x)
                 let had = self.now
-                self.now = none
+                if pos_key(p) not in self.g.c.open_matches { self.now = none }
                 for a in arms {
                     self.other(had, () => {
                         if a.guard != none { self.expr(a.guard!) }
@@ -143,7 +144,7 @@ struct Fills {
                 }
                 self.now = none
             }
-            Call(_, Field(_, of, "delete", _), _, _) if self.is_row(of) => { self.now = none }
+            Call(_, Field(_, of, "delete", _), _, _) if self.is_row(of) => self.give("*")
             _ => return true
         }
         return false
@@ -171,7 +172,7 @@ struct Fills {
 # least is what all of the ways have; none if there is no way.
 fn least(ways: [{str}]) -> {str}? {
     if len(ways) == 0 { return none }
-    return set([x for x in ways[0] if all([x in w for w in ways])])
+    return set([x for v in ways for x in v if all([x in w or "*" in w for w in ways])])
 }
 
 fn is_true(x: Expr) -> bool {
@@ -190,20 +191,30 @@ fn all_rows_of(g: NG, x: Expr) -> StructDecl? {
     }
 }
 
+# some_rows_of tells that x surely leaves rows of a table out: `Task.all(done=true)`, `Task.all()[:3]`, `[t for t in Task if t.done]`.
+fn some_rows_of(g: NG, x: Expr) -> bool {
+    return match x {
+        Call(_, Field(_, Ident(p, name), "all", _), args, named) => len(args) + len(named) > 0 and g.sym_at(p, name) == none and table_by_name(g, name) != none
+        Slice(_, of, _, _, _) => all_rows_of(g, of) != none or some_rows_of(g, of)
+        Comp(_, _, _, _, clauses) => any([some_rows_of(g, c.source) or len(c.ifs) > 0 and all_rows_of(g, c.source) != none for c in clauses])
+        _ => false
+    }
+}
+
 # migrate_fills gives the columns that a migrate assigns: "title", or "Task.title" if it runs one time. One that does not get
 # a value on every way through it has a ? in front. In a migrate that runs one time a row that does not come from a loop
-# over the whole table counts as if all were assigned: nobody can tell from here which rows it is.
+# over a table or a part of it counts as if all were assigned: nobody can tell from here which rows it is.
 fn migrate_fills(g: NG, m: MigrateDecl) -> [str] {
     let row = m.row
     let f = Fills(g, if row != none { row.sym } else { none })
     f.block(m.body)
     f.leave(true)
     let every = least(f.left) ?? set()
-    let each: [Sym] = []  # the rows of the loops over a whole table
+    let each: [Sym] = []  # the rows of the loops over a table or a part of it
     let out: [str] = []
     Walk((s: Stmt) => {
         match s {
-            ForS(_, pat, source, _) if row == none and pat.sym != none and all_rows_of(g, source) != none => each.append(pat.sym!)
+            ForS(_, pat, source, _) if row == none and pat.sym != none and (all_rows_of(g, source) != none or some_rows_of(g, source)) => each.append(pat.sym!)
             AssignS(_, targets, _, _) => {
                 for t in targets {
                     match t {
@@ -224,7 +235,7 @@ fn migrate_fills(g: NG, m: MigrateDecl) -> [str] {
                             } else {
                                 ""
                             }
-                            let some = to not in every and (row != none or any([same_sym(v, x) for x in each]))
+                            let some = to not in every and "*" not in every and (row != none or any([same_sym(v, x) for x in each]))
                             if to != "" { out.append(if some { "?" + to } else { to }) }
                         }
                         _ => {}

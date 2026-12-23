@@ -834,6 +834,7 @@ fn match_expr(c: Checker, p: Pos, x: Expr, arms: [Arm], want: Type?, val: bool) 
                 c.err(p, "add an arm for it, or `_ => ...`", f"this match does not handle `{missing[0]}`")
             } else {
                 div = false
+                c.open_matches.add(pos_key(p))
             }
         }
     }

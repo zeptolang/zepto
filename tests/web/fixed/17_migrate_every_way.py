@@ -8,7 +8,7 @@ from webtest import Server
 
 zepto = os.path.abspath(sys.argv[1])
 SRC = '''enum Kind { Low, High(by: int) }
-table Task { prio: int, sec: int }
+table Task { prio: int, sec: int, k: str? = none }
 %s
 route GET "/health" () -> str { return "ok" }
 route GET "/rows" () -> [Task] { return [t for t in Task] }
@@ -32,6 +32,23 @@ CASES = [
     (ROW, "let k = if row.prio > 1 { High(row.prio) } else { Low }\n match k { Low => { row.sec = 1 }, High(n) => { row.sec = n } }", [1, 3]),
     (ROW, "let k = if row.prio > 1 { High(row.prio) } else { Low }\n match k { Low => {}, High(n) => { row.sec = n } }", None),
     (ROW, "match row.prio { 1 => { row.sec = 4 }, _ if row.prio > 2 => { row.sec = 5 }, _ => { row.sec = 6 } }", [4, 5]),
+    # only a `match` on an enum has to cover everything: any other value may fit no arm
+    (ROW, "match row.prio { 1 => { row.sec = 4 }, 2 => { row.sec = 5 } }", None),
+    (ROW, "match row.prio { 1 => { row.sec = 4 }, n if n > 5 => { row.sec = n } }", None),
+    (ROW, "match row.prio { 1 => { row.sec = 4 }, n => { row.sec = n } }", [4, 3]),
+    (ROW, "match str(row.prio) { \"1\" | \"2\" => { row.sec = 4 } }", None),
+    (ROW, "match row.prio > 1 { true => { row.sec = 4 } }", None),
+    (ROW, "match row.prio > 1 { true => { row.sec = 4 }, false => { row.sec = 5 } }", [5, 4]),
+    (ROW, "match row.k { none => { row.sec = 4 } }", None),
+    (ROW, "match row.k { none => { row.sec = 4 }, \"a\" => { row.sec = 5 } }", None),
+    (ROW, "match row.k { none => { row.sec = 4 }, s => { row.sec = len(s) } }", [4, 4]),
+    (ROW, "match (row.prio > 1, row.prio) { (true, _) => { row.sec = 1 }, (false, 7) => { row.sec = 2 } }", None),
+    (ROW, "match (row.prio > 1, row.prio) { (true, _) => { row.sec = 1 }, (false, _) => { row.sec = 2 } }", [2, 1]),
+    (ROW, "let k = if row.prio > 1 { High(row.prio) } else { Low }\n match k { Low | High(3) => { row.sec = 1 }, High(n) if n > 5 => { row.sec = n }, _ => {} }", None),
+    (ROW, "if row.prio > 0 { match row.prio { 1 => { row.sec = 4 } } } else { row.sec = 1 }", None),
+    (ROW, 'match row.prio { 9 => { fail("no") } }\n row.sec = 7', [7, 7]),
+    (ROW, "match row.prio { 3 => { return } }\n row.sec = 7", None),
+    (ROW, "match row.prio { 3 => { row.sec = 8; return } }\n row.sec = 7", [7, 8]),
     (ROW, "for i in range(row.prio) { row.sec = i }", None),
     (ROW, "let i = 0\n while i < row.prio { row.sec = i; i += 1 }", None),
     (ROW, "while true { row.sec = 3; break }", [3, 3]),
@@ -51,10 +68,21 @@ CASES = [
     (ONCE, "for t in Task { if t.prio > 1 { t.sec = 4; continue }\n t.sec = 5 }", [5, 4]),
     (ONCE, "for t in Task { t.sec = 5\n if t.prio == 1 { break } }", None),
     (ONCE, "for t in Task { t.sec = 5\n if t.prio == 1 { return } }", None),
+    (ONCE, "for t in Task { match t.prio { 1 => { t.sec = 5 } } }", None),
+    (ONCE, "for t in Task.all(prio=1) { t.sec = 5 }", None),
+    (ONCE, "for t in Task.all()[:1] { t.sec = 5 }", None),
+    (ONCE, "for t in [t for t in Task if t.prio > 1] { t.sec = 5 }", None),
+    (ONCE, "for t in Task { t.sec = 1 }\n for t in Task.all(prio=1) { t.sec = 5 }", [5, 1]),
+    (ONCE, "for t in Task { t = Task.get(1)!; t.sec = 5 }", None),
+    (ONCE, "for t in Task { t.sec = 5; t = Task.get(1)!; t.sec = 6 }", [6, 5]),
     (ONCE, "if len(Task) > 5 { for t in Task { t.sec = 5 } }", None),
     (ONCE, "if len(Task) > 5 { return }\n for t in Task { t.sec = 5 }", None),
     (ONCE, "for t in Task { for o in [1, 2] { if o == 1 { break }\n t.sec = o }\n t.sec = 2 }", [2, 2]),
     (ONCE, "for t in Task { if t.prio > 1 { t.delete() } else { t.sec = 1 } }", [1]),
+    (ONCE, "for t in Task { if t.prio == 1 { t.delete(); return }\n t.sec = 1 }", None),
+    (ONCE, "for t in Task { if t.prio == 1 { t.delete(); break }\n t.sec = 1 }", None),
+    (ONCE, "for t in Task { if t.prio == 1 { t.delete(); continue }\n t.sec = 1 }", [1]),
+    (ROW, "try { row.delete(); fail(\"x\") } catch e { print(e) }\n if row.prio > 9 { row.sec = 1 }", None),
     # nobody can tell which rows these are: they count as all
     (ONCE, "for i, t in enumerate(Task) { t.sec = i }", [0, 1]),
     (ONCE, "let ts = [t for t in Task]\n for t in ts { t.sec = 2 }", [2, 2]),

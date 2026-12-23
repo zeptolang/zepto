@@ -5,6 +5,7 @@
 
 // For all, for one request, and where the tables stop growing; small until somebody has to know them (rt_limit_look).
 extern u64 rt_limit, rt_limit_one, rt_limit_grow;
+extern bool rt_in_route; // web.c: true while a route runs
 void rt_limit_init(void);          // at the start: ZEPTO_MEMORY
 bool rt_limit_look(void);          // finds the limits if that is not done yet; false if they do not change
 Str *rt_limit_text(void);          // "ZEPTO_MEMORY=512M", or "18 GB: 75% of ..."

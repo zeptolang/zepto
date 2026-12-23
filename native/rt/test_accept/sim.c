@@ -1,7 +1,8 @@
 // table.c, journal.c and json.c on a simulated Linux, with sanitizers (run.sh). Memory is malloc, so every block has red zones;
 // the memory of a request is really freed after its answer. The files live in shared memory and know what an fsync has
 // made durable, so a child can be killed at any system call, the power can fail, and another child opens what is left.
-//   sim script FILE [arena]            runs the transactions, one JSON line each: status, answer, all rows
+//   sim script FILE [arena]            runs the transactions, one JSON line each: status, answer, all rows; [none]: there is never
+//                                      room for an index, so all rows are looked through; [some]: there is at times
 //   sim crash FILE STEP [arena]        crashes and failures at every STEP-th system call
 //   sim alloc FILE [arena]             every allocation of every transaction fails once
 //   sim damage DATA                    every bit of a data file turned, and every cut: opened, refused, never a crash
@@ -162,6 +163,14 @@ bool rt_room_to_grow(void) {
     void *p = store_alloc(8);
     if (p) store_free(p);
     return p != 0;
+}
+static enum { ALWAYS, NEVER, AT_TIMES } index_room;
+bool rt_in_route = true;
+bool rt_room(u64 bytes) { // table.c asks this for each index that it makes, and for each row that it puts into one
+    static u32 turn = 1;
+    (void)bytes;
+    if (index_room == AT_TIMES) turn = turn * 1664525 + 1013904223;
+    return index_room == ALWAYS || (index_room == AT_TIMES && turn >> 28 != 0);
 }
 u64 store_held(void) { return 0; }
 Str *rt_size_text(u64 bytes) { return rt_sprintf("%d bytes", (i64)bytes); }
@@ -617,7 +626,7 @@ static void alloc_all(void) {
     acc_declare();
     data_open(S("d"));
     D->current = D->confirmed = add_state(acc_dump());
-    i64 tried = 0;
+    i64 tried = 0, through = 0;
     for (i64 i = 0; i < nlines; i++) {
         D->nstates = D->ntext = 0;
         Str *before = acc_dump();
@@ -631,14 +640,18 @@ static void alloc_all(void) {
             Str *now = acc_dump();
             Str *ix = acc_check_indexes();
             if (ix) { printf("FOUND: transaction %lld, allocation %lld fails: %s\n   %s\n", (long long)i, (long long)at, cpath(ix), lines[i]), bad++; return; }
-            if (hit) tried++;
-            if (a.status == 200 || !hit) break; // it went through (the failure was caught where the file is written anew)
+            if (!hit) break;
+            tried++;
+            if (a.status == 200) { // it went through: an index was not made, or the file was not written anew. The same again, for the allocations after this one
+                D->nstates = D->ntext = 0, before = now, through++;
+                continue;
+            }
             if (!strEq(before, now)) { printf("FOUND: transaction %lld, allocation %lld fails: something stays\n   %s\n%s\n%s\n", (long long)i, (long long)at, lines[i], cpath(before), cpath(now)), bad++; return; }
         }
         data_sync();
         power_off(1, &(u64){1}); // no history of writes
     }
-    printf("%lld transactions, %lld allocations that failed\n", (long long)nlines, (long long)tried);
+    printf("%lld transactions, %lld allocations that failed, %lld of them did no harm\n", (long long)nlines, (long long)tried, (long long)through);
 }
 
 static void open_only(void) { acc_declare(); data_open(S("d")); Str *s = acc_dump(); memcpy(D->opened, s->p, s->len), D->opened[s->len] = 0; }
@@ -844,6 +857,40 @@ static void reg_take_backs(void) {
             if (!hit) break;
         }
     if (tried < 300) printf("FOUND: regress take back: only %lld allocations\n", (long long)tried), bad++;
+}
+
+// 8. A value that holds a NaN is found by nobody, not even by itself, with an index and without one.
+static void reg_nan_search(void) {
+    Desc *d_int = reg_desc(K_INT, 0, 0), *d_flt = reg_desc(K_FLOAT, 0, 0), *d_enum = reg_desc(K_ENUM, 1, 2);
+    Variant *some = rt_alloc(sizeof(Variant) + 8, SCAN);
+    some->name = S("Some"), some->n = 1, some->args[0] = d_flt;
+    d_enum->args[0] = (Desc *)S("Maybe"), d_enum->args[1] = (Desc *)some;
+    TableDecl *td = rt_alloc(sizeof(TableDecl), SCAN);
+    static const char *const names[] = {"id", "n", "e"}, *const types[] = {"int", "int", "Maybe"};
+    td->name = S("M"), td->at = S("t:1"), td->ncols = 3, td->cols = rt_alloc(3 * sizeof(ColumnDecl), SCAN);
+    for (i64 i = 0; i < 3; i++) td->cols[i] = (ColumnDecl){.name = str_c(names[i]), .type = str_c(types[i]), .at = td->at, .flags = COL_INDEX};
+    td->row = fields("M", 3, names, (Desc *[]){d_int, d_int, d_enum});
+    ProgramDecl p = {.ntables = 1, .tables = &td};
+    for (int k = 0; k < 2; k++) {
+        index_room = k ? NEVER : ALWAYS;
+        tables_init(&p);
+        Row r[2];
+        for (i64 i = 0; i < 2; i++) {
+            u64 *e = rt_alloc(16, SCAN);
+            e[0] = 0, e[1] = float_bits(i ? 1.5 : __builtin_nan(""));
+            r[i] = table_add(td, (u64[]){0, 1, (u64)e});
+        }
+        for (i64 turn = 0; turn < 4; turn++) { // before the third turn the index of n is made as well
+            i64 i = turn & 1;
+            u64 conds[] = {2, r[i][2], 1, 1, 2, r[i][2]}; // e; e and n; n and e
+            if (turn == 2 && table_count(td, 1, conds + 2) != 2) printf("FOUND: regress NaN search: n\n"), bad++;
+            i64 got[] = {table_count(td, 1, conds), table_count(td, 2, conds), table_count(td, 2, conds + 2), table_all(td, 1, conds)->len, table_all(td, 2, conds + 2)->len, table_find(td, 1, conds) == r[i]};
+            for (int c = 0; c < 6; c++)
+                if (got[c] != i) printf("FOUND: regress NaN search %s an index, row %lld, question %d: %lld\n", k ? "without" : "with", (long long)i, c, (long long)got[c]), bad++;
+        }
+        tx_undo(), request_over();
+    }
+    index_room = ALWAYS;
 }
 
 static void regress_all(void) {
@@ -1160,7 +1207,8 @@ static void regress_all(void) {
         }
     }
     reg_take_backs();
-    if (!bad) printf("regress: all 7 checks ok\n");
+    reg_nan_search();
+    if (!bad) printf("regress: all 8 checks ok\n");
 }
 
 int main(int argc, char **argv) {
@@ -1168,7 +1216,11 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "regress")) { regress_all(); printf(bad ? "SIM FAILED: %lld\n" : "SIM OK\n", (long long)bad); return bad != 0; }
     if (!strcmp(argv[1], "damage")) { damage_all(argv[2]); printf(bad ? "SIM FAILED: %lld\n" : "SIM OK\n", (long long)bad); return bad != 0; }
     read_script(argv[2]);
-    for (int i = 3; i < argc; i++) if (!strcmp(argv[i], "arena")) acc_arena = true;
+    for (int i = 3; i < argc; i++) {
+        if (!strcmp(argv[i], "arena")) acc_arena = true;
+        if (!strcmp(argv[i], "none")) index_room = NEVER;
+        if (!strcmp(argv[i], "some")) index_room = AT_TIMES, rt_limit = 1; // half of the memory is in use from the first row on
+    }
     if (!strcmp(argv[1], "script")) {
         acc_declare();
         data_open(S("d"));

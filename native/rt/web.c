@@ -1162,7 +1162,7 @@ static void pos_look(void) {
 }
 static i64 pos_now(void) {
     u64 v = view_version();
-    return (i64)(v << 40) + (v == pos_version ? rt_now() / 1000 - pos_from + 1 : 0);
+    return (i64)(v << 40) + (v == pos_version ? (rt_now() / 1000 - pos_from + 1) * 16 + worker_me : 0);
 }
 static __attribute__((noinline)) void say_pos(Answer *a) {
     if (!a || pos_from < 0 || !view_on) return;

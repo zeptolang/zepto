@@ -24,7 +24,6 @@ READ = {
                                                                                                                   ('set_update', 1), ('sortByKeys', 2), ('sortList', 1)) for i in range(k)},
     **{x: 'two values that are only compared' for x in ('rt_eq 1', 'rt_eq 2', 'rt_cmp 1', 'rt_cmp 2')},
     'rt_show 1': 'the text is made of copies',
-    'rt_none_check 0': 'compared with none',
     **{f'grow_{n} 0': 'a variable that grows, always in a frame: it holds the address of its own first buffer, and no text lies there (grow_make copies below 256 bytes)'
        for n in ('clear', 'int', 'new', 'set', 'text')},
     'grow_word 1': 'up to 8 bytes as a number', 'strIsChar 0': 'only compared (strEq)',

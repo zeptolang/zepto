@@ -4,6 +4,11 @@ import subprocess, sys, os
 from concurrent.futures import ThreadPoolExecutor
 d = sys.argv[1]
 src = open('../map.c').read()
+COPY = '''    if (m->how == STR) { // literals and the texts of str_new and of JSON have their bytes behind the head: nothing to do
+        Str *s = (Str *)k;
+        if (s->p != (u8 *)(s + 1) || in_frame(s)) k = (u64)own_text(s);
+    }
+'''
 BREAKS = [  # what is wrong then, the text, its replacement, and perhaps another text and its replacement
     ('0.0 and -0.0 are two keys', 'hash_word(bits_float(v) == 0 ? 0 : v)', 'hash_word(v)'),
     ('nans in one place', 'hash_word(++nans)', 'hash_word(1)'),
@@ -74,8 +79,13 @@ BREAKS = [  # what is wrong then, the text, its replacement, and perhaps another
     ('a loop goes over removed entries', 'if (UNLIKELY(m->dead)) return map_next_live(m, i);', ''),
     ('keys() has removed entries', 'if (m->dead) EACH(m, i) *to++ = e[i << pair];', 'if (false) ;'),
     ('bool keys list has 8-byte elements', 'if (m->kd->kind == K_BOOL) {', 'if (false) {'),
-    ('a key stays in the frame of the caller', 'if (m->how == STR) k = (u64)text_own((Str *)k);', ''),
-    ('only a long key is copied out of the frame', 'if (m->how == STR) k =', 'if (m->how == STR && m->isize) k ='),
+    ('a key stays in the frame of the caller', '(s + 1) || in_frame(s)) k =', '(s + 1)) k ='),
+    ('keys of small maps stay in the frame', 'if (m->how == STR) { // literals', 'if (m->how == STR && m->isize) { // literals'),
+    ('a piece keeps the whole text', 's->p != (u8 *)(s + 1) || in_frame(s)', 'in_frame(s)'),
+    ('a text with its own bytes is copied', 'if (s->p != (u8 *)(s + 1) || in_frame(s)) k =', 'k ='),
+    ('a long piece is copied', 's->len <= PLACE_TEXT ? str_new(s->p, s->len) : text_own(s)', 'str_new(s->p, s->len)'),
+    ('no memory for the copy of a key: its slot or its tag is there already', COPY, '', '    if (coded(m)) CODE(es, i) = c;\n    es[i << m->pair] = k;\n', '    if (coded(m)) CODE(es, i) = c;\n' + COPY + '    es[i << m->pair] = k;\n'),
+    ('no memory for the copy of a key: it is counted already', COPY, '', '    m->n++, m->count++;\n}\nNOINLINE void add_growing', '    m->n++, m->count++;\n' + COPY + '    es[i << m->pair] = k;\n}\nNOINLINE void add_growing'),
     ('clear leaves the index', 'm->count = m->n = m->cap = m->isize = 0, m->tags = 0;', 'm->count = m->n = m->cap = 0;'),
     ('clear leaves the tags', 'm->count = m->n = m->cap = m->isize = 0, m->tags = 0;', 'm->count = m->n = m->cap = m->isize = 0;'),
     ('a map without values', '        m->pair = 1;\n', ''),

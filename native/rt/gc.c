@@ -522,18 +522,24 @@ void *rt_begins(void *p) {
     return a->state[pg] == P_LARGE ? (u8 *)a + (pg << PAGE_SHIFT) : p;
 }
 
+static bool all_free(Arena *a, u64 from, u64 to) {
+    for (u64 q = from; q < to; q++)
+        if (a->state[q] != P_FREE || a->given[q >> 6] >> (q & 63) & 1) return false;
+    return true;
+}
+
 // rt_extend makes the block p of `size` bytes (what rt_alloc was asked for) `want` bytes long where it stands, if it has whole pages and
-// those behind it are free. The new bytes are zero. It never collects: where that is due it says no, and rt_alloc does it.
+// those behind it are free. The new bytes are zero. A collection that is due comes first, as in rt_alloc; it finds more free pages, never fewer.
 bool rt_extend(void *p, u64 size, u64 want) {
-    if (size <= MAX_SMALL || want > rt_limit_one || since_gc + (want - size) >= threshold) return false;
+    if (size <= MAX_SMALL || want > rt_limit_one) return false;
     Arena *a = arena_of(p);
     if (!a || a->npages != ARENA_PAGES) return false;
     u64 off = (u64)p - (u64)a, pg = off >> PAGE_SHIFT;
     if (off & (PAGE - 1) || a->state[pg] != P_LARGE || a->lsize[pg] != size) return false;
     u64 from = pg + ((size + PAGE - 1) >> PAGE_SHIFT), to = pg + ((want + PAGE - 1) >> PAGE_SHIFT);
-    if (to > ARENA_PAGES || not_for_route((to - from) * PAGE)) return false;
-    for (u64 q = from; q < to; q++)
-        if (a->state[q] != P_FREE || a->given[q >> 6] >> (q & 63) & 1) return false;
+    if (to > ARENA_PAGES || !all_free(a, from, to)) return false;
+    if (since_gc + (want - size) >= threshold) collect(want - size);
+    if (not_for_route((to - from) * PAGE)) return false;
     for (u64 q = from; q < to; q++) { // as in take
         u64 dbit = 1ull << (q & 63);
         if (a->dirty[q >> 6] & dbit) {

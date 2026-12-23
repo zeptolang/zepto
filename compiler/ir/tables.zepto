@@ -304,6 +304,7 @@ fn n_table_call(g: NG, fname: str, named: [NamedArg], argv: [Expr], s: StructDec
         for i, v in enumerate(a) {
             g.store(fr.dst, 8 * (i + 1), g.word(v))
         }
+        rows_run(g)
         return NVal(g.rt("table_add", t, [td, fr.dst]), t)
     }
     if fname == "get" { return NVal(g.rt("table_get", t, [td, a[0].r]), t) }
@@ -342,7 +343,7 @@ fn in_row_call(g: NG, e: Expr, t: Type) -> NVal {
             row_done(g, held)
             let is_method = info != none and info.method != none
             if held != none {
-                g.rt("table_before", none, [table_addr(g, held.table), held.row])
+                row_before(g, held.table, held.row)
                 if is_method or callee_name(callee) not in ["append", "extend", "setdefault"] {
                     note_move(g, held.row, held.table, held.col, argv[0], g.vty(argv[0]))
                 }
@@ -448,7 +449,8 @@ fn schema_cols_data(g: NG, s: StructDecl, fs: [Param], is_table: bool) -> str {
             if indexable(f.t!) { flags |= 4 }
             if f.cascade { flags |= 8 }
             if f.ref != "" { rel(off + 40, g.table_syms[f.ref]) }
-            if f.te != none and has_rule(g, f.te!) { rel(off + 48, check_fn(g, s, f)) }
+            if holds_rule(f.t!, "all", g.lenient >= 0) { rel(off + 48, column_check(g, s, f)) }
+            if i == 0 and new_rules(s) { rel(off + 48, row_check(g, s)) }
         }
         put_word(g.m.data, off + 32, 8, flags)
     }
@@ -601,7 +603,17 @@ fn tables_data(g: NG) -> str {
     let mig_decls: [str] = []
     for i, m in enumerate(p.migrates) {
         let fn_name = f"migrate_{i}"
-        g.function(fn_name, g.c.migrate_fns[pos_key(m.pos)])
+        let mf = g.c.migrate_fns[pos_key(m.pos)]
+        if g.lenient < 0 {
+            g.function(fn_name, mf)
+        } else {  # the stored rows are checked when the last one is through
+            g.function(fn_name + ".body", mf)
+            let ps = [(f"m {k}", prune(q.t!)) for k, q in enumerate(mf.params)]
+            g.start(fn_name, ps, ty_void)
+            g.call(fn_name + ".body", ty_void, [g.vars[id] for id, _ in ps])
+            rows_start(g)
+            g.finish()
+        }
         let sets: [str] = []
         let sw = Walk((st: Stmt) => {
             match st {
@@ -641,7 +653,7 @@ fn tables_data(g: NG) -> str {
         let n_old_cols = 0
         if m.old != none {
             let os = prune(m.old!.t!).sdecl!
-            old_desc_sym = desc_sym(g, m.old!.t!)
+            old_desc_sym = desc_sym(g, m.old!.t!, true)
             old_cols_sym = schema_cols_data(g, os, os.fields, false)
             n_old_cols = len(os.fields)
         }

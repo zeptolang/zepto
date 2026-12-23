@@ -58,7 +58,7 @@ fn table_call(c: Checker, e: CallX, name: str, np: Pos, t: Type) -> Type {
     c.uses_tables = true
     if name == "add" {
         c.call_flags[e.key] = "IC"
-        bind_args(c, e, s.fields[1:], f"`{s.name}.add`")
+        bind_args(c, e, s.fields[1:], f"`{s.name}.add`", row=true)
         return t
     }
     if name == "get" {
@@ -89,7 +89,7 @@ fn table_call(c: Checker, e: CallX, name: str, np: Pos, t: Type) -> Type {
                 c.err(n.pos, f"use `[r for r in {s.name} if ...]`", f"a column of type {ct.str()} cannot be searched this way")
                 continue
             }
-            c.check_to(n.x, ct, f"`{n.name}`")
+            c.check_to(n.x, bare(ct), f"`{n.name}`")  # only looked for
             call_info(c, e).argv.append(n.x)
         }
         return {"find": opt_of(t), "all": list_of(t), "count": ty_int}[name]

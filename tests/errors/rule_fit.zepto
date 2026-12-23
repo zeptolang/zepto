@@ -1,0 +1,16 @@
+# a rule on a type that cannot have one: an error at its place, and the rest of the program is still looked at
+struct S { d: str(date), o: S(date)?, t: (int, str)(1..2), f: (fn(int) -> int)(3..), b: bool(0..1) }
+enum E { A, B(e: E(1..2)) }
+type P = S("a" | "b")
+table T { s: S, e: E }
+
+fn main() {
+    let s: P = parse_json("{}")
+    print(s.o, s.d, s.nothing)
+    let e: E(1..2) = A
+    match e {
+        A => {}
+        B(x) => print(x)
+    }
+    let r: str(1..3) = 5
+}

@@ -1,0 +1,257 @@
+# A rule belongs to the place that is declared with it, not to the values that come from there: `body.qty * body.price` may be
+# more than `qty` may, and so may what parse_json gives beside it.
+type Role = str("admin" | "member")
+type Small = int(1..3)
+type Few = [int](1..2)
+type bool = [bool](1..2)  # the name of a built-in type: inside, it is the built-in one
+struct Item { qty: Small, price: int, tags: Few = [1], role: Role = "member", by: {str: Small} = {} }
+struct Flags { on: bool }
+struct Pair { two: ([Small], str) = ([1], "") }
+struct Team { roles: [Role] = [], lead: Role? = none, seen: {Role} = {}, by: {Role: [Role]} = {} }
+
+fn shown(name: str, f: fn() -> str) {
+    try { print("   ", name, "->", f()) } catch e { print("   ", name, "-> REFUSED", e) }
+}
+
+fn plain(n: int) -> int { return n }
+
+fn small(n: Small) -> int { return n }
+
+fn give(n: int) -> Small { return n }
+
+fn main() {
+    let it: Item = parse_json("{\"qty\": 2, \"price\": 10, \"by\": {\"a\": 1}}")
+    let big = "5000"
+    let four = "[1, 2, 3, 4]"
+    let boss = "\"boss\""
+
+    print("values: nothing is refused")
+    shown("if", () => {
+        let x = if big == "" { it.qty * it.price } else { parse_json(big) }
+        return str(x)
+    })
+    shown("match", () => {
+        let x = match big { "" => it.qty, _ => parse_json(big) }
+        return str(x)
+    })
+    shown("a variable without a type", () => {
+        let x = it.qty
+        x = parse_json(big)
+        return str(x)
+    })
+    shown("a sum", () => {
+        let x = it.qty + it.price
+        x = parse_json(big)
+        return str(x)
+    })
+    shown("a minus", () => {
+        let x = -it.qty
+        x = parse_json(big)
+        return str(x)
+    })
+    shown("a list", () => {
+        let xs = [it.qty]
+        xs = parse_json(four)
+        xs.append(parse_json(big))
+        return str(xs)
+    })
+    shown("a tuple", () => {
+        let x = (it.qty, it.role)
+        x = parse_json("[9, \"boss\"]")
+        return str(x)
+    })
+    shown("a map", () => {
+        let m = {"a": it.qty}
+        m["b"] = parse_json(big)
+        return str(m) + str(m.get("c") ?? parse_json(big))
+    })
+    shown("a comprehension", () => {
+        let xs = [r for r in [it.role]]
+        xs.append(parse_json(boss))
+        return str(xs)
+    })
+    shown("a loop", () => {
+        let last = ""
+        for r in [it.role] {
+            last = r
+            last = parse_json(boss)
+        }
+        return last
+    })
+    shown("a pattern", () => {
+        let t: Team = parse_json("{\"lead\": \"admin\"}")
+        return match t.lead {
+            none => "none"
+            r => if r == "" { r } else { parse_json(boss) }
+        }
+    })
+    shown("sum, max, abs", () => {
+        let a = sum([it.qty])
+        a = parse_json(big)
+        let b = max(it.qty, 100)
+        b = parse_json(big)
+        let c = abs(it.qty)
+        c = parse_json(big)
+        return str(a + b + c)
+    })
+    shown("sorted, a slice, copy, +", () => {
+        let a = sorted(it.tags)
+        a = parse_json(four)
+        let b = it.tags[:1]
+        b = parse_json(four)
+        let c = it.tags.copy()
+        c = parse_json(four)
+        return str(a) + str(b) + str(c) + str(it.tags + parse_json(four))
+    })
+    shown("==", () => str(it.qty == parse_json(big)))
+    shown("??, to a variable with a plain type", () => {
+        let t = Team()
+        let x: str = t.lead ?? parse_json(boss)
+        return x
+    })
+    shown("what is only looked for", () => {
+        let t = Team(["admin"], seen={"admin"}, by={"admin": []})
+        let s = t.seen.copy()
+        s.discard(parse_json(boss))
+        s -= parse_json("[\"boss\"]")
+        return f"{t.roles.count(parse_json(boss))} {t.by.get(parse_json(boss))} {it.by.get("b", parse_json(big))} {s} {t.seen & parse_json("[\"boss\"]")}"
+    })
+    shown("a parameter with a plain type", () => str(plain(parse_json(big))))
+    shown("a function in a variable without a type", () => {
+        let f = give
+        f = (n) => parse_json(big)
+        let fs = {"a": give}
+        fs["b"] = (n) => parse_json(big)
+        return f"{f(1)} {fs["b"](1)} {[give, (n) => parse_json(big)][1](1)}"
+    })
+    shown("a left side that loses something", () => {
+        let x: {Role} = parse_json("[\"admin\", \"boss\"]") - {"boss"}
+        let y: {Role} = parse_json("[\"admin\", \"boss\"]") & {"admin"}
+        return str(x) + str(y)
+    })
+    shown("a function value", () => {
+        let f = (n) => n + it.qty
+        return str(f(parse_json(big)))
+    })
+
+    print("declared places: all are refused")
+    shown("a variable", () => {
+        let x: Small = parse_json(big)
+        return str(x)
+    })
+    shown("a variable, later", () => {
+        let x: Small = 1
+        x = parse_json(big)
+        return str(x)
+    })
+    shown("if", () => {
+        let x: Small = if big == "" { 1 } else { parse_json(big) }
+        return str(x)
+    })
+    shown("??", () => {
+        let names: {str: str} = {}
+        let x: Role = names.get("a") ?? parse_json(boss)
+        return x
+    })
+    shown("+", () => {
+        let names = ["a"]
+        let x: [Role] = names + parse_json("[\"boss\"]")
+        return str(x)
+    })
+    shown("a parameter", () => str(small(parse_json(big))))
+    shown("a field", () => {
+        let i = Item(1, 2)
+        i.qty = parse_json(big)
+        return str(i)
+    })
+    shown("a constructor", () => str(Item(1, 2, role=parse_json(boss))))
+    shown("an element of a field", () => {
+        let t = Team()
+        t.roles.append(parse_json(boss))
+        return str(t)
+    })
+    shown("a value of a map in a field", () => {
+        let i = Item(1, 2)
+        i.by["a"] = parse_json(big)
+        return str(i)
+    })
+    shown("a list in a map in a field", () => {
+        let t = Team(by={"admin": []})
+        t.by["admin"].append(parse_json(boss))
+        return str(t)
+    })
+    shown("the same, from get", () => {
+        let t = Team(by={"admin": []})
+        t.by.get("admin")!.append(parse_json(boss))
+        return str(t)
+    })
+    shown("a key", () => {
+        let t = Team()
+        t.by[parse_json(boss)] = []
+        return str(t)
+    })
+    shown("setdefault", () => str(Team().by.setdefault("admin", parse_json("[\"boss\"]"))))
+    shown("add", () => {
+        let t = Team()
+        t.seen.add(parse_json(boss))
+        return str(t)
+    })
+    shown("|=", () => {
+        let t = Team()
+        t.seen |= parse_json("[\"boss\"]")
+        return str(t)
+    })
+    shown("a list in a tuple", () => {
+        let p = Pair()
+        p.two.0.append(parse_json(big))
+        return str(p)
+    })
+    shown("its element", () => {
+        let p = Pair()
+        p.two.0[0] = parse_json(big)
+        return str(p)
+    })
+    shown("heappush", () => {
+        let h: [Small] = []
+        heappush(h, parse_json(big))
+        return str(h)
+    })
+    shown("get with a default", () => {
+        let names: {str: str} = {}
+        let x: Role = names.get("a", parse_json(boss))
+        return x
+    })
+    shown("pop with a default", () => {
+        let names: {str: str} = {}
+        let x: Role = names.pop("a", parse_json(boss))
+        return x
+    })
+    shown("union", () => {
+        let s = {"admin"}
+        let x: {Role} = s.union(parse_json("[\"boss\"]"))
+        return str(x)
+    })
+    shown("a list behind ??", () => {
+        let t = Team(by={"admin": []})
+        (t.by.get("admin") ?? []).append(parse_json(boss))
+        return str(t)
+    })
+    shown("a parameter of a function value in a declared place", () => {
+        let f: fn(Small) -> int = small
+        return str(f(parse_json(big)))
+    })
+    shown("a function value with a declared result", () => {
+        let f: fn(str) -> Small = parse_json
+        return str(f(big))
+    })
+
+    print("a type with the name of a built-in one")
+    shown("right", () => {
+        let f: Flags = parse_json("{\"on\": [true]}")
+        return str(f)
+    })
+    shown("wrong", () => {
+        let f: Flags = parse_json("{\"on\": [true, true, false]}")
+        return str(f)
+    })
+}

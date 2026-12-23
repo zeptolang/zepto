@@ -1,0 +1,40 @@
+admin
+ 23 JSON: the value must be one of: admin, member
+ 24 JSON: the value must be one of: admin, member
+ 25 JSON: the value must be one of: admin, member
+ 26 JSON: the value [1] must be one of: admin, member
+ 27 JSON: the value must be one of: admin, member
+ 28 JSON: the value must be one of: admin, member
+ 29 JSON: the value must be one of: admin, member
+ 30 JSON: the value must be one of: admin, member
+ 31 JSON: the value must be one of: admin, member
+ 32 JSON: the value must be one of: admin, member
+ 33 JSON: the value must be one of: admin, member
+ 34 JSON: the value must be one of: admin, member
+ 35 JSON: the value must be one of: admin, member
+ 36 JSON: the value must be one of: admin, member
+ 37 JSON: the value [1] must be one of: admin, member
+ 38 JSON: the value [1] must be one of: admin, member
+ 39 JSON: the value [0] [0] must be one of: admin, member
+ 40 JSON: the value [1] [0] must be one of: admin, member
+ 41 JSON: .roles [1] must be one of: admin, member
+ 42 JSON: the value Set.of [0] must be one of: admin, member
+ 43 JSON: the value Many.by must be one of: admin, member
+ 44 JSON: .Held.b.roles [0] must be one of: admin, member
+
+ 57 JSON: the value Level.n must be from 1 to 3
+ 58 JSON: the value Pair[0] must be from 1 to 3
+ 59 JSON: the value Many.xs [2] must be from 1 to 3
+ 60 JSON: the value Maybe.n must be from 1 to 3
+ 61 JSON: the value Both.r Both.l Level.n must be from 1 to 3
+ 62 JSON: the value [2] Level.n must be from 1 to 3
+ 63 JSON: .at [0] must be from 1 to 3
+ 64 JSON: .kind Level.n must be from 1 to 3
+ 65 JSON: .boxes[1].kind Level.n must be from 1 to 3
+ 66 JSON: .next.by Pair[0] must be from 1 to 3
+ 67 JSON: .sets [1] [1] must be from 1 to 3
+ 68 JSON: [0].boxes[0].at [0] must be from 1 to 3
+
+ 69 JSON: the value Level.n must be from 1 to 3
+ 70 JSON: the value must have 1 to 2 elements
+{'boss'} (9, '') Both(Level(9), Plain) boss ('boss', 9)

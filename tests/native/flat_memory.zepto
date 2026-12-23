@@ -181,6 +181,75 @@ fn needed(depth: int, ms: [Needed]) -> int {
     return (r + b.gain * b.from_ + ms[0].gain) % 1000003
 }
 
+# refuse Tok: the struct gets another list while an element of the old one is needed, on every level
+struct Tok { kind: int, n: int }
+struct Parser { toks: [Tok], at: int = 0 }
+fn lex(n: int) -> [Tok] { return [Tok(i + n, i) for i in range(3000)] }
+fn include(p: Parser, depth: int) -> int {
+    if depth == 0 { return 0 }
+    p.toks = lex(depth)
+    let t = p.toks[depth % 7]
+    let r = include(p, depth - 1)
+    return (r + t.kind + p.at) % 1000003
+}
+
+# refuse Pawn: a method gives an element back, and only that is needed
+struct Pawn { from_: int, to: int, gain: int }
+struct Side {
+    pawns: [Pawn]
+    fn best(self) -> Pawn {
+        let b = self.pawns[0]
+        for m in self.pawns { if m.gain > b.gain { b = m } }
+        return b
+    }
+}
+fn side(n: int) -> Side { return Side([Pawn(i, n, (i * 7919 + n) % 1009) for i in range(2000)]) }
+fn played(depth: int) -> int {
+    if depth == 0 { return 0 }
+    let m = side(depth).best()
+    let r = played(depth - 1)
+    return (r + m.gain * m.from_) % 1000003
+}
+
+# refuse Row: a row of a global list is another one meanwhile
+struct Row { kind: int, n: int }
+let rows: [[Row]] = [[], []]
+fn row(n: int) -> [Row] { return [Row(i, n) for i in range(3000)] }
+fn walked(depth: int) -> int {
+    if depth == 0 { return 0 }
+    rows[depth % 2] = row(depth)
+    let t = rows[depth % 2][depth % 5]
+    let r = walked(depth - 1)
+    return r + t.kind
+}
+
+# refuse Entry: a map has another list for the key meanwhile
+struct Entry { a: int, b: int, gain: int }
+fn entries(n: int) -> [Entry] { return [Entry(i, n, (i * 7919 + n) % 1009) for i in range(2000)] }
+fn mapped(m: {str: [Entry]}, depth: int) -> int {
+    if depth == 0 { return 0 }
+    m["x"] = entries(depth)
+    let b = m["x"][depth % 7]
+    let r = mapped(m, depth - 1)
+    return (r + b.gain * b.a + len(m)) % 1000003
+}
+
+# refuse Rec: no call at all, but the same variable gets five lists one after the other
+struct Rec { id: int, x: float, n: int }
+fn recs_of(n: int, k: int) -> [Rec] { return [Rec(i, float(i), k) for i in range(n)] }
+fn phases(n: int) {
+    let recs = recs_of(n, 1)
+    let first = recs[0]
+    recs = recs_of(n, 2)
+    let second = recs[1]
+    recs = recs_of(n, 3)
+    let third = recs[2]
+    recs = recs_of(n, 4)
+    let fourth = recs[3]
+    recs = recs_of(n, 5)
+    print("phases", first.n, second.n, third.n, fourth.n, len(recs))
+}
+
 fn main() {
     popped()
     popped_front()
@@ -193,4 +262,9 @@ fn main() {
     print("picked", picked(1500))
     print("alone", alone_b(1500))
     print("needed", needed(1500, [Needed(i, 0, i * i) for i in range(2000)]))
+    print("include", include(Parser([]), 1500))
+    print("played", played(1500))
+    print("walked", walked(1500))
+    print("mapped", mapped({}, 1500))
+    phases(300000)
 }

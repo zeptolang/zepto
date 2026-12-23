@@ -863,6 +863,137 @@ fn g4() {
     print("g4", t, at, ps[3], len(ps))
 }
 
+# refuse (int, int, bool): the element is the key of a map, and then the list changes
+fn h1() {
+    let ps = [(i % 4, i, i % 3 == 0) for i in range(12)]
+    let m: {(int, int, bool): int} = {}
+    for p in ps { m[p] = m.get(p, 0) + p.1 }
+    let first = ps[0]
+    let n = m.setdefault(ps[3], 70)
+    ps[3] = (8, 8, true)
+    ps[0] = (9, 9, true)
+    for i in range(40) { ps.append((i, i, false)) }
+    print("h1", n, (0, 0, true) in m, (3, 3, true) in m, first, len(m), len([i for i in range(40) if (i % 4, i, i % 3 == 0) in m]))
+}
+
+# refuse (int, bool, int): the element is put into a set with add
+fn h2() {
+    let ps = [(i % 4, i > 5, i) for i in range(12)]
+    let seen: {(int, bool, int)} = set()
+    while len(ps) > 0 {
+        let p = ps[-1]
+        if p not in seen { seen.add(p) }
+        ps[-1] = (0, true, 99)
+        ps.pop()
+        if len(seen) == 5 { for i in range(30) { ps.append((i, false, i)) } }
+        if len(seen) > 20 { break }
+    }
+    print("h2", len(seen), len([i for i in range(40) if (i % 4, i > 5, i) in seen]), (0, true, 99) in seen)
+}
+
+# flat (int, float, int): only asked for in a set and a map, and that keeps nothing
+fn h3() {
+    let ps = [(i, float(i) / 2.0, i * i) for i in range(12)]
+    let seen = {(3, 1.5, 9), (4, 2.0, 17)}
+    let m = {(5, 2.5, 25): "five"}
+    let t = 0
+    for p in ps {
+        if p in seen { t += p.0 }
+        if p in m { t += 100 * p.2 }
+    }
+    print("h3", t, len(ps))
+}
+
+# flat H4: the words are of every kind, and go through a stack, a queue and the middle of a list
+struct H4 { a: float, b: int, c: str, d: float }
+fn h4() {
+    let ps: [H4] = []
+    for i in range(50) {
+        ps.append(H4(float(i) / 4.0, i, f"t{i}", 0.0 - float(i)))
+        if i % 5 == 4 {
+            let p = ps.pop(0)
+            let q = ps.pop()
+            ps.append(H4(p.a + q.a, p.b + q.b, p.c + q.c, p.d - q.d))
+        }
+    }
+    let t = 0.0
+    for p in ps { t += p.a * 2.0 + p.d + float(p.b + len(p.c)) }
+    print("h4", t, len(ps), ps[0].c, ps[-1].a, ps[-1].d)
+}
+
+# flat (float, int, float): a heap whose first word is a float
+# flat (int, float, str, float): one that begins with an int, and most of them are equal
+fn h5() {
+    let h: [(float, int, float)] = []
+    let g: [(int, float, str, float)] = []
+    for i in range(60) {
+        heappush(h, (float(i * 37 % 60) / 8.0 - 3.0, i, float(i)))
+        heappush(g, (i % 4, float(i * 7 % 13) / 2.0, f"g{i}", 0.5))
+    }
+    let t = 0.0
+    let u = 0.0
+    let names = ""
+    while len(h) > 10 {
+        let a = heappop(h)
+        let b = heappop(g)
+        t = t * 1.5 % 1000.0 + a.0 + float(a.1) + a.2
+        u = u * 1.5 % 1000.0 + b.1 + b.3 + float(b.0)
+        if len(h) % 9 == 0 { names += b.2 }
+    }
+    print("h5", t, u, names, h[0], g[0])
+}
+
+# refuse H6: a function never looks at the element that it gets, and one that does is called with it while the list moves
+struct H6 { x: int, y: int = 0 }
+fn h6_not(p: H6, n: int) -> int { return n + 1 }
+fn h6_more(ps: [H6]) -> int {
+    for i in range(50) { ps.append(H6(i)) }
+    return 2
+}
+fn h6_both(p: H6, n: int) -> int { return p.x * 100 + n }
+fn h6() {
+    let ps = [H6(5), H6(6)]
+    print("h6", h6_not(ps[0], 1), h6_both(ps[1], h6_more(ps)), len(ps))
+}
+
+# flat H7: a function never looks at the element that it gets
+struct H7 { x: int, y: int = 0 }
+fn h7_not(p: H7, n: int) -> int { return n + 1 }
+fn h7() {
+    let ps = [H7(5), H7(6)]
+    print("h7", h7_not(ps[0], 1) + h7_not(ps[1], ps[1].x), len(ps))
+}
+
+# flat H8: a queue whose elements go back to the beginning of their block, again and again
+struct H8 { n: int, name: str }
+fn h8() {
+    let q = [H8(i, f"q{i}") for i in range(5)]
+    let t = 0
+    for i in range(3000) {
+        let a = q.pop(0)
+        t = (t * 31 + a.n + len(a.name)) % 1000003
+        q.append(H8(i, f"r{i}"))
+        if i % 700 == 0 { for k in range(i // 100) { q.append(H8(k, "more")) } }
+        if i % 900 == 899 { while len(q) > 3 { t += q.pop().n } }
+    }
+    print("h8", t, len(q), q[0].name, q[-1].name)
+}
+
+# flat H9: sorted while it is short and while it is long, by a key, backwards, and longer again afterwards
+struct H9 { n: int, w: int, name: str }
+fn h9() {
+    let ps: [H9] = []
+    let t = 0
+    for i in range(400) {
+        ps.append(H9(i * 7919 % 1009, i % 6, f"s{i}"))
+        if i % 9 == 0 { ps.sort(key=p => p.w * 1000 + p.n) }
+        if i % 50 == 7 { ps.sort(key=p => p.name, reverse=true) }
+        if i % 31 == 30 { ps.reverse() }
+        t = (t * 31 + ps[i // 2].n + ps[0].w) % 1000003
+    }
+    print("h9", t, ps[0].name, ps[200].name, ps[399].name)
+}
+
 fn main() {
     a1()
     a2()
@@ -931,4 +1062,13 @@ fn main() {
     g3()
     g4()
     g5()
+    h1()
+    h2()
+    h3()
+    h4()
+    h5()
+    h6()
+    h7()
+    h8()
+    h9()
 }

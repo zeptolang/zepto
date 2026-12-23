@@ -73,6 +73,7 @@ void rt_free_block(void *p, u64 size);
 static inline void rt_free(void *p, u64 size) {
     if (size >= 128) rt_free_block(p, size);
 }
+void *rt_begins(void *p); // gc.c
 // SCRATCH(name, bytes) is a block without pointers for the time until the function that takes it returns: name.p.
 typedef struct Scratch {
     void *p;

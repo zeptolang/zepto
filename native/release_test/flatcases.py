@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Does selfgen/flat.zepto refuse every list whose elements must not lie side by side? tests/native/flat.zepto (lines `# refuse T: why` and
 `# flat T`) and flat_reader.zepto (the table in flat_reader.md) have a type of their own for each case. The programs must print the same with
-ZEPTO_FLAT=0, =all and =check, in both builds. flat_memory.zepto is like flat.zepto, and must do with little memory.
+ZEPTO_FLAT=0, =all and =check, in both builds. flat_memory.zepto is like flat.zepto, and must do with little memory; flat_waits.zepto has routes.
 usage: flatcases.py ZEPTO [--release]        ZEPTO: bin/zepto of a package. Exit status 1 if something is wrong.
-       flatcases.py --say ZC flat|flat_reader|flat_memory  only what the compiler ZC decides (flatplant.py)"""
+       flatcases.py --say ZC PROGRAM              only what the compiler ZC decides (flatplant.py)"""
 import os, re, subprocess, sys, tempfile
 here = os.path.dirname(os.path.abspath(__file__)); root = os.path.dirname(os.path.dirname(here))
-PROGRAMS = {'flat': '1g', 'flat_reader': '1g', 'flat_memory': '32m'}
+PROGRAMS = {'flat': '1g', 'flat_reader': '1g', 'flat_memory': '32m', 'flat_waits': '1g'}
 STEP = 40  # the compiler looks at 60 types of a program, so it is told to leave out the first 0, 40, 80, ...
 # Only a condition is named for these ("right if it is copied at once"), and the rule meets it.
 COPY = 'COPY'

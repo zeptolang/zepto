@@ -105,17 +105,17 @@ file_exists	i64	ptr	nounwind
 flat_delete	void	ptr,i64	nounwind
 flat_for	ptr	i64,i64,i32,i64	nounwind
 flat_heapify	void	ptr,ptr	nounwind
-flat_heappop	void	ptr,ptr,ptr	nounwind
-flat_heappop2	void	ptr,ptr	nounwind
-flat_heappush	void	ptr,ptr,ptr	nounwind
+flat_heappop	ptr	ptr,ptr	nounwind
+flat_heappop2	ptr	ptr	nounwind
+flat_heappush	void	ptr,ptr,i64,i64,i64,i64	nounwind
 flat_heappush2	void	ptr,i64,i64	nounwind
-flat_insert	void	ptr,i64,ptr	nounwind
+flat_insert	void	ptr,i64,i64,i64,i64,i64	nounwind
 flat_is	void	ptr,i64	nounwind
 flat_new	ptr	i64,i64,i32	nounwind
 flat_place	i64	ptr,i64	nofree norecurse nosync nounwind willreturn memory(argmem: read)
-flat_pop	void	ptr,ptr,i64	nounwind
-flat_popAt	void	ptr,i64,ptr	nounwind
-flat_popFront	void	ptr,ptr	nounwind
+flat_pop	ptr	ptr,i64	nounwind
+flat_popAt	ptr	ptr,i64	nounwind
+flat_popFront	ptr	ptr,i64	nounwind
 flat_reverse	void	ptr	nofree norecurse nosync nounwind memory(readwrite, inaccessiblemem: none)
 flat_room	ptr	ptr,i64	nounwind
 flat_room_grow	void	ptr	nounwind
@@ -445,6 +445,7 @@ rt_arena_end	void	i64	nounwind
 rt_assert_fail	void	ptr,ptr,i64,ptr,ptr,i64	noreturn nounwind
 rt_bad_bound	void	i64	noreturn nounwind
 rt_bad_index	void	ptr,i64	noreturn nounwind
+rt_begins	ptr	ptr	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 rt_bounds	void	i64,i64,i64,i64,i64,i64,ptr,ptr	nounwind
 rt_box	ptr	i64	nounwind
 rt_cat	ptr	ptr,ptr	nounwind

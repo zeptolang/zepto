@@ -1,9 +1,11 @@
 // Lists whose elements (pairs, structs, heads of lists) lie side by side in the block of the list: selfgen/flat.zepto decides which
 // ones. esz is more than 8 then, and a value that means an element is the address of its words, as for a block of its own
-// (list_get of desc.h). An element that is taken out is copied to `to`, an array in the frame of the caller.
+// (list_get of desc.h). The functions that take an element out say where its words still are, in the room of the list; the caller reads
+// them at once, before anything else is allocated, and wipes the addresses among them, so that the list keeps nothing alive.
 #include "desc.h"
 
 #define MOST 4 // words of an element: flat_most
+#define FEW 32 // so many elements are sorted without a block of the heap
 typedef struct Side { u64 w[MOST]; } Side;
 
 List *list_for(u64 n, i64 esz, int kind, u64 first);
@@ -28,13 +30,34 @@ List *flat_for(u64 n, i64 esz, int kind, u64 first) { return list_for(n, esz, ki
 
 // The room is 128 bytes at first, and then twice as many each time: as many elements as fill the block. (Eight elements of 24 bytes, 16, 32
 // and so on would leave a quarter of the larger blocks unused, and share the blocks of 192 bytes with structs, which then lie apart.)
+//
+// leave gives back the block of a list whose elements have moved.
+static void leave(List *l) {
+    if (l->cap == 0) return;
+    u8 *start = rt_begins(l->data);
+    rt_free(start, (u64)(l->cap * l->esz) + ((u8 *)l->data - start));
+}
+
+// pop(0) leaves room in front of the elements. A queue would otherwise move to a new block again and again, twice as large as what is in it:
+// once half of its block is free, the elements go back to the beginning. (Each of them moves at most once for each element that was taken out.)
 __attribute__((noinline)) void flat_room_grow(List *l) {
-    u64 esz = l->esz, size = 2 * l->cap * esz;
+    u64 esz = l->esz, size = 2 * l->cap * esz, full = l->len * esz;
+    u8 *from = l->data;
+    if (l->cap) {
+        u8 *start = rt_begins(from);
+        u64 front = from - start;
+        if (front >= full && front > 0) {
+            memcpy(start, from, full);
+            if (l->kind) memset(from, 0, full); // so that the list keeps nothing alive
+            l->data = start, l->cap += front / esz;
+            return;
+        }
+    }
     if (size <= 128) size = 128;
     else if (size <= 8192) size = (u64)2 << (63 - __builtin_clzll(size - 1));
     void *d = rt_alloc(size / esz * esz, l->kind);
-    if (l->len > 0) memcpy(d, l->data, l->len * esz);
-    if (l->cap) rt_free(l->data, l->cap * esz);
+    if (l->len > 0) memcpy(d, from, full);
+    leave(l);
     l->data = d, l->cap = size / esz;
 }
 
@@ -49,39 +72,39 @@ void *flat_room(List *l, i64 esz) {
     return (u8 *)l->data + len * esz;
 }
 
-void flat_pop(List *l, u64 *to, i64 esz) {
+u64 *flat_pop(List *l, i64 esz) {
     i64 n = l->len - 1;
     if (__builtin_expect(n < 0, 0)) failc("pop from an empty list");
-    u64 *p = (u64 *)((u8 *)l->data + n * esz);
-    put(to, p, esz), wipe(p, esz);
     l->len = n;
+    return (u64 *)((u8 *)l->data + n * esz);
 }
 
-void flat_popFront(List *l, u64 *to) {
-    i64 n = l->len - 1, esz = l->esz;
+u64 *flat_popFront(List *l, i64 esz) {
+    i64 n = l->len - 1;
     if (__builtin_expect(n < 0, 0)) failc("pop from an empty list");
-    u64 *p = l->data;
-    put(to, p, esz), wipe(p, esz);
-    l->data = (u8 *)p + esz, l->len = n, l->cap--;
+    u64 *p = LONE(l->data);
+    LONE(l->data) = (u8 *)p + esz;
+    LONE(l->len) = n;
+    LONE(l->cap)--;
+    return p;
 }
 
-void flat_delete(List *l, i64 i) {
-    i64 esz = l->esz, n = l->len - 1;
-    memmove(at(l, i), at(l, i + 1), (size_t)((n - i) * esz));
-    wipe(at(l, n), esz);
-    l->len = n;
-}
-
-void flat_popAt(List *l, i64 i, u64 *to) {
+u64 *flat_popAt(List *l, i64 i) { // the element goes behind the last one
     if (i < 0 || i >= l->len) failf("pop position %d out of range for a list of %d", i, l->len);
-    put(to, at(l, i), l->esz);
-    flat_delete(l, i);
+    i64 esz = l->esz, n = l->len - 1;
+    Side x;
+    put(x.w, at(l, i), esz);
+    memmove(at(l, i), at(l, i + 1), (size_t)((n - i) * esz));
+    put(at(l, n), x.w, esz);
+    l->len = n;
+    return at(l, n);
 }
 
-void flat_insert(List *l, i64 i, const u64 *v) { // v may be an element of the list itself
-    Side x;
+void flat_delete(List *l, i64 i) { wipe(flat_popAt(l, i), l->esz); }
+
+void flat_insert(List *l, i64 i, u64 a, u64 b, u64 c, u64 d) { // the words of the element; zero where it has none
+    Side x = {{a, b, c, d}};
     i64 esz = l->esz;
-    put(x.w, v, esz);
     if (i < 0) {
         i += l->len;
         if (i < 0) i = 0;
@@ -108,38 +131,50 @@ i64 flat_place(List *l, u64 x) {
 }
 
 // flat_sort sorts the addresses of the elements, with the sorts of list.c and desc.c, then the elements. keys: null, or the list of the
-// keys, whose elements may lie side by side, too, or alone.
-void flat_sort(List *l, List *keys, Desc *d, i64 rev) {
-    i64 n = l->len;
-    if (keys && n != keys->len) failc("the list was changed while the keys to sort it were calculated");
-    if (n < 2) return;
-    bool both = l->esz > 8 && keys && keys->esz > 8;
-    SCRATCH(room, (u64)n * (both ? 16 : 8));
-    u64 *a = room.p, *b = both ? a + n : a;
+// keys, whose elements may lie side by side, too, or alone. a and b have room for the addresses of both.
+static void sort_places(List *l, List *keys, Desc *d, i64 rev, u64 *a, u64 *b) {
+    i64 n = l->len, esz = l->esz, i = 0;
     List order = *l, by = {0};
-    if (l->esz > 8) {
-        for (i64 i = 0; i < n; i++) a[i] = (u64)at(l, i);
+    if (esz > 8) {
+        for (i64 j = 0; j < n; j++) a[j] = (u64)at(l, j);
         order.data = a, order.esz = 8, order.cap = 0;
     }
     if (keys && keys->esz > 8) {
-        for (i64 i = 0; i < n; i++) b[i] = (u64)at(keys, i);
+        for (i64 j = 0; j < n; j++) b[j] = (u64)at(keys, j);
         by = *keys, by.data = b, by.esz = 8, by.cap = 0; // cap 0: sortByKeys does not give it back
     }
     if (!keys) sortList(&order, d, rev);
     else sortByKeys(&order, by.data ? &by : keys, d, rev);
-    if (l->esz > 8) {
-        i64 esz = l->esz, i = 0;
-        while (i < n && a[i] == (u64)at(l, i)) i++;
-        if (i < n) {
-            SCRATCH(sorted, (u64)(n * esz));
-            u8 *p = sorted.p;
-            for (i64 j = 0; j < n; j++, p += esz) put((u64 *)p, (const u64 *)a[j], esz);
-            memcpy(l->data, sorted.p, (size_t)(n * esz));
-        }
+    if (esz == 8) return;
+    while (i < n && a[i] == (u64)at(l, i)) i++;
+    if (i == n) return;
+    if (n <= FEW) {
+        u64 few[FEW * MOST], *p = few;
+        for (i64 j = i; j < n; j++, p += esz / 8) put(p, (const u64 *)a[j], esz);
+        p = few;
+        for (i64 j = i; j < n; j++, p += esz / 8) put(at(l, j), p, esz);
+        return;
+    }
+    u8 *to = rt_alloc((u64)(n * esz), l->kind), *p = to;
+    for (i64 j = 0; j < n; j++, p += esz) put((u64 *)p, (const u64 *)a[j], esz);
+    leave(l);
+    l->data = to, l->cap = n;
+}
+
+void flat_sort(List *l, List *keys, Desc *d, i64 rev) {
+    i64 n = l->len;
+    if (keys && n != keys->len) failc("the list was changed while the keys to sort it were calculated");
+    if (n < 2) return;
+    if (n <= FEW) {
+        u64 a[2 * FEW];
+        sort_places(l, keys, d, rev, a, a + n);
+    } else {
+        SCRATCH(room, (u64)n * (l->esz > 8 && keys && keys->esz > 8 ? 16 : 8));
+        sort_places(l, keys, d, rev, room.p, (u64 *)room.p + (l->esz > 8 ? n : 0));
     }
     __asm__ volatile("" :: "r"(l), "r"(keys)); // the scratch blocks are not looked into by the collector
-    if (by.data && keys->cap) {
-        rt_free(keys->data, (u64)keys->cap * (u64)keys->esz);
+    if (keys && keys->esz > 8 && keys->cap) {
+        leave(keys);
         keys->data = 0, keys->len = keys->cap = 0;
     }
 }
@@ -183,51 +218,79 @@ static inline void down2(Pair *d, i64 n, i64 i, Pair x) {
     d[i] = x;
 }
 
-void flat_heappop2(List *h, Pair *to) {
+Pair *flat_heappop2(List *h) { // the first element goes behind the last one
     i64 n = h->len;
     if (__builtin_expect(n == 0, 0)) failc("heappop from an empty list");
     h->len = --n;
-    Pair *d = h->data, last = d[n];
-    *to = d[0];
+    Pair *d = h->data, last = d[n], x = d[0];
     if (n > 0) down2(d, n, 0, last);
+    d[n] = x;
+    return d + n;
 }
 
 static bool two_ints(Desc *d) { return d->kind == K_TUPLE && d->n == 2 && d->args[0]->kind == K_INT && d->args[1]->kind == K_INT; }
+static bool int_first(Desc *d) { return d->kind == K_TUPLE && d->args[0]->kind == K_INT; }
 
-void flat_heappush(List *h, const u64 *v, Desc *d) {
-    Side x;
-    i64 esz = h->esz;
-    put(x.w, v, esz);
-    if (h->len == h->cap) flat_room_grow(h);
-    i64 i = h->len++;
+// Is x before y? x0 and y0 are their first words. If these are numbers, they decide most often; they stay in registers for the next step.
+#define BEFORE(x, x0, y, y0) (ints ? (x0) < (y0) || ((x0) == (y0) && rt_cmp(d, (u64)(x), (u64)(y)) < 0) : rt_cmp(d, (u64)(x), (u64)(y)) < 0)
+
+static inline void up(u8 *a, i64 i, const Side x, Desc *d, bool ints, i64 esz) {
+    i64 x0 = (i64)x.w[0];
     while (i > 0) {
         i64 p = (i - 1) >> 1;
-        if (rt_cmp(d, (u64)x.w, (u64)at(h, p)) >= 0) break;
-        put(at(h, i), at(h, p), esz);
+        u64 *q = (u64 *)(a + p * esz);
+        i64 q0 = (i64)q[0];
+        if (!BEFORE(x.w, x0, q, q0)) break;
+        put((u64 *)(a + i * esz), q, esz);
         i = p;
     }
-    put(at(h, i), x.w, esz);
+    put((u64 *)(a + i * esz), x.w, esz);
 }
 
-static void down(List *h, i64 n, i64 i, const u64 *x, Desc *d) {
-    i64 esz = h->esz, half = n >> 1;
+static inline void down(u8 *a, i64 n, i64 i, const Side x, Desc *d, bool ints, i64 esz) {
+    i64 half = n >> 1, x0 = (i64)x.w[0];
     while (i < half) {
         i64 k = (i << 1) + 1;
-        if (k + 1 < n && rt_cmp(d, (u64)at(h, k + 1), (u64)at(h, k)) < 0) k++;
-        if (rt_cmp(d, (u64)at(h, k), (u64)x) >= 0) break;
-        put(at(h, i), at(h, k), esz);
+        u64 *q = (u64 *)(a + k * esz);
+        i64 q0 = (i64)q[0];
+        if (k + 1 < n) {
+            u64 *r = (u64 *)((u8 *)q + esz);
+            i64 r0 = (i64)r[0];
+            if (BEFORE(r, r0, q, q0)) k++, q = r, q0 = r0;
+        }
+        if (!BEFORE(q, q0, x.w, x0)) break;
+        put((u64 *)(a + i * esz), q, esz);
         i = k;
     }
-    put(at(h, i), x, esz);
+    put((u64 *)(a + i * esz), x.w, esz);
 }
 
-void flat_heappop(List *h, Desc *d, u64 *to) {
+// one loop for each size of the elements
+#define SIZES(f, ...) (esz == 16 ? f(__VA_ARGS__, 16) : esz == 24 ? f(__VA_ARGS__, 24) : f(__VA_ARGS__, 32))
+static void sift_up(u8 *a, i64 i, const Side *x, Desc *d, i64 esz) {
+    if (int_first(d)) SIZES(up, a, i, *x, d, true);
+    else SIZES(up, a, i, *x, d, false);
+}
+static void sift_down(u8 *a, i64 n, i64 i, const Side *x, Desc *d, i64 esz) {
+    if (int_first(d)) SIZES(down, a, n, i, *x, d, true);
+    else SIZES(down, a, n, i, *x, d, false);
+}
+
+void flat_heappush(List *h, Desc *d, u64 a, u64 b, u64 c, u64 e) { // the words of the element, as for flat_insert
+    Side x = {{a, b, c, e}};
+    if (__builtin_expect(h->len == LONE(h->cap), 0)) flat_room_grow(h);
+    sift_up(h->data, h->len++, &x, d, h->esz);
+}
+
+u64 *flat_heappop(List *h, Desc *d) { // as flat_heappop2
     i64 n = h->len, esz = h->esz;
     if (__builtin_expect(n == 0, 0)) failc("heappop from an empty list");
     h->len = --n;
-    Side last;
-    put(last.w, at(h, n), esz), put(to, at(h, 0), esz), wipe(at(h, n), esz);
-    if (n > 0) down(h, n, 0, last.w, d);
+    Side x, last;
+    put(x.w, at(h, 0), esz), put(last.w, at(h, n), esz);
+    if (n > 0) sift_down(h->data, n, 0, &last, d, esz);
+    put(at(h, n), x.w, esz);
+    return at(h, n);
 }
 
 void flat_heapify(List *h, Desc *d) {
@@ -237,7 +300,7 @@ void flat_heapify(List *h, Desc *d) {
         Side x;
         put(x.w, at(h, i), h->esz);
         if (two) down2(h->data, n, i, *(Pair *)x.w);
-        else down(h, n, i, x.w, d);
+        else sift_down(h->data, n, i, &x, d, h->esz);
     }
 }
 

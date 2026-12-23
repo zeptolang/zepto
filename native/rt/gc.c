@@ -496,6 +496,25 @@ void rt_free_block(void *p, u64 size) {
     given_back(size);
 }
 
+// The beginning of the block of the heap that p points into: for a list whose data pop(0) has moved on (flat.c). p itself, if it lies in
+// no block that rt_free could give back.
+void *rt_begins(void *p) {
+    if (rt_in_arena(p)) return p;
+    i64 lo = 0, hi = narenas - 1;
+    while (lo < hi) { // as in rt_free_block
+        i64 mid = (lo + hi + 1) >> 1;
+        if ((u64)arenas[mid] <= (u64)p) lo = mid;
+        else hi = mid - 1;
+    }
+    if (hi < 0 || (u64)p - (u64)arenas[lo] >= arenas[lo]->npages * PAGE) return p;
+    Arena *a = arenas[lo];
+    if (a->npages != ARENA_PAGES) return (u8 *)a + HEAD_PAGES * PAGE; // a mapping of its own
+    u64 off = (u64)p - (u64)a, pg = off >> PAGE_SHIFT;
+    if (a->state[pg] == P_SMALL) return (u8 *)p - (u32)(off & (PAGE - 1)) % (u32)class_size[a->cls[pg]];
+    if (a->state[pg] == P_CONT) pg -= a->back[pg];
+    return a->state[pg] == P_LARGE ? (u8 *)a + (pg << PAGE_SHIFT) : p;
+}
+
 // --- memory of a request (web.c) ---
 // One reserved range of addresses (4 GB; pages are taken when written) is cut into 64 arenas of 64 MB.
 // A request takes one with rt_arena_begin and gives it back with rt_arena_end when nothing of it is

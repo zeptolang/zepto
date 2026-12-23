@@ -343,6 +343,7 @@ struct LLGen {
         self.checking = false
         if (env("ZEPTO_LL_CHECK") ?? "") == "1" {
             self.check = ll_new_check(self, f, promise)
+            for line in ll_tries(f) { eprint(f"llcheck: {line}") }
             self.checking = true
             for r in range(len(f.cls)) {
                 if r in self.check.flags {

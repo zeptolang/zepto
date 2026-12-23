@@ -11,6 +11,28 @@ fn other(xs: [int], cond: bool, n: int) -> int {
 
 fn longer(xs: [int]) { for i in range(100) { xs.append(i) } }
 
+# These two loops get a copy that reads the header of the list only once.
+fn where(names: [str], name: str) -> int {
+    for i in range(len(names)) { if names[i] == name { return i } }
+    return -1
+}
+
+fn doubled(xs: [int]) -> int {
+    for i in range(len(xs)) { if xs[i] > 1 { xs.append(xs[i]) } }
+    return len(xs)
+}
+
+fn longer_and_fails(xs: [int]) {
+    longer(xs)
+    fail("full")
+}
+
+fn caught(xs: [int]) -> int {
+    let a = xs[0]
+    try { longer_and_fails(xs) } catch e { a += xs[1] + len(e) }
+    return a
+}
+
 fn beside(names: [str], n: int) -> int {
     let t = 0
     let ys = [len(names[i % 2] + "0123456789012345678901234567890123456789") for i in range(n)]
@@ -25,6 +47,8 @@ fn main() {
     print(a[0], len(a))
     longer(b)
     print(a[0], a[4], len(a))
+    print(caught([7, 8]))
+    print(where(["a", "b", "c"], "c"), doubled([1, 2, 3, 4, 5, 6, 7, 8]))
     print(beside(["a", "bc"], 6), beside(["a", "bc"], 0))
     let s = "one two  three"
     let k = 0

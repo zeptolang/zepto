@@ -323,6 +323,18 @@ def words_shown(ll):
     return re.sub(rb"(?<=T[^\n]{8}), i64 T(?=[^\n]{8})", b"", ll)
 
 
+MOVES = re.compile(rb"[\s\S]{2}[\x80-\xff]\xd2(?:[\s\S]{2}[\x80-\xff]\xf2){0,3}")
+
+
+def moves_shown(exe):
+    """a finished program for arm64, with the short texts that `mov` and `movk` put together written as text, always as wide"""
+    def show(m):
+        if m.start() % 4: return m[0]
+        ws = [int.from_bytes(m[0][i:i + 4], "little") for i in range(0, len(m[0]), 4)]
+        return b"".join((w >> 5 & 0xffff).to_bytes(2, "little") for w in ws) + b"".join((w & 31 | w >> 21 << 5).to_bytes(2, "little") for w in ws)
+    return MOVES.sub(show, exe)
+
+
 def unlike(x, y, pairs):
     """the first place where two programs differ and no pair of names is the reason, or none"""
     if len(x) != len(y): return "other lengths: %d and %d" % (len(x), len(y))
@@ -330,8 +342,12 @@ def unlike(x, y, pairs):
     if x == y: return None
     forms = []
     for q, n in pairs:
-        for w in {n, n.replace("_", " ")}:
-            a, b = q.encode(), w.encode(); forms.append((next(i for i in range(len(a)) if a[i] != b[i]), a, b))
+        for q, w in {(q, n), (q, n.replace("_", " ")), ("-" + q, "-" + n)}:  # order="-price" is a text of the program too
+            a, b = q.encode(), w.encode(); parts = [(a, b)]
+            half = 4 if len(a) > 4 else 2  # as code compares them: the first four and the last four, or two and two, or by eight
+            if len(a) in (3, 5, 6, 7): parts.append((a[:half] + a[-half:], b[:half] + b[-half:]))
+            elif len(a) > 8: parts += [(a[i:i + 8], b[i:i + 8]) for i in [*range(0, len(a) - 7, 8), len(a) - 8]]
+            forms += [(next(i for i in range(len(u)) if u[i] != v[i]), u, v) for u, v in parts if u != v]
     done = 0
     for at in range(0, len(x), 4096):
         u, v = x[at:at + 4096], y[at:at + 4096]
@@ -457,6 +473,7 @@ class Trials:
                 m = found[0]["message"]
                 return ("crash", m[:300]) if "CRASH" in m or any(w.decode() in m for w in ODD) else ("refused", json.dumps(found[0])[:600])
             other = unlike(*(map(words_shown, (x, y)) if how == "ll" else (x, y)), names_)
+            if other and how == "arm64": other = unlike(moves_shown(x), moves_shown(y), names_)
             if other: return ("code", f"{how}: {other}")
         if hows != ["run"]: return None
         if prog.kind == "build": return ("skip", "is not run")

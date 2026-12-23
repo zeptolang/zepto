@@ -815,7 +815,6 @@ static void build_slot_table(void) {
     u64 _w = (w_); \
     u64 _d = _w - lo; \
     if (_d >= span) break; \
-    if (_w - (u64)p < (u64)end - (u64)p) break; /* the header of a list or map that lies in the same struct */ \
     u64 _entry = sa[_d >> SLOT_SHIFT]; \
     if (!_entry) break; \
     Arena *_a; \

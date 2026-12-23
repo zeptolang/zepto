@@ -29,6 +29,7 @@ struct Type {
     sdecl: StructDecl? = none
     edecl: EnumDecl? = none
     ref: Type? = none
+    rule: TypeExpr? = none  # what was written, if it is a rule: `str(1..200)`
 
     fn elem(self) -> Type {
         return prune(self.args[0])

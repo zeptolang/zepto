@@ -103,7 +103,7 @@ ZEPTO_CLANG=none "$zepto" build --release example.zepto -o "$tmp/none" > "$tmp/g
 tested testing/shop "every test"; same testing/shop.some.out
 tested testing/shop "no such test"; same testing/shop.none.out
 ZEPTO_RUNTIME_TESTS=1 ZEPTO_TEST_SECONDS=1 tested testing/slow; same testing/slow.out
-for t in alias text page same names own_request own_row fetch forms answers params rules refs events own moves lists numbers tries; do tested testing/$t; same testing/$t.out; done
+for t in alias text page same names own_request own_row fetch forms answers params rules inside refs events own moves lists numbers tries; do tested testing/$t; same testing/$t.out; done
 "$zepto" test ../examples/polls > "$tmp/got" 2>&1 || { echo "FAIL the tests of examples/polls"; cat "$tmp/got"; bad=1; }
 # the same through LLVM: the module is written everywhere, and compiled where clang is
 lib=$(python3 -c 'import os, sys; print(os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1]))))' "$zepto")/lib/zepto # it may be a link
@@ -199,6 +199,7 @@ try 20 python3 web/test_schema_cases.py "$zepto"
 try 20 python3 web/test_schema.py "$zepto" 1 8
 try 20 python3 web/test_migrate_place.py "$zepto"
 try 20 python3 web/test_rename_unique.py "$zepto"
+try 20 python3 web/test_old_rules.py "$zepto"
 mark "changed tables"
 
 fi

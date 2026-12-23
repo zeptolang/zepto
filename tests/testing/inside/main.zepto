@@ -1,0 +1,112 @@
+# The rules inside sets, enums and tuples for all that comes in over HTTP and for the rows of tables.
+type Role = str("admin" | "member")
+type Small = int(1..3)
+
+enum Kind { Plain, Level(n: Small), Pair(Small, str) }
+
+table Person {
+    name: str
+    roles: {Role} = {"member"}
+    kind: Kind = Plain
+    at: (Small, str) = (1, "")
+}
+
+struct New {
+    name: str
+    roles: {Role} = {}
+    kind: Kind = Plain
+    at: (Small, str) = (1, "")
+}
+
+struct Mail { kinds: {str: Kind} = {}, sets: [{Small}] = [] }
+
+route POST "/people" (body: New) -> 201 int {
+    return Person.add(name=body.name, roles=body.roles, kind=body.kind, at=body.at).id
+}
+
+route PATCH "/people/{id}" (id: int, body: partial New) -> str {
+    let p = Person.get(id) ?? fail(404, "no such person")
+    body.apply(p)
+    return str((p.roles, p.kind, p.at))
+}
+
+route POST "/one" (kind: Kind = body, roles: {Role} = body) -> str {
+    return str((kind, roles))
+}
+
+route POST "/mail" (body: Mail) -> int {
+    return len(body.kinds)
+}
+
+route POST "/raw" (req: Request) -> int {
+    let kinds: [Kind] = parse_json(req.text())
+    return len(kinds)
+}
+
+route GET "/list" (role: Role = "member", n: Small? = none) -> str {
+    return str((role, n))
+}
+
+fn show(method: str, path: str, body: str) {
+    let r = call(method, path, body=body, headers={"Content-Type": "application/json"})
+    print(f"{method} {path} {body}\n    {r.status} {r.body}")
+}
+
+test "bodies" {
+    for b in ["{\"name\": \"a\", \"roles\": [\"admin\"], \"kind\": {\"Level\": {\"n\": 3}}, \"at\": [3, \"x\"]}", "{\"name\": \"b\", \"roles\": [\"admin\", \"boss\"]}", "{\"name\": \"b\", \"kind\": {\"Level\": {\"n\": 4}}}", "{\"name\": \"b\", \"kind\": {\"Pair\": [0, \"x\"]}}", "{\"name\": \"b\", \"at\": [4, \"x\"]}"] {
+        show("POST", "/people", b)
+    }
+    for b in ["{\"roles\": [\"member\"]}", "{\"roles\": [\"boss\"]}", "{\"kind\": {\"Level\": {\"n\": 0}}}", "{\"at\": [9, \"\"]}", "{\"kind\": \"Plain\"}"] {
+        show("PATCH", "/people/1", b)
+    }
+    show("POST", "/one", "{\"kind\": \"Plain\", \"roles\": [\"boss\"]}")
+    show("POST", "/one", "{\"kind\": {\"Level\": {\"n\": 9}}, \"roles\": []}")
+    show("POST", "/one", "{\"kind\": {\"Level\": {\"n\": 1}}, \"roles\": [\"admin\"]}")
+    show("POST", "/mail", "{\"kinds\": {\"a\": \"Plain\", \"b\": {\"Level\": {\"n\": 9}}}}")
+    show("POST", "/mail", "{\"sets\": [[1], [2, 7]]}")
+    show("POST", "/mail", "{\"kinds\": {\"a\": \"Plain\"}, \"sets\": [[1], [2]]}")
+    show("POST", "/raw", "[\"Plain\", {\"Level\": {\"n\": 9}}]")
+    show("POST", "/raw", "[\"Plain\", {\"Level\": {\"n\": 2}}]")
+    print(len(Person))
+}
+
+test "queries" {
+    for q in ["role=admin&n=3", "role=boss", "n=4"] {
+        let r = call("GET", "/list?" + q)
+        print(q, r.status, r.body)
+    }
+}
+
+test "rows" {
+    let p = Person.add(name="a")
+    for f in [() => {
+        let q = Person.add(name="b", roles={"boss"})
+    }, () => {
+        let q = Person.add(name="b", kind=Level(4))
+    }, () => {
+        let q = Person.add(name="b", at=(0, ""))
+    }, () => {
+        p.roles.add("boss")
+    }, () => {
+        p.roles = {"admin", "boss"}
+    }, () => {
+        p.kind = Pair(7, "")
+    }, () => {
+        p.at = (7, "")
+    }] {
+        try {
+            f()
+            print("NOT REFUSED")
+        } catch e {
+            print(e)
+        }
+    }
+    p.roles.add("admin")
+    p.kind = Pair(3, "")
+    p.at = (3, "")
+    print(len(Person), sorted(p.roles), p.kind, p.at)
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

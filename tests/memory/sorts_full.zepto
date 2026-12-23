@@ -1,0 +1,62 @@
+# A service that sorts when its memory is full of other things (sorts.py). The list of the request is then made by a collection and is
+# not among what was alive after it, so it is hard to say what the request holds. A route that may wait has a stack of its own.
+table Item { key: int, note: str }
+
+let kept: [str] = []
+
+struct Rnd {
+    s: int
+
+    fn next(self) -> int {
+        self.s = (self.s * 1103515245 + 12345) % 2147483648
+        return self.s
+    }
+}
+
+fn ints(n: int, wait: float) -> int {
+    let r = Rnd(n)
+    let xs: [int] = []
+    for i in range(n) {
+        xs.append(r.next() * 977 - 1000000)
+    }
+    if wait > 0.0 { sleep(wait) }
+    xs.sort()
+    let last = xs[0]
+    for x in xs {
+        if x < last { return -1 }
+        last = x
+    }
+    return 0
+}
+
+route GET "/sort" (n: int, junk: int, wait: float) -> int {
+    let sum = 0
+    for i in range(junk) {
+        let s = str(i % 10) * 1000
+        sum += len(s)
+    }
+    return sum + ints(n, wait)
+}
+
+route POST "/keep" (kb: int) -> int {
+    for i in range(kb) {
+        kept.append("k" * 1000)
+    }
+    return len(kept)
+}
+
+route POST "/forget" () -> int {
+    kept.clear()
+    return 0
+}
+
+route POST "/fill" (n: int, size: int) -> int {
+    for i in range(n) {
+        Item.add(key=i, note="n" * size)
+    }
+    return len(Item)
+}
+
+fn main() {
+    serve(port=int(args()[0]), data=args()[1])
+}

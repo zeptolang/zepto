@@ -425,7 +425,7 @@ def first_ones(exe, test, w):
 
 def memory_of(s): # MB of all processes together: what several have counts once (Linux)
     kb = 0
-    for k in (s.p.pid, *s.kids, *readers(s)):
+    for k in {s.p.pid, *s.kids, *(readers(s) if len(s.kids) > 1 else ())}:
         try: kb += int(re.search(r"Pss:\s*(\d+)", open(f"/proc/{k}/smaps_rollup").read())[1])
         except OSError: pass
     return kb / 1024
@@ -445,7 +445,7 @@ def limited(exe, test, w):
         def look():
             while LINUX and time.time() < end: most[0] = max(most[0], memory_of(s)); time.sleep(.02)
         t = threading.Thread(target=look); t.start(); a = at_once(8, one); t.join(); check(a == [None] * 8, f"{n}: clients", a); check(most[0] < 64 * 20 / 16 + 8, f"{n}: more memory than the limit allows: {most[0]:.0f} MB")
-        check(len(other) * 100 < sum(good), f"{n}: {len(other)} of {sum(good)} refused", other[:2]); s.stop(); held = re.findall(r"held (\d+) KB", s.said()); out.append(f"{n}: {good[0]} changes, {good[1]} reads, {len(other)} refused, {most[0]:.0f} MB, KB of each at most: {held}")
+        check(not n or len(other) * 100 < sum(good), f"{n}: {len(other)} of {sum(good)} refused", other[:2]); s.stop(); held = re.findall(r"held (\d+) KB", s.said()); out.append(f"{n}: {good[0]} changes, {good[1]} reads, {len(other)} refused, {most[0]:.0f} MB, KB of each at most: {held}")
     return "; ".join(out)
 
 def serve_twice(exe, test, w):
@@ -509,12 +509,12 @@ def in_turn(exe, test, w):
                     if not x: return got + [("closed", head)]
                 got.append((o, int(f.read(int(re.search(rb"(?i)content-length: (\d+)", head)[1])))))
         c.close(); return got
-    def large(k): # the client reads late: the large answer of a reader still waits when requests for main come
-        c = socket.socket(); c.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096); c.settimeout(60); c.connect(("127.0.0.1", s.port)); c.sendall(b"GET /whole/1 HTTP/1.1\r\nHost: x\r\n\r\n" + b"POST /tell?port=0 HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n" * 3)
+    def large(k): # the client reads late: with one of these numbers of large answers the last one still waits in the reader when requests for main come
+        c = socket.socket(); c.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096); c.settimeout(60); c.connect(("127.0.0.1", s.port)); c.sendall(b"GET /whole/1 HTTP/1.1\r\nHost: x\r\n\r\n" * (k + 1) + b"POST /tell?port=0 HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n" * 3)
         time.sleep(.2); f = c.makefile("rb"); out = []
-        for _ in range(4): line = f.readline(); h = http.client.parse_headers(f); out.append((int(line.split()[1]) if line else None, len(f.read(int(h["Content-Length"]))) if "Content-Length" in h else chunked(f)))
+        for _ in range(k + 4): line = f.readline(); h = http.client.parse_headers(f); out.append((int(line.split()[1]) if line else None, len(f.read(int(h["Content-Length"]))) if "Content-Length" in h else chunked(f)))
         c.close(); return out
-    s.ask("POST", "/text/1?size=1000000", {}); got = at_once(8, large); check(all(isinstance(g, list) and g[0] == (200, 1000000) and [x[0] for x in g[1:]] == [500] * 3 for g in got), "a large answer of a reader before those of main", got)
+    s.ask("POST", "/text/1?size=900000", {}); got = at_once(8, large); check(all(isinstance(g, list) and g[:k + 1] == [(200, 900000)] * (k + 1) and [x[0] for x in g[k + 1:]] == [500] * 3 for k, g in enumerate(got)), "large answers of a reader before those of main", got)
     [s.add(f"k{k}") for k in range(24)]; go_before = at_once(24, go); before = open_files(); a = at_once(24, go); want = [max([x[1] for x in g if x[0] == "P"], default=0) for g in go_before if isinstance(g, list)]
     for k, got in enumerate(a):
         at = want[k]

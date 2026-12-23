@@ -140,6 +140,7 @@ typedef struct Route {
     RouteDef *d;
     List *parts; // of Str *
     i64 left, skipped, here; // webwork.h: how often a reader could not answer it, one after the other
+    bool large;               // once a reader had no memory for it
 } Route;
 
 static Route *routes;
@@ -847,6 +848,7 @@ typedef struct Conn {
     i64 whole;          // the body of the request whose route waits
     i64 pass;           // the next request is for another process, from 1 on (webwork.h)
     bool must;          // it is for main and nobody else
+    bool no_room;       // because a reader had no memory for the route
 } Conn;
 
 typedef struct WaitSlot {
@@ -922,6 +924,7 @@ struct Coro {
     PwRun run, *pw_run; // what the runs of the route have hashed (password.h)
     bool left;          // the run has been thrown away for a hash
     bool not_here;      // or because only main can do it
+    bool no_room;       // or because there was no memory for it here
     bool seen;          // rt_seen
     Coro *hash_next;    // in the queue of those that wait for a hash
     i64 losses; // rt_data_losses() when the run began: data_gone
@@ -2529,7 +2532,7 @@ static bool no_room(Conn *c) { // before and after more of it is read
 }
 
 static void last_words(Conn *c);
-static _Noreturn void web_not_here(void); // webwork.h
+static _Noreturn void web_not_here(bool room); // webwork.h
 static bool elsewhere(Conn *c, Route *r, bool body);
 
 struct Error {
@@ -3299,7 +3302,7 @@ static bool serve_one(Conn *c) {
     c->active = co;
     coro_enter(co);
     if (co->done) {
-        bool not_here = co->not_here;
+        bool not_here = co->not_here, no_room = co->no_room;
         coro_reap(co);
         if (!not_here) {
             if (workers_n) r->left = 0, workers_did(DID_ANSWER);
@@ -3307,7 +3310,7 @@ static bool serve_one(Conn *c) {
         }
         r->left++, workers_did(DID_LEAVE);
         c->at = before.at, c->served = before.served, c->last_post = before.last_post, c->t0 = before.t0, c->idle_at = before.idle_at;
-        c->pass = 1, c->must = true;
+        c->pass = 1, c->must = true, c->no_room = no_room, r->large |= no_room;
         return false;
     }
     // Route suspended (rt_wait / sleep / send): freeze pipelining on c until it finishes.

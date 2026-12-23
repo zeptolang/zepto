@@ -22,8 +22,8 @@ static void poll_peer(i64 i, bool add) {
 }
 
 // The run goes on in main, from its start. Nobody has seen anything of this one, because a reader's routes change nothing.
-static _Noreturn void web_not_here(void) {
-    coro_cur->left = coro_cur->not_here = true;
+static _Noreturn void web_not_here(bool room) {
+    coro_cur->left = coro_cur->not_here = true, coro_cur->no_room = room;
     leave_route();
 }
 
@@ -37,24 +37,29 @@ static bool always(void) { // in tests: every request that a reader may answer g
 #endif
 }
 
+// A route for which a reader once had no memory: only when there is as much as one request may hold. Else it would fail there again, and what
+// it takes meanwhile is missing here.
+static bool too_large(Route *r) { return r->large && rt_held + rt_limit_one > rt_limit; }
+
 // Of a request whose head has come: does another process answer it? Then c->pass says which one (from 1 on).
 static bool elsewhere(Conn *c, Route *r, bool body) {
     if (!r && !body) return false;
     bool reads = r && (r->d->reads & ROUTE_READS) && !body;
     if (worker_me) {
         // A route that has been left three times in a row goes to main at once, but for one try in 64
-        if (reads && (r->left < 3 || !(++r->skipped & 63))) return false;
+        if (reads && !too_large(r) && (r->left < 3 || !(++r->skipped & 63))) return false;
         c->pass = 1, c->must = reads;
         return true;
     }
     if (c->must) { // a reader could not
-        c->must = false;
-        if (r) r->here = 64;
+        if (r) r->here = 64, r->large |= c->no_room;
+        c->must = c->no_room = false;
         return false;
     }
     // main answers itself what is there when it has nothing else to do: that is cheaper than giving it away
     if (!reads || shutting || c->qhead || c->out.n || (turn_events < 2 && !always())) return false;
     if (r->here) return r->here--, false;
+    if (too_large(r)) return false;
     i64 to = workers_reader();
     if (to) c->pass = 1 + to;
     return to != 0;
@@ -63,7 +68,7 @@ static bool elsewhere(Conn *c, Route *r, bool body) {
 // Its answers are written: the connection goes to the other process, with what has been read of the next request.
 static void pass_on(Conn *c) {
     Msg m = {.kind = MSG_CONN, .n = c->in.n - c->at, .served = c->served, .t0 = c->t0,
-             .flags = (c->last_post ? CONN_POSTED : 0) | (c->must ? CONN_MUST : 0)};
+             .flags = (c->last_post ? CONN_POSTED : 0) | (c->must ? CONN_MUST : 0) | (c->no_room ? CONN_ROOM : 0)};
     if (L) sc(21, 0, poll_fd, 2, c->fd, 0, 0, 0); // EPOLL_CTL_DEL
     else {
         i64 e[8];
@@ -88,7 +93,7 @@ static void conn_filled(void *p) {
     Conn *c = p;
     const Msg *m = taken_now.m;
     c->served = m->served, c->t0 = m->t0;
-    c->last_post = m->flags & CONN_POSTED, c->must = m->flags & CONN_MUST;
+    c->last_post = m->flags & CONN_POSTED, c->must = m->flags & CONN_MUST, c->no_room = m->flags & CONN_ROOM;
     buf_add(&c->in, taken_now.p, m->n);
 }
 

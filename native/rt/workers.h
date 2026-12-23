@@ -26,9 +26,9 @@ void workers_end(void);  // main: ends those that are left. Then all are gone, a
 void workers_hello(void); // a reader: waits until main knows it. Before that it holds no version: if the template died now, nobody would take that back
 
 // In a reader, while a route runs: throws the run away, and main runs the route. For what only one process can do right. Otherwise 0.
-extern void (*rt_not_here)(void); // gc.c
+extern void (*rt_not_here)(bool room); // gc.c. room: because there was no memory for it
 static inline void only_in_main(void) {
-    if (rt_not_here) rt_not_here();
+    if (rt_not_here) rt_not_here(false);
 }
 
 // The clock. A look at it tells a range: a second (now) or a millisecond (now_ms). All runs have an order: who is on version v comes before the
@@ -61,12 +61,12 @@ i64 workers_reader(void); // main: the reader with the fewest, or 0 if there is 
 
 // Messages. For main, 0 is the template and 1 to workers_n - 1 are the readers; for a reader, 0 is main.
 enum { MSG_CONN = 1, MSG_STOP, MSG_READER, MSG_HELLO, MSG_ROOM, MSG_TOOK };
-enum { CONN_POSTED = 1, CONN_MUST = 2 };
+enum { CONN_POSTED = 1, CONN_MUST = 2, CONN_ROOM = 4 };
 typedef struct Msg {
     i64 kind, n; // n bytes come with it
     i64 who;     // MSG_READER: the socket to this reader comes with it. MSG_TOOK: so many descriptors have arrived
     i64 served, t0, flags; // MSG_CONN: what web.c knows of the connection that comes with it. CONN_POSTED: the last request was a POST;
-                           // CONN_MUST: main runs the next route itself
+                           // CONN_MUST: main runs the next route itself; CONN_ROOM: because a reader had no memory for it
 } Msg;
 
 i64 peer_fd(i64 i);          // -1: there is none

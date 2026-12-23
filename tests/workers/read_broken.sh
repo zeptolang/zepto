@@ -42,9 +42,7 @@ try "each process has its own hashes" tokens map.c '    if (!seed[1]) make_seed(
 try "what has been read of the next request is lost" in_turn webwork.h '.n = c->in.n - c->at' '.n = 0'
 try "a connection leaves before its answers are written" in_turn web.c 'if (open && c->pass && !c->out.n)' 'if (open && c->pass)'
 try "a request that a reader has left is not read again" clocks web.c '        c->at = before.at, c->served' '        c->served'
-try "a reader goes on with a route that only main can do" clocks webwork.h '    coro_cur->left = coro_cur->not_here = true;
-    leave_route();' '    coro_cur->left = true;
-    leave_route();'
+try "a reader goes on with a route that only main can do" clocks webwork.h '    coro_cur->left = coro_cur->not_here = true,' '    coro_cur->left = true,'
 try "main gives back what a reader could not do" clocks webwork.h '    if (c->must) { // a reader' '    if (0) { // a reader'
 try "a request that changes something runs in a reader" in_turn webwork.h 'bool reads = r && (r->d->reads & ROUTE_READS) && !body;' 'bool reads = r != 0;'
 try "readers go on without main" main_killed workers.c 'if (slots[i].pid) sys_call(129, 37, slots[i].pid, 9, 0, 0, 0, 0);' ';'
@@ -62,11 +60,11 @@ try "descriptors stay open after they were sent" in_turn workers.c '    if (rt_o
 try "the second service has the readers of the first" serve_twice web.c '    if (workers_n) workers_end();
 ' ''
 try "main does not say what it has told" clocks workers.c '    if (!worker_me) return atomic_store_explicit(&words[0].told, least, memory_order_release);' '    if (!worker_me) return clock_done();'
-try "a version does not say when it was published" clocks workers.c '    return now < least ? now : least;' '    return least;'
+try "a version does not say when it was published" clocks workers.c '    return now < least ? now : least;' '    return now ? least : 0;'
 try "a reader tells every time" clocks workers.c '    if (most > least || first > told || first > view_latest()) only_in_main();' '    (void)told;'
 try "a reader looks only at what main tells now" clocks workers.c 'first > told || first > view_latest()' 'first > told'
 try "a reader tells times that have no moment in common" clocks workers.c 'most > least || ' ''
-try "a reader without memory refuses the request itself" limited gc.c 'if (rt_not_here && !saying) rt_not_here();' ';'
+try "a reader without memory refuses the request itself" limited gc.c 'if (rt_not_here && !saying) since_gc = rt_limit, rt_not_here(true);' ';'
 try "readers do not hear that main needs memory" limited webwork.h '        else if (m.kind == MSG_ROOM) memory_gave(m.who);
 ' ''
 try "what the others hold does not count" limited workers.c '    rt_held += others;
@@ -74,5 +72,7 @@ try "what the others hold does not count" limited workers.c '    rt_held += othe
 '
 try "an answer that waits keeps the memory of its request" limited web.c '                rt_arena_end(arena), arena = -1;
 ' ''
+try "main refuses before it asks the others for room" limited gc.c 'if (too_little() && rt_others) rt_others(true);' ';'
+try "a route that found no room goes to a reader again and again" limited webwork.h 'return r->large && rt_held + rt_limit_one > rt_limit;' 'return r->large && false;'
 seq "$n" | xargs -P "${JOBS:-3}" -n 1 sh tests/workers/read_broken.sh "$zc" one "$t" > "$t/found"
 sort "$t/found"; [ $bad = 0 ] && [ "$(grep -c "^caught: " "$t/found")" = "$n" ] && echo "ALL $n CAUGHT" || { echo "SOME NOT CAUGHT"; exit 1; }

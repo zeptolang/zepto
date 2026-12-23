@@ -126,20 +126,18 @@ static void add_others(void) {
 
 static void ask_readers(void) {
     static i64 not_before;
-    i64 now = rt_now(), want = 0;
-    if (now < not_before) return;
+    i64 want = 0, gave = 0;
+    if (rt_now() < not_before) return;
     bool was = rt_reserve(true); // a message may need a few bytes
     asks++;
     for (i64 i = 1; i < workers_n; i++)
         if (peer_fd(i) >= 0 && atomic_load_explicit(&words[i].held, memory_order_relaxed) > 1 << 19) want++, peer_send(i, &(Msg){.kind = MSG_ROOM, .who = asks}, -1, 0);
     rt_reserve(was);
-    for (i64 k = 0; want && k < 50; k++) { // who is in a route does not hear it before that ends
-        rest(100);
-        i64 gave = 0;
+    for (i64 k = 0; gave < want && k < 100; k++) { // who is in a route does not hear it before that ends
+        rest(100), gave = 0;
         for (i64 i = 1; i < workers_n; i++) gave += atomic_load_explicit(&words[i].gave, memory_order_acquire) == asks;
-        if (gave >= want) break;
     }
-    not_before = rt_now() + (want ? 20000000 : 0); // main does nothing else meanwhile
+    if (gave < want) not_before = rt_now() + 100000000; // it is a long one, and main does nothing else meanwhile
 }
 
 static void memory_look(bool ask) {

@@ -157,11 +157,11 @@ void rt_gc_init(u8 *globals, u8 *globals_end, u8 *rtdata, u8 *rtdata_end, void *
 
 // --- the limit for memory (limit.c) ---
 
-void (*rt_not_here)(void); // workers.h
+void (*rt_not_here)(bool room); // workers.h
 
 static _Noreturn void oom(bool limit) { // because of the limit, or the system has no more
     static Str last;
-    if (rt_not_here && !saying) rt_not_here(); // main has the last word: the others give back what they can when it asks
+    if (rt_not_here && !saying) since_gc = rt_limit, rt_not_here(true); // main has the last word. What the route has here is garbage from now on
     if (saying) { // not even for the text
         saying = false, last = (Str){13, (const u8 *)"out of memory"};
         fail(&last);
@@ -313,6 +313,7 @@ static u8 *take(u64 n, int state, int cls, int kind, Arena **out, u64 *page) {
             if (!fits(ARENA_BYTES)) { // look again after a collection, and after free pages have gone back to the system
                 if (tried == 0 && !worn()) {
                     collect(0);
+                    if (too_little() && rt_others) rt_others(true); // before anything is refused, they give back what they do not need
                     if (too_little()) oom(true);
                 } else if (tried <= 1) release(), tried = 1;
                 else oom(true);

@@ -238,6 +238,25 @@ static void only_separators(void) {
     }
 }
 
+// y in s.lower(), without that text. low is the text; x is looked for as well, whatever it is.
+static void in_lower(Str *s, Str *low, Str *x) {
+    what = "in small letters", check(strHasLower(s, x) == (slow_find(low, x, 0) >= 0), s, x);
+    i64 m = rnd(3) ? (i64)rnd(9) : a_length(), n = low->len;
+    if (m > n) m = n;
+    // A piece of it, most often its end, and the same with one byte changed, or with a large letter: that is never there.
+    u8 *q = rnd(3) ? wall[2] - m : wall[2] - room;
+    memcpy(q, low->p + (rnd(3) ? (i64)rnd((u64)(n - m) + 1) : n - m), (size_t)m);
+    Str y = {m, q};
+    what = "a piece in small letters", check(strHasLower(s, &y) == 1, s, &y);
+    if (m == 0) return;
+    u8 *c = q + rnd((u64)m), was = *c;
+    *c ^= (u8)(1u << rnd(8));
+    what = "a piece with another byte in small letters", check(strHasLower(s, &y) == (slow_find(low, &y, 0) >= 0), s, &y);
+    if (was < 'a' || was > 'z') return;
+    *c = (u8)(was - 32);
+    what = "a large letter in small letters", check(strHasLower(s, &y) == 0, s, &y);
+}
+
 static void one(void) {
     Str hs, hx, *s = text(&hs, 0, a_length()), *x = &hx;
     const u8 *p = s->p;
@@ -359,6 +378,7 @@ static void one(void) {
             w += encode(up ? to_upper(r) : to_lower(r), want + w);
         }
         what = up ? "upper" : "lower", check(is(up ? str_upper(s) : str_lower(s), want, w), s, 0);
+        if (!up) in_lower(s, &(Str){w, want}, x);
     }
     // bytes and back
     {

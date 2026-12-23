@@ -394,8 +394,7 @@ fn route_param_arg(g: NG, a: RouteArg, args: [int], params: [Param]) -> NVal {
 fn is_request_expr(g: NG, x: Expr) -> bool {
     let k = expr_key(x)
     if k not in g.syn and k not in g.c.types_at and g.convs_of(x) == none { return false }
-    let t = g.vty(x)
-    return t.k == KStruct and t.sdecl!.name == "Request"
+    return is_own(g.vty(x), "Request")
 }
 
 # reads_body reports whether f or anything it calls reads req.body.
@@ -594,7 +593,7 @@ fn bind_route(g: NG, i: int, r: RouteDecl, rf: FnDecl) {
         a = g.rt("web_answer", ty_int, [g.konst(status), g.str("text/html; charset=utf-8"), res, g.konst(0)])
     } elif ret.k == KStr {
         a = g.rt("web_answer", ty_int, [g.konst(status), g.str("text/plain; charset=utf-8"), res, g.konst(0)])
-    } elif ret.k == KStruct and ret.sdecl!.name == "Response" and ret.sdecl!.pos.line == 0 {
+    } elif is_own(ret, "Response") {
         let sd = ret.sdecl!
         let fld = (n: str) => g.load(res, 8 * field_index(sd, n), ty_int).r
         a = g.rt("web_answer", ty_int, [fld("status"), fld("type"), fld("body"), fld("headers")])

@@ -169,6 +169,7 @@ struct Checker {
     busy: [LetPat] = []  # global variables whose first value is being checked
     cur: Pos? = none  # where the innermost of them is declared
     early: bool = false  # functions are not checked yet
+    in_prelude: bool = false  # in a function of the prelude: `len` there is the built-in one, also if the program has its own
     let_of: {str: Stmt} = {}  # the declaration of each global variable, by the id of its Sym
     hint: fn(str) -> str = (name: str) => ""
     last_field_owner: Type? = none  # the type of x in the last x.name that was checked
@@ -248,6 +249,7 @@ struct Checker {
             if s != none { return s }
         }
         let s = self.scopes[0].get(name)
+        if self.in_prelude and s != none and (s.decl == none or not s.decl!.prelude) { return none }
         if not self.early { return s }
         # While the first values of globals and the default values are checked, a global variable may be one
         # that is declared further down, and not checked yet.
@@ -561,7 +563,9 @@ struct Checker {
         for q in f.params {
             q.sym = self.define(q.name, q.pos, q.t!)
         }
+        self.in_prelude = f.prelude or f.pos.file < 0
         self.body(f.body, ft.ret!, f"`{f.name}`")
+        self.in_prelude = false
         self.pop()
         self.fn_ctx = saved
         self.non_none = nn

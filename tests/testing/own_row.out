@@ -1,0 +1,4 @@
+ok    main.zepto:20  a table named Request
+    > [70, 70] 404
+1 test, 0 failed
+exit 0

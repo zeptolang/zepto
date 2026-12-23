@@ -172,7 +172,7 @@ fn route(c: Checker, r: RouteDecl) {
         let by = c.lookup(is_param_ident(q.def))
         let t = if by != none and by.decl != none { c.result_typ(q.te) } else { c.typ(q.te) }  # `k: void = staff`
         q.t = t
-        binds.append(if q.name in in_path { "path" } elif is_param_ident(q.def) == "body" and c.lookup("body") == none { "field" } elif is_param_ident(q.def) != "" and c.lookup(is_param_ident(q.def)) != none and c.lookup(is_param_ident(q.def))!.decl != none { "call" } elif t.k == KStruct and t.sdecl!.name == "Request" { "req" } elif is_upload(if t.k == KOpt { t.elem() } else { t }) { "upload" } elif q.name == "body" { "body" } else { "query" })
+        binds.append(if q.name in in_path { "path" } elif is_param_ident(q.def) == "body" and c.lookup("body") == none { "field" } elif is_param_ident(q.def) != "" and c.lookup(is_param_ident(q.def)) != none and c.lookup(is_param_ident(q.def))!.decl != none { "call" } elif is_own(t, "Request") { "req" } elif is_upload(if t.k == KOpt { t.elem() } else { t }) { "upload" } elif q.name == "body" { "body" } else { "query" })
         let inner = if t.k == KOpt { t.elem() } else { t }
         let simple = inner.k in [KInt, KStr, KBool, KFloat, KErr]
         let id = is_param_ident(q.def)
@@ -191,7 +191,7 @@ fn route(c: Checker, r: RouteDecl) {
             if fill(c, r, i, ident_pos(q.def), in_path, used) and not unify(f.t!.ret!, t) {
                 c.err(q.pos, "", f"`{q.name}` should be {t.str()}, but `{id}` returns {f.t!.ret!.str()}")
             }
-        } elif t.k == KStruct and t.sdecl!.name == "Request" {} elif is_upload(inner) {
+        } elif is_own(t, "Request") {} elif is_upload(inner) {
             if q.def != none {
                 c.err(q.pos, f"write `{q.name}: Upload?` for a file that may be left out", "a file has no default")
             }
@@ -223,7 +223,7 @@ fn route(c: Checker, r: RouteDecl) {
         ret = c.result_typ(r.ret)
     }
     let k = prune(ret)
-    if k.k != KVoid and k.k != KHtml and not (k.k == KStruct and k.sdecl!.name == "Response") {
+    if k.k != KVoid and k.k != KHtml and not is_own(k, "Response") {
         let m = jsonable(ret, false, [])
         if m != "" { c.err(type_pos(r.ret!), "", m) }
     }
@@ -910,10 +910,15 @@ fn expr_value_returns(e: Expr) -> [Pos] {
 
 # --- services: outgoing requests, browser state, uploads ---
 
-# is_upload tells the Upload of the prelude from a struct of the program with that name.
-fn is_upload(x: Type) -> bool {
+# is_own tells Request, Response and Upload of the language (add_prelude: they stand in line 0) from a struct of the
+# program with that name.
+fn is_own(x: Type, name: str) -> bool {
     let t = prune(x)
-    return t.k == KStruct and t.sdecl!.name == "Upload" and t.sdecl!.pos.line == 0 and t.sdecl!.pos.col == 0 and t.sdecl!.pos.file == 0
+    return t.k == KStruct and t.sdecl!.name == name and t.sdecl!.pos.line == 0
+}
+
+fn is_upload(x: Type) -> bool {
+    return is_own(x, "Upload")
 }
 
 # service_builtin checks the built-in functions behind outgoing requests, their fakes and browser state; none for other names.
@@ -1030,7 +1035,7 @@ fn fill(c: Checker, r: RouteDecl, i: int, pos: Pos, in_path: {str: bool}, used: 
             if left < 0 and r.params[j].name == p.name { left = j }
         }
         let a = RouteArg(p, "")
-        if t.k == KStruct and t.sdecl!.name == "Request" {
+        if is_own(t, "Request") {
             a.kind = "req"
         } elif left >= 0 {
             a.kind = "param"

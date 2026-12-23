@@ -6,6 +6,7 @@ zc=$(realpath "$1"); only=$2; cd "$(dirname "$0")/../.." || exit 1
 here=$(pwd); export ZEPTO_WORKERS=1; ulimit -c 0
 limits() { # FOLDER PORT: the memory limit, with the runtime as it is: the other one collects so often that this shows little
     "$zc" build tests/memory/limit -o "$1/limit" --rt "$1/plain.elf" --tls native/rt/tls_arm64.elf || exit 1
+    timeout 400 python3 tests/workers/same.py "$zc" "$1/plain.elf" --only full > "$1/out" 2>&1 || return $?
     for a in fill holes; do timeout 400 python3 tests/memory/limit.py "$1/limit" --port "$2" --dir "$1" --only $a > "$1/out" 2>&1 || return $?; done
 }
 runs() { # RUNTIME FOLDER PORT: 0: nothing is found; 1: something is; 124: the time was up
@@ -40,18 +41,20 @@ PY
 if [ -z "$only" ]; then
     mkdir "$t/good" && sh tests/workers/view.sh rt "$t/good/check.elf" > /dev/null && HOOKS="$t/good/plain.elf" sh native/rt/build.sh > /dev/null && cp native/rt/tls_arm64.elf "$t/good" && runs "$t/good/check.elf" "$t/good" 8000 && echo "without a mistake: ok" || { echo "FAILS WITHOUT A MISTAKE"; tail -5 "$t/good/out"; exit 1; }
 fi
-try "an own row does not wait for the collector" view.c 'view_remember(t, r), view_loosen(t, r);' 'view_remember(t, r);'
-try "an own row is not remembered" view.c 'view_remember(t, r), view_loosen(t, r);' 'view_loosen(t, r);'
+try "an own row does not wait for the collector" view.c '            view_remember(t, r), view_loosen(t, r);' '            view_remember(t, r);'
+try "an own row is not remembered" view.c '            view_remember(t, r), view_loosen(t, r);' '            view_loosen(t, r);'
 try "own rows that nobody has any more are not forgotten" view.c 'view_forget(t, gone[k]);' '(void)gone;'
 try "own rows are forgotten that somebody still has" view.c 'store_dying(r - ROW_HEAD)' '(store_dying(r - ROW_HEAD) || (r[0] & 1))'
-try "a row that was dropped is lost" view.c 'return !old || commit_drop(old - ROW_AT, old[-ROW_AT]);' 'return true;'
-try "a row does not say which version has made it" view.c 'commit_drop(old - ROW_AT, old[-ROW_AT])' 'commit_drop(old - ROW_AT, w->no - 1)'
-try "the old value stays in the index" view.c 'if (old) index_cut_in(s, &x, old[c], new ? new : old);' ''
-try "a deleted row stays in the index" view.c 'if (old) index_cut_in(s, &x, old[c], new ? new : old);' 'if (old && new) index_cut_in(s, &x, old[c], new);'
+try "a row that was dropped is lost" view.c '    if (old) commit_drop(old - ROW_AT, old[-ROW_AT]);
+    return sound(s);' '    return sound(s);'
+try "a row does not say which version has made it" view.c '    if (old) commit_drop(old - ROW_AT, old[-ROW_AT]);
+    return sound(s);' '    if (old) commit_drop(old - ROW_AT, w->no - 1);
+    return sound(s);'
+try "the old value stays in the index" view.c 'if (old && sound(s)) index_cut_in(s, &x, old[c], new ? new : old);' ''
+try "a deleted row stays in the index" view.c 'if (old && sound(s)) index_cut_in(s, &x, old[c], new ? new : old);' 'if (old && new && sound(s)) index_cut_in(s, &x, old[c], new);'
 try "the number of rows is not stored" view.c 'p->n = t->n, p->last = t->last;' 'p->last = t->last;'
 try "the last id is not stored" view.c 'p->n = t->n, p->last = t->last;' 'p->n = t->n;'
-try "after the start the last id is another one" view.c '        if (p) p->last = t->last;
-' ''
+try "after the start an id is given again that a line without a row has used up" view.c ' || p->last != t->last;' ';'
 try "the view stays as it was before the commit" view.c 'if (!t->v.touched && t->v.part == p) continue;' 'if (!t->v.touched) continue;'
 try "a table that was touched in vain is not looked at" table.c '    t->v.touched = true; // also if it comes to nothing
 ' ''
@@ -78,7 +81,7 @@ try "a row that was added in vain is still remembered" table.c '            if (
             else if'
 try "the program gets shared rows out of all()" table.c 'for (i64 i = 0; view_on && i < l->len; i++) r[i] = own(t, r[i]);' '(void)t, (void)r;'
 try "a commit without memory goes on" view.c 'if (ok && commit_sound()) return w;' 'if (commit_sound() || !ok) return w;'
-try "a view that is of no use is committed" view.c 'Version *w = view_lame ? 0 : commit_begin(&s);' 'Version *w = commit_begin(&s);'
+try "a view that is of no use is committed" view.c 'for (i64 tried = 0; !view_lame; tried++) {' 'for (i64 tried = 0; true; tried++) {'
 try "a view that is of no use is looked at when a row is checked" table.c '    if (view_lame) return (Wrong){.what = NO_MEMORY};
 ' ''
 try "a line that was refused counts" table.c '        if (w) commit_undo();
@@ -94,31 +97,50 @@ try "after a failing disk the view stays" view.c '    forget_all();
     view_reset();' '    forget_all();'
 try "after a failing disk lost rows are forgotten" view.c 'if (*b >= *(u64 *)arg) commit_drop(b, *b);' '(void)b, (void)arg;'
 try "after a failing disk the view goes back to where it was heard of last" table.c '    view_synced(stored); // it may' '    (void)stored; // it may'
-try "the rows that were read at the start are not own ones" view.c '            view_remember(t, moved[k]), view_loosen' '            view_loosen'
-try "nothing is collected while the rows move" view.c 'if (shared_held() - seen >= gap) rt_gc(), store_release(), seen = shared_held();' ''
-try "the rows that have moved stay where they were" view.c '            byid_set(space_here(), &t->rows, id, 0), byid_trim(space_here(), &t->rows, id);
-' '            if (k < n - 1) byid_set(space_here(), &t->rows, id, 0);
+try "the rows of a migrate are not own ones" view.c '        view_remember(t, r), view_loosen(t, r);
+        ids_set' '        view_loosen(t, r);
+        ids_set'
+try "the rows of a migrate do not wait for the collector" view.c '        view_remember(t, r), view_loosen(t, r);
+        ids_set' '        view_remember(t, r);
+        ids_set'
+try "own rows are not forgotten before the view is on" view.c 'static void forget_dead(void) {
+' 'static void forget_dead(void) {
+    if (!view_on) return;
 '
-try "a round of the start that finds no room is not made again" view.c 'if (less > 64) return false;' 'return false;'
-try "a collection does not forget own rows while they move" view.c 'if (!view_on && !moving) return;' 'if (!view_on) return;'
+try "the own rows of the folder before stay" view.c '    forget_all(); // of another folder' '    // of another folder'
+try "what was deleted while the file is read stays" table.c 'if (!sharing || !view_has(t, id)) return;' 'if (!sharing || view_has(t, id)) return;'
+try "a row that comes again while the file is read counts twice" view.c 'next->n += (new != 0) - (old != 0);' 'next->n += new != 0;'
+try "the row before of one that comes again while the file is read is lost" view.c '            if (old) commit_drop(old - ROW_AT, old[-ROW_AT]);
+' ''
+try "the note that a row is gone is taken for a row" table.c 'if (!IS_GONE(r)) drop_values' 'drop_values'
+try "a tree is looked at after there was no memory for a node" view.c 'return s->ready(s, TREE_NODES);' 'return s != 0;'
+try "that the file of the folder before could not be written anew counts for this one" journal.c 'journal.tried = 0; // the' '// the'
 try "a route that only reads writes into the maps of shared rows" table.c 'if (view_direct && !t->v.maps) return r;' 'if (view_direct) return r;'
 try "the text of an answer that waits stays in the shared row" web.c 'a->kind = lasting(a->kind), a->body = lasting(a->body);' 'a->kind = lasting(a->kind);'
 try "the type of an answer that waits stays in the shared row" web.c 'a->kind = lasting(a->kind), a->body = lasting(a->body);' 'a->body = lasting(a->body);'
 try "the headers of an answer that waits stay in the shared row" web.c '(u64)lasting((Str *)map_val(a->headers, j))' '(u64)map_val(a->headers, j)'
 try "the limit: tables that grow go on to its end" view.c 'if (part < end) shared_most(part);' ''
-try "the limit: tables that get smaller stop where growing ones do" view.c 'if (w || part >= end || grows(changes)) return w;' 'if (w || part >= end || !grows(changes)) return w;'
+try "the limit: tables that get smaller stop where growing ones do" view.c 'if (part < end && !grows(changes)) {' 'if (part < end && grows(changes)) {'
+try "the limit: what requests have left behind is not collected for a commit" view.c '        rt_make_room(); // what requests' '        // what requests'
+try "the limit: what reading has left behind is not collected" view.c '            rt_make_room(); // what reading' '            // what reading'
+try "the limit: a round of the start that finds no room is not made again" view.c 'if (n <= 1 && failed > 2) return false;' 'return false;'
+try "the limit: the file is read as a whole before it is shared" table.c 'if (sharing && used - unshared >' 'if (!sharing && used - unshared >'
+try "the limit: routes pay for all that the tables have for a while" view.c 'now = held < 15 * part ? held : 15 * part' 'now = held'
+try "the limit: a commit without memory does not wait for the disk" table.c 'if (view_on && !w && data_wait(&stored)) {' 'if (view_on && !w && !data_wait(&stored)) {'
+try "the limit: whole pages that are free do not make up for anything" table.c '(view_on && view_may_grow()) || ' ''
 try "the limit: no few pages more while there are holes" view.c '(store_shared_free > rt_limit / 32 ? rt_limit / 32 : 0)' '0'
-try "the limit: what has moved last at the start stays" view.c '        memset(moved, 0, sizeof moved[0] * (u64)n); // the' '        // the'
 try "the limit: the copies of a request that is over do not count as garbage" table.c 'view_reset(), rt_gc_owe(store_grown());' 'view_reset();'
-try "the limit: the start does not say how full the tables are" journal.c '    if (jproc_wanted()) say_full(path); // what' '    // what'
+try "the limit: the start does not say how full the tables are" journal.c '    say_full(path);
+    journal.fd' '    journal.fd'
 try "after serve() a change is no version" table.c 'if (!tx.first || (!line && !view_on)) {' 'if (!tx.first || !line) {'
 try "after serve() the versions wait for the disk" table.c '    if (!line) view_synced(no); // no' '    // no'
 try "after a loss the first line still counts" journal.c 'journal.lost_from + journal.header, journal.header = 0;' 'journal.lost_from;'
 try "after a loss the attempt that failed still counts" journal.c '    journal.tried = 0;
     i64 back' '    i64 back'
 try "the lines of the new file count before it has its place" journal.c '    r = sys_rename(cpath(o.path), cpath(path));' '    journal.lines = 1 + program->ntables + rows_in_tables(), r = sys_rename(cpath(o.path), cpath(path));'
-try "a second folder is read while the view is on" table.c '    view_on = false;
-' ''
+try "a second folder is read while the view is on" table.c '    view_on = sharing = false;
+' '    sharing = false;
+'
 try "the versions for a second folder do not hear what is stored" view.c 'versions_synced(SYNCS, (u64)(told = stored));' 'view_synced(stored);'
 try "what was changed after serve() is written into the next folder" table.c '    tx_commit(); // what the program' '    // what the program'
 try "a serve() that failed leaves its folder open" journal.c '    data_close(); // a serve() that' '    // a serve() that'
@@ -126,7 +148,7 @@ try "a serve() that is refused closes the folder that is open" journal.c '    ta
 ' '    data_close(), tables_opened();
 '
 try "what main has changed after serve() waits for the next disk" journal.c '    journal.done = journal.given = journal.seq, journal.moved' '    journal.moved'
-try "the lines of the folder before count for one without a file" journal.c 'journal.done = journal.given = journal.seq, journal.moved = false;' 'journal.done = journal.given = journal.seq;'
+try "the lines of the folder before count for one without a file" journal.c 'journal.moved = journal.anew = false' 'journal.anew = false'
 try "the journal process takes lines for a folder without a file" jproc.c '    P.pid = 0, P.file = 0;' '    P.pid = 0;'
 try "a folder without a file is as good as none" journal.c '        if (journal.fd < 0) journal.open = true;' '        '
 seq "$n" | xargs -P "${JOBS:-3}" -n 1 sh "$here/tests/workers/view_broken.sh" "$zc" one "$t" > "$t/found"

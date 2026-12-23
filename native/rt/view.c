@@ -105,21 +105,43 @@ static void forget_dead(void) {
 
 // --- the limit of the program ---
 
-// What the shared memory has from the system counts in it (limit.h). A commit cannot collect, so it is told before how far it may go.
+// What the shared memory has from the system counts in it (limit.h), and never goes back. So of the limit
+//   up to 14/16  the tables may grow
+//   up to 17/16  they may take pages for a while: old rows stay until the disk has the new ones
+//   from 15/16   what they have is not charged to the routes, or one busy second with full tables would leave them nothing for good
+// With the 1/16 that routes always have, all together stay below 18/16, which is what a server may have (gc.c).
+static u64 charged; // so much of store_shared is in rt_held
+
+// A commit cannot collect, so it is told before how far it may go.
 static u64 count(void) {
     extern u64 st_most_held;
-    u64 held = shared_held(), all = rt_limit + rt_limit / 8;
-    rt_held += held - store_shared, store_took += held - store_shared;
-    if (rt_held > st_most_held) st_most_held = rt_held;
-    store_shared = held, store_shared_free = held - shared_used();
-    u64 left = all > rt_held ? all - rt_held : 0;
+    u64 held = shared_held(), free = held - shared_used(), part = rt_limit / 16, now = held < 15 * part ? held : 15 * part, over = held - now;
+    rt_held += now - charged, charged = now, store_took += held - store_shared;
+    if (rt_held + over > st_most_held) st_most_held = rt_held + over;
+    store_shared = held, store_shared_free = free > over ? free - over : 0;
+    u64 left = held < 17 * part ? 17 * part - held : 0, all = rt_held + over < 18 * part ? 18 * part - rt_held - over : 0;
+    if (all < left) left = all;
     shared_most(left);
     return left;
 }
 
 void view_close(void) {
     shared_close();
-    rt_held -= store_shared, store_shared = store_shared_free = 0;
+    rt_held -= charged, charged = store_shared = store_shared_free = 0;
+}
+
+void view_clean(void) { versions_clean(), count(); }
+
+// Full tables, and the memory of the system that they have is above their part of the limit. Rows that went have left whole pages that are as good as
+// given back. How much that is takes a look at every free run: then not again before a part of it is used.
+bool view_may_grow(void) {
+    static u64 free, used;
+    for (i64 look = 0; look < 2; look++) {
+        u64 now = shared_used(), gone = now > used ? 2 * (now - used) : 0;
+        if (free > gone && rt_held - charged + store_shared <= rt_limit_grow + free - gone) return true;
+        if (!look) view_clean(), free = shared_free(), used = shared_used();
+    }
+    return false;
 }
 
 // --- the view ---
@@ -157,12 +179,16 @@ void view_reset(void) {
 
 // --- the next version ---
 
+// When there is no memory in the middle of a change of a tree, that change goes on with nodes that nobody will ever see, and the next
+// one must not even look at them (versions.c): this is asked before each.
+static bool sound(Space *s) { return s->ready(s, TREE_NODES); }
+
 // The index of the column for the row that has this id in p->rows or comes there: old and new may be 0.
 static void file(Space *s, Table *t, Part *p, i64 c, Row old, Row new) {
     Index x = {type_of(t, c), c, &p->rows, p->by[c].ids, p->by[c].mixed};
     if (old && new && rt_eq(x.d, old[c], new[c])) return;
     if (new) index_add_in(s, &x, new[c], new);
-    if (old) index_cut_in(s, &x, old[c], new ? new : old);
+    if (old && sound(s)) index_cut_in(s, &x, old[c], new ? new : old);
     p->by[c].ids = x.ids, p->by[c].mixed = x.mixed;
 }
 
@@ -181,9 +207,10 @@ static bool change(Space *s, Version *w, Rec *k) {
     if (!k->deleted && !(new = pack(t, k->r))) return false;
     for (i64 c = 0; c < t->d->ncols; c++)
         if (p->by[c].there) file(s, t, p, c, old, new);
-    byid_set(s, &p->rows, k->id, new);
-    if (!new) byid_trim(s, &p->rows, k->id);
-    return !old || commit_drop(old - ROW_AT, old[-ROW_AT]);
+    if (sound(s)) byid_set(s, &p->rows, k->id, new);
+    if (!new && sound(s)) byid_trim(s, &p->rows, k->id);
+    if (old) commit_drop(old - ROW_AT, old[-ROW_AT]);
+    return sound(s);
 }
 
 static u64 asked;
@@ -222,14 +249,19 @@ static Version *commit(Rec *changes) {
 // into the holes is only known here. While there are many, a few pages more: nodes of the trees have other sizes than the rows that
 // went. What makes the tables smaller, or no larger, needs room for a while and may go on to the end.
 Version *view_commit(Rec *changes) {
-    if (view_lame) return 0;
-    u64 end = count(), most = rt_limit_grow + (store_shared_free > rt_limit / 32 ? rt_limit / 32 : 0);
-    u64 held = rt_held - (store_held() - store_shared), part = most > held ? most - held : 0; // without the rows of this worker: they go
-    if (part < end) shared_most(part);
-    Version *w = commit(changes);
-    if (w || part >= end || grows(changes)) return w;
-    count();
-    return commit(changes);
+    for (i64 tried = 0; !view_lame; tried++) {
+        u64 end = count(), most = rt_limit_grow + (store_shared_free > rt_limit / 32 ? rt_limit / 32 : 0);
+        u64 held = rt_held - (store_held() - store_shared), part = most > held ? most - held : 0; // without the rows of this worker: they go
+        if (part < end) shared_most(part);
+        Version *w = commit(changes);
+        if (w || tried) return w;
+        if (part < end && !grows(changes)) {
+            count();
+            return commit(changes);
+        }
+        rt_make_room(); // what requests have left behind counts, too
+    }
+    return 0;
 }
 
 static bool build(Table *t, i64 c) { // an index, by a commit of its own
@@ -312,9 +344,9 @@ bool view_back(void) {
 
 // --- the start ---
 
-u64 view_size(Table *t, Row r) {
+static u64 size_here(Table *t, Row r) {
     u64 size = store_room(r - ROW_HEAD);
-    for (i64 c = 1; !IS_GONE(r) && c < t->d->ncols; c++) {
+    for (i64 c = 1; c < t->d->ncols; c++) {
         void *b = block_in(t, r, c);
         if (b) size += store_room(b);
     }
@@ -331,7 +363,7 @@ bool view_let_go(Table *t) {
         }
         view_remember(t, r), view_loosen(t, r);
         ids_set(&t->rows, id, 0), ids_trim(&t->rows, id);
-        if ((let += view_size(t, r)) > some) rt_gc(), store_release(), let = 0;
+        if ((let += size_here(t, r)) > some) rt_gc(), store_release(), let = 0;
     }
     t->n = 0;
     return true;
@@ -348,24 +380,24 @@ bool view_take(Table *t, void (*done)(Table *t, Row r)) {
         Space s;
         ByIdScan c;
         count();
-        shared_most(rt_limit > shared_held() ? rt_limit - shared_held() : 0); // with more nobody could be served
         Version *w = commit_begin(&s);
         Part *next = w ? commit_part(w, t->v.no, part_size(t)) : 0;
         byid_scan(&c, &t->rows, INT64_MIN);
         n = 0;
-        for (Row r; next && n < most && !shared_busy() && (r = (Row)byid_next(&c)); n++) {
+        for (Row r; next && n < most && sound(&s) && !shared_busy() && (r = (Row)byid_next(&c)); n++) {
             Row old = (Row)byid_get(&next->rows, (i64)r[0]), new = 0;
             if (!IS_GONE(r) && !(new = pack(t, r))) break;
             byid_set(&s, &next->rows, (i64)r[0], new);
-            if (!new) byid_trim(&s, &next->rows, (i64)r[0]);
+            if (!new && sound(&s)) byid_trim(&s, &next->rows, (i64)r[0]);
             next->n += (new != 0) - (old != 0);
             if (old) commit_drop(old - ROW_AT, old[-ROW_AT]);
         }
         if (next) next->last = t->last, w->end = (u64)told;
         else if (w) commit_undo();
-        if (!next || !commit_publish(w)) { // no room for so many at once
-            if (n <= 1 && ++failed > 3) return false;
-            most = n > 1 ? n / 2 : 1;
+        if (!next || !commit_publish(w)) {
+            if (n <= 1 && failed > 2) return false;
+            if (failed++) most = n > 1 ? n / 2 : 1; // no room for so many at once
+            rt_make_room(); // what reading has left behind counts, too
             continue;
         }
         look();

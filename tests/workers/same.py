@@ -186,12 +186,54 @@ def let_go(): # what a change replaces is given back as soon as the disk has the
     both("120 MB of changes", two("let"), lambda s: [s.run(*FIVE, o("leaf", 1, 1))] + [s.run(o("big", 1, 17000 + i % 9, s=text)) for i in range(100)] + [setattr(s, "end", lambda: mb.append((s.workers, s.mb)))])
     if len(mb) != 2 or max(mb)[1] > min(mb)[1] + 60: raise Different(f"120 MB of changes: with and without the switch it took so many MB: {mb}")
 
-def full(): # the memory is full, and what was stored then can be read again at the next start: with the switch, too, where all rows move
-    for size in (20, 3000):
-        d = two("full")[1]; env = {"ZEPTO_MEMORY": "48M"}; s = Server("new", d, 1, **env); s.run(*FIVE); n = 0
-        while n < 400 and s.run(*[o("log", s="x" * size)] * (400 if size > 999 else 5000))[0] == 200: n += 1
-        s.stop(); lines = sum(1 for l in open(d + "/tables.jsonl", "rb")); s = Server("new", d, 1, **env); one = s.run(o("last", s="p1")); code = s.stop()
-        if n < 2 or n == 400 or one[0] != 200 or code: raise Different(f"full, rows of {size}: {n} times until it was full, {lines} lines, {one}, exit code {code}\n    {s.said()}")
+def full(): # the memory is full: everything but new rows must go on, for many clients at once, too, and the next start at the same limit must work. The
+    for size, wide in ((20, False), (3000, False), (10000, True)): # rows are changed in another order than their ids; a row may have several long texts
+        d = two("full")[1]; env = {"ZEPTO_MEMORY": "48M"}; s = Server("new", d, 1, **env); s.run(*FIVE); n, some = 0, 5000 if size < 99 else 20 if wide else 100; many = some
+        def new(i): return o("wide", n=i, m=size) if wide else o("log", s="x" * size)
+        while some: # as many at once as still go
+            if s.run(*[new(n + i) for i in range(some)])[0] == 200: n += some
+            else: some //= 10
+        first, gone, again = 7 if wide else 2, "node gone" if wide else "log gone", "wide again" if wide else "log text"
+        few = many // 10 # so much fits at once, also when nearly nothing is left
+        def works(s, id): # one row in 16 goes, and there is room for some new ones
+            much = [("last", [o("last", s="p1")]), ("1 MB", [o("much", n=1 << 20)]), *[("delete", [o(gone, i) for i in range(at, min(at + few, id + n // 16))]) for at in range(id, id + n // 16, few)],
+                    ("change", [o(again, id + n // 16, m=size, s="z" * size)]), *[("new", [new(n + id + at + i) for i in range(few)]) for at in range(0, n // 64, few)]]
+            bad = [(what, a) for what, ops in much if (a := s.run(*ops))[0] != 200]
+            if bad: raise Different(f"full, rows of {size}: {n} rows, {len(bad)} of {len(much)} requests fail: {bad[0]}\n    {s.said()}")
+        works(s, first); turn = n // 16 + 1; ids = list(range(first + turn, first + n)); random.Random(size).shuffle(ids); part = min(few, 50); ids = ids[:100000]; ks = [s.conn() for _ in range(16)]
+        def change(k): return [a for at in range(k * part, len(ids), 16 * part) if (a := s.ask("POST", "/run", [o(again, i, m=size, s="y" * size) for i in ids[at:at + part]], ks[k]))[0] != 200]
+        with ThreadPoolExecutor(16) as pool: bad = sum(pool.map(change, range(16)), [])
+        if bad: raise Different(f"full, rows of {size}: {len(bad)} of {len(ids) // part} changes at the same time fail: {bad[0]}\n    {s.said()}")
+        [k.close() for k in ks]; works(s, first + turn); count = s.run(o("count")); code = s.stop()
+        for mb in range(32, 48): # with less it starts, or says that it cannot
+            try: Server("new", d, 1, ZEPTO_MEMORY=f"{mb}M").stop()
+            except Different as e:
+                if "not start (1)" not in str(e) or "the data was not changed" not in str(e): raise
+        s = Server("new", d, 1, **env); same = s.run(o("count")); works(s, first + 2 * turn); code = code or s.stop()
+        if n < many or same != count or code: raise Different(f"full, rows of {size}: {n} rows, {count}, after the start {same}, exit code {code}\n    {s.said()}")
+
+def refused(): # the tables of the next version need more memory. Whether its start has changed the file is what it says
+    d = two("refused")[1]; s = Server("old", d, 0); [s.run(*[o("log", s="x" * 20)] * 10000) for _ in range(48)]; s.stop(); was = open(d + "/tables.jsonl", "rb").read(); seen = set()
+    for mb in (32, 47, 62, 77, 92):
+        e = f"{d}.{mb}"; shutil.copytree(d, e); said = ""
+        try: Server("new", e, 1, ZEPTO_MEMORY=f"{mb}M").stop()
+        except Different as x: said = str(x)
+        same = open(e + "/tables.jsonl", "rb").read() == was; seen.add((bool(said), same)); shutil.rmtree(e)
+        if said and ("not start (1)" not in said or ("the data was not changed" in said) != same): raise Different(f"refused with {mb} MB, the file is as before: {same}: {said}")
+    if not {(True, True), (False, False)} <= seen: raise Different(f"refused: this is no test: {seen}")
+
+def tried(): # the first folder cannot be written anew. That says nothing about the second one, whose file is mostly history
+    a, b = two("tried")
+    if os.geteuid() == 0: raise Different("tried: this is no test: root can write everything")
+    for w in (0, 1):
+        x, y = f"{a}/{w}", f"{b}/{w}"; os.mkdir(x), os.mkdir(y); s = Server("new", y, w); s.ask("POST", "/set?n=1"); s.p.kill(); s.stop(); last = open(y + "/tables.jsonl", "rb").readlines()[-1]
+        open(y + "/tables.jsonl", "ab").write(last * 1300); s = Server("new", x, w, more=[y]); s.run(*FIVE); os.chmod(x, 0o500)
+        def some(k): c = s.conn(); [s.ask("POST", f"/set?n={n}", c=c) for n in range(k, 1300, 16)]; c.close()
+        with ThreadPoolExecutor(16) as pool: list(pool.map(some, range(16)))
+        os.chmod(x, 0o700); first = len(open(x + "/tables.jsonl", "rb").readlines()); s.p.send_signal(signal.SIGTERM); s.c.close(); end = time.time() + 40
+        while s.p.poll() is None and time.time() < end and s.ask("GET", "/nodes") != (200, "[]"): time.sleep(.02) # until the second folder answers
+        n = len(open(y + "/tables.jsonl", "rb").readlines()); s.stop()
+        if first < 1300 or n > 1000: raise Different(f"tried, workers {w}: the first file has {first} lines, the second one {n}")
 
 def waits(): # an answer waits for the disk and is a text of a row. This row changes, the disk has it, and before the answer goes out others commit
     def text(n): return f"{n}:" + chr(97 + n % 26) * (1900 + n % 50)
@@ -287,7 +329,7 @@ def main():
     text = open(HERE + "/same.zepto").read(); old = "\n".join(l for l in text.split("\n") if not l.startswith("migrate "))
     def build(name, t): os.mkdir(f"{BOX}/{name}.src"); open(f"{BOX}/{name}.src/main.zepto", "w").write(t); subprocess.run([ZC, "build", f"{BOX}/{name}.src", "-o", f"{BOX}/{name}", "--rt", RT, "--tls", TLS], check=True)
     for name, t in (("new", text), ("old", old)): build(name, t)
-    lo, hi = map(int, SEEDS.split("-")); cases = [(f.__name__, f) for f in (first_search, migrated, after_serve, second_folder, unwritable, half_stored, far_back, let_go, waits, full, moving, anew)] + [(f"seed {s}", lambda s=s: play(s)) for s in range(lo, hi + 1)]
+    lo, hi = map(int, SEEDS.split("-")); cases = [(f.__name__, f) for f in (first_search, migrated, after_serve, second_folder, unwritable, half_stored, far_back, let_go, waits, full, refused, tried, moving, anew)] + [(f"seed {s}", lambda s=s: play(s)) for s in range(lo, hi + 1)]
     cases = [c for c in cases if ONLY in c[0]]; bad = []
     def one(c):
         t = time.time()

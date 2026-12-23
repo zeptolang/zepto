@@ -61,6 +61,7 @@ let later = 0
 
 fn node(id: int) -> Node { return Node.get(id) ?? fail(404, "no such node") }
 fn leaf(id: int) -> Leaf { return Leaf.get(id) ?? fail(404, "no such leaf") }
+fn log_of(id: int) -> Log { return Log.get(id) ?? fail(404, "no such log") }
 fn kind(n: int) -> Kind { return if n % 3 == 0 { New } elif n % 3 == 1 { Old } else { Other } }
 fn ids(l: [Node]) -> str { return str([x.id for x in l]) }
 fn no(l: Node?) -> str { return if l == none { "none" } else { f"{l.id} {l.name}" } }
@@ -73,6 +74,11 @@ fn one(o: Op) -> str {
     if k == "clone" { let d = node(o.id); return str(Node.add(name=o.s, parent_id=d.parent_id, tag=d.tag, kind=kind(o.n), spots=d.spots, spot=d.spot, memo=d.memo, w=d.w).id) }
     if k == "leaf" { return str(Leaf.add(node_id=o.id, other_id=o.o, n=o.n, data=[o.s] * (o.m % 9)).id) }
     if k == "log" { return str(Log.add(text=o.s, leaf_id=o.o).id) }
+    if k == "log text" { log_of(o.id).text = o.s }
+    if k == "log gone" { log_of(o.id).delete() }
+    if k == "wide" { let s = "x" * o.m; return str(Node.add(name=f"{o.n}{s}", tag=s, pos=(o.n, s)).id) }
+    if k == "wide again" { let n = node(o.id); n.tag = "y" * o.m }
+    if k == "much" { let s = "x" * o.n; return str(len(s)) }
     if k == "node gone" { node(o.id).delete() }
     if k == "leaf gone" { leaf(o.id).delete() }
     if k == "replace" {

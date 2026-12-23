@@ -28,7 +28,6 @@ bool view_open(i64 stored); // no version has a row yet. False: the system refus
 #define IS_GONE(r) (REC(r) == ROW_GONE) // a row in t->rows that only says: the shared one with this id goes
 bool view_take(Table *t, void (*done)(Table *t, Row r)); // moves what is in t->rows into the next versions; done frees each. False: no memory
 bool view_has(Table *t, i64 id); // the newest version has this row
-u64 view_size(Table *t, Row r);  // how much room it takes here
 
 Row view_own(Table *t, Row r);      // the own row for a shared one; 0: no memory
 void view_remember(Table *t, Row r); // a row that was added; view_room_for has said yes
@@ -38,6 +37,9 @@ void view_hold(Table *t, Row r);     // a transaction touches it: it does not wa
 void view_loosen(Table *t, Row r);   // and does again
 
 Index *view_index(Table *t, i64 col, Rec *changes); // for a column that has none; changes: the transaction. 0: no memory
+
+bool view_may_grow(void); // the tables have more than their part of the limit: do whole pages that are free make up for it?
+void view_clean(void);    // gives back in the shared memory what nobody needs and the disk has: a commit that had no memory may find some
 
 // The next version, with these changes: only w->end is missing, and then commit_publish cannot fail. Or 0: no memory, and
 // nothing has happened. Afterwards view_reset.

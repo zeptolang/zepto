@@ -1014,7 +1014,7 @@ void data_open(Str *dir) {
     i64 size = open_journal(dir, path);
     rt_fail_hook = 0, rt_fail_hook_frame = 0;
     if (store_held() > rt_limit / 16 * 11) rt_limit_look();
-    if (store_held() > rt_limit) refuse_large(); // no request would find any memory
+    if (!jproc_wanted() && store_held() > rt_limit) refuse_large(); // no request would find any memory. With the switch it does (view.c)
     say_full(path);
     journal.fd = open_file(path, oflags(L_CREAT | L_RDWR | L_CLOEXEC, D_CREAT | D_RDWR | D_CLOEXEC));
     i64 r = journal.fd < 0 ? journal.fd : sys_truncate(journal.fd, size); // a half-written last line never happened
@@ -1185,6 +1185,15 @@ i64 data_sync(void) {
 i64 data_losses(void) { return journal.losses; }
 
 bool data_lost(i64 no) { return no > journal.lost_from && no <= journal.lost_to; }
+
+bool data_wait(i64 *no) {
+    if (!journal.open || journal.done >= journal.given) return false;
+    i64 size, err;
+    bool sync;
+    jproc_go(journal.given), jproc_settle();
+    *no = jproc_done(&size, &err, &sync);
+    return !err && *no > journal.done;
+}
 
 // After data_sync has given -1: the lost lines could not be cut off for good, a power loss may bring them back. Then nobody
 // can say that a change did not happen: such a request gets no answer (proofs/journal/Theorems.lean: refused_stays).

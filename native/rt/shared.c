@@ -277,6 +277,15 @@ u64 shared_size(const void *at) {
 }
 
 u64 shared_used(void) { return head->used.v; }
+u64 shared_free(void) {
+    u64 n = 0;
+    for (Word *b = head->runs; b < head->runs + BINS; b++)
+        for (u64 pg = b->v; pg; pg = NEXT(pages[pg].links)) {
+            u64 end = pg + PAGES(pages[pg].what);
+            if (pg < head->top) n += (end < head->top ? end : head->top) - pg;
+        }
+    return n * SPAGE;
+}
 u64 shared_held(void) { return head->top * SPAGE; }
 void shared_most(u64 more) { most_pages = more / SPAGE < npages - head->top ? head->top + more / SPAGE : npages; }
 

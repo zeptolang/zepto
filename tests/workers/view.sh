@@ -20,5 +20,8 @@ grep -q '0xDD, shared_size(at)' "$t/shared.c"
 echo 'void spare_away(void) { if (nspare) store_free(spare[--nspare]); }' >> "$t/index.c"
 sed -i 's/^    tx.no++;$/&\n    void hurt_from_here(void);\n    hurt_from_here();/' "$t/table.c"
 grep -q 'hurt_from_here();' "$t/table.c"
+sed -i 's/used - unshared > (rt_limit .* 8 << 20))/used - unshared > 2000)/' "$t/table.c" # what is read goes over a few rows at a time
+sed -i 's/some = rt_limit .* 8 << 20;/some = 2000;/' "$t/view.c"
+grep -q 'unshared > 2000' "$t/table.c" && grep -q 'some = 2000' "$t/view.c"
 sed -i 's/^CFLAGS="/CFLAGS="-DZEPTO_RUNTIME_TESTS /' "$t/build.sh"
 sh "$here/../memory/build.sh" rt "$t" "$2" stress

@@ -247,6 +247,10 @@ bool rt_room_to_grow(void) {
 void rt_gc_try(void) {
     if (!worn()) rt_gc();
 }
+void rt_make_room(void) {
+    rt_gc_try();
+    release();
+}
 u64 rt_made(void) { return st_allocated + since_gc; }
 
 // How much a route could still have, in pages that are free or not made yet: very little of it does not last.

@@ -175,6 +175,7 @@ bool tx_changed(void);
 // write has reached the disk (tx_commit proves it with an fsync of its own), tx_commit fails with 503 for routes that
 // change something; those that read go on. -1 comes once for a failure, not again on the next call.
 i64 data_sync(void);
+bool data_wait(i64 *no); // only with a journal process: waits for it. True: it has come further, up to this line. What went wrong there is left to data_sync
 bool data_lost(i64 no); // among the lines that the last -1 was about
 bool data_in_doubt(void); // after a -1: those lines may come back after a power loss, so nobody may be told that they did not happen
 

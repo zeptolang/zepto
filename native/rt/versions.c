@@ -429,6 +429,8 @@ void commit_undo(void) {
     if (failed) clean(true);
 }
 
+void versions_clean(void) { clean(true); }
+
 void versions_repair(void) {
     settle();
     shared_repair(newest()->no);

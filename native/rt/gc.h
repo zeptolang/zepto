@@ -49,10 +49,12 @@ void store_release(void);                                 // gives the memory of
 void store_sweep(void);                                   // after marking: frees the blocks that wait and were not seen
 void store_stats(void);
 u64 store_held(void); // what the tables have from the system
+u64 store_used(void);  // what of it is in blocks, without the shared memory
 u64 store_holes(void); // so much of it is in no block
 extern u64 store_took; // all that they ever took from the system
 extern u64 store_shared, store_shared_free; // the memory that workers share (view.c), which counts in all of these: what it has from the system, and what of that is in no block
 void rt_gc_try(void);  // near the limit: a collection, unless the last ones took too long
+void rt_make_room(void); // the same, and what is free goes back to the system
 
 // gc.c for store.c and table.c.
 extern i64 rt_arena_changes;    // counts arenas that come and go

@@ -605,6 +605,11 @@ i64 tx_commit(void) {
     JournalLine l = {0};
     for (Rec *k = tx.first; line && k; k = k->next) journal_row(&l, k->t->d, k->id, k->deleted ? 0 : k->r);
     Version *w = view_on ? view_commit(tx.first) : 0; // everything that needs memory comes before the line
+    i64 stored;
+    if (view_on && !w && data_wait(&stored)) { // old rows wait for the disk: with little memory everybody has to
+        view_synced(stored), view_clean();
+        w = view_commit(tx.first);
+    }
     if (view_on && !w) {
         tx_undo();
         rt_no_memory();
@@ -625,6 +630,8 @@ i64 tx_commit(void) {
 }
 
 // --- what a row must be like ---
+
+static bool may_grow(void) { return rt_held <= rt_limit_grow || (view_on && view_may_grow()) || rt_room_to_grow(); }
 
 static Str *spaced(Str *name) {
     u8 *p;
@@ -1016,7 +1023,7 @@ Row table_add(TableDecl *d, Row fresh) {
     Wrong w = check_row(t, r);
     t->v.touched = true; // also if it comes to nothing
     bool place = ids_place(&t->rows, id); // it may be there for rows that this transaction has deleted: tx_undo needs it
-    if (!w.what && !(rt_may_grow() && ids_room(&t->rows, id) && (!view_on || view_room_for(t, id)) && file_row(t, r, r))) w.what = NO_MEMORY;
+    if (!w.what && !(may_grow() && ids_room(&t->rows, id) && (!view_on || view_room_for(t, id)) && file_row(t, r, r))) w.what = NO_MEMORY;
     if (w.what) {
         if (!place) ids_trim(&t->rows, id);
         if (view_on) view_forget(t, id);
@@ -1054,7 +1061,7 @@ static void put_away(Desc *d, u64 v, u64 but) {
 // What the changes of a row have done so far, packed in k->spare, becomes its state, if nothing is wrong with it.
 static Wrong settle(Table *t, Rec *k) {
     Wrong w = check_row(t, k->r);
-    if (!w.what && !((!larger(t, k->was, k->spare) || rt_may_grow()) && refile(t, k, false))) w.what = NO_MEMORY;
+    if (!w.what && !((!larger(t, k->was, k->spare) || may_grow()) && refile(t, k, false))) w.what = NO_MEMORY;
     if (!w.what) go_on(t, k);
     return w;
 }
@@ -1183,7 +1190,7 @@ void table_after(TableDecl *d, Row r) {
     if (pack_row(t, r, k->was, k->gave, k->spare)) {
         memcpy(r, k->spare, 8 * d->ncols);
         w = check_row(t, r);
-        if (!w.what && !((!larger(t, k->was, r) || rt_may_grow()) && refile(t, k, false))) w.what = NO_MEMORY;
+        if (!w.what && !((!larger(t, k->was, r) || may_grow()) && refile(t, k, false))) w.what = NO_MEMORY;
         if (w.what) drop_values(t, r, k->was, 0, UNSEEN);
     } else w.what = NO_MEMORY;
     change_over();
@@ -1376,7 +1383,7 @@ Row table_stored(TableDecl *d, i64 id, bool first) { return ids_after(&d->table-
 void tables_opened(void) { data_is_open = true; }
 
 static bool sharing; // from tables_share to tables_shared: t->rows has only what has been read last
-static u64 waiting;  // so much that is
+static u64 unshared; // store_used without that
 
 void tables_empty(void) {
     tx_commit(); // what the program has changed since an earlier serve() is no part of the next folder
@@ -1402,11 +1409,14 @@ static void give_up(Table *t, Row r) { // no program has seen it
 static void share(void) {
     for (i64 i = 0; i < program->ntables; i++)
         if (!view_take(all_tables[i], give_up)) rt_no_memory();
-    waiting = 0;
+    unshared = store_used();
 }
 
-static void share_later(Table *t, Row r) {
-    if (sharing && (waiting += view_size(t, r)) > (rt_limit / 32 < 8 << 20 ? rt_limit / 32 : 8 << 20)) share();
+// A few MB at a time. The nodes of t->rows count, too: rows that come again in any order need one each, here and there.
+static void share_later(void) {
+    u64 used = store_used();
+    if (used < unshared) unshared = used;
+    if (sharing && used - unshared > (rt_limit / 32 < 8 << 20 ? rt_limit / 32 : 8 << 20)) share();
 }
 
 // The values of a row that is read or dropped while the file is read are given up at once: no program has seen it.
@@ -1422,7 +1432,7 @@ static void put_row(TableDecl *d, u64 *v) {
     if (!ids_room(&t->rows, (i64)r[0]) || !file_row(t, r, r)) rt_no_memory();
     ids_set(&t->rows, (i64)r[0], r), t->n++;
     table_set_last(d, (i64)r[0]);
-    share_later(t, r);
+    share_later();
 }
 
 typedef u64 (*Default)(void); // the value may be a list that a global holds: put_row copies it
@@ -1472,7 +1482,7 @@ void table_drop(TableDecl *d, i64 id) {
     if (!b || !ids_room(&t->rows, id)) rt_no_memory();
     r = b + ROW_HEAD, REC(r) = ROW_GONE, r[0] = (u64)id;
     ids_set(&t->rows, id, r), t->n++;
-    share_later(t, r);
+    share_later();
 }
 
 static void show_value(Buf *b, Table *t, Row r, i64 c) {
@@ -1547,7 +1557,7 @@ bool table_broken(TableDecl *d, i64 *id, Str **why, Str **fix) {
             else *fix = rt_sprintf("migrate \"no lost %s\" (row: %s) { if %s.get(row.%s) == none { row.delete() } }", col, d->name, to, col);
             return true;
         }
-        if (t->ruled && (*why = broken_rule(t, own(t, r)))) { // a rule may look something up in a map
+        if (t->ruled && (*why = broken_rule(t, r))) {
             *fix = rt_sprintf("migrate \"fit the rule\" (row: %s) { ... }", d->name);
             return true;
         }
@@ -1567,7 +1577,7 @@ void tables_share(i64 stored) {
     }
     rt_gc(), store_release();
     if (!view_open(stored)) fail(S("there is not enough memory to share the tables"));
-    sharing = true, waiting = 0;
+    sharing = true, unshared = store_used();
 }
 
 void tables_shared(void) {

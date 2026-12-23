@@ -498,6 +498,7 @@ void store_sweep(void) {
 
 u64 store_shared, store_shared_free;
 u64 store_held(void) { return st_mapped - st_given + store_shared; }
+u64 store_used(void) { return st_used; }
 u64 store_holes(void) { return st_mapped - st_given - st_used + store_shared_free; } // free, and of the system all the same
 
 void store_stats(void) {

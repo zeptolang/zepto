@@ -49,6 +49,7 @@ bool commit_sound(void);                       // whether commit_publish will sa
 bool commit_publish(Version *w);               // now it counts; w->end and w->time are filled in. False: no memory. From here on the
                                                // version before may be gone, but for those who hold it
 void commit_undo(void);                        // instead of commit_publish: nothing has happened
+void versions_clean(void);                     // between two commits: gives back all that nobody needs
 
 // After a failed fsync, by who syncs, and under the lock: what is not stored is lost. The next version has the content of the stored
 // one, and counts as stored at once. newer has to drop all in a part that was made at `since` or later, but not the part itself; it is called for

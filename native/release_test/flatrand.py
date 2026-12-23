@@ -59,7 +59,7 @@ class Part:
 
     def safe(g, l, depth=0):
         """Statements after which no element is held."""
-        r = g.r; k = r.randrange(22); some = f'if len({l}) > 0 {{ '; p = g.name('p'); i = g.name('i')
+        r = g.r; k = r.randrange(25); some = f'if len({l}) > 0 {{ '; p = g.name('p'); i = g.name('i')
         if k < 3: return [f'{l}.append({g.new()})']
         if k == 3: return [f'let {p} = {g.new()}', f'{l}.append({p})']
         if k == 4: return [f'for {i} in range({r.choice([1, 3, 7, 20])}) {{', f'    n += 1', f'    {l}.append({g.new()})', '}']
@@ -80,7 +80,34 @@ class Part:
         if k == 19 and g.what == 'pair': return [f'let {i}: [{g.t}] = []', f'for {p} in range(9) {{', '    n += 1', f'    heappush({i}, {g.new()})', '}', f'while len({i}) > 0 {{', f'    let {p} = heappop({i})', f'    t = (t * 7 + {g.use(p)}) % 1000003', '}']
         if k == 20 and depth < 2: return [f'if rnd(3) == 0 {{'] + ['    ' + x for x in g.safe(l, depth + 1)] + ['} else {'] + ['    ' + x for x in g.safe(l, depth + 1)] + ['}']
         if k == 21 and depth < 2: return ['try {'] + ['    ' + x for x in g.safe(l, depth + 1)] + [f'    t += {g.use(f"{l}[rnd(len({l}) + 9)]")}', '} catch e {', '    show(e)', f'    t += len({l})', '}']
+        if k > 21: return g.taken(l)
         return [f't += len({l})']
+
+    def taken(g, l):
+        """Two variables with elements that were taken out: they change places, are read after the next ones, in a loop, in a `catch`, are put back."""
+        r = g.r; p, q, i = g.name('p'), g.name('q'), g.name('i'); whole = r.random() < .3
+        def use(x):
+            if whole or g.what == 'list': return g.use(x)
+            j = r.randrange(len(g.fs)); return USE[g.fs[j]].format(f'{x}.{g.names[j]}')
+        pop = lambda: f'{l}.pop({r.choice(["", "", "", "0", f"rnd(len({l}))"])})'; read = lambda x: f't = (t * 7 + {use(x)}) % 1000003'
+        def step():
+            k = r.randrange(10); a, b = r.choice([(p, q), (q, p)])
+            if k < 3: return [read(a)]
+            if k == 3: return [f'{a} = {b}']
+            if k == 4: return [f'{a}, {b} = {b}, {a}']
+            if k == 5: return [f'{a} = {pop()}']
+            if k == 6: return [f'if rnd(2) == 0 {{ {a} = {pop()} }}']
+            if k == 7: return [f'for {i} in range(3) {{', '    ' + read(a), f'    {a} = {b}', f'    {b} = {pop()}', '    ' + read(a), '}']
+            if k == 8: return ['try {', f'    {a} = {pop()}', f'    t += {use(f"{l}[rnd(len({l}) + 9)]")}', f'    {b} = {pop()}', '} catch e {', '    ' + read(a), '    ' + read(b), '}']
+            return [f'{l}.append({g.new()})', read(a)]
+        out = [f'while len({l}) < 40 {{', '    n += 1', f'    {l}.append({g.new()})', '}', f'let {p} = {pop()}', f'let {q} = {pop()}']
+        for _ in range(r.randrange(2, 7)): out += step()
+        back = r.randrange(6)  # most often one of them, once
+        if back < 3: out += [read(q), read(p), f'{l}.{r.choice(["append(", "insert(0, "])}{p})']
+        elif back == 3: out += [f'{l}.append({p})', f'{l}.append({q})']
+        elif back == 4: out += [f'{l}.append({p})', read(p)]
+        else: out += [read(p), read(q)]
+        return ['if true {'] + ['    ' + x for x in out] + ['}']
 
     def bad(g, l):
         """Statements that the rule may have to refuse: something may move or be copied while an element is known by another name."""

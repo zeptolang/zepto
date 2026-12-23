@@ -28,6 +28,7 @@ PLANTS = {
     'what was taken out always goes to registers': [(F, 'if flat_apart(z, k, c, t, tid) {', 'if true {')],
     'what was taken out may be written to in registers': [(F, 'if i.op != "load" or i.b != -1', 'if i.op == "load" and i.b != -1')],
     'what was taken out may be something else before': [(F, 'if z.fns[k].pops.get(n) != tid { return false }', '')],
+    'two variables share what was taken out': [(F, 'c.words[(r, code)] = new', 'for q in range(len(c.s.up)) { if own_root(c.s, q) == own_root(c.s, r) { c.words[(q, code)] = new } }')],
     'what was taken out stays in the frame': [(F, 'if self.t.kind == 0 { self.fill(a, [self.number(0)] * self.t.words) }', '')],
     'an element is never needed longer than its list': [(F, '        flat_kept(z, k)\n', '')],
     'only a list that was made in the function': [(F, 'if x in given { out.append((x, false)) }', '')],

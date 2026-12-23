@@ -719,6 +719,23 @@ fn a20() {
     print("a20", t, last)
 }
 
+# flat A22: two variables with elements that were taken out: they change places, and one is read after the next one was taken out
+struct A22 { x: int, y: int, name: str }
+fn a22() {
+    let ps = [A22(i, i * i, f"n{i}") for i in range(9)]
+    let last = ps.pop()
+    let t = 0
+    while len(ps) > 3 {
+        let a = ps.pop()
+        t = t * 7 + last.y - a.x + len(last.name)
+        last = a
+    }
+    let p = ps.pop()
+    let q = ps.pop(0)
+    p, q = q, p
+    print("a22", t, last.name, p.x, p.name, q.x, q.name)
+}
+
 # refuse A21: a function value gives an element back, then the list grows
 struct A21 { x: int, y: int = 0 }
 fn a21() {
@@ -868,6 +885,7 @@ fn main() {
     a19()
     a20()
     a21()
+    a22()
     b1()
     b2()
     b3()

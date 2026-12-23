@@ -891,8 +891,18 @@ struct FlatChange {
     s: OwnFn
     f: Func
     edits: {int: [Ins]} = {}  # what stands there instead of an instruction
-    apart: {int: {int: int}} = {}  # by class: the registers with the words of what was taken out, by number of the word * 2 + class of the register
+    apart: {int: [int]} = {}  # by class of flat_apart: which words are read, as number of the word * 2 + class of the register that gets it
+    words: {(int, int): int} = {}  # by register and one of these: the register that holds the word instead
     room: int = -1  # an array of the frame for one element, for a moment
+}
+
+# flat_word: two variables of a class may hold two elements at the same time, so each register has words of its own.
+fn flat_word(c: FlatChange, r: int, code: int) -> int {
+    let w = c.words.get((r, code))
+    if w != none { return w }
+    let new = new_reg(c.f, code % 2)
+    c.words[(r, code)] = new
+    return new
 }
 
 # What stands instead of instruction n.
@@ -943,8 +953,7 @@ struct FlatEdit {
     # Registers with the words of the block v. If this instruction was the only one that knew the block, it is not made.
     fn words(self, v: int) -> [int] {
         let c = self.c
-        let known = c.apart.get(own_root(c.s, v))
-        if known != none { return [known[2 * j] for j in range(self.t.words)] }
+        if own_root(c.s, v) in c.apart { return [flat_word(c, v, 2 * j) for j in range(self.t.words)] }
         let parts = flat_parts(c.s, v, self.t.words, self.n)
         if parts == none { return [self.load(v, j, self.reg()) for j in range(self.t.words)] }
         for q in parts { c.edits[q] = [] }
@@ -1013,30 +1022,35 @@ fn flat_check(e: FlatEdit, sym: str, l: int) {
     if l != -1 and own_root(e.c.s, l) not in e.c.apart { e.call(sym, [l, e.size()]) }
 }
 
-# flat_take gives the words of what was taken out, class c, registers: those that are read somewhere.
+# flat_take gives the words of what was taken out, class x, registers: those that are read somewhere.
 fn flat_take(c: FlatChange, x: int, t: FlatType) {
     let s = c.s
-    let words: {int: int} = {}
-    c.apart[x] = words
+    let read: {int} = set()
     let p = s.head[x]
+    while p >= 0 {
+        let i = s.ins[s.at[p]]
+        if i.op == "load" and s.slot[p] == OWN_A {
+            read.add(i.imm // 8 * 2 + c.f.cls[i.dst])
+        } elif i.op != "mov" and s.slot[p] != OWN_DEF {
+            for j in range(t.words) { read.add(2 * j) }
+        }
+        p = s.next[p]
+    }
+    let codes = sorted(read)
+    c.apart[x] = codes
+    p = s.head[x]
     while p >= 0 {
         let n = s.at[p]
         let i = s.ins[n]
-        let slot = s.slot[p]
-        p = s.next[p]
+        let e = FlatEdit(c, n, t)
         if i.op == "mov" {
-            c.edits[n] = []
-        } elif slot == OWN_A {
-            let j = i.imm // 8 * 2 + c.f.cls[i.dst]
-            if j not in words { words[j] = new_reg(c.f, c.f.cls[i.dst]) }
-            let e = FlatEdit(c, n, t)
-            e.put(Ins("mov", i.dst, words[j]))
+            for w in codes { e.put(Ins("mov", flat_word(c, i.dst, w), flat_word(c, i.a, w))) }
             c.edits[n] = e.out
-        } elif slot != OWN_DEF {
-            for j in range(t.words) {
-                if 2 * j not in words { words[2 * j] = new_reg(c.f, 0) }
-            }
+        } elif i.op == "load" and s.slot[p] == OWN_A {
+            e.put(Ins("mov", i.dst, flat_word(c, i.a, i.imm // 8 * 2 + c.f.cls[i.dst])))
+            c.edits[n] = e.out
         }
+        p = s.next[p]
     }
 }
 
@@ -1079,7 +1093,7 @@ fn flat_call(e: FlatEdit, x: FlatSite, i: Ins) {
         }
         let apart = if i.dst != -1 { e.c.apart.get(own_root(e.c.s, i.dst)) } else { none }
         if apart != none {
-            for j, r in apart.items() { e.load(to, j // 2, r) }
+            for w in apart { e.load(to, w // 2, flat_word(e.c, i.dst, w)) }
         } elif i.dst != -1 {
             let words = [e.load(to, j, e.reg()) for j in range(e.t.words)]
             e.call("rt_alloc", [e.size(), e.number(e.t.kind)], i.dst)

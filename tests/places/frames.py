@@ -14,10 +14,11 @@ Exit status 1 if a program is wrong. A wrong program is made shorter and left in
 import argparse, collections, contextlib, io, os, random, signal, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
-Z = dict(I="int", S="str", B="big", L="[int]", LS="[str]", M="{str: str}", MB="{str: big}", ML="{str: [int]}", MP="{str: P}", P="P", E="E", OS="str?", OB="big?", T="(str, big)")
+Z = dict(I="int", S="str", B="big", L="[int]", LS="[str]", M="{str: str}", MB="{str: big}", ML="{str: [int]}", MP="{str: P}", P="P", E="E", OS="str?", OB="big?", T="(str, big)", SS="{str}", SI="{int}")
 MAPS = dict(M="S", MB="B", ML="L", MP="P")
-VALUES = ["S"] * 8 + ["B"] * 5 + ["L"] * 4 + ["LS"] * 2 + ["M"] * 2 + ["MB", "ML", "MP", "P", "P", "E", "T", "OS", "OS", "OB"]
-PARAMS = ["S"] * 4 + ["B"] * 2 + ["M"] * 5 + ["MB"] * 3 + ["ML"] * 2 + ["MP"] * 2 + ["L", "LS", "P", "E", "OS", "OB", "T"]
+VALUES = ["S"] * 8 + ["B"] * 5 + ["L"] * 4 + ["LS"] * 2 + ["M"] * 2 + ["MB", "ML", "MP", "P", "P", "E", "T", "OS", "OS", "OB", "SS", "SI"]
+PARAMS = ["S"] * 4 + ["B"] * 2 + ["M"] * 5 + ["MB"] * 3 + ["ML"] * 2 + ["MP"] * 2 + ["L", "LS", "P", "E", "OS", "OB", "T", "SS", "SS", "SI"]
+HOLD = dict(M="keptm", MB="keptmb", ML="keptml", SS="keptss", SI="keptsi", L="keptl", LS="keptls")  # where lists, maps and sets are kept as they are
 KEYS = ["k", "path", "x", "none"]
 
 PRELUDE_Z = '''struct P {
@@ -32,6 +33,13 @@ enum E { T(s: str), G(n: big), N }
 let kept: [str] = []
 let keptb: [big] = []
 let keptl: [[int]] = []
+let keptm: [{str: str}] = []
+let keptmb: [{str: big}] = []
+let keptml: [{str: [int]}] = []
+let keptss: [{str}] = []
+let keptsi: [{int}] = []
+let keptls: [[str]] = []
+let gm: {str: str} = {}
 let gs = "g"
 let gb: big = 7
 fn same(s: str) -> str { return s }
@@ -48,6 +56,18 @@ def T(s): return E("T", s)
 def G(n): return E("G", n)
 N = E("N")
 kept, keptb, keptl, gs, gb = [], [], [], "g", 7
+keptm, keptmb, keptml, keptss, keptsi, keptls, gm = [], [], [], [], [], [], {}
+class Set:
+    def __init__(self, items=()): self.d = dict.fromkeys(items)
+    def __contains__(self, x): return x in self.d
+    def __len__(self): return len(self.d)
+    def __iter__(self): return iter(list(self.d))
+    def add(self, x): self.d.setdefault(x)
+    def discard(self, x): self.d.pop(x, None)
+    def copy(self): return Set(self.d)
+    def __or__(self, o): return Set(list(self.d) + list(o.d))
+    def __sub__(self, o): return Set(x for x in self.d if x not in o.d)
+    def __and__(self, o): return Set(x for x in self.d if x in o.d)
 def same(s): return s
 def twice(h, s): return h(h(s))
 def show(v, top=False):
@@ -56,6 +76,7 @@ def show(v, top=False):
     if isinstance(v, str): return v if top else repr(v)
     if isinstance(v, int): return str(v)
     if isinstance(v, list): return "[" + ", ".join(map(show, v)) + "]"
+    if isinstance(v, Set): return "{" + ", ".join(map(show, v)) + "}" if len(v) else "set()"
     if isinstance(v, dict): return "{" + ", ".join(show(a) + ": " + show(b) for a, b in v.items()) + "}"
     if isinstance(v, tuple): return "(" + ", ".join(map(show, v)) + ")"
     if isinstance(v, P): return f"P(k={show(v.k)}, v={show(v.v)}, b={show(v.b)}, l={show(v.l)})"
@@ -96,11 +117,11 @@ class Fn:
         return f"fn {self.name}({', '.join(ps)})" + (f" -> {Z[self.ret]}" if self.ret else "") + " {\n" + "\n".join(x for n in self.body for x in n.text("z", 1)) + "\n}"
     def p(self):
         ps = [n for n, t in self.params] + (["deep"] if self.depth else [])
-        return f"def {self.name}({', '.join(ps)}):\n    global gs, gb\n    tick()\n" + "\n".join(x for n in self.body for x in n.text("p", 1))
+        return f"def {self.name}({', '.join(ps)}):\n    global gs, gb, gm\n    tick()\n" + "\n".join(x for n in self.body for x in n.text("p", 1))
 
 class Make:
     def __init__(self, seed):
-        self.r = random.Random(seed); self.n = 0; self.fns = []; self.vars = []; self.pure = True; self.loop = 0; self.locked = set(); self.funs = []; self.ret = None; self.lean = False; self.params = []; self.under = None; self.lists = {}
+        self.r = random.Random(seed); self.n = 0; self.fns = []; self.vars = []; self.pure = True; self.loop = 0; self.locked = set(); self.funs = []; self.ret = None; self.lean = False; self.params = []; self.under = None; self.lists = {}; self.holds = False
 
     # ---- names
     def new(self, t): self.n += 1; return f"{t.lower()}{self.n}"
@@ -130,6 +151,7 @@ class Make:
         if t in MAPS:
             v = [(k, e(MAPS[t])) for k in r.sample(KEYS[:3] + ["a", "b", "cc"], r.choice([1, 1, 2, 3, 5]))]
             return join([(f'"{k}": {x}', f'"{k}": {y}') for k, (x, y) in v], "{", "}")
+        if t in ("SS", "SI"): return (lambda x: (f"({x[0]})", "Set([" + x[1][1:-1] + "])"))(join([e(t[1] if t == "SI" else "S") for _ in range(r.choice([1, 2, 3, 5, 9]))], "{", "}"))
         if t == "LS": return join([e("S") for _ in range(r.randrange(1, 4))], "[", "]")
         if t == "L": return join([e("I") for _ in range(r.randrange(1, 10))], "[", "]")
         if t == "P": return join([e("S"), e("S"), e("B"), e("L")], "P(", ")")
@@ -161,7 +183,7 @@ class Make:
     def chosen(self, t, d):
         r = self.r; e = lambda u: self.e(u, d + 1)
         common = [self.fork] * 2 + [self.from_map] * 3 + [self.call] * 2 + [self.by_match, self.by_block, self.from_part]
-        if t in MAPS or t in ("P", "E", "T", "OS", "OB", "LS", "L"): common += [lambda t, d: self.make(t, d)] * (5 if t in ("OS", "OB") else 3)
+        if t in MAPS or t in ("P", "E", "T", "OS", "OB", "LS", "L", "SS", "SI"): common += [lambda t, d: self.make(t, d)] * (5 if t in ("OS", "OB") else 3)
         if t == "I": k = r.randrange(9)
         if t == "I":
             s, b, l = e("S"), e("B"), e("L")
@@ -179,7 +201,8 @@ class Make:
                  (f"[{x} + {s[0]} for {x} in {a[0]}]", f"[cap({x} + {s[1]}) for {x} in {a[1]}]"), (f"[{x}[1:] for {x} in {a[0]}]", f"[{x}[1:] for {x} in {a[1]}]"), (f"list({s[0]})", f"list({s[1]})")]
             if m: c += [(f"{m}.values()", f"list({m}.values())"), (f"{m}.keys()", f"list({m}.keys())")]
             return r.choice(c)
-        if t in MAPS and r.random() < .3: a = e(t); return f"{self.dot(a[0])}.copy()", f"{self.dot(a[1])}.copy()"
+        if t in ("SS", "SI") and r.random() < .5: a, b = e(t), e(t); o = r.choice("||-&"); return f"({a[0]} {o} {b[0]})", f"({a[1]} {o} {b[1]})"
+        if (t in MAPS or t in ("SS", "SI")) and r.random() < .3: a = e(t); return f"{self.dot(a[0])}.copy()", f"{self.dot(a[1])}.copy()"
         return r.choice(common)(t, d)
     def dot(self, x): return f"({x})" if x[0] in "-{" else x
     def text(self, d):
@@ -229,6 +252,9 @@ class Make:
         if k == 6: return f'"b" in {a[0]}', f'"b" in {a[1]}'
         if k == 7: return f"{i[0]} % 2 == 1", f"{i[1]} % 2 == 1"
         if k == 8 and d < 3: x, y = self.cond(d + 1), self.cond(d + 1); o = r.choice(["and", "or"]); return f"({x[0]}) {o} ({y[0]})", f"({x[1]}) {o} ({y[1]})"
+        q = self.some("SS"); n = self.some("SI")
+        if q and r.random() < .5: return f"{a[0]} in {q}", f"{a[1]} in {q}"
+        if n and r.random() < .5: return f"{i[0]} in {n} and len({n}) > 1", f"{i[1]} in {n} and len({n}) > 1"
         if m: q = self.key(); return f"{q[0]} in {m}", f"{q[1]} in {m}"
         return f'{a[0]} != ""', f'{a[1]} != ""'
     def fork(self, t, d):
@@ -286,6 +312,8 @@ class Make:
         return [s for s in b if s]
     def stmt(self):
         r = self.r; k = r.randrange(30)
+        if self.lean and self.holds and k in (27, 28):  # a list, a map or a set is kept now and then, on a way that is taken or not
+            x = self.change(); c = self.cond(); return Node(parts=[(f"if {c[0]}", f"if {c[1]}", [x])]) if r.random() < .6 else x
         if self.lean:
             t = r.choice("SSSB"); v = self.some(t); w = self.some(t, True)
             if k < 5 and v: return self.let(t, (v, v))
@@ -357,7 +385,7 @@ class Make:
         if self.under:  # one parameter goes on as it is
             for j, (n, u) in enumerate(f.params):
                 own = [n for n, v in self.params if v == u]
-                if u in ("S", "B", "L", "M") and own: a[j] = (own[0], own[0]); break
+                if u in ("S", "B", "L", "M", "SS", "MB", "ML", "SI") and own: a[j] = (own[0], own[0]); break
         deep = ["1"] if f.depth else []
         return self.let(f.ret, (f"{f.name}({', '.join([x for x, y in a] + deep)})", f"{f.name}({', '.join([y for x, y in a] + deep)})"))
     def nest(self):
@@ -402,6 +430,9 @@ class Make:
             if t in MAPS: x = self.e(MAPS[t], 1); c.append((f"{n}[{k[0]}] = {x[0]}", f"{n}[{k[1]}] = {x[1]}")); c.append((f"{n}.pop({k[0]}, {x[0]})", f"{n}.pop({k[1]}, {x[1]})"))
             if t == "L": i = self.e("I", 1); c += [(f"{n}.append({i[0]})", f"{n}.append({i[1]})"), (f"{n}.sort()", f"{n}.sort()"), (f"if len({n}) > 0 {{ {n}.pop() }}", f"if len({n}) > 0: {n}.pop()")]
             if t == "LS": x = self.e("S", 1); c += [(f"{n}.append({x[0]})", f"{n}.append({x[1]})")] * 2
+            if t in ("SS", "SI"): x = self.e(t[1] if t == "SI" else "S", 1); c += [(f"{n}.{f}({x[0]})", f"{n}.{f}({x[1]})") for f in ("add", "add", "discard")]
+            if t in HOLD and (not self.pure or self.holds): c += [(f"{HOLD[t]}.append({n})", f"{HOLD[t]}.append({n})")] * 3
+            if t == "M" and (not self.pure or self.holds): c.append((f"gm = {n}", f"gm = {n}"))
             if t == "P": x, y = self.e("S", 1), self.e("B", 1); f = r.choice("kv"); c += [(f"{n}.{f} = {x[0]}", f"{n}.{f} = {x[1]}"), (f"{n}.b = {y[0]}", f"{n}.b = {y[1]}")]
         if not self.pure:
             x, y, l = self.e("S", 1), self.e("B", 1), self.e("L", 1)
@@ -416,9 +447,9 @@ class Make:
         self.vars = [(n, t, True) for n, t in params]; self.pure = r.random() < .6; self.ret = r.choice(["S", "S", "S", "B", "B", "L", "M", "P", "OS", "OB", "T", "E", "LS"]); self.funs = []; self.locked = set()
         self.lean = r.random() < .75 or under is not None
         if self.lean:
-            self.pure = True; depth = r.random() < .3; self.ret = r.choice("SSBI")
-            params = [(n, r.choice(["M", "M", "M", "MB", "MB", "MP", "ML", "S", "S", "S", "B", "B"])) for n, t in params[:3]]
-            if under: params = [(params[0][0], ([t for n, t in under.params if t in ("S", "B", "L", "M")] or ["S"])[0])] + params[1:]
+            self.pure = True; depth = r.random() < .3; self.holds = r.random() < .6; self.ret = r.choice(["S", "S", "B", "I", "M", "SS", "L", "MB"] if self.holds else ["S", "S", "B", "I"])
+            params = [(n, r.choice(["M", "M", "M", "MB", "MB", "MP", "ML", "S", "S", "B", "SS", "SS", "SI", "L"])) for n, t in params[:3]]
+            if under: params = [(params[0][0], ([t for n, t in under.params if t in ("S", "B", "L", "M", "SS", "MB", "ML", "SI")] or ["S"])[0])] + params[1:]
             self.vars = [(n, t, True) for n, t in params]
         self.params = params; me = Fn(name, params, self.ret, [], depth); body = []; pass_on = r.randrange(0, 3) if under else r.randrange(0, 6) if self.lean and self.fns and r.random() < .7 else -1
         for i in range(r.randrange(3, 8) if self.lean else r.randrange(3, 11)):
@@ -434,19 +465,21 @@ class Make:
                 a = [self.straight_on(u) if self.lean else self.e(u, 1) for n, u in params]; v = self.new("r"); x = self.e(self.ret, 1); self.vars.append((v, self.ret, True))
                 note = f": {Z[self.ret]}"
                 body += [Node(f"let {v}{note} = {x[0]}", f"{v} = {x[1]}"), Node(parts=[("if deep > 0", "if deep > 0", [Node(f"{v} = {name}({', '.join([x for x, y in a] + ['deep - 1'])})", f"{v} = {name}({', '.join([y for x, y in a] + ['deep - 1'])})")])])]
-        body.append(self.say()); x = self.e(self.ret); body.append(Node(f"return {x[0]}", f"return {x[1]}")); me.body = body; self.fns.append(me); self.lean = False; self.params = []; self.under = None
+        body.append(self.say()); x = self.e(self.ret); body.append(Node(f"return {x[0]}", f"return {x[1]}")); me.body = body; self.fns.append(me); self.lean = False; self.holds = False; self.params = []; self.under = None
     def main(self):
         r = self.r; self.vars = []; self.pure = False; self.ret = None; self.funs = []; self.locked = set(); body = []
-        for t in r.sample(["S", "B", "L", "M", "MB", "ML", "MP", "P", "OS"], 6): body.append(self.let(t, None if t in ("OS",) else self.make(t, 1) if t not in ("S", "B") else self.lit(t)))
+        for t in r.sample(["S", "B", "L", "M", "MB", "ML", "MP", "P", "OS", "SS", "SI", "LS"], 8): body.append(self.let(t, None if t in ("OS",) else self.make(t, 1) if t not in ("S", "B") else self.lit(t)))
         for t in ("S", "B", "L"):  # nobody changes these, so an index is always right
             n = self.new("fix"); v = [self.lit(t) for _ in range(3)]; self.lists[t] = n; body.append(Node(f"let {n} = [{', '.join(x for x, y in v)}]", f"{n} = [{', '.join(y for x, y in v)}]"))
         for f in self.fns + r.sample(self.fns, len(self.fns)):
             x = self.call(f.ret, 1, f) if r.random() < .6 else self.straight(f)
             if r.random() < .5: body.append(Node(f"print({x[0]})", f"out({x[1]})"))
             else: body.append(self.let(f.ret, x)); body.append(self.say())
+            if r.random() < .6: body.append(self.change())  # what was handed over changes afterwards: whoever kept it must see that
         c = [n for n, t, w in self.vars]
         for i in range(0, len(c), 5): body.append(Node(f"print({', '.join(c[i:i + 5])})", f"out({', '.join(c[i:i + 5])})"))
-        body.append(Node("print(kept, keptb, keptl, gs, gb)", "out(kept, keptb, keptl, gs, gb)")); self.fns.append(Fn("main", [], None, body, False))
+        for x in ("kept, keptb, keptl, gs, gb", "keptm, keptmb, keptml, gm", "keptss, keptsi, keptls"): body.append(Node(f"print({x})", f"out({x})"))
+        self.fns.append(Fn("main", [], None, body, False))
 
 def program(seed):
     m = Make(seed)

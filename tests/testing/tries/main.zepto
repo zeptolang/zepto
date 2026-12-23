@@ -1,0 +1,159 @@
+# A `try` in the default value of what a route reads: of a query parameter, of a field of the body, of a column, and of a
+# parameter of the function that fills one. As in tests/try_in_values.zepto, 40 is halved 3 times, then 5 fails.
+fn half(n: int) -> int {
+    if n % 2 == 1 { fail(f"{n} is odd") }
+    return n // 2
+}
+
+fn heap(n: int) -> int {
+    let rows: [[int]] = []
+    for i in range(n) {
+        rows.append([7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7])
+    }
+    return len(rows)
+}
+
+table Job {
+    name: str
+    steps: int = if true {
+        let n = 40
+        let steps = 0
+        try {
+            while true {
+                n = half(n)
+                steps += 1
+            }
+        } catch _ {}
+        steps
+    } else { 0 }
+}
+
+struct NewJob {
+    name: str(1..20)
+    steps: int(0..9) = if true {
+        let n = 40
+        let steps = 0
+        try {
+            while true {
+                n = half(n)
+                steps += 1
+            }
+        } catch _ {}
+        steps
+    } else { 0 }
+    note: str = if true {
+        let name = f"first {half(14)}"
+        let seen = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        let out = ""
+        try {
+            out = str(half(heap(50) + 1))
+        } catch e {
+            out = f"{name} {sum(seen)} {e}"
+        }
+        out
+    } else { "" }
+}
+
+let from_start = if true {
+    let n = 40
+    let steps = 0
+    try {
+        while true {
+            n = half(n)
+            steps += 1
+        }
+    } catch _ {}
+    steps
+} else { 0 }
+
+route GET "/query" (steps: int = if true {
+    let n = 40
+    let steps = 0
+    try {
+        while true {
+            n = half(n)
+            steps += 1
+        }
+    } catch _ {}
+    steps
+} else { 0 }, part: float = match from_start {
+    3 => {
+        let part = 1.0
+        try {
+            for n in [2, 4, 7] {
+                part /= float(half(n))
+            }
+        } catch _ {}
+        part
+    }
+    _ => 0.0
+}, name: str = if true {
+    let name = f"first {half(14)}"
+    let seen = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    let out = ""
+    try {
+        out = str(half(heap(50) + 1))
+    } catch e {
+        out = f"{name} {sum(seen)} {e}"
+    }
+    out
+} else { "" }) -> str {
+    return f"{steps} {part} {name}"
+}
+
+fn filled(id: int, steps: int = if true {
+    let steps = 0
+    let bad = 0
+    try {
+        for n in [4, 6, 3, 8, 5, 10] {
+            try {
+                half(n)
+                steps += 1
+            } catch _ {
+                bad += 1
+                if bad == 2 { fail("enough") }
+            }
+        }
+    } catch _ {
+        steps *= 100
+    }
+    steps + bad
+} else { 0 }) -> int {
+    return id * 1000 + steps
+}
+
+route GET "/filled/{id}" (n: int = filled) -> int {
+    return n
+}
+
+route POST "/jobs" (body: NewJob) -> 201 str {
+    let a = Job.add(name=body.name)
+    let b = Job.add(name=body.name, steps=body.steps + 1)
+    return f"{a.steps} {b.steps} {body.note}"
+}
+
+test "the first value of a global" {
+    assert from_start == 3
+}
+
+test "a query parameter" {
+    assert call("GET", "/query").body == "3 0.5 first 7 78 51 is odd"
+    assert call("GET", "/query?name=x").body == "3 0.5 x"
+    assert call("GET", "/query?steps=8&part=2.5&name=y").body == "8 2.5 y"
+}
+
+test "a parameter of the function that fills one" {
+    assert call("GET", "/filled/2").body == "2302"
+}
+
+test "a field of the body and a column" {
+    let r = call("POST", "/jobs", body="{\"name\": \"a\"}")
+    assert r.status == 201 and r.body == "3 4 first 7 78 51 is odd"
+    let form = {"Content-Type": "application/x-www-form-urlencoded"}
+    assert call("POST", "/jobs", body="name=b", headers=form).body == "3 4 first 7 78 51 is odd"
+    assert call("POST", "/jobs", body=NewJob("c", 7, "own")).body == "3 8 own"
+    assert call("POST", "/jobs", body="{\"name\": \"c\", \"steps\": 10}").status == 400
+    assert [j.steps for j in Job] == [3, 4, 3, 4, 3, 8]
+}
+
+fn main() {}

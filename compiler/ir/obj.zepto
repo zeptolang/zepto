@@ -96,21 +96,6 @@ fn captured_in(g: NG, w_start: fn(Walk)) -> {str} {
     return captured
 }
 
-fn no_regs_if_try(g: NG, body: Block) {
-    let w = Walk((s: Stmt) => {
-        match s {
-            TryS(_, _, _, _) => { g.f.noregs = true }
-            FnS(_, _) => return false
-            _ => {}
-        }
-        return true
-    }, (e: Expr) => match e {
-        Lambda(_, _, _, _) => false
-        _ => true
-    })
-    w.block(body)
-}
-
 # closure makes the function value: its code as a function of its own, and the object {code, cells}.
 fn closure(g: NG, params: [(str, Type)], body: Block, ret: Type, decl_params: [Param]) -> int {
     let free = free_vars(g, decl_params, body)
@@ -143,7 +128,6 @@ fn closure(g: NG, params: [(str, Type)], body: Block, ret: Type, decl_params: [P
     let me_id = f"function {g.nsyn}"
     g.start(name, [(me_id, ty_int)] + params, ret)
     g.f.where_name = f.where_name
-    no_regs_if_try(g, body)
     let me = g.vars[me_id]
     for i, s in enumerate(free) {
         g.vars[s.id] = g.load(me, 8 * (i + 1), ty_int).r

@@ -368,7 +368,6 @@ struct NG {
         self.quiet = prelude
         if not prelude { self.f.where_name = go_where(name) }
         self.at(f.pos)
-        no_regs_if_try(self, f.body)
         self.box_params([id for id, _ in ps])
         growing_begin(self, f.body)
         self.block(f.body, no_reg)
@@ -479,6 +478,7 @@ struct NG {
         self.f.frame_words += 22
         let i = Ins("frame", new_reg(self.f, 0), imm=at)
         self.emit(i)
+        self.f.noregs = true  # here and nowhere else: a try also comes in with a default value or the first value of a global
         let msg = self.rt("rt_try_enter", ty_str, [i.dst])
         let bd = self.new_block()
         let cb = self.new_block()

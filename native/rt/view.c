@@ -158,6 +158,15 @@ static void show(Table *t, i64 c) { // the index as it is in the version
     if (x) x->ids = p->by[c].ids, x->mixed = p->by[c].mixed;
 }
 
+static void show_table(Table *t, const Part *p) {
+    t->v.touched = false, t->v.part = p;
+    t->rows = p->rows, t->n = p->n, t->last = p->last;
+    for (i64 c = 0; c < t->d->ncols; c++) {
+        if (t->index[c] && !p->by[c].there) store_free(t->index[c]), t->index[c] = 0;
+        show(t, c);
+    }
+}
+
 void view_reset(void) {
     if (reader) return; // it goes on in view_look
     Space *s = space_view();
@@ -173,12 +182,7 @@ void view_reset(void) {
         Table *t = tables[i];
         const Part *p = part_of(t);
         if (!t->v.touched && t->v.part == p) continue;
-        t->v.touched = false, t->v.part = p;
-        t->rows = p->rows, t->n = p->n, t->last = p->last;
-        for (i64 c = 0; c < t->d->ncols; c++) {
-            if (t->index[c] && !p->by[c].there) store_free(t->index[c]), t->index[c] = 0;
-            show(t, c);
-        }
+        show_table(t, p);
     }
     count();
     view_lame = false;
@@ -376,14 +380,7 @@ bool view_look(void) {
     seen = 0;
     forget_all(); // copies of rows of the version before
     for (i64 i = 0; i < ntables; i++) {
-        Table *t = tables[i];
-        const Part *p = part_of(t);
-        t->v.touched = false, t->v.part = p;
-        t->rows = p->rows, t->n = p->n, t->last = p->last;
-        for (i64 c = 0; c < t->d->ncols; c++) {
-            if (t->index[c] && !p->by[c].there) store_free(t->index[c]), t->index[c] = 0;
-            show(t, c);
-        }
+        show_table(tables[i], part_of(tables[i]));
     }
     seen = at->no;
     return true;

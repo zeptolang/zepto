@@ -88,7 +88,7 @@ try "a view that is of no use is looked at when a row is checked" table.c '    i
 try "a line that was refused counts" table.c '        if (w) commit_undo();
 ' '        if (w) commit_publish(w);
 '
-try "a version does not know its line" table.c 'if (w) w->end = (u64)no, commit_publish(w);' 'if (w) commit_publish(w);'
+try "a version does not know its line" table.c '        w->end = (u64)no, w->latest = clock_latest();' '        w->latest = clock_latest();'
 try "nobody hears of the disk" table.c '    if (view_on && no >= 0) view_synced(no);
 ' ''
 try "after a failing disk the own rows stay" view.c '    forget_all();
@@ -117,7 +117,7 @@ try "a tree is looked at after there was no memory for a node" view.c 'return s-
 try "that the file of the folder before could not be written anew counts for this one" journal.c ', journal.tried = 0; // the' '; // the'
 try "a route that only reads writes into the maps of shared rows" table.c 'if (view_direct && !t->v.maps) return r;' 'if (view_direct) return r;'
 try "the text of an answer that waits stays in the shared row" web.c 'a->kind = lasting(a->kind), a->body = lasting(a->body);' 'a->kind = lasting(a->kind);'
-try "a part of a text in an answer that waits stays in the shared row" web.c ' || is_shared(s->p)' ''
+try "a part of a text in an answer that waits stays in the shared row" web.c '(ends(s) || ends(s->p))' 'ends(s)'
 try "the type of an answer that waits stays in the shared row" web.c 'a->kind = lasting(a->kind), a->body = lasting(a->body);' 'a->body = lasting(a->body);'
 try "the headers of an answer that waits stay in the shared row" web.c '(u64)lasting((Str *)map_val(a->headers, j))' '(u64)map_val(a->headers, j)'
 try "the limit: tables that grow go on to its end" view.c 'if (part < end) shared_most(part);' ''
@@ -157,6 +157,6 @@ try "a serve() that is refused closes the folder that is open" journal.c '    ta
 try "what main has changed after serve() waits for the next disk" journal.c '    journal.done = journal.given = journal.seq, journal.moved' '    journal.moved'
 try "the lines of the folder before count for one without a file" journal.c 'journal.moved = journal.anew = false' 'journal.anew = false'
 try "the journal process takes lines for a folder without a file" jproc.c '    P.pid = 0, P.file = 0;' '    P.pid = 0;'
-try "a folder without a file is as good as none" journal.c '        if (journal.fd < 0) journal.open = true;' '        '
+try "a folder without a file is as good as none" journal.c '        if (journal.fd < 0) journal.open = true;' '        if (journal.fd < -1) journal.open = true;'
 seq "$n" | xargs -P "${JOBS:-3}" -n 1 sh "$here/tests/workers/view_broken.sh" "$zc" one "$t" > "$t/found"
 sort "$t/found"; [ $bad = 0 ] && [ "$(grep -c "^caught: " "$t/found")" = "$n" ] && echo "ALL $n CAUGHT" || { echo "SOME NOT CAUGHT"; exit 1; }

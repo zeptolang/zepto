@@ -9,7 +9,7 @@ if [ "$2" = one ]; then
         same*) timeout 300 python3 tests/workers/same.py "$zc" "$d/test.elf" --workers 4 --first --jobs 1 --seeds 1-4 --only "${test#same }" > "$d/out" 2>&1; r=$? ;;
         *) timeout 200 python3 tests/workers/server.py "$zc" "$d/rt/rt_arm64.elf" "$d/test.elf" --workers 4 --rounds 3 --only "$test" > "$d/out" 2>&1; r=$? ;;
     esac
-    case $r in 0) echo "NOT CAUGHT: $name" ;; 124) echo "TIME IS UP: $name" ;; *) echo "caught: $name: $(grep -a -m1 "FAILED:\|DIFFERENT:" "$d/out" | cut -c1-170)" ;; esac
+    case $r in 0) echo "NOT CAUGHT: $name" ;; 124) grep -aq "FAILED:\|DIFFERENT:" "$d/out" && echo "caught: $name, and then it hung: $(grep -a -m1 "FAILED:\|DIFFERENT:" "$d/out" | cut -c1-150)" || echo "TIME IS UP: $name" ;; *) echo "caught: $name: $(grep -a -m1 "FAILED:\|DIFFERENT:" "$d/out" | cut -c1-170)" ;; esac
     rm -rf "$d/rt" "$d/test.elf"; exit 0
 fi
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT; n=0; bad=0
@@ -26,23 +26,26 @@ try "a reader goes on with the version of its first request" in_turn view.c '   
 ' '    if (seen) return true;
     at = version_hold(reader, false);
 '
-try "a reader holds its version between the requests" slow_holds web.c 'if (worker_me) view_leave();' ''
+try "a reader holds its version between the requests" held web.c 'if (worker_me) view_leave();' ''
 try "a reader does not hold what it reads" slow_holds view.c '    at = version_hold(reader, false);
 ' '    at = version_hold(reader, false), version_leave(reader);
 '
-try "what a dead reader held is not taken back" readers_killed workers.c '    reader_gone(i);
+try "what a dead reader held is not taken back" held workers.c '    reader_gone(i);
     if (stops) return;' '    if (stops) return;'
-try "without the template nobody takes it back" template_killed webwork.h 'if (peer_fd(k) < 0) reader_gone(k);' ';'
-try "copies of rows stay when the version changes" same view.c '    forget_all(); // copies of rows of the version before' '    // copies of rows of the version before'
-try "a column has no index in the newer version" same view.c 'if (t->index[c] && !p->by[c].there) store_free(t->index[c]), t->index[c] = 0;' ''
-try "each process has its own hashes" same workers.c '    hash_seed(); // all' '    // all'
+try "without the template nobody takes it back" held webwork.h 'if (peer_fd(k) < 0) reader_gone(k);' ';'
+try "copies of rows stay when the version changes" "same seed" view.c '    forget_all(); // copies of rows of the version before' '    // copies of rows of the version before'
+try "each process has its own hashes" tokens map.c '    if (!seed[1]) make_seed();
+    return hash_value(d, v);' '    extern i64 worker_me;
+    static bool own;
+    if (!seed[1] || (worker_me && !own)) own = worker_me != 0, make_seed();
+    return hash_value(d, v);'
 try "what has been read of the next request is lost" in_turn webwork.h '.n = c->in.n - c->at' '.n = 0'
 try "a connection leaves before its answers are written" in_turn web.c 'if (open && c->pass && !c->out.n)' 'if (open && c->pass)'
-try "a request that a reader has left is not read again" same web.c '        c->at = before.at, c->served' '        c->served'
-try "a reader goes on with a route that only main can do" same webwork.h '    coro_cur->left = coro_cur->not_here = true;
+try "a request that a reader has left is not read again" clocks web.c '        c->at = before.at, c->served' '        c->served'
+try "a reader goes on with a route that only main can do" clocks webwork.h '    coro_cur->left = coro_cur->not_here = true;
     leave_route();' '    coro_cur->left = true;
     leave_route();'
-try "main gives back what a reader could not do" same webwork.h '    if (c->must) { // a reader' '    if (0) { // a reader'
+try "main gives back what a reader could not do" clocks webwork.h '    if (c->must) { // a reader' '    if (0) { // a reader'
 try "a request that changes something runs in a reader" in_turn webwork.h 'bool reads = r && (r->d->reads & ROUTE_READS) && !body;' 'bool reads = r != 0;'
 try "readers go on without main" main_killed workers.c 'if (slots[i].pid) sys_call(129, 37, slots[i].pid, 9, 0, 0, 0, 0);' ';'
 try "readers keep the lock and the journal process" main_killed webwork.h '    if (rt_data_not_mine) rt_data_not_mine();

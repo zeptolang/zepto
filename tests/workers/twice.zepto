@@ -14,6 +14,12 @@ route GET "/which" () -> [int] { return [if first { 1 } else { 2 }, len(Item), l
 
 route GET "/n/{id}" (id: int) -> int { return (Item.get(id) ?? fail(404, "no such item")).n }
 
+route GET "/slow" (millions: int) -> int {
+    let x = 0
+    for k in range(millions * 1000000) { x = (x * 31 + k) % 1000003 }
+    return x
+}
+
 let marks: [int] = []
 let count = 0
 

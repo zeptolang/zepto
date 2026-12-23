@@ -1170,6 +1170,7 @@ static __attribute__((noinline)) void say_pos(Answer *a) {
     void *m = map_new((Desc *)&sd, SCAN, SCAN);
     for (i64 i = 0, j; a->headers && (j = map_next(a->headers, i, *(i64 *)a->headers)) >= 0; i = j + 1) map_set(m, map_key(a->headers, j), map_val(a->headers, j));
     map_set(m, (u64)S("X-Pos"), (u64)rt_sprintf("%d", pos_now()));
+    map_set(m, (u64)S("X-Who"), (u64)rt_sprintf("%d", worker_me));
     a->headers = m;
 }
 #endif

@@ -1,0 +1,98 @@
+# len(T.all(a=x)) counts the rows without a list of them: everything else about it stays as it was.
+enum Kind { Small, Large }
+table Item { name: str, kind: str = "a", n: int = 0, x: float = 0.0, of: int? = none, on: bool = false, size: Kind = Small }
+table Pot {
+    name: str
+
+    fn all(self, name: str) -> [str] { return [self.name, name, name] }
+}
+
+let log: [str] = []
+
+fn say(s: str) -> str {
+    log.append(s)
+    return s
+}
+
+fn adds(name: str) -> str {
+    Item.add(name=name, kind="new")
+    return "new"
+}
+
+fn drops(name: str) -> int {
+    for r in Item.all(name=name) { r.delete() }
+    return 0
+}
+
+fn len_of(xs: [Item]) -> int { return len(xs) }
+
+fn many(kind: str) -> bool { return len(Item.all(kind=kind)) > 1 }
+
+fn bad(s: str) -> str {
+    if s != "" { fail(418, "bad " + s) }
+    return s
+}
+
+route POST "/undo" () -> int {
+    let r = Item.find(name="a0")!
+    r.kind = "undone"
+    Item.add(name="gone", kind="undone")
+    Item.find(name="a1")!.delete()
+    print("inside", len(Item.all(kind="undone")), len(Item.all(kind="a")), len(Item.all(name="a1")))
+    fail(409, f"undone {len(Item.all(kind="undone"))}")
+}
+route GET "/count" (kind: str = "a", n: int? = none) -> {str: int} {
+    if n != none { return {"n": len(Item.all(kind=kind, n=n!))} }
+    return {"n": len(Item.all(kind=kind))}
+}
+
+fn fill() {
+    for i in range(10) { Item.add(name=f"a{i}", n=i % 3, x=float(i % 2), of=if i % 4 == 0 { none } else { i % 4 }, on=i > 6, size=if i < 5 { Small } else { Large }) }
+    for i in range(4) { Item.add(name=f"b{i}", kind="b", n=i % 3) }
+}
+
+test "one, two and three conditions" {
+    fill()
+    print(len(Item.all(kind="a")), len(Item.all(kind="b")), len(Item.all(kind="c")), len(Item.all(kind="")))
+    print(len(Item.all(n=0)), len(Item.all(n=0, kind="a")), len(Item.all(kind="a", n=0)), len(Item.all(kind="a", n=0, on=true)), len(Item.all(n=7, kind="a")))
+    print(len(Item.all(of=none)), len(Item.all(of=1)), len(Item.all(of=none, kind="b")), len(Item.all(on=true)), len(Item.all(size=Large, on=false)))
+    print(len(Item.all(id=3)), len(Item.all(id=-1)), len(Item.all(id=3, kind="b")), len(Item.all(kind="b", id=12)))
+    print(len(Item.all(x=0.0)), len(Item.all(x=-0.0)), len(Item.all(x=1)), len(Item.all(x=float("nan"))), len(Item.all(x=float("nan"), n=0)))
+    print(len(Item.all()), len(Item), Item.count(), Item.count(kind="a"), len(list(Item)), len(Item.all(kind="a")[2:]), len_of(Item.all(kind="b")))
+}
+test "in larger expressions" {
+    fill()
+    print(f"{len(Item.all(kind="a"))} of {len(Item)}", [len(Item.all(kind=k)) for k in ["a", "b", "c"]], {k: len(Item.all(kind=k)) for k in ["a", "b"]})
+    print(many("a"), many("c"), len((Item.all(kind="b"))) * 2 + 1, -len(Item.all(kind="b")), 3 < len(Item.all(kind="b")) < 5, if len(Item.all(kind="c")) == 0 { "none" } else { "some" })
+    let x: float = len(Item.all(kind="b"))
+    let y: int? = len(Item.all(kind="b"))
+    let f = (k: str) => len(Item.all(kind=k))
+    print(x / 8, y, f("a"), max(len(Item.all(kind="a")), len(Item.all(kind="b"))), sum([len(Item.all(id=i)) for i in range(20)]))
+    let n = 0
+    while len(Item.all(kind="w")) < 3 { Item.add(name=f"w{n}", kind="w"); n += 1 }
+    assert len(Item.all(kind="w")) == 3
+    print(n, len(Pot.add(name="p").all(name="q")), len(Pot.all(name="p")))
+}
+test "the order of what happens" {
+    fill()
+    print(len(Item.all(kind=say("b"), name=say("b1"))), len(Item.all(name=say("b2"), kind=say("b"))), log)
+    print(len(Item.all(kind=adds("n0"))), len(Item.all(kind=adds("n1"), name="n1")), len(Item.all(name="n0", kind=adds("n0"))))
+    print(len(Item.all(kind="new", n=drops("n0"))), len(Item.all(kind="new")))
+    try { print(len(Item.all(kind=say("c"), name=bad("one")))) } catch e { print(e, log[-1]) }
+    try { print(len(Item.all(kind=bad("two"), name=say("never")))) } catch e { print(e, log[-1]) }
+    try { print(len(Item.all(kind=bad(""), n=1 // len(Item.all(kind="zero"))))) } catch e { print(e) }
+}
+test "changes, also those that are undone" {
+    fill()
+    let r = Item.find(name="a0")!
+    r.kind = "z"
+    print(len(Item.all(kind="z")), len(Item.all(kind="a")), len(Item.all(kind="z", name="a0")))
+    r.kind = "a"
+    print(len(Item.all(kind="z")), len(Item.all(kind="a")))
+    let a = call("POST", "/undo")
+    print(a.status, a.body, len(Item.all(kind="undone")), len(Item.all(kind="a")), len(Item.all(name="a1")), len(Item.all(name="gone")))
+    print(call("GET", "/count").body, call("GET", "/count?kind=b").body, call("GET", "/count?kind=b&n=0").body)
+    for r in Item.all(kind="b") { r.delete(); print(len(Item.all(kind="b")), end=" ") }
+    print(len(Item.all(kind="b", n=0)))
+}
+fn main() { serve(port=0, data="x") }

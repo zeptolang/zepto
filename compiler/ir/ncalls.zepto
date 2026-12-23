@@ -223,6 +223,23 @@ fn struct_named(g: NG, name: str) -> StructDecl? {
     return none
 }
 
+# conditions_of are the table T and the conditions if e is T.all(a=x, ...): len of it needs no list. Not without a condition:
+# then T.count() is not the same for the tool that plays a run back, which shows the rows that the run saw (rec_table_count).
+fn conditions_of(g: NG, e: Expr) -> (StructDecl, [NamedArg])? {
+    if not g.bare(e) { return none }
+    match e {
+        Call(p, Field(_, Ident(xp, name), "all", _), args, named) => {
+            let info = g.c.calls.get(call_key(p, len(args)))
+            let own = info != none and info.method != none
+            if own or len(named) == 0 or g.sym_at(xp, name) != none { return none }
+            let s = table_by_name(g, name)
+            if s != none { return (s!, named) }
+        }
+        _ => {}
+    }
+    return none
+}
+
 fn call_expr(g: NG, e: Expr, t: Type) -> NVal {
     match e {
         Call(p, callee, args, named) => {
@@ -239,6 +256,8 @@ fn call_expr(g: NG, e: Expr, t: Type) -> NVal {
                 if tb != none {
                     return NVal(g.rt("table_count", ty_int, [table_addr(g, tb!), g.konst(0), g.konst(0)]), ty_int)
                 }
+                let all_ = conditions_of(g, argv[0])
+                if all_ != none { return n_table_call(g, "count", all_.1, g.argv(argv[0]), all_.0, ty_int) }
             }
             match callee {
                 Field(_, px, pname, _) => {

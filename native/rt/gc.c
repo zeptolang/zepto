@@ -567,27 +567,20 @@ bool rt_extend(void *p, u64 size, u64 want) {
     return true;
 }
 
-// rt_carry copies n bytes from p to another block and gives the block of p, of `size` bytes, back. The pages of a large one go back to the
-// system on the way, so that both are never in memory as a whole.
+// rt_carry copies n bytes from p to another block and gives the block of p, of `size` bytes, back. One with a mapping of its own goes back to
+// the system piece by piece on the way, so that both are never in memory as a whole. (A smaller one stays in the heap: the next list of this
+// length would only have to fetch its pages again.)
 void rt_carry(void *to, void *p, u64 n, u64 size) {
     Arena *a = n > CARRY ? arena_of(p) : 0;
-    u64 pg = a ? ((u64)p - (u64)a) >> PAGE_SHIFT : 0, k = 0;
-    if (!a || (u64)p != (u64)a + pg * PAGE || a->state[pg] != P_LARGE || a->lsize[pg] != size) {
-        memcpy(to, p, n);
-        rt_free(p, size);
-        return;
-    }
-    bool alone = a->npages != ARENA_PAGES; // it has a mapping of its own
-    for (; n - k > CARRY; k += CARRY) {
-        memcpy((u8 *)to + k, (u8 *)p + k, CARRY);
-        if (alone) sys_munmap((u8 *)p + k, CARRY);
-        else sys_call(233, 75, (i64)p + (i64)k, CARRY, rt_os ? 7 : 4, 0, 0, 0); // as in release
+    u64 k = 0;
+    if (a && a->npages != ARENA_PAGES && (u64)p == (u64)a + HEAD_PAGES * PAGE && a->lsize[HEAD_PAGES] == size) {
+        for (; n - k > CARRY; k += CARRY) {
+            memcpy((u8 *)to + k, (u8 *)p + k, CARRY);
+            sys_munmap((u8 *)p + k, CARRY);
+        }
     }
     memcpy((u8 *)to + k, (u8 *)p + k, n - k);
     rt_free(p, size); // unmaps the whole mapping, with the holes
-    if (alone) return;
-    ready -= k, rt_held -= k;
-    for (u64 q = pg; q < pg + (k >> PAGE_SHIFT); q++) a->given[q >> 6] |= 1ull << (q & 63);
 }
 
 // --- memory of a request (web.c) ---

@@ -1451,6 +1451,9 @@ fn flat_call(e: FlatEdit, x: FlatSite, i: Ins) {
     let list = i.args[0]
     if i.sym in ["list_pop", "list_popFront", "list_popAt", "heappop"] {
         let from_ = e.reg()
+        let apart = if i.dst != -1 { e.c.apart.get(own_root(e.c.s, i.dst)) } else { none }
+        let block = if i.dst != -1 and apart == none { e.reg() } else { -1 }
+        if block != -1 { e.call("rt_alloc", [e.size(), e.number(e.t.kind)], block) }  # first: if there is no memory, the element stays in the list
         if i.sym == "list_pop" {
             e.call("flat_pop", [list, e.size()], from_)
         } elif i.sym == "list_popFront" {
@@ -1462,20 +1465,15 @@ fn flat_call(e: FlatEdit, x: FlatSite, i: Ins) {
         } else {
             e.call("flat_heappop", [list, i.args[1]], from_)
         }
-        let apart = if i.dst != -1 { e.c.apart.get(own_root(e.c.s, i.dst)) } else { none }
-        let words: [int] = []
         if apart != none {
             for w in apart { e.load(from_, w // 2, flat_word(e.c, i.dst, w)) }
-        } elif i.dst != -1 {
-            words = [e.load(from_, j, e.reg()) for j in range(e.t.words)]
+        } elif block != -1 {
+            e.fill(block, [e.load(from_, j, e.reg()) for j in range(e.t.words)])
+            e.put(Ins("mov", i.dst, block))
         }
         if true in e.t.addrs {  # the list must not keep alive what they point to
             let zero = e.number(0)
             for j, a in enumerate(e.t.addrs) { if a { e.put(Ins("store", a=from_, imm=8 * j, c=zero, size=8, hdr=e.t.list)) } }
-        }
-        if len(words) > 0 {
-            e.call("rt_alloc", [e.size(), e.number(e.t.kind)], i.dst)
-            e.fill(i.dst, words)
         }
     } elif i.sym == "heappush" or i.sym == "list_insert" {
         let words = if i.sym == "heappush" and e.t.ints { e.words(i.args[1]) } else { flat_four(e, i.args[if i.sym == "heappush" { 1 } else { 2 }]) }

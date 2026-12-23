@@ -716,24 +716,35 @@ declare hidden ptr @flat_popAt(ptr, i64) nounwind
 define available_externally hidden ptr @flat_popFront(ptr %0, i64 %1) #0 {
   %3 = load i64, ptr %0, align 8
   %4 = add i64 %3, -1
-  %5 = icmp slt i64 %4, 0
-  br i1 %5, label %6, label %7, !prof !{!"branch_weights", i32 1, i32 2000}
+  %5 = getelementptr inbounds i8, ptr %0, i64 16
+  %6 = load volatile ptr, ptr %5, align 8
+  %7 = icmp slt i64 %4, 1
+  br i1 %7, label %8, label %12, !prof !{!"branch_weights", i32 1, i32 2000}
 
-6:                                                ; preds = %2
+8:                                                ; preds = %2
+  %9 = icmp slt i64 %4, 0
+  br i1 %9, label %10, label %11
+
+10:                                               ; preds = %8
   call void @failc(ptr nonnull @rt.5787dadd138d) nobuiltin nomerge noreturn nounwind
   unreachable
 
-7:                                                ; preds = %2
-  %8 = getelementptr inbounds i8, ptr %0, i64 16
-  %9 = load volatile ptr, ptr %8, align 8
-  %10 = getelementptr inbounds i8, ptr %9, i64 %1
-  store volatile ptr %10, ptr %8, align 8
+11:                                               ; preds = %8
+  store i64 0, ptr %0, align 8
+  br label %17
+
+12:                                               ; preds = %2
+  %13 = getelementptr inbounds i8, ptr %6, i64 %1
+  store volatile ptr %13, ptr %5, align 8
   store volatile i64 %4, ptr %0, align 8
-  %11 = getelementptr inbounds i8, ptr %0, i64 8
-  %12 = load volatile i64, ptr %11, align 8
-  %13 = add i64 %12, -1
-  store volatile i64 %13, ptr %11, align 8
-  ret ptr %9
+  %14 = getelementptr inbounds i8, ptr %0, i64 8
+  %15 = load volatile i64, ptr %14, align 8
+  %16 = add i64 %15, -1
+  store volatile i64 %16, ptr %14, align 8
+  br label %17
+
+17:                                               ; preds = %12, %11
+  ret ptr %6
 }
 ;;@flat_reverse
 declare hidden void @flat_reverse(ptr readonly) nofree norecurse nosync nounwind memory(readwrite, inaccessiblemem: none)

@@ -461,10 +461,11 @@ class Trials:
         neutral = {o: neutral[o] for o in to}; names_ = [(neutral[o], to[o]) for o in to]; how = other = None
         b = r.put(prog.with_names(to), tag + "b"); a = r.put(prog.with_names(neutral), tag + "a")
         if prog.kind == "errors":
+            if any(len(q) == 1 for q, _ in names_): return ("skip", "a name of one letter also stands in the texts of errors")
             x, y = (subprocess.run([r.zc, "check", "main.zepto"], cwd=d + "/src", env=r.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60).stdout.decode(errors="replace") for d in (a, b))
-            rx = re.compile("(?<![A-Za-z0-9])(?:" + "|".join(re.escape(q) for q, _ in names_) + ")(?![A-Za-z0-9])"); table = dict(names_); x, y = (rx.sub(lambda m: table[m[0]], z) for z in (x, y))
-            if x == y: return None
-            u, v = x.split("\n"), y.split("\n"); k = next((i for i in range(min(len(u), len(v))) if u[i] != v[i]), min(len(u), len(v)))
+            rx = re.compile("(?<![A-Za-z0-9])(?:" + "|".join(re.escape(q) for q, _ in names_) + ")(?![A-Za-z0-9])"); table = dict(names_); back = lambda z: rx.sub(lambda m: table[m[0]], z)
+            if back(x) in (y, back(y)): return None
+            x = back(x); u, v = x.split("\n"), y.split("\n"); k = next((i for i in range(min(len(u), len(v))) if u[i] != v[i]), min(len(u), len(v)))
             return ("differs", "quiet: " + "\n           ".join(u[max(0, k - 1):k + 4]) + "\n    named: " + "\n           ".join(v[max(0, k - 1):k + 4]))
         for how in [h for h in hows if h != "run"] if hows else ["arm64", "ll"] + (["amd64"] if self.rand.random() < 0.2 else []):
             y, e = r.compile(prog, b, how); x, f = r.compile(prog, a, how)

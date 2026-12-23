@@ -1110,7 +1110,7 @@ void table_let_go(TableDecl *d, Row r) {
     else change_over();
 }
 
-bool table_before_held(TableDecl *d, Row r) {
+i64 table_before_held(TableDecl *d, Row r) {
     alive(d, r);
     bool held = tx.nopen > 0;
     if (held && tx.open[tx.nopen - 1].k) tx.open[tx.nopen - 1].hold = 0; // what has changed the row meanwhile has begun it

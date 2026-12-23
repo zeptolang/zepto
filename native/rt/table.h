@@ -127,7 +127,7 @@ void table_after(TableDecl *t, Row r);
 // Holds and changes end in the opposite order in which they began. If the program leaves the code between, it lets go first.
 void table_hold(TableDecl *t, Row r);
 void table_let_go(TableDecl *t, Row r);
-bool table_before_held(TableDecl *t, Row r);
+i64 table_before_held(TableDecl *t, Row r);
 
 // While a route waits, others may change every row: before it does, tables_wait ends all holds. Who holds a row keeps the
 // parts as they are then, and the row gets others. The result is for tables_go_on, when the route goes on; or it is -1, and

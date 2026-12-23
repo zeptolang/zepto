@@ -4700,7 +4700,7 @@ declare hidden ptr @table_all(ptr readonly, i64, ptr readonly) nounwind
 ;;@table_before
 declare hidden void @table_before(ptr readonly, ptr) nounwind
 ;;@table_before_held
-declare hidden i1 @table_before_held(ptr readonly, ptr) nounwind
+declare hidden i64 @table_before_held(ptr readonly, ptr) nounwind
 ;;@table_broken
 declare hidden i1 @table_broken(ptr readonly, ptr writeonly, ptr writeonly, ptr writeonly) nounwind
 ;;@table_collisions

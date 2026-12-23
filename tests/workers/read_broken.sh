@@ -109,6 +109,7 @@ try "main runs a long route itself when nothing else is there" main_is_free webw
 try "main waits for busy readers at each request that is refused" refused_changes workers.c 'if (rt_held > enough) patient =' 'if (false) patient ='
 try "only main rings, so nobody hears a reader while main works" main_hears_nothing workers.c '    for (i64 k = 0; k < n; k++) net_send(' '    for (i64 k = 0; k < n && !worker_me; k++) net_send('
 try "who rings waits until somebody listens" refused_changes workers.c ', never_wait(b[1]);' ';'
+try "a route is kept from the readers after one that had no room" short_once web.c 'if (r->lacked && now - r->lacked < second) r->large' 'r->large'
 try "a number of workers that is none" settings jproc.c ": WORKERS_MOST + 1;" ": n;"
 seq "$n" | xargs -P "${JOBS:-3}" -n 1 sh tests/workers/read_broken.sh "$zc" one "$t" > "$t/found"
 sort "$t/found"; [ $bad = 0 ] && [ "$(grep -c "^caught: " "$t/found")" = "$n" ] && echo "ALL $n CAUGHT" || { echo "SOME NOT CAUGHT"; exit 1; }

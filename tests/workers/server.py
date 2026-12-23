@@ -509,7 +509,7 @@ def asked(exe, test, w):
         for go in [("POST", "/parts/1?n=150", {})] + [("POST", "/items", {"key": f"l{k}", "text": "t" * 1000000}) for k in range(20)]: t = time.time(); a.append(s.ask(*go, c)); long.append(time.time() - t)
         check(a[0] == (200, "150"), f"{i}: a route of main was refused", a[0]); check(all_ok(a[1:]), f"{i}: 20 more rows of 1 MB", sum(x[0] != 201 for x in a[1:]), a[1:2]); slowest.append(max(long)); s.stop()
         held = [int(x) >> 10 for x in re.findall(r"held (\d+) KB", s.said())]; check(sum(held) > 64, "the readers held too little for this test", held); out.append(sum(held))
-    check(min(slowest) < .8, "readers that have nothing to do give back at once, and not after a second", slowest)
+    check(sorted(slowest)[1] < .8, "readers that have nothing to do give back at once, and not after a second", slowest)
     return f"{out} MB held at most, the slowest change took {', '.join(f'{x:.2f}' for x in slowest)} s"
 
 def main_gives(exe, test, w):
@@ -592,7 +592,7 @@ def main_killed(exe, test, w):
             try: up = s.ask("GET", "/n/1")
             except (OSError, http.client.HTTPException): time.sleep(.005)
         slowest = max(slowest, time.time() - t); check(up == (200, "0"), "it starts again at once", up, p.poll() is not None and p.stderr.read()); check(time.time() - t < 1, f"it starts again within a second, not {time.time() - t:.2f} s"); s.gone(); [t.join() for t in ts]; p.send_signal(signal.SIGTERM); p.wait(20); p.stderr.close(); s = Server(test, d, w)
-    ts = [threading.Thread(target=lambda: at_once(1, lambda _: s.ask("GET", "/slow/1?millions=1000000"))) for _ in range(2 * w)]; [t.start() for t in ts]; time.sleep(.2); first = s; os.kill(s.kids[1], signal.SIGSTOP); s.kill()
+    ts = [threading.Thread(target=lambda: at_once(1, lambda _: s.ask("GET", "/slow/1?millions=1000000"))) for _ in range(2 * w)]; [t.start() for t in ts]; time.sleep(.2); first = s; os.kill(s.kids[0], signal.SIGKILL); time.sleep(.2); os.kill(s.kids[1], signal.SIGSTOP); s.kill() # the journal process would end them, too
     try: s = Server(test, d, w); up = s.ask("GET", "/n/1") # nobody ends the readers yet, but the folder is free
     except RuntimeError as e: up = str(e)
     check(any(alive(k) for k in first.kids[2:]), "this is no test: the readers have ended"); os.kill(first.kids[1], signal.SIGCONT); first.gone(); check(up == (200, "0"), "readers that are left over do not keep the folder", up); s.stop()
@@ -711,17 +711,18 @@ def together(exe, test, w):
     s = Server(test, folder("together"), w, ZEPTO_MEMORY="128M"); s.add("one"); a = [s.add(f"k{i}", text="t" * 1000000) for i in range(75)]; check(all_ok(a), "the rows", a[-1]); before = memory_of(s); work = work_for(s, 1000); done = threading.Event(); most = [0]
     def look():
         while not done.is_set(): most[0] = max(most[0], memory_of(s)); time.sleep(.02)
-    t = threading.Thread(target=look); t.start(); a = at_once(w, lambda k: time.sleep(.12 * k) or s.ask("GET", f"/block?mb=15&work={work}")[0]); done.set(); t.join(); s.stop()
+    t = threading.Thread(target=look); t.start(); a = at_once(w, lambda k: time.sleep(.12 * k) or s.ask("GET", f"/block?mb=30&work={work}")[0]); done.set(); t.join(); s.stop()
     check(most[0] < 128 + 12 and 200 in a and set(a) <= {200, 500}, f"at most {most[0]:.0f} MB, and the limit is 128 MB", a); return f"{before:.0f} MB before, {most[0]:.0f} at most, {a.count(200)} of {w} answered"
 
 def short_once(exe, test, w):
-    """Requests of a route for which there was no memory: a moment later the readers answer this route again."""
+    """Requests of a route for which there was no memory: after one of them the readers go on with this route, after many a moment later."""
     if w < 2: return
-    s = Server(test, folder("once"), w, ZEPTO_MEMORY="128M", ZEPTO_TEST_POS=1); s.add("one"); a = [s.add(f"k{i}", text="t" * 1000000) for i in range(90)]; check(all_ok(a), "the rows", a[-1])
+    s = Server(test, folder("once"), w, ZEPTO_MEMORY="128M", ZEPTO_TEST_POS=1); s.add("one"); a = [s.add(f"k{i}", text="t" * 1000000) for i in range(105)]; check(all_ok(a), "the rows", a[-1])
     def share():
         def one(_): c = s.conn(); return [by(s, "GET", "/heap/1?mb=1", c) for _ in range(30)]
         a = sum(at_once(8, one), []); check({x[0] for x in a} == {200}, "small ones", a[:3]); return sum(x[1] > 0 for x in a)
-    before = share(); a = at_once(4, lambda _: s.ask("GET", "/heap/1?mb=100")[0]); check(set(a) == {500}, "large ones", a); time.sleep(1.2); after = share(); s.stop(); check(before > 100 and after > before / 2, f"readers answered {before} of 240 before, and {after} afterwards"); return f"by readers {before}, then {after}"
+    before = share(); a = s.ask("GET", "/heap/1?mb=100"); one = share(); check(a[0] == 500 and one > .85 * before, f"after one large one readers answered {one} of 240, before {before}")
+    time.sleep(1.1); a = at_once(6 * w, lambda _: s.ask("GET", "/heap/1?mb=100")[0]); check(set(a) == {500}, "large ones", a); time.sleep(1.2); after = share(); s.stop(); check(before > 100 and after > before / 2, f"readers answered {before} of 240 before, and {after} afterwards"); return f"by readers {before}, then {after}"
 
 def main_is_free(exe, test, w):
     """All readers are in long routes. Short reads on connections of main do not wait for them, and main does not take a long one itself while others want something."""
@@ -742,11 +743,12 @@ def main_is_free(exe, test, w):
 def refused_changes(exe, test, w):
     """Full tables: a client adds rows, and each one is refused. The changes of the others do not wait for readers in routes that hold memory."""
     if w < 2: return
-    s = Server(test, folder("refused"), w, ZEPTO_MEMORY="96M"); s.add("one"); n = 0
+    s = Server(test, folder("refused"), w, ZEPTO_MEMORY="128M"); s.add("one"); n = 0
     while s.add(f"k{n}", text="t" * 200000)[0] == 201: n += 1
-    check(n > 100, "rows", n); out = []; no = [0]
-    for adds, work in (False, work_for(s, 90)), (True, work_for(s, 90)), (True, work_for(s, 3000)):
-        end = time.time() + 1.5 * ROUNDS ** .5; took = []
+    check(n > 100, "rows", n); out = []; no = [0]; first = iter(range(2, n))
+    for adds, work, long in (False, work_for(s, 90), 1.5 * ROUNDS ** .5), (True, work_for(s, 90), 1.5 * ROUNDS ** .5), (True, work_for(s, 6000), 5):
+        for _ in range(30): s.ask("POST", f"/gone/{next(first)}", {}) # there would be room for some, if the readers did not hold so much
+        end = time.time() + long; took = []
         def one(k):
             c = s.conn()
             while time.time() < end:
@@ -756,7 +758,7 @@ def refused_changes(exe, test, w):
                 elif k > 1: s.ask("GET", f"/heap/1?mb=2&work={work}", None, c)
                 else: return
         a = at_once(w + 1, one); check(a == [None] * (w + 1), "clients", [x for x in a if x][:1]); out.append(sorted(took)[len(took) // 2])
-    check(max(took) < 1.2, f"beside routes of 3 s a change took {max(took):.2f} s") # main asks more often than anybody hears it
+    check(max(took) < 1.2, f"beside routes of 6 s a change took {max(took):.2f} s") # main asks more often than anybody hears it
     s.stop(); check(no[0] > 50 and max(out[1:]) < 3 * out[0] + .05, f"a small change took {out[0] * 1000:.0f} ms, and {out[1] * 1000:.0f} ms beside {no[0]} that were refused"); return f"{out[0] * 1000:.0f} and {out[1] * 1000:.0f} ms"
 
 def main_hears_nothing(exe, test, w):

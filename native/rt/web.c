@@ -141,13 +141,17 @@ typedef struct Route {
     RouteDef *d;
     List *parts; // of Str *
     i64 left, skipped, here; // webwork.h: how often a reader could not answer it, one after the other
-    i64 large;                // until this moment, because a reader had no memory for it
+    i64 lacked, large;        // when a reader had no memory for it; until this moment none is tried
 } Route;
 
 static Route *routes;
 static i64 nroutes;
 
-static void had_no_room(Route *r) { r->large = rt_now() + 1000000000; } // webwork.h: too_large
+static void had_no_room(Route *r) { // webwork.h: too_large. Once can be bad luck, and main would stand still if it had to run all of them
+    i64 now = rt_now(), second = 1000000000;
+    if (r->lacked && now - r->lacked < second) r->large = now + second;
+    r->lacked = now;
+}
 
 // --- a request ---
 

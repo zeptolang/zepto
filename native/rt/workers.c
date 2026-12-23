@@ -169,7 +169,7 @@ static void ask_others(u64 enough) {
         if (i != worker_me && holds(i)) want[n++] = i;
     if (!n) return;
     i64 no = atomic_fetch_add_explicit(&words[0].asked, 1, memory_order_relaxed) + 1;
-    if (!worker_me) SET_ALL(words[0].asks, true);
+    if (!worker_me && from >= patient) SET_ALL(words[0].asks, true); // in vain nobody need give way
     for (i64 k = 0; k < n; k++) net_send(bells[want[k]][1], (const u8 *)"", 1); // if it is full, there is enough to hear
     for (; n && rt_held > enough && !main_first(); count_all(0)) {
         i64 i = want[n - 1];

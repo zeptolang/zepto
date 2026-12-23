@@ -52,7 +52,7 @@ static bool always(void) { // in tests: every request that a reader may answer g
 #endif
 }
 
-// A route for which a reader had no memory a moment ago: only when there is as much as one request may hold. Else it would fail there again, and
+// A route for which readers had no memory twice a moment ago: only when there is as much as one request may hold. Else it would fail there again, and
 // what it takes meanwhile is missing here. Not for good: the next request of this route may need little.
 static bool too_large(Route *r) { return r->large && rt_held + rt_limit_one > rt_limit && rt_now() < r->large; }
 
@@ -67,8 +67,8 @@ static bool elsewhere(Conn *c, Route *r, bool body) {
         return true;
     }
     if (c->must) { // a reader could not
-        if (r) r->here = 64;
         if (r && c->no_room) had_no_room(r);
+        else if (r) r->here = 64;
         c->must = c->no_room = false;
         return false;
     }

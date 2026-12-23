@@ -1,0 +1,45 @@
+enum K { A, B(n: int), C(s: str), D(k: K?, m: int) }
+enum L { X, Y, Z }
+fn guard_last(k: K) -> [int] {
+    return match k { A => [1], B(n) | D(_, n) => [n], C(s) => [len(s)], }
+}
+fn guarded(k: K, f: bool) -> [int] {
+    return match k { A if f => [9], B(n) if n > 3 => [n, n], A => [1], C(s) if s == "x" => [7], C(s) => [len(s)], D(none, m) => [m], D(B(n), _) if n == 0 => [0], B(n) => [n], D(_, m) => [m, m, m] }
+}
+fn after(l: L, f: bool) -> str { return match l { X => "x", Y => "y", Z => "z", Z if f => "never" } }
+fn nested(k: K) -> str {
+    return match k { D(B(n), 1 | 2) => f"b{n}", D(A | C(_), m) => f"ac{m}", D(none, _) => "none", A | B(_) | C(_) => "flat", D(D(_, _), _) => "dd", D(_, m) => f"rest{m}" }
+}
+fn opt(k: K?) -> [int] { return match k { none => [], A => [1], B(n) => [n], C(s) => [len(s)], D(_, m) => [m] } }
+fn opt2(k: L?) -> int { return match k { X => 1, Y => 2, Z => 3, none => 0 } }
+fn tup(a: bool, l: L) -> int { return match (a, l) { (true, X) => 1, (true, _) => 2, (false, X | Y) => 3, (false, Z) => 4 } }
+fn flag(b: bool) -> [str] { return match b { true => ["t"], false => ["f", "f"] } }
+fn stmt(k: K) -> int {
+    let r = 0
+    match k { A => r = 1, B(n) => { r = n }, C(s) => { return len(s) }, D(_, m) => { for i in range(m) { r += i } } }
+    return r
+}
+fn part(n: int) -> int {
+    let r = 5
+    match n { 1 => r = 10, 2 | 3 => r = 20 }
+    return r
+}
+fn num(n: int) -> [int] { return match n { 1 => [1], 2 | 3 => [2, 3], x if x > 100 => [x], x => [x, x] } }
+fn all_guards(l: L, a: bool) -> int {
+    let t = 0
+    for x in (match l { X if a => [1, 2], X | Y => [3], Z => [4, 5, 6] }) { t = t * 10 + x }
+    return t
+}
+fn fails(l: L) -> int { return match l { X => 1, Y => 2, Z => fail("z") } }
+fn main() {
+    let ks = [K.A, K.B(2), K.B(5), K.C("x"), K.C("abc"), K.D(none, 4), K.D(K.B(0), 1), K.D(K.B(7), 2), K.D(K.B(7), 3), K.D(K.A, 5), K.D(K.C("q"), 6), K.D(K.D(none, 1), 2)]
+    for k in ks {
+        print(guard_last(k), guarded(k, true), guarded(k, false), nested(k), opt(k), stmt(k))
+    }
+    print(opt(none), opt2(none), [opt2(l) for l in [L.X, L.Y, L.Z]])
+    for l in [L.X, L.Y, L.Z] {
+        print(after(l, true), after(l, false), tup(true, l), tup(false, l), all_guards(l, true), all_guards(l, false))
+        try { print(fails(l)) } catch e { print("error", e) }
+    }
+    print(flag(true), flag(false), [part(i) for i in range(5)], [num(i) for i in [0, 1, 2, 3, 101]])
+}

@@ -1,3 +1,5 @@
+The IR beside this patch is from before 23 Dec 2026: a match over all kinds still tested the last one, with a way for "none of them" on which the
+result is read and was never written. So its register is alive at the start, and a block before the frame may not put a value there.
 --- a/selfnative/arm64.zepto
 +++ b/selfnative/arm64.zepto
 @@ -526,9 +526,6 @@

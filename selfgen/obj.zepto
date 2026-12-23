@@ -278,21 +278,29 @@ fn gen_match(g: NG, t: Type, x: Expr, arms: [Arm]) -> NVal {
     let res = no_reg
     if t.k != KVoid and t.k != KNever { res = g.reg(t) }
     let dn = g.new_block()
-    for a in arms {
-        let next = g.new_block()
+    # The checker has seen that a match with a value, and one over an enum, has an arm for each value. So what comes as far as the last
+    # pattern without `if` fits it: it is not tested, nothing comes to the arms behind it, and no way leads on without a result.
+    let vt = prune(v.t)
+    let sure = -1
+    if res != no_reg or vt.k == KEnum or vt.k == KOpt and prune(vt.elem()).k == KEnum {
+        for i, a in enumerate(arms) { if a.guard == none { sure = i } }
+    }
+    for i, a in enumerate(arms) {
+        let next = if i == sure { dn } else { g.new_block() }
         let shared = len(a.pats) > 1 or binds_in_alternatives(a.pats[0])
         if shared { pdeclare(g, a.pats[0]) }
         if len(a.pats) == 1 {
-            ptest(g, a.pats[0], v, next)
+            if i != sure { ptest(g, a.pats[0], v, next) }
             pbind(g, a.pats[0], v, shared)
         } else {
             let bd = g.new_block()
-            for q in a.pats {
-                let alt = g.new_block()
-                ptest(g, q, v, alt)
+            for k, q in enumerate(a.pats) {
+                let last = i == sure and k == len(a.pats) - 1
+                let alt = if last { bd } else { g.new_block() }
+                if not last { ptest(g, q, v, alt) }
                 pbind(g, q, v, true)
                 g.jmp(bd)
-                g.enter(alt)
+                if not last { g.enter(alt) }
             }
             g.jmp(next)
             g.enter(bd)
@@ -304,6 +312,7 @@ fn gen_match(g: NG, t: Type, x: Expr, arms: [Arm]) -> NVal {
         }
         g.block(a.body, res)
         g.jmp(dn)
+        if i == sure { break }
         g.enter(next)
     }
     g.jmp(dn)

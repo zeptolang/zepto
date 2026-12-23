@@ -81,6 +81,13 @@ fn shapes(s: Shape, n: int) -> int {
     }
 }
 
+# straight over a match: there is no way to the loop on which no list was made
+fn one_of(s: Shape) -> int {
+    let t = 0
+    for x in (match s { Empty => [1], Line(xs) => xs, Two(_, b) => [len(b.xs ?? [])] }) { t = t * 10 + x }
+    return t
+}
+
 # match in the loop
 fn inside(s: Shape, n: int) -> int {
     let t = 0
@@ -311,6 +318,7 @@ fn main() {
         print(both_ways(none, n), both_ways(v, n), copies(none, n), copies(v, n), bang(none, n, false), bang(v, n, true))
         print(chain(none, n), chain(Node(), n), chain(Node(next=Node()), n), chain(Node(next=Node(xs=v), tag="abc"), n))
         print(shapes(Empty, n), shapes(Line(v), n), shapes(Two(none, Node()), n), shapes(Two(v, Node(xs=v)), n))
+        print(one_of(Empty), one_of(Line(v)), one_of(Two(none, Node(xs=v))))
         print(inside(Empty, n), inside(Line(v), n), inside(Two(none, Node(ys=v)), n), inside(Two(v, Node()), n))
         print(globals(n), globals(n))
         for k in range(4) {

@@ -233,6 +233,37 @@ fn methods_of_program(c: Checker) -> [FnDecl] {
     return out
 }
 
+# field_defaults are the default values of the fields of structs, tables and enum values. They run where a value is made.
+fn field_defaults(c: Checker) -> [Expr] {
+    let out: [Expr] = []
+    let add = (fs: [Param]) => {
+        for f in fs {
+            if f.def != none { out.append(f.def) }
+        }
+    }
+    for s in c.prog.structs {
+        add(s.fields)
+    }
+    for e in c.prog.enums {
+        for v in e.variants {
+            add(v.fields)
+        }
+    }
+    return out
+}
+
+# walk_code visits the code of a program, but for the default values of fields.
+fn walk_code(c: Checker, w: Walk) {
+    walk_program(c, w)
+    for ev in c.prog.everys {
+        w.expr(ev.x)
+        w.block(ev.body)
+    }
+    for m in methods_of_program(c) {
+        w.fn_decl(m)
+    }
+}
+
 # changes_plainly reports whether code surely changes what the variable s refers to: it assigns to a part
 # of it, or calls a method or built-in function on it that changes it.
 fn changes_plainly(c: Checker, code: fn(Walk), s: Sym?) -> bool {
@@ -300,6 +331,8 @@ fn rows(c: Checker) {
             c.looks[pos_key(pat.pos)] = looks_only(c, body, pat.sym, method_looks, set())
         }
     }
+    let changes = Rows(c, method_looks)
+    let refuse = true
     let seen: {str} = set()
     # a function gets a copy: if it plainly changes it and gives nothing back, the change would be lost
     let dropped: {str} = set()  # calls whose result is not used; of `f(x)(y)` both
@@ -332,6 +365,14 @@ fn rows(c: Checker) {
                     seen.add(k)
                     c.borrow(recv)
                     let ch = not method_looks(info.method!)
+                    if not ch {  # self is the part itself, also if the method changes the row by another way
+                        let by = changes.of_method(info.method!, info.argv)
+                        if by.waits {  # other requests run, and no change may be open then: self is what it was before
+                            c.borrowed.pop(expr_key(recv))
+                        } else {
+                            ch = by.hits(column_of(c, recv))
+                        }
+                    }
                     c.in_row_calls[k] = ch
                     if ch {
                         c.call_flags[k] = "IC" + c.call_flags.get(k, "").replace("I", "").replace("C", "")
@@ -345,7 +386,7 @@ fn rows(c: Checker) {
                     }
                     _ => {}
                 }
-                if f == none { return true }
+                if f == none or not refuse { return true }
                 for i, a in enumerate(info.argv) {
                     if i < len(f.params) and (call_key(p, callee, len(args)) in dropped or f.ret == none) and row_field(c, a) and clonable(c.types_at.get(expr_key(a))) {
                         let q = f.params[i]
@@ -367,14 +408,10 @@ fn rows(c: Checker) {
         }
         return true
     }, check_call)
-    walk_program(c, w)
-    for ev in c.prog.everys {
-        w.expr(ev.x)
-        w.block(ev.body)
-    }
-    for m in methods_of_program(c) {
-        w.fn_decl(m)
-    }
+    walk_code(c, w)
+    refuse = false  # nothing was ever refused in the default value of a field
+    w.exprs(field_defaults(c))
+    copy_held(c, changes)
     lost_changes(c)  # lost.zepto
 }
 
@@ -535,14 +572,7 @@ fn rules_unchecked(c: Checker) {
         }
         return true
     })
-    walk_program(c, w)
-    for ev in c.prog.everys {
-        w.expr(ev.x)
-        w.block(ev.body)
-    }
-    for m in methods_of_program(c) {
-        w.fn_decl(m)
-    }
+    walk_code(c, w)
 }
 
 # looks_only reports whether code surely only looks at what the variable s holds: it changes no part of it,

@@ -1,0 +1,327 @@
+# A part of a row that is only looked at is read where it is, without a copy (c.borrowed). That is right as long as the row
+# stays as it is: a change of a row works on the lists, maps and structs that it has, and gives the row new ones when it is
+# done. So whoever still holds one of the old ones would see the first change and none after it, neither a copy nor the row.
+# Here it is found out where other code runs between the reading of a part and its last use, and whether that code may change
+# the column that the part lies in. Then the part is copied after all: what is read out of a row is as it was when it was
+# read. The `self` of a method is the part itself, so there the call counts as a change of the row, which keeps both the same.
+
+# column_of names the column at which an expression such as row.tags or row.grid[0] starts, "Table.column", or gives "".
+fn column_of(c: Checker, x: Expr) -> str {
+    let e = x
+    while true {
+        match e {
+            Index(_, inner, _) => { e = inner }
+            Unwrap(_, inner) => { e = inner }
+            Field(_, inner, name, _) => {
+                let t = c.types_at.get(expr_key(inner))
+                let s = if t != none { table_of(t) } else { none }
+                if s != none { return f"{s.name}.{name}" }
+                e = inner
+            }
+            _ => return ""
+        }
+    }
+    return ""
+}
+
+# Changed is what code may change in rows while it runs: columns ("Table.column", or "Table." for all of a table).
+# waits: it lets other requests run, or runs whole routes, which may change anything.
+struct Changed {
+    cols: {str} = set()
+    waits: bool = false
+
+    fn hits(self, col: str) -> bool {
+        return self.waits or col in self.cols or col[:col.find(".") + 1] in self.cols
+    }
+
+    fn add(self, o: Changed) {
+        self.cols |= o.cols
+        self.waits = self.waits or o.waits
+    }
+}
+
+# Reached is what one piece of code does itself, and what it calls.
+struct Reached { own: Changed, refs: Refs }
+
+# Rows finds out what code changes in rows. method_looks tells of a method whether it surely only looks at self.
+struct Rows {
+    c: Checker
+    method_looks: fn(FnDecl) -> bool
+    fns: {str: Reached} = {}  # by fn_key
+    values: Reached? = none  # all function values of the program together: which one a call runs is not known
+    defaults: Reached? = none  # the default values of all fields and enum values: parse_json works them out
+
+    # reads tells what a piece of code does itself. code and scan visit the same code.
+    fn reads(self, code: fn(Walk), scan: fn(Scan)) -> Reached {
+        let c = self.c
+        let out = Changed()
+        let sc = Scan(c, {}, false)
+        scan(sc)
+        let more: [Reached] = []
+        let note = (e: Expr) => {
+            let col = column_of(c, e)
+            if col != "" { out.cols.add(col) }
+        }
+        code(Walk((s: Stmt) => {
+            match s {
+                AssignS(_, targets, _, _) => {
+                    for t in targets {
+                        note(t)
+                    }
+                }
+                _ => {}
+            }
+            return true
+        }, (e: Expr) => {
+            match e {
+                Call(p, callee, args, _) => {
+                    let info = c.calls.get(call_key(p, callee, len(args))) ?? CallInfo()
+                    let recv = info.recv
+                    let m = info.method
+                    if m != none {
+                        if recv != none and row_field(c, recv) and not (self.method_looks)(m) {
+                            note(recv)
+                        }
+                    }
+                    match callee {
+                        Field(_, x, name, _) => {
+                            if m == none and name in changing { note(x) }
+                            if name == "apply" and len(args) == 1 {
+                                let xt = c.types_at.get(expr_key(x))
+                                let to = c.types_at.get(expr_key(args[0]))
+                                let s = if to != none { table_of(to) } else { none }
+                                if xt != none and prune(xt).k == KPartial and s != none {
+                                    out.cols.add(s.name + ".")
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Ident(p, name) => {
+                    if name in ["__fetch", "sleep", "send", "call", "parse_json"] and c.is_lang(p, name) {
+                        if name == "parse_json" {
+                            more.append(self.all_defaults())
+                        } else {
+                            out.waits = true
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return true
+        }))
+        for r in more {
+            out.add(r.own)
+            sc.r.fns.extend(r.refs.fns)
+            sc.r.strs.extend(r.refs.strs)
+            sc.r.value = sc.r.value or r.refs.value
+        }
+        return Reached(out, sc.r)
+    }
+
+    fn all_defaults(self) -> Reached {
+        if self.defaults == none {
+            self.defaults = Reached(Changed(), Refs())  # a default may call parse_json itself
+            let xs = field_defaults(self.c)
+            self.defaults = self.reads((w: Walk) => w.exprs(xs), (s: Scan) => s.exprs(xs, true))
+        }
+        return self.defaults!
+    }
+
+    fn all_values(self) -> Reached {
+        if self.values == none {
+            let bodies: [Block] = []
+            let called: {str} = set()
+            let decls: [FnDecl] = []
+            walk_everything(self.c, Walk((s: Stmt) => true, (e: Expr) => {
+                match e {
+                    Call(_, callee, _, _) => { called.add(expr_key(callee)) }
+                    Lambda(_, _, _, body) => bodies.append(body)
+                    Ident(p, _) => {
+                        let s = self.c.ident_syms.get(pos_key(p))
+                        if s != none and s.decl != none and expr_key(e) not in called {
+                            decls.append(s.decl)
+                        }
+                    }
+                    _ => {}
+                }
+                return true
+            }))
+            let r = self.reads((w: Walk) => {
+                for b in bodies {
+                    w.block(b)
+                }
+            }, (s: Scan) => {
+                for b in bodies {
+                    s.block(b, true)
+                }
+            })
+            r.refs.fns.extend(decls)
+            self.values = r
+        }
+        return self.values!
+    }
+
+    # all adds what the functions change that r calls, and those that they call.
+    fn all(self, r: Reached) -> Changed {
+        let out = Changed(r.own.cols.copy(), r.own.waits)
+        let todo = r.refs.fns + r.refs.strs
+        let value = r.refs.value
+        let seen: {str} = set()
+        while true {
+            if value and "" not in seen {
+                seen.add("")
+                let v = self.all_values()
+                out.add(v.own)
+                todo.extend(v.refs.fns)
+                todo.extend(v.refs.strs)
+            }
+            if len(todo) == 0 { return out }
+            let f = todo.pop()
+            let k = fn_key(f)
+            if k in seen { continue }
+            seen.add(k)
+            if k not in self.fns {
+                self.fns[k] = self.reads((w: Walk) => w.fn_decl(f), (s: Scan) => s.block(f.body, true))
+            }
+            let g = self.fns[k]
+            out.add(g.own)
+            todo.extend(g.refs.fns)
+            todo.extend(g.refs.strs)
+            value = value or g.refs.value
+        }
+        return out
+    }
+
+    fn of_block(self, b: Block) -> Changed {
+        return self.all(self.reads((w: Walk) => w.block(b), (s: Scan) => s.block(b, true)))
+    }
+
+    fn of_exprs(self, xs: [Expr]) -> Changed {
+        return self.all(self.reads((w: Walk) => w.exprs(xs), (s: Scan) => s.exprs(xs, true)))
+    }
+
+    # of_method is what a method changes that is called with these arguments, while they are worked out and while it runs.
+    fn of_method(self, m: FnDecl, args: [Expr]) -> Changed {
+        let r = self.reads((w: Walk) => w.exprs(args), (s: Scan) => s.exprs(args, true))
+        r.refs.fns.append(m)
+        return self.all(r)
+    }
+}
+
+# walk_everything visits all code of a program, also the default values of fields and of enum values.
+fn walk_everything(c: Checker, w: Walk) {
+    walk_code(c, w)
+    w.exprs(field_defaults(c))
+}
+
+# copy_held takes the mark `borrowed` from every part of a row that is held while its column may change.
+fn copy_held(c: Checker, rows: Rows) {
+    # What is on the way to something that changes is no copy: it is found again after the other code has run (row_of).
+    let changed: {str} = set()
+    let way = (x: Expr) => {
+        let e = x
+        while true {
+            changed.add(expr_key(e))
+            match e {
+                Index(_, inner, _) | Unwrap(_, inner) => { e = inner }
+                Field(_, inner, _, _) => { e = inner }
+                _ => return
+            }
+        }
+    }
+    walk_everything(c, Walk((s: Stmt) => {
+        match s {
+            AssignS(_, targets, _, _) => {
+                for t in targets {
+                    way(t)
+                }
+            }
+            _ => {}
+        }
+        return true
+    }, (e: Expr) => {
+        match e {
+            Call(_, Field(_, x, _, _), _, _) => {
+                if c.in_row_calls.get(expr_key(e), false) { way(x) }
+            }
+            _ => {}
+        }
+        return true
+    }))
+    let held = (e: Expr, by: Changed) => {
+        let k = expr_key(e)
+        if k in c.borrowed and k not in changed {
+            let col = column_of(c, e)
+            if col != "" and by.hits(col) { c.borrowed.pop(k) }
+        }
+    }
+    # taken is held for something that is gone through later: also what a built-in function goes through for it.
+    let taken = (e: Expr, by: Changed) => {}
+    taken = (e: Expr, by: Changed) => {
+        held(e, by)
+        match e {
+            Call(p, callee, args, named) => {
+                let info = c.calls.get(call_key(p, callee, len(args)))
+                if info != none and info.method != none { return }
+                match callee {
+                    Field(_, x, _, _) => taken(x, by)
+                    _ => {}
+                }
+                for a in args + [n.x for n in named] {
+                    taken(a, by)
+                }
+            }
+            _ => {}
+        }
+    }
+    let any_part = (xs: [Expr]) => {  # saves the work for all the code that has nothing to do with rows
+        let found = false
+        let w = Walk((s: Stmt) => not found, (e: Expr) => {
+            found = found or expr_key(e) in c.borrowed and column_of(c, e) != ""
+            return not found
+        })
+        w.exprs(xs)
+        return found
+    }
+    walk_everything(c, Walk((s: Stmt) => {
+        match s {
+            ForS(_, _, source, body) => {
+                if any_part([source]) { taken(source, rows.of_block(body)) }
+            }
+            _ => {}
+        }
+        return true
+    }, (e: Expr) => {
+        match e {
+            Index(_, x, i) => { if any_part([x]) { held(x, rows.of_exprs([i])) } }
+            Slice(_, x, a, b, step) => {
+                if any_part([x]) { held(x, rows.of_exprs([y for y in [a, b, step] if y != none])) }
+            }
+            Compare(_, xs, _) => {
+                if any_part(xs) {
+                    let by = rows.of_exprs(xs)
+                    for x in xs {
+                        held(x, by)
+                    }
+                }
+            }
+            Comp(_, _, _, _, clauses) => {
+                let sources = [cl.source for cl in clauses]
+                if any_part(sources) {
+                    let by = rows.of_exprs([e])
+                    for x in sources {
+                        taken(x, by)
+                    }
+                }
+            }
+            Call(p, callee, args, _) => {
+                let info = c.calls.get(call_key(p, callee, len(args))) ?? CallInfo()
+                if info.builtin and any_part([e]) { taken(e, rows.of_exprs([e])) }
+            }
+            _ => {}
+        }
+        return true
+    }))
+}

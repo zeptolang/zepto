@@ -331,13 +331,13 @@ def differs(a, b):
     return next((f"{x[:100].decode()} | {y[:100].decode()}" for x, y in zip(a[1].split(b"\n"), b[1].split(b"\n")) if x != y), "the length")
 
 
-def fuzz(tmp, tests, first, seconds, fixed=()):
-    """tests: (compiler, mode); fixed: programs that come before the random ones. Returns which were found, and with what; the first of tests[0]'s own differences ends the run."""
+def fuzz(tmp, tests, first, seconds, fixed=(), most=0):
+    """tests: (compiler, mode); fixed: programs that come before the random ones; most: ends when so many are found. Returns which were found, and with what; the first of tests[0]'s own differences ends the run."""
     end, found, seen = time.time() + seconds, {}, [0, 0, 0]
     right = tests[0][0]
 
     def one(seed):
-        if time.time() > end or len(found) == len(tests): return
+        if time.time() > end or len(found) == (most or len(tests)): return
         src = os.path.join(tmp, f"p{seed}.zepto" if isinstance(seed, int) else os.path.basename(seed))
         open(src, "w").write(some(seed) if isinstance(seed, int) else open(seed).read())
         want = result(right, src, "0")
@@ -399,6 +399,7 @@ PLANTED = [
     ("                } elif i.op == \"callr\" {\n                    e.bad = true\n", ""),
     ("if i.size == 8 and i.a not in flat { e.pointers = true }", ""),
     ("e.fields.add(i.imm)", "e.globals.add(i.imm)"),
+    ("i.op == \"load\" and i.hdr and not self.calls and len(s.deps) == 1", "i.op == \"load\" and i.hdr and len(s.deps) == 1"),
     ("e.globals.add(i.imm)\n                } elif i.op == \"store\"", "e.grows = true\n                } elif i.op == \"store\""),
     ("            x.bad = e.bad\n", ""),
     ("x.grows = x.grows or e.grows", ""),
@@ -416,21 +417,28 @@ def planted(zepto, tmp):
     src = os.path.join(tmp, "src")
     subprocess.run(["sh", os.path.join(root, "compiler/ir", "build.sh")], cwd=root, check=True)
     shutil.copytree(os.path.join(root, "build", "zc-src"), src)
-    tests = [(zepto, "check")]
-    for k, (a, b) in enumerate(PLANTED):
+    for a, _ in PLANTED:
         if right.count(a) != 1: sys.exit(f"loops.zepto has this {right.count(a)} times, PLANTED is out of date: {a}")
-        open(os.path.join(src, "compiler/ir", "loops.zepto"), "w").write(right.replace(a, b))
+
+    def build(k):
+        own = shutil.copytree(src, os.path.join(tmp, f"src{k}"))
+        open(os.path.join(own, "compiler/ir", "loops.zepto"), "w").write(right.replace(*PLANTED[k]))
         copy = os.path.join(tmp, f"pk{k}")
         shutil.copytree(package, copy, symlinks=True)
         zc = os.path.join(copy, "lib", "zepto", "zc")
         os.remove(zc)
-        r = run([zepto, "build", src, "-o", zc])
-        if r[0]: sys.exit(f"planted {k} is not built: {r[2][:300]}")
+        r = run([zepto, "build", own, "-o", zc])
+        if r[0]: return f"planted {k} is not built: {r[2][:300]}"
         z = os.path.join(copy, "bin", f"zepto{k}")
         shutil.copy2(os.path.join(copy, "bin", "zepto"), z)
-        tests.append((z, "check"))
+        return (z, "check")
+
+    with ThreadPoolExecutor(int(os.environ.get("JOBS", "2"))) as ex: built = list(ex.map(build, range(len(PLANTED))))
+    bad = [x for x in built if isinstance(x, str)]
+    if bad: sys.exit("\n".join(bad))
+    tests = [(zepto, "check")] + built
     fixed = [os.path.join(root, "tests", f) for f in ("fast_loops.zepto", "fast_loop_sizes.zepto", "fast_loop_calls.zepto", "fast_loop_grow.zepto")]
-    found = fuzz(tmp, tests, 1, float(os.environ.get("SECONDS_PLANTED", "300")), fixed)
+    found = fuzz(tmp, tests, 1, float(os.environ.get("SECONDS_PLANTED", "300")), fixed, len(PLANTED))
     missed = [k for k in range(len(PLANTED)) if tests[k + 1] not in found]
     for k in missed: print(f"not found: {PLANTED[k]}")
     wrong = {k: v for k, v in found.items() if k not in tests[1:]}

@@ -43,7 +43,9 @@ let lp_calm = {"rt_alloc", "strCat", "rt_cat", "showInt", "fmtInt", "fmtStr", "s
     "str_replace", "strChars", "listHas", "listFind", "listIndex", "listCount", "map_keys", "map_values", "mapItems", "sorted", "rangeCount", "list_new", "list_copy", "listSlice", "listConcat", "listRepeat",
     "bigOf", "bigAdd", "bigSub", "bigMul", "bigDiv", "bigMod", "bigNeg", "bigAbs", "bigPow", "bigLit", "cmpBig", "showBig", "bigToInt", "bigToFloat", "bigSign"}
 let lp_grows = {"list_push", "list_extend"}  # a list gets longer, its elements stay
-let lp_fresh = {"strCatN", "strConcatN", "rt_out_parts", "list_for", "list_more", "list_cut", "map_new", "list_drop", "map_drop"}  # in a function that a loop calls: what they change is its own
+let lp_fresh = {"strCatN", "strConcatN", "rt_out_parts", "list_for", "list_more", "list_cut", "map_new"}  # in a function that a loop calls: what they change is its own
+# (list_more and list_cut change the length of a list: only the one that a comprehension is just making, data.zepto. If anything
+# else calls them, they have to go from here.)
 let lp_wrong_index = 987654321
 
 # LpEffect is what a call of a function may change of what the caller knows. bad: anything.
@@ -827,9 +829,9 @@ struct LpLoop {
     fn survey(self) -> bool {
         let data: {int} = set()
         for b in self.f.blocks[self.head:self.end] {
-            for i in b.ins {
+            for k, i in enumerate(b.ins) {
                 if i.dst != -1 { self.inside[i.dst] = self.inside.get(i.dst, 0) + 1 }
-                if i.op == "call" {
+                if i.op == "call" and (k + 1 == len(b.ins) or b.ins[k + 1].op != "dead") {  # one that comes back
                     if i.sym in lp_grows { self.grows = true }
                     if i.sym in lp_grows or i.sym in lp_calm { self.calls = true }
                     let e = self.effects.get(i.sym)
@@ -1155,6 +1157,18 @@ struct LpLoop {
         put(Ins("bound", a=put(Ins("mul", self.fresh(), bad, k)), b=one))
     }
 
+    # held looks whether what the tests have loaded is still there.
+    fn held(self, b: IrBlock, i: Ins, at: [int], r: int) {
+        let c = copy_ins(i)
+        c.dst = new_reg(self.f, 0)
+        c.a = at[0]
+        c.b = at[1]
+        b.ins.append(c)
+        let bad = new_reg(self.f, 0)
+        b.ins.append(Ins("set", bad, c.dst, r, cond=1, line=i.line, file=i.file))
+        self.wrong(b, bad, i)
+    }
+
     # look_again looks whether the sum or product c fits in 64 bits.
     fn look_again(self, b: IrBlock, c: Ins) {
         let put = (op: str, x: int, y: int, imm: int, cond: int) => {
@@ -1227,6 +1241,7 @@ struct LpLoop {
                     let v = self.vals[i.dst]
                     if i.op == "load" or i.op == "loadg" or i.op == "add" and self.known[i.dst] == LpObj {
                         let r = self.again(i, v)
+                        if r >= 0 and self.keep and i.op != "add" { self.held(nb, i, [name(i.a), name(i.b)], r) }
                         if r >= 0 { c = Ins("mov", i.dst, r, line=i.line, file=i.file) }
                         c.dst = name(i.dst)
                         if c.dst == i.dst { self.defs[c.dst] += 1 }
@@ -1406,7 +1421,6 @@ fn lp_effects(m: Module, facts: {str: LpFacts}) -> {str: LpEffect} {
             }
         }
     }
-    for f in m.funcs { out[f.name].only = sites.get(f.name, 0) == 1 and sum([len(b.ins) for b in f.blocks]) > lp_most_twice }
     let todo = [f.name for f in m.funcs]
     while len(todo) > 0 {
         let name = todo.pop()
@@ -1422,6 +1436,14 @@ fn lp_effects(m: Module, facts: {str: LpFacts}) -> {str: LpEffect} {
             x.globals = x.globals | e.globals
             if (x.bad, x.grows, x.pointers, len(x.fields), len(x.globals)) != was { todo.append(c) }
         }
+    }
+    for f in m.funcs {
+        if sites.get(f.name, 0) != 1 or out[f.name].bad { continue }
+        let size = sum([len(b.ins) for b in f.blocks])
+        if size <= lp_most_twice and size * 2 > lp_most_twice {
+            for h, end in lp_loops(f, true, out) { size += sum([len(b.ins) for b in f.blocks[h:end]]) }  # it may get a copy itself
+        }
+        out[f.name].only = size > lp_most_twice
     }
     return out
 }

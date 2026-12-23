@@ -28,13 +28,21 @@ static inline void wipe(u64 *p, i64 esz) { // so that the list keeps nothing ali
 List *flat_new(i64 len, i64 esz, int kind) { return list_new(len, esz, kind); }
 List *flat_for(u64 n, i64 esz, int kind, u64 first) { return list_for(n, esz, kind, first); }
 
-// The room is 128 bytes at first, and then twice as many each time: as many elements as fill the block. (Eight elements of 24 bytes, 16, 32
+// The room is 64 bytes at first, and then twice as many each time: as many elements as fill the block. (Eight elements of 24 bytes, 16, 32
 // and so on would leave a quarter of the larger blocks unused, and share the blocks of 192 bytes with structs, which then lie apart.)
-//
+// Most lists of many are short: with 128 bytes at first, 400,000 lists with one to three pairs took a fifth more memory than with blocks.
+
+// moved_on: may pop(0) have moved the data on from the beginning of their block? A block of up to 8192 bytes begins at a multiple of its
+// size, so most often the address says no. (It may say no for a rest that is half of its block: then the block is left to the collector.)
+static inline bool moved_on(List *l) {
+    u64 size = (u64)(l->cap * l->esz);
+    return size > 8192 || ((u64)l->data & (((u64)2 << (63 - __builtin_clzll(size - 1))) - 1)) != 0;
+}
+
 // leave gives back the block of a list whose elements have moved.
 static void leave(List *l) {
     if (l->cap == 0) return;
-    u8 *start = rt_begins(l->data);
+    u8 *start = moved_on(l) ? rt_begins(l->data) : l->data;
     rt_free(start, (u64)(l->cap * l->esz) + ((u8 *)l->data - start));
 }
 
@@ -43,7 +51,7 @@ static void leave(List *l) {
 __attribute__((noinline)) void flat_room_grow(List *l) {
     u64 esz = l->esz, size = 2 * l->cap * esz, full = l->len * esz;
     u8 *from = l->data;
-    if (l->cap) {
+    if (l->cap && moved_on(l)) {
         u8 *start = rt_begins(from);
         u64 front = from - start;
         if (front >= full && front > 0) {
@@ -53,7 +61,7 @@ __attribute__((noinline)) void flat_room_grow(List *l) {
             return;
         }
     }
-    if (size <= 128) size = 128;
+    if (size <= 64) size = 64;
     else if (size <= 8192) size = (u64)2 << (63 - __builtin_clzll(size - 1));
     void *d = rt_alloc(size / esz * esz, l->kind);
     if (l->len > 0) memcpy(d, from, full);

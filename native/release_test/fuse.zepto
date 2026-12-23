@@ -1,5 +1,5 @@
-# m[k] = m.get(k, d) op x, which llgen.go writes as one lookup (fuse): new and present keys, int and string keys, an
-# overflow between the two calls (nothing may be stored), inside try, and the order of the keys afterwards.
+# m[k] = m.get(k, d) op x, which llgen.zepto writes as one lookup (fuse): new and present keys, int and string keys,
+# an overflow between the two calls (nothing may be stored), inside try, and the order of the keys afterwards.
 # The input gives the numbers, so that nothing is known when the program is compiled.
 fn count(xs: [int], d: int) -> {int: int} {
     let m: {int: int} = {}

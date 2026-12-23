@@ -396,7 +396,7 @@ struct Formatter {
 # src_text is the declaration as `zepto fmt` prints it, made independent of everything that does not change
 # its meaning: no comments, any white space is one space, strings are written by their value, a statement
 # after another starts with `;`, and no comma stands before a closing bracket or a new member. A migrate is
-# known by the hash of this text, which must be the one the compiler in Go computes (schema.go, srcRange.text).
+# known by the hash of this text in the data file, so it must stay the text of version 0.2.7 and before.
 fn src_text(r: SrcRange?) -> str {
     if r == none { return "" }
     let p = r.p

@@ -5,7 +5,7 @@
 #  2. harness.c links that very math.o and compares bit patterns with cases.gz: what Go 1.27 gave for 3,600 to 5,200
 #     chosen inputs per function (corners, neighbours of powers of two, multiples of pi), and 155 random ones that show
 #     a wrong constant which the others do not. Of 273 constants with one wrong bit this finds 216; the others
-#     change no answer in 100,000 random inputs per function. The generator (test_math/gen.go) is in the history
+#     change no answer in 100,000 random inputs per function. The generator is in this folder of version 0.2.7
 #     (../../../README.md, "Code"); before that math.c was compared with 2 million inputs per function.
 # Ends with MATH OK or MATH FAILED.
 here=$(cd "$(dirname "$0")" && pwd)

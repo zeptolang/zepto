@@ -1,6 +1,6 @@
 // Native test runner (`zepto test --native`): assert formatting with nearDifference, stdout and
 // route-error capture, global/table/fetch isolation, per-test timeouts, same-failure collapsing,
-// and exact output parity with runtime/test.go.
+// and exactly the output of version 0.2.7 and before.
 #include "desc.h"
 #include "record.h"
 #include "rt.h"
@@ -104,7 +104,7 @@ Str *rt_go_quote(Str *s) {
     return buf_done(&b);
 }
 
-// --- assertFail with nearDifference (runtime/test.go) ---
+// --- assertFail with nearDifference ---
 
 static i64 decode_runes(Str *s, u32 **out) {
     u32 *r = rt_alloc((u64)(s->len + 1) * sizeof(u32), ATOMIC);

@@ -3508,6 +3508,8 @@ declare hidden void @rt_out_str(ptr readonly) nounwind
 declare hidden ptr @rt_pad(ptr, ptr readonly, i64, i64) nounwind
 ;;@rt_parse_float
 declare hidden i64 @rt_parse_float(ptr readonly, i64, ptr writeonly) nofree norecurse nosync nounwind memory(argmem: readwrite)
+;;@rt_plenty
+declare hidden i1 @rt_plenty(i64) nounwind
 ;;@rt_read_to_end
 declare hidden ptr @rt_read_to_end(i64, i64, ptr writeonly) nounwind
 ;;@rt_regex

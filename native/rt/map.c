@@ -1,4 +1,4 @@
-// Maps and sets, as in runtime/rt.go: they keep the order of insertion. A set is a map without values.
+// Maps and sets: they keep the order of insertion. A set is a map without values.
 //
 // The entries are an array in that order: key, value, key, value, ... or only keys in a set. If a key is more than a word
 // (a text, a tuple, a float), every entry has a code too, a word made of the key: a text of up to 7 bytes itself, with its
@@ -729,7 +729,7 @@ static bool cut(Map *m, u64 k, u64 *v) {
     *v = *at;
     if (!last) { // whatever needs memory comes before anything changes
         if (UNLIKELY(!m->dead)) need_dead(m);
-        if (m->n > 16 && m->count - 1 < m->n / 2) { // when rt.go does it
+        if (m->n > 16 && m->count - 1 < m->n / 2) { // when version 0.2.6 did it: a loop that removes and adds keys can see it
             squeeze(m, i);
             return true;
         }

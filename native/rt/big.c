@@ -1,4 +1,4 @@
-// Big integers: what runtime/rt.go does with math/big, for natively compiled programs.
+// Big integers, the type big of a program. The results are those of version 0.2.6, which used Go's math/big.
 //
 // A Big is sign and magnitude with 64-bit limbs, least significant first, no leading zero limbs,
 // and zero is never negative (see rt.h). Every function returns a new block and never changes its
@@ -524,7 +524,7 @@ static void quorem(Big *a, Big *b, Big **q, Big **r) {
     if (r) *r = rr;
 }
 
-// Floor division as bigDivMod in rt.go: the remainder takes the sign of b.
+// Floor division: the remainder takes the sign of b.
 static void divmod(Big *a, Big *b, Big **q, Big **m) {
     Big *qq, *rr;
     if (a->n <= 1 && b->n == 1) {
@@ -992,7 +992,7 @@ i64 cmpBig(Big *a, Big *b) {
 
 i64 bigSign(Big *a) { return a->n == 0 ? 0 : a->neg ? -1 : 1; }
 
-// bigRoundTo is rt.go's: round(a, n) for n < 0 rounds to tens, hundreds, ...; halves go to the even side.
+// bigRoundTo is round(a, n): for n < 0 it rounds to tens, hundreds, ...; halves go to the even side.
 Big *bigRoundTo(Big *a, i64 n) {
     if (n >= 0) return a;
     i64 bits = a->n == 0 ? 0 : (a->n - 1) * 64 + (64 - __builtin_clzll(a->d[a->n - 1]));
@@ -1267,7 +1267,7 @@ static bool isspacerune(i32 r) {
            r == 0x3000;
 }
 
-// rt.go's quote: the text in quotes with escapes, for error messages.
+// The text in quotes with escapes, for error messages.
 static Str *numquote(Str *s) {
     const u8 *p = s->p;
     i64 n = s->len;
@@ -1323,7 +1323,7 @@ static Str *numquote(Str *s) {
     return res;
 }
 
-// rt.go's bigBase: strings.TrimSpace, then what new(big.Int).SetString(t, base) accepts, but no underscores.
+// bigBase reads a big: without white space around it, what SetString of Go's math/big accepts, but no underscores.
 Big *bigBase(Str *orig, i64 base) {
     Str *s = uni_plain_digits(orig);
     const u8 *p = s->p;

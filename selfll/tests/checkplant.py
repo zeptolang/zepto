@@ -12,6 +12,16 @@ PLANTS = {
     'a call leaves the headers as they are': ('proof', [('selfnative/opt.zepto', 'if is_call(ins.op) {\n            avail.clear()', 'if ins.op == "callr" {\n            avail.clear()')]),
     'list_push changes only the list it gets': ('proof', [('selfnative/opt.zepto', '        if is_call(ins.op) {\n            avail.clear()',
         '        if ins.op == "call" and ins.sym == "list_push" {\n            for k in [k for k, v in avail.items() if k.0 == canon(ins.args[0])] { avail.pop(k) }\n        } elif is_call(ins.op) {\n            avail.clear()')]),
+    'a catch reads the list where it was before the try': ('proof', [
+        ('selfgen/gen.zepto', '    fn hdr(self, base: int, off: int) -> int {\n',
+         '    fn hdr(self, base: int, off: int) -> int {\n        let key = (self.f.name, base, off)\n'
+         '        if len(plant_catch) > 0 and key in plant_hdr { return plant_hdr[key] }\n'
+         '        if len(plant_catch) == 0 { plant_hdr[key] = len(self.f.cls) }\n'),
+        ('selfgen/gen.zepto', '        self.block(handler, no_reg)\n', '        plant_catch.append(1)\n        self.block(handler, no_reg)\n        plant_catch.pop()\n'),
+        ('selfll/llcheck.zepto', 'struct LLFacts {\n', 'let plant_hdr: {(str, int, int): int} = {}\nlet plant_catch: [int] = []\n\nstruct LLFacts {\n')]),
+    'a loop that appends reads the list only once': ('proof', [('selfgen/loops.zepto', 'let lp_quiet = {"strEq", "strCmp"}', 'let lp_quiet = {"strEq", "strCmp", "list_push"}')]),
+    'a list in the frame goes although a function has given it back': ('proof', [('selfgen/escape.zepto', 'if esc_takes(fns[g], j) and fns[g].back[j] {', 'if false {')]),
+    'a list in the frame goes although it is the value of get': ('proof', [('selfgen/escape.zepto', '| map_getOr -..> |', '| map_getOr -... |')]),
     'a place begins inside of a text': ('proof', [('selfgen/escape.zepto', 'used += ESC_WORDS[kind]\n', 'used += ESC_WORDS[kind] - (if kind == ESC_TEXT { 2 } else { 0 })\n')]),
     'a loop over a text goes one too far': ('run', [('selfgen/data.zepto', 'g.brc(2, i, n, 0, bd, after)\n        g.enter(bd)\n        char_next(', 'g.brc(3, i, n, 0, bd, after)\n        g.enter(bd)\n        char_next(')]),
     'the parts of a text begin at place 1': ('proof', [('selfgen/data.zepto', 'g.mov(n, g.list_len(part))\n        g.mov(i, g.konst(0))', 'g.mov(n, g.list_len(part))\n        g.mov(i, g.konst(1))')]),

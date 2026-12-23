@@ -13,8 +13,12 @@ List *list_new(i64 len, i64 esz, int kind);
 static void **bl;
 static i64 nbl, cbl;
 bool rt_arena_on = true;
+static bool plenty; // false: the sort has to do with less memory
+static u64 most;    // the largest block since it was set
+bool rt_plenty(u64 bytes) { (void)bytes; return plenty; }
 void *rt_alloc(u64 size, int kind) {
     (void)kind;
+    if (size > most) most = size;
     if (nbl == cbl) bl = realloc(bl, (size_t)(cbl = cbl * 2 + 64) * sizeof(void *));
     return bl[nbl++] = calloc(1, size ? size : 1);
 }
@@ -162,9 +166,11 @@ int main(int argc, char **argv) {
         *keys = of;
         for (i64 i = 0; i < n; i++)
             if (((u64 *)vals->data)[i] != mv[i]) { printf("sortByKeys: list %lld, n %lld, mode %d, rev %d, place %lld\n", (long long)r, (long long)n, mode, rev, (long long)i); bad++; break; }
+        plenty = rnd(2), most = 0;
         sortList(own, now, rev); // stable too: the same pointers in the same order; sortByKeys has freed the other list
         for (i64 i = 0; i < n; i++)
             if (((u64 *)own->data)[i] != mk[i]) { printf("sortList: list %lld, n %lld, mode %d, rev %d, place %lld\n", (long long)r, (long long)n, mode, rev, (long long)i); bad++; break; }
+        if (!plenty && n >= 256 && (now == &ti || now == &tf) && most > (u64)n * 8) { printf("sortList: list %lld, n %lld takes %llu bytes\n", (long long)r, (long long)n, (unsigned long long)most); bad++; }
         items += n;
         free(mk);
         for (i64 i = 0; i < nbl; i++) free(bl[i]);

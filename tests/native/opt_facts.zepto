@@ -1,4 +1,4 @@
-# Optimizations that rest on a fact true on one path only (native/opt.go): a narrowed optional,
+# Optimizations that rest on a fact true on one path only (opt.zepto): a narrowed optional,
 # narrowing by continue or break, unwrap with !, match on an optional and on variants, a guard of an
 # index or a divisor inside a loop. Each function is called with the value that breaks the fact.
 # Before the fix the copy of a narrowed optional was replaced by the optional itself, and its header

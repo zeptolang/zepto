@@ -11,8 +11,8 @@
 //   Sqrt, Abs, Floor, Ceil, Trunc, Round, RoundToEven: compiler intrinsics on arm64 (FSQRT, FABS,
 //     FRINTM, FRINTP, FRINTZ, FRINTA, FRINTN); the builtins below expand to the same instructions.
 //   Exp: the assembly in math/exp_arm64.s.
-//   Everything else: the pure Go code in math/*.go (log.go, log10.go, pow.go, mod.go, sin.go,
-//     tan.go, trig_reduce.go, atan.go, asin.go, atan2.go, frexp.go, ldexp.go), as compiled.
+//   Everything else: the pure Go code of the package math (log, log10, log2, pow, mod, sin, cos,
+//     tan, the reduction of large angles, atan, asin, acos, atan2, frexp, ldexp), as compiled.
 //
 // Freestanding: no libc, no libm, no data relocations (only tables of integers).
 #include "rt.h"
@@ -30,7 +30,7 @@
 #define K_LN2LO            0x1.a39ef35793c76p-33   // 0x3dea39ef35793c76
 #define K_INV_LN10         0x1.bcb7b1526e50ep-2    // 0x3fdbcb7b1526e50e  1/Ln10
 #define K_LOG2E            0x1.71547652b82fep+0    // 0x3ff71547652b82fe  Log2e == 1/Ln2
-// log.go
+// log
 #define K_L1               0x1.5555555555593p-1    // 0x3fe5555555555593
 #define K_L2               0x1.999999997fa04p-2    // 0x3fd999999997fa04
 #define K_L3               0x1.2492494229359p-2    // 0x3fd2492494229359
@@ -47,7 +47,7 @@
 #define K_P3               0x1.1566aaf25de2cp-14   // 0x3f11566aaf25de2c
 #define K_P4               -0x1.bbd41c5d26bf1p-20  // 0xbebbbd41c5d26bf1
 #define K_P5               0x1.6376972bea4d0p-25   // 0x3e66376972bea4d0
-// sin.go, tan.go, trig_reduce.go
+// sin, cos, tan and the reduction of large angles
 #define K_PI4A             0x1.921fb40000000p-1    // 0x3fe921fb40000000
 #define K_PI4B             0x1.4442d00000000p-25   // 0x3e64442d00000000
 #define K_PI4C             0x1.8469898cc5170p-49   // 0x3ce8469898cc5170
@@ -73,7 +73,7 @@
 #define K_TQ2              -0x1.427bc582abc96p+20  // 0xc13427bc582abc96
 #define K_TQ3              0x1.7d98fc2ead8efp+24   // 0x4177d98fc2ead8ef
 #define K_TQ4              -0x1.9afe03cbe5a31p+25  // 0xc189afe03cbe5a31
-// atan.go, asin.go, atan2.go
+// atan, asin, acos, atan2
 #define K_PI               0x1.921fb54442d18p+1    // 0x400921fb54442d18
 #define K_PI_2             0x1.921fb54442d18p+0    // 0x3ff921fb54442d18
 #define K_PI_4             0x1.921fb54442d18p-1    // 0x3fe921fb54442d18
@@ -123,7 +123,7 @@ f64 math_Trunc(f64 x) { return __builtin_trunc(x); }           // FRINTZD
 f64 math_Round(f64 x) { return __builtin_round(x); }           // FRINTAD
 f64 math_RoundToEven(f64 x) { return __builtin_roundeven(x); } // FRINTND
 
-// --- frexp.go, ldexp.go (math.frexp and math.ldexp; neither is an intrinsic on arm64) ---
+// --- frexp and ldexp, after Go's math package (neither is an intrinsic on arm64) ---
 static f64 go_frexp(f64 f, i64 *e) {
     if (f == 0) {
         *e = 0;
@@ -169,7 +169,7 @@ static f64 go_ldexp(f64 frac, i64 exp) {
     return m * fbits(x);
 }
 
-// --- mod.go ---
+// --- mod, after Go's math package ---
 f64 math_Mod(f64 x, f64 y) {
     if (y == 0 || !(fabs_(x) <= K_MAXF) || y != y) return fbits(GO_NAN);
     y = fabs_(y);
@@ -222,7 +222,7 @@ f64 math_Exp(f64 x) {
     return fbits(frac | ((u64)e << 52)) * m;
 }
 
-// --- log.go ---
+// --- log, after Go's math package ---
 static f64 go_log(f64 x) {
     if (!(x <= K_MAXF)) return x; // IsNaN(x) || IsInf(x, 1)
     if (x < 0) return fbits(GO_NAN);
@@ -255,7 +255,7 @@ static f64 go_log(f64 x) {
 
 f64 math_Log(f64 x) { return go_log(x); }
 
-// --- log10.go ---
+// --- log10 and log2, after Go's math package ---
 f64 math_Log10(f64 x) { return go_log(x) * K_INV_LN10; }
 
 f64 math_Log2(f64 x) {
@@ -266,7 +266,7 @@ f64 math_Log2(f64 x) {
     return fma_(K_LOG2E, go_log(frac), fe); // Log(frac)*(1/Ln2) + float64(exp), fused
 }
 
-// --- pow.go ---
+// --- pow, after Go's math package ---
 static int is_odd_int(f64 x) {
     if (!(K_TWO53 > fabs_(x))) return 0; // Abs(x) >= 1<<53
     f64 xi = __builtin_trunc(x);
@@ -350,7 +350,7 @@ static f64 go_pow(f64 x, f64 y) {
 
 f64 math_Pow(f64 x, f64 y) { return go_pow(x, y); }
 
-// --- trig_reduce.go (Payne-Hanek) ---
+// --- the reduction of large angles (Payne-Hanek), after Go's math package ---
 // 4/pi in binary, 1216 bits (mPi4 in Go).
 static const u64 mPi4[20] = {
     0x0000000000000001ull, 0x45f306dc9c882a53ull, 0xf84eafa3ea69bb81ull, 0xb6c52b3278872083ull,
@@ -436,7 +436,7 @@ static inline f64 cos_poly(f64 zz) { // 1.0 - 0.5*zz + zz*zz*(...)
     return fma_(zz2, p, a);
 }
 
-// --- sin.go ---
+// --- sin and cos, after Go's math package ---
 f64 math_Sin(f64 x) {
     if (x == 0 || x != x) return x;
     if (K_MAXF < fabs_(x)) return fbits(GO_NAN);
@@ -472,7 +472,7 @@ f64 math_Cos(f64 x) {
     return y;
 }
 
-// --- tan.go ---
+// --- tan, after Go's math package ---
 f64 math_Tan(f64 x) {
     if (x == 0 || x != x) return x;
     if (K_MAXF < fabs_(x)) return fbits(GO_NAN);
@@ -499,7 +499,7 @@ f64 math_Tan(f64 x) {
     return y;
 }
 
-// --- atan.go ---
+// --- atan, after Go's math package ---
 static f64 xatan(f64 x) {
     f64 z = x * x;
     f64 p = fma_(z, K_AP0, K_AP1);
@@ -527,7 +527,7 @@ f64 math_Atan(f64 x) {
     return -satan(-x);
 }
 
-// --- asin.go ---
+// --- asin and acos, after Go's math package ---
 static f64 go_asin(f64 x) {
     if (x == 0) return x;
     int sign = 0;
@@ -550,7 +550,7 @@ static f64 go_asin(f64 x) {
 f64 math_Asin(f64 x) { return go_asin(x); }
 f64 math_Acos(f64 x) { return K_PI_2 - go_asin(x); }
 
-// --- atan2.go ---
+// --- atan2, after Go's math package ---
 f64 math_Atan2(f64 y, f64 x) {
     if (y != y || x != x) return fbits(GO_NAN);
     if (y == 0) {

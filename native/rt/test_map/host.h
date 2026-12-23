@@ -124,6 +124,7 @@ void *rt_alloc(u64 size, int kind) {
     return calloc(1, size ? size : 1);
 }
 void rt_free_block(void *p, u64 size) { (void)size, free(p); }
+bool rt_plenty(u64 bytes) { (void)bytes; return true; } // for the sort of list.c
 void rt_gc(void) {}
 static void host_init(void *top) { host_stack(top); }
 #else

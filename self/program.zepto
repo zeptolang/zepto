@@ -303,7 +303,7 @@ fn check_program(prog: Program, files: [Source], dir: bool, src: str, hint: fn(s
     return checked(prog, files, dir, src, hint, set()).d
 }
 
-# check_sources parses and checks a program as zepto does (main.go, compile): again while more global
+# check_sources parses and checks a program, and does it again while more global
 # variables turn out to be none later (see Checker.absent). Without a checker if a file has syntax errors.
 fn check_sources(files: [Source], dir: bool, hint: fn(str) -> str) -> (Checker?, Diags) {
     let absent: {str} = set()

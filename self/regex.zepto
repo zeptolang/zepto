@@ -1,5 +1,5 @@
 # Regular expressions: regex_error tells whether Go's regexp.Compile accepts a pattern and, if not, gives the
-# same message word for word. It follows Go's regexp/syntax/parse.go step by step and builds the same tree,
+# same message word for word. It follows the parser of Go's regexp/syntax step by step and builds the same tree,
 # because the limits on size and nesting depth depend on its shape. Character classes are kept as ranges, except
 # that a Unicode table (\pL, \p{Greek}) stands in a class by its name and the number of runes it adds.
 

@@ -1,5 +1,5 @@
 // Names and sockets for fetch (fetch.h): /etc/hosts, /etc/resolv.conf and a DNS client, modelled on Go's
-// own resolver (net/dnsclient_unix.go, hosts.go, dnsconfig_unix.go, addrselect.go), so that a name gives
+// own resolver (in its package net: client, hosts, resolv.conf, order of addresses), so that a name gives
 // the same addresses and the same errors as in the Go build on Linux. Everything waits through rt_wait,
 // so other routes run meanwhile. Two things are quicker than in Go:
 //   - the second server is asked when the first has not answered for 0.3 s (Go: 5 s), and the first may
@@ -818,7 +818,7 @@ static bool is_onion(Str *s) { // RFC 7686: never asked by DNS
     return true;
 }
 
-// --- the order of addresses (RFC 6724, as net/addrselect.go) ---
+// --- the order of addresses (RFC 6724, as in Go's package net) ---
 
 typedef struct Ranked {
     NetAddr a, src;

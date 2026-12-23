@@ -1,4 +1,4 @@
-// Types of stored values: what carries over into another type, and what a file without types holds (runtime/schema.go).
+// Types of stored values: what carries over into another type, and what a file without types holds.
 #include "schema.h"
 #include "strings.h"
 

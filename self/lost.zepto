@@ -5,7 +5,7 @@
 # - a look at a value in it that cannot change itself (p.qty, len(p.tags));
 # - an escape: it gets another owner (return p, out.append(p), f(p)), who may look at it at any time.
 # A change is lost if the copy never escapes and no look can run after the change. Tests for `none` do not
-# count as looks. Where the code is too clever to be sure, the change counts as seen. (lost.go)
+# count as looks. Where the code is too clever to be sure, the change counts as seen.
 
 enum LostKind {
     LostOther  # the value escapes, or a change of it is looked at

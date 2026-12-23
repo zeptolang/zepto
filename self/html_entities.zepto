@@ -1,4 +1,4 @@
-# The named character references of HTML, as Go's package html knows them (src/html/entity.go of Go 1.27,
+# The named character references of HTML, as Go's package html knows them (Go 1.27; the list was
 # made by a script): the value of each, and those that stand for two characters.
 
 let html_entity = {

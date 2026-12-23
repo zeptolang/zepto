@@ -1,4 +1,4 @@
-# The lines "    at file:line in fn" of the release build (native/lllines.go). llgen gives every call the place of its
+# The lines "    at file:line in fn" of the release build. llgen gives every call the place of its
 # instruction as debug information (!dbg), LLVM carries it through all its passes, also into functions that it
 # inlines, and the linker (dsymutil on macOS) keeps it. lltable.zepto reads it back from there and writes the table
 # that the runtime searches (line_of in native/rt/core.c).

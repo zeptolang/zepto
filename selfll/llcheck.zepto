@@ -1,4 +1,4 @@
-# The check mode of the release build (ZEPTO_LL_CHECK=1, native/llcheck.go): it distrusts everything that the
+# The check mode of the release build (ZEPTO_LL_CHECK=1): it distrusts everything that the
 # translator and optimize promise and the machine code relies on. It works in two ways at once.
 #
 # While it writes a function it proves, from the representation after optimize and for every path, that
@@ -14,8 +14,8 @@
 # that is not assigned on every path has a flag, and where the variant of an enum was compared, the values after it
 # are read only while the object still has it.
 #
-# Where llcheck.go walks a map of facts and writes a test for each, this walks them in the order they were found:
-# Go's order is random there, so the text of the two agrees only where one fact leads to a test.
+# The facts are walked in the order in which they were found, so the tests in the program stand in that order
+# too, and the same module always gives the same text.
 
 # LLPromise is what the translator says about the registers of a function before optimize.
 struct LLPromise {
@@ -84,11 +84,16 @@ let llf_f = 70
 let ll_parts = {"str_split_part", "str_split_part_", "str_splitlines_part"}
 let ll_own_lists = {"list_for", "list_for_at"} | ll_parts
 let ll_or_none = {"str_next_line", "str_next_line_at"} | ll_parts  # 0 at the end: compared with it before it is read
+let ll_quiet = {"rt_alloc", "strEq", "strCmp"}  # these change no list
+let ll_drops = {"list_drop", "map_drop"}  # nor these, but for the one in the place that they get
+let ll_back = {"rt_none_check", "map_find", "map_getOr", "map_popOr"}  # may give back one of their arguments, as may functions of the program
 let ll_place_words = 12  # of a list in the frame (escape.c: ListPlace)
+let ll_try_words = 22  # of the frame of a try (core.c: TryFrame)
 
 # ll_written is how many words of the frame a function of the runtime may write that gets a place as its first argument.
 fn ll_written(sym: str) -> int {
     if sym == "map_new_at" or sym == "map_drop" { return 20 }
+    if sym.startswith("grow_") { return 15 }  # strings.h: Growing
     if sym == "list_new_in" or sym == "list_for_at" or sym == "list_drop" { return ll_place_words }
     return if sym.endswith("_at") { 8 } else { 1 }  # a text or a big; else an array of the program, which lies beside all places
 }
@@ -101,12 +106,172 @@ fn llf_keeps(i: Ins, r: int) -> bool {
     return i.op == "call" and (i.sym == "list_more" or i.sym == "list_cut") and i.args[0] == r and r not in i.args[1:]
 }
 
+# ll_catch is the catch of the try that instruction k of ins opens, if the block then only asks whether there is a message; else -1.
+fn ll_catch(ins: [Ins], k: int) -> int {
+    let to = ins[-1]
+    if to.op != "br" or to.a != ins[k].dst or to.b != -1 or to.imm != 0 or to.cond > 1 or to.t == to.e { return -1 }
+    if any([x.op != "nop" for x in ins[k + 1:-1]]) { return -1 }
+    return if to.cond == 1 { to.t } else { to.e }
+}
+
+# ll_back_of are the registers one of which the result of i may be, or may lie in or come from.
+fn ll_back_of(i: Ins) -> [int] {
+    if i.op == "load" or i.op == "loadg" { return [LL_MEMORY] }
+    if i.op == "callr" or i.sym in ll_back or any([i.sym.startswith(x) for x in ["f_", "m_", "route_"]]) { return i.args }
+    if i.op == "call" { return if ll_written(i.sym) > 1 and len(i.args) > 0 { i.args[:1] } else { [] } }
+    return ins_uses(i)
+}
+
+# ll_frames are the words of the frame whose address each register may hold: also that of a list or text that was made in a place.
+# LL_MEMORY stands for all that is stored somewhere. That a function which gets one does not keep it is the promise of
+# selfgen/escape.zepto.
+let LL_MEMORY = -1
+fn ll_frames(f: Func) -> {int: {int}} {
+    let words: {int: {int}} = {}
+    let changed = true
+    while changed {
+        changed = false
+        for b in f.blocks {
+            for i in b.ins {
+                let stored = i.op == "store" or i.op == "storeg"
+                if i.dst == -1 and not stored { continue }
+                let more: {int} = set()
+                if i.op == "frame" { more.add(i.imm) }
+                for r in (if i.op == "store" { [i.c] } else { ll_back_of(i) }) { more = more | words.get(r, set()) }
+                let to = if stored { LL_MEMORY } else { i.dst }
+                more = more - words.get(to, set())
+                if len(more) == 0 { continue }
+                words[to] = words.get(to, set()) | more
+                changed = true
+            }
+        }
+    }
+    return words
+}
+
+# ll_unsure are the registers that may hold something else than what `frame` gives.
+fn ll_unsure(f: Func) -> {int} {
+    let out: {int} = set()
+    let n = -1
+    while len(out) != n {
+        n = len(out)
+        for b in f.blocks {
+            for i in b.ins {
+                if i.dst != -1 and i.op != "frame" and (i.op != "mov" or i.a in out) { out.add(i.dst) }
+            }
+        }
+    }
+    return out
+}
+
+# ll_tries is where a function does not use its tries as LLFacts takes for granted, [] if nowhere:
+#   behind rt_try_enter the block only asks for the message;
+#   the frame of a try lies on nothing else that is in the frame of the function: rt_try_enter writes all of it;
+#   a try is left only where it is open (the ones inside of it end with it), and at ret none is open. Where a block is reached
+#     with different ones open, as one that only raises an error may be, none is opened or left, and there is no ret.
+fn ll_tries(f: Func) -> [str] {
+    if not any([i.sym == "rt_try_enter" or i.sym == "rt_try_leave" for b in f.blocks for i in b.ins]) { return [] }
+    let said: [str] = []
+    let words = ll_frames(f)
+    let unsure = ll_unsure(f)
+    let word = (i: Ins) => {  # of the frame of a try, -1 if that is not certain
+        let ws = list(words.get(i.args[0], set()))
+        return if len(ws) == 1 and i.args[0] not in unsure { ws[0] } else { -1 }
+    }
+    let mine: {int} = set()
+    let others: {(int, int)} = set()  # the first word and how many
+    for b in f.blocks {
+        for i in b.ins {
+            if i.op == "call" and (i.sym == "rt_try_enter" or i.sym == "rt_try_leave") {
+                if word(i) != -1 { mine.add(word(i)) }
+            } elif i.op == "call" or i.op == "callr" {
+                for n, r in enumerate(i.args) {
+                    for w in words.get(r, set()) { others.add((w, if n == 0 and i.op == "call" { ll_written(i.sym) } else { 1 })) }
+                }
+            } elif i.op == "load" or i.op == "store" {
+                for w in words.get(i.a, set()) { others.add((w + i.imm // 8, 1)) }  # with an index: at least there
+            }
+        }
+    }
+    for w in mine {
+        if w < 0 or w + ll_try_words > f.frame_words { said.append(f"{f.name}: the frame of the try at word {w} is not all in the frame of the function") }
+        for o in others | {(x, ll_try_words) for x in mine if x != w} {
+            if w < o.0 + o.1 and w + ll_try_words > o.0 { said.append(f"{f.name}: the frame of the try at word {w} lies on word {o.0}, which is something else") }
+        }
+    }
+    let open: [[int]] = [[] for _ in f.blocks]  # the words of those that are open at the start of a block, the innermost last
+    let seen = [0] * len(f.blocks)  # 1 if it is reached, 2 if with different ones
+    let work = [0]
+    seen[0] = 1
+    while len(work) > 0 {
+        let n = work.pop()
+        let mixed = seen[n] == 2
+        let now = open[n].copy()
+        let pass = (to: int, x: [int]) => {
+            if to < 0 or to >= len(f.blocks) or seen[to] == 2 { return }
+            if seen[to] == 1 and open[to] == x and not mixed { return }
+            seen[to] = if mixed or seen[to] == 1 { 2 } else { 1 }
+            open[to] = x.copy()
+            work.append(to)
+        }
+        let say = (k: int, text: str) => {
+            let line = f"{f.name} b{n} i{k} ({f.blocks[n].ins[k].op}): {text}"
+            if line not in said { said.append(line) }
+        }
+        let ended = false
+        for k, i in enumerate(f.blocks[n].ins) {
+            if i.op == "call" and i.sym == "rt_try_enter" {
+                let w = word(i)
+                let to = ll_catch(f.blocks[n].ins, k)
+                if to == -1 { say(k, "behind rt_try_enter the block does not only ask for the message") }
+                if mixed or w == -1 or w in now { say(k, "a try is opened that may be open") }
+                if to != -1 { pass(to, now) }
+                now.append(w)
+                if to != -1 {
+                    let br = f.blocks[n].ins[-1]
+                    pass(if br.t == to { br.e } else { br.t }, now)
+                    ended = true
+                    break
+                }
+            } elif i.op == "call" and i.sym == "rt_try_leave" {
+                let w = word(i)
+                if mixed or w == -1 or w not in now { say(k, "a try is left that may not be open") }
+                if w in now { now = now[:now.index(w)] }
+            } elif i.op == "ret" and (mixed or len(now) > 0) {
+                say(k, "a try may be open at the end")
+            }
+            if is_term(i.op) {
+                if i.t != -1 { pass(i.t, now) }
+                if i.e != -1 { pass(i.e, now) }
+                ended = true
+                break
+            }
+        }
+        if not ended {
+            if n + 1 == len(f.blocks) and (mixed or len(now) > 0) { say(len(f.blocks[n].ins) - 1, "a try may be open at the end") }
+            pass(n + 1, now)
+        }
+    }
+    return said
+}
+
 struct LLFacts {
     facts: {(int, int, int, int)}
     done: [bool]
+    # The tries that are open, the innermost last: the word of the frame, the block of the catch, the register of the message.
+    # That they are used as they should be is what ll_tries proves.
+    tries: [(int, int, int)] = []
+    frames: {int: {int}} = {}  # ll_frames of the function
 
     fn dup(self) -> LLFacts {
-        return LLFacts(set(self.facts), self.done.copy())
+        return LLFacts(set(self.facts), self.done.copy(), self.tries.copy(), self.frames)
+    }
+
+    # beside: the list r cannot lie where the call i, which gives back a list or a map, finds it.
+    fn beside(self, i: Ins, r: int) -> bool {
+        let there = self.frames.get(i.args[0], set())
+        let size = ll_written(i.sym)
+        return len(there) > 0 and not any([w < x + ll_place_words and w + size > x for w in there for x in self.frames.get(r, set())])
     }
 
     fn assigned(self, r: int) -> bool {
@@ -119,9 +284,15 @@ struct LLFacts {
         for f in [f for f in self.facts if (f.0 == llf_p or f.0 == llf_m) and f.1 in same] { self.facts.remove(f) }
     }
 
-    # meet keeps what holds in both, and reports whether self changed.
+    # meet keeps what holds in both, and reports whether self changed. A try that is open in one of them counts as open.
     fn meet(self, t: LLFacts) -> bool {
         let changed = false
+        for x in t.tries {
+            if x not in self.tries {
+                self.tries.append(x)
+                changed = true
+            }
+        }
         # Two registers may hold one list on one way and two lists on the other. Then nothing says any more that who gives away one
         # of them gives away the other, so it counts as given away now.
         let apart = [f for f in self.facts if f.0 == llf_e and f not in t.facts] + [f for f in t.facts if f.0 == llf_e and f not in self.facts]
@@ -172,6 +343,33 @@ struct LLFacts {
         }
     }
 
+    # opens is the try that instruction k of ins opens, or none if nobody can say which it is.
+    fn opens(self, ins: [Ins], k: int) -> (int, int, int)? {
+        let i = ins[k]
+        if i.op != "call" or i.sym != "rt_try_enter" { return none }
+        let to = ll_catch(ins, k)
+        if to == -1 { return none }
+        for f in self.facts {
+            if f.0 == llf_f and f.1 == i.args[0] { return (f.3, to, i.dst) }
+        }
+        return none
+    }
+
+    # caught is what holds in the catch of the open try n when i fails: i may have changed lists, but the register of its result
+    # still has its old value (and what is known about that must stay, or a list with P would seem to be in fewer registers).
+    fn caught(self, n: int, i: Ins) -> LLFacts {
+        let s = self.dup()
+        let msg = self.tries[n].2
+        let call = if i.op == "call" or i.op == "callr" { i.copy() } else { Ins("call") }
+        call.dst = -1
+        if call.sym == "splitCheck" { call.args = [] }  # it says something about its list only if it does not fail
+        s.step(call)
+        s.tries = self.tries[:n]
+        s.assign(msg)
+        s.add(llf_n, msg, -1, 0)
+        return s
+    }
+
     fn owned(self, r: int) -> bool { return any([f.0 == llf_p and f.1 == r for f in self.facts]) }
 
     # lists are the lists whose length r holds.
@@ -191,8 +389,11 @@ struct LLFacts {
                 # Something else comes to the place of a list in the frame, or the list is given back.
                 if i.op == "call" {
                     let size = if r == i.args[0] { ll_written(i.sym) } else { 1 }
-                    for w in [f.3 for f in self.facts if f.0 == llf_f and f.1 == r] {
-                        for l in [f.1 for f in self.facts if f.0 == llf_p and f.3 >= 0 and w < f.3 + ll_place_words and w + size > f.3] { self.give_away(l) }
+                    let there = {f.3 for f in self.facts if f.0 == llf_f and f.1 == r}
+                    if len(there) == 0 and not self.owned(r) { there = self.frames.get(r, set()) }
+                    let all = len(there) == 0 and size >= ll_place_words  # the place may be any (what ends with _at may get no place at all)
+                    for l in [f.1 for f in self.facts if f.0 == llf_p and f.3 >= 0 and (all or any([w < f.3 + ll_place_words and w + size > f.3 for w in there]))] {
+                        self.give_away(l)
                     }
                 }
             }
@@ -214,8 +415,19 @@ struct LLFacts {
             self.first_index(i.dst)
             return
         }
+        if i.op == "call" and i.sym == "rt_try_leave" {
+            for f in self.facts {
+                if f.0 != llf_f or f.1 != i.args[0] { continue }
+                for n in range(len(self.tries) - 1, -1, -1) {  # the innermost: on another way one with this word may have ended
+                    if self.tries[n].0 == f.3 {
+                        self.tries = self.tries[:n]
+                        break
+                    }
+                }
+            }
+        }
         if i.op == "call" or i.op == "callr" {
-            if i.sym != "rt_alloc" {  # rt_alloc changes no list
+            if i.sym not in ll_quiet {
                 if i.sym == "splitCheck" and len(i.args) == 2 {  # fails unless the length is the number of names
                     for l in self.lists(i.args[0]) {
                         for f in [f for f in self.facts] {
@@ -224,12 +436,16 @@ struct LLFacts {
                     }
                 }
                 # A call can change every list that it can find, but neither registers nor the variant of an enum.
-                # rt_try_enter comes back a second time, with everything assigned since.
+                # (T and V may also be about the first field of a struct, which a call can change: then the test in the program
+                # stops a right one, "the enum has another variant". To forget them here would cost one test in eight.)
+                # rt_try_enter comes back a second time, with everything assigned since (what holds then: caught).
                 if i.sym == "list_more" or i.sym == "list_cut" {
-                    for r in self.same(i.args[0]) { own.discard(r) }
+                    let same = self.same(i.args[0])
+                    for r in same { own.discard(r) }
+                    for f in [f for f in self.facts if f.0 == llf_m and f.1 in same] { self.facts.remove(f) }
                 }
                 own = own | self.texts()
-                let gone = [f for f in self.facts if ((f.0 == llf_h or f.0 == llf_hl or f.0 == llf_b or f.0 == llf_s or f.0 == llf_u or (f.0 == llf_l and i.sym != "splitCheck")) and f.2 not in own) or i.sym == "rt_try_enter"]
+                let gone = [f for f in self.facts if ((f.0 == llf_h or f.0 == llf_hl or f.0 == llf_b or f.0 == llf_s or f.0 == llf_u or (f.0 == llf_l and i.sym != "splitCheck")) and f.2 not in own and not (i.sym in ll_drops and self.beside(i, f.2))) or i.sym == "rt_try_enter"]
                 for f in gone {
                     self.facts.remove(f)
                 }
@@ -494,7 +710,7 @@ fn ll_new_check(g: LLGen, f: Func, promise: LLPromise) -> LLCheck {
     c.valid = promise.valid
     c.maybe = promise.maybe
     c.ins = [none] * len(f.blocks)
-    let start = LLFacts(set(), [false] * (len(f.cls) + 1))
+    let start = LLFacts(set(), [false] * (len(f.cls) + 1), frames=ll_frames(f))
     for p in f.params {
         start.assign(p)
     }
@@ -519,18 +735,25 @@ fn ll_new_check(g: LLGen, f: Func, promise: LLPromise) -> LLCheck {
             }
         }
         let ended = false
-        for i in f.blocks[n].ins {
+        let opened: (int, int, int)? = none
+        for k, i in enumerate(f.blocks[n].ins) {
             if not is_term(i.op) {
-                s.step(i)
+                if i.sym != "rt_try_enter" {  # it cannot fail
+                    for j, t in enumerate(s.tries) { pass(t.1, s.caught(j, i)) }
+                }
+                if opened == none { opened = s.opens(f.blocks[n].ins, k) }
+                if opened == none { s.step(i) } elif i.dst != -1 { s.assign(i.dst) }
                 continue
             }
             if i.t != -1 and i.t != i.e {
                 let t = s.dup()
                 t.edge(i, true)
+                if opened != none and i.t != opened.1 { t.tries.append(opened) }
                 pass(i.t, t)
             }
             if i.e != -1 {
                 if i.t != i.e { s.edge(i, false) }
+                if opened != none and i.e != opened.1 { s.tries.append(opened) }
                 pass(i.e, s)
             }
             ended = true

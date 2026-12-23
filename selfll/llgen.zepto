@@ -1,8 +1,8 @@
 # The release build: the module as LLVM IR text, which clang builds together with the C runtime in native/rt
-# (native/release_test/ll.sh). A port of native/llgen.go of branch release-full (9fa83b9), which stays as the oracle:
-# for the same module both write the same bytes. It says what the machine code of the own generator does, instruction
-# by instruction; nothing here depends on the processor, darwin only picks the names that the linker gives to the
-# start and the end of the writable data.
+# (release/llvm.sh does it for `zepto build --release`, native/release_test/ll.sh for the tests).
+# It says what the machine code of the own generator does, instruction by instruction; nothing here depends
+# on the processor, darwin only picks the names that the linker gives to the start and the end of the
+# writable data.
 #
 # Virtual registers are allocas of the entry block, which LLVM turns into SSA values at once. In a function with
 # noregs an error can come back (rt_try_enter returns twice): there the accesses of the registers that the catch can
@@ -108,7 +108,7 @@ fn ll_s64(d: [int], i: int) -> int {
     return if top >= 128 { v + ((top - 256) << 56) } else { v + (top << 56) }
 }
 
-# ll_result is the class of what a function returns (result in cgen.go).
+# ll_result is the class of what a function returns, 0 if it returns nothing.
 fn ll_result(f: Func) -> int {
     for b in f.blocks {
         for i in b.ins {
@@ -344,6 +344,7 @@ struct LLGen {
         self.checking = false
         if (env("ZEPTO_LL_CHECK") ?? "") == "1" {
             self.check = ll_new_check(self, f, promise)
+            for line in ll_tries(f) { eprint(f"llcheck: {line}") }
             self.checking = true
             for r in range(len(f.cls)) {
                 if r in self.check.flags {
@@ -967,7 +968,7 @@ fn ll_release(out: str, m: Module, target: str, rt_path: str, tls_path: str, inl
     }
 }
 
-# ll_text is the module as LLVM IR (LL in llgen.go). tls is the blob of fetch, needed when the module uses it.
+# ll_text is the module as LLVM IR. tls is the blob of fetch, needed when the module uses it.
 fn ll_text(m: Module, darwin: bool, tls: TlsImage?, inline: str = "") -> str {
     let g = LLGen(darwin, m, ll_new_places(m), tls)
     g.own = inline != ""

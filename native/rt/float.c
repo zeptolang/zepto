@@ -1,6 +1,6 @@
 // Floats and text: strconv.FormatFloat and strconv.ParseFloat of Go 1.27 for float64, ported from
-// Go's internal/strconv (ftoa.go, uscale.go, atof.go, decimal.go, atoi.go) so that the digits and
-// the accepted syntax are exactly Go's; plus rt.go's showFloat and roundTo.
+// Go's internal/strconv so that the digits and the accepted syntax are exactly Go's; plus showFloat,
+// the text of a float in a program, and roundTo, round(f, n).
 // Shortest and short fixed formats use fast unrounded scaling (https://research.swtch.com/fp);
 // long fixed formats and hard parses use Go's exact multiprecision decimal.
 #include "rt.h"
@@ -11,7 +11,7 @@ f64 roundTo(f64 f, i64 n);
 #define POW10MIN (-348)
 static const u64 pow10tab[696][2]; // defined at the end of the file
 
-// decimal.go leftcheats: digits added by a left shift of k bits, minus one if the number is below 5^k.
+// leftcheats of Go's strconv: digits added by a left shift of k bits, minus one if the number is below 5^k.
 static const u8 cheatdelta[61] = {0,  1,  1,  1,  2,  2,  2,  3,  3,  3,  4,  4,  4,  4,  5,  5,  5,  6,  6,  6,  7,
                                   7,  7,  7,  8,  8,  8,  9,  9,  9,  10, 10, 10, 10, 11, 11, 11, 12, 12, 12, 13,
                                   13, 13, 13, 14, 14, 14, 15, 15, 15, 16, 16, 16, 16, 17, 17, 17, 18, 18, 18, 19};
@@ -149,7 +149,7 @@ static inline i64 imax(i64 a, i64 b) { return a > b ? a : b; }
 static inline i64 imin(i64 a, i64 b) { return a < b ? a : b; }
 static inline u8 lower(u8 c) { return c | ('x' - 'X'); }
 
-// --- uscale.go ---
+// --- unrounded scaling, after Go's strconv ---
 
 // An unrounded value: the integer part times 4, plus a half bit and a sticky bit.
 typedef u64 unrounded;
@@ -407,7 +407,7 @@ static inline u8 *u64_digits_trimmed(u8 *buf, u64 d, i64 p, i64 *dpout, i64 *ndo
     return q;
 }
 
-// --- decimal.go ---
+// --- the multiprecision decimal, after Go's strconv ---
 
 #define DECN 800
 #define MAXSHIFT 60
@@ -581,7 +581,7 @@ static u64 droundedInteger(Decimal *a) {
     return n;
 }
 
-// --- ftoa.go ---
+// --- floats to text, after Go's strconv ---
 
 static inline Str *fmtEFG_str(bool neg, const u8 *s, i64 dp, i64 nd, i64 prec, int fmt, bool shortest) {
     if (fmt == 'g' || fmt == 'G') {
@@ -906,7 +906,7 @@ Str *formatFloat(f64 f, i64 fmt_in, i64 prec) {
     return formatFloatEG(neg, mant, exp, sh, fmt, prec);
 }
 
-// --- atof.go ---
+// --- text to floats, after Go's strconv ---
 
 static i64 commonPrefixLenIgnoreCase(const u8 *s, i64 sn, const char *prefix, i64 pn) {
     i64 n = imin(pn, sn);
@@ -956,7 +956,7 @@ static bool special(const u8 *s, i64 n, u64 *bits, i64 *used) {
     return false;
 }
 
-// atoi.go underscoreOK: underscores only between digits (or after a base prefix).
+// underscoreOK of Go's strconv: underscores only between digits (or after a base prefix).
 static bool underscoreOK(const u8 *s, i64 n) {
     char saw = '^';
     i64 i = 0;
@@ -1511,7 +1511,7 @@ i64 rt_parse_float(const u8 *s, i64 n, f64 *out) {
     return range;
 }
 
-// --- rt.go ---
+// --- showFloat and roundTo ---
 
 Str *showFloat(f64 f) {
     u64 b = f2b(f);
@@ -1674,7 +1674,7 @@ f64 roundTo(f64 f, i64 n) {
     return b2f(parseFloat64(d, -n, sign, &range));
 }
 
-// pow10tab[i] is 10^(i-348) as a 128-bit mantissa {hi, lo} (Go internal/strconv/pow10tab.go).
+// pow10tab[i] is 10^(i-348) as a 128-bit mantissa {hi, lo} (the table of Go's internal/strconv).
 static const u64 pow10tab[696][2] = {
     {0xfa8fd5a0081c0289ULL, 0xe8cd3796329f1bacULL},
     {0x9c99e58405118196ULL, 0xf18042bddfa3714bULL},

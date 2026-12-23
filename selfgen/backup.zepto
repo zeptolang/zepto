@@ -1,4 +1,4 @@
-# Pure Zepto implementation of `zepto backup DATA DEST` and `zepto repair DATA` (matching datafile.go).
+# Pure Zepto implementation of `zepto backup DATA DEST` and `zepto repair DATA`.
 #
 # Notes on OS primitives not in Zepto's built-in file I/O:
 # - No `flock`: cannot detect a running service holding only a directory flock after `tables.jsonl` was
@@ -7,8 +7,8 @@
 # validation error nothing is written, and a failed write only removes a newly created partial file (never
 # a pre-existing file, directory, or symlink).
 # - No `chmod`/mode parameter: `make_dir` and `write_file` in `native/rt/files.c` create directories with
-# mode `0755` and files with mode `0644` (subject to umask), whereas Go 0.2.6 `datafile.go` creates DEST
-# with `0700` and `tables.jsonl`/`tables.jsonl.repaired` with `0600`.
+# mode `0755` and files with mode `0644` (subject to umask). `release/zepto.sh` sets the umask 077 before,
+# so that DEST gets `0700` and `tables.jsonl`/`tables.jsonl.repaired` `0600`, as in version 0.2.6.
 # - No `getcwd`: same-folder check uses `go_clean(a) == go_clean(b)`, plus `env("PWD")` when verified
 # against `.` and `..` whenever either path is relative.
 

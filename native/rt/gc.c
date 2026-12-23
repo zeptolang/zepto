@@ -382,6 +382,11 @@ static u8 *take(u64 n, int state, int cls, int kind, Arena **out, u64 *page) {
     oom(false);
 }
 
+// A block that was counted, but has found its place only after a collection, is neither in live_bytes nor made since.
+static void made_after(u64 collections, u64 size) {
+    if (st_collections != collections) since_gc += size, st_allocated -= size;
+}
+
 static __attribute__((noinline)) void *large(u64 size, int kind) {
     kind = kind != 0;
     if (__builtin_expect(size > rt_limit_one, 0)) { // no collection can help
@@ -391,12 +396,13 @@ static __attribute__((noinline)) void *large(u64 size, int kind) {
     }
     if (since_gc + size >= threshold) collect(size);
     since_gc += size;
-    u64 n = (size + PAGE - 1) >> PAGE_SHIFT;
+    u64 n = (size + PAGE - 1) >> PAGE_SHIFT, before = st_collections;
     Arena *a;
     u64 page;
     if (n <= ARENA_PAGES / 2) {
         u8 *p = take(n, P_LARGE, 0, kind, &a, &page);
         a->lsize[page] = size;
+        made_after(before, size);
         return p;
     }
     n += HEAD_PAGES + (n + HEAD_PAGES == ARENA_PAGES);
@@ -408,6 +414,7 @@ static __attribute__((noinline)) void *large(u64 size, int kind) {
     a = new_arena(n, false); // a mapping of its own, given back when the block dies
     a->state[HEAD_PAGES] = P_LARGE, a->atomic[HEAD_PAGES] = (u8)kind, a->lsize[HEAD_PAGES] = size;
     a->pinfo[HEAD_PAGES] = (u8)(2 + kind);
+    made_after(before, size);
     return a->base + HEAD_PAGES * PAGE;
 }
 
@@ -628,6 +635,29 @@ void rt_arena_end(i64 h) {
     }
     ar_used[h] = 0, ar_held[h] = false;
     if (rt_arena_cur == h) rt_arena_cur = -1;
+}
+
+// May this request hold so much more? Only a collection looks at that (collect). Where one is due with a block of this size, and what
+// is alive in the whole program does not answer it, it runs here instead of there: it measures what is held by this request alone.
+static bool share_has(u64 bytes) {
+    if (bytes > rt_limit_one) return false;
+    if (since_gc + bytes < threshold) return true;
+    i64 cur = rt_arena_on ? rt_arena_cur : -1;
+    if (live_bytes + since_gc + (cur < 0 ? 0 : ar_used[cur]) + bytes <= rt_limit_one) return true;
+    coming = bytes;
+    rt_gc();
+    coming = 0;
+    return own + bytes <= rt_limit_one; // own is 0 if nobody holds so much
+}
+
+// For a block that only makes something faster: would rt_alloc(bytes) succeed? It asks for a little more than that, so it says no
+// before the memory is really full. A block below 1 MB is not worth the question.
+bool rt_plenty(u64 bytes) {
+    if (bytes < 1 << 20) return true;
+    do {
+        if (rt_held + bytes + ARENA_BYTES + rt_limit / 32 <= bound() && (!rt_in_route || share_has(bytes))) return true;
+    } while (rt_limit_look());
+    return false;
 }
 
 // The current request goes on beyond what its arena ever had: the system is asked in steps of 1 MB. An arena frees nothing,

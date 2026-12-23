@@ -1,5 +1,5 @@
 # Regex bytecode compiler for rule_pattern (native/rt/regex.c), matching Go's regexp/syntax Simplify + Compile
-# and nativeobj.go's regexProgram + runeSet byte for byte.
+# (regex.c says what the words of a program mean).
 
 # Inst ops matching Go's regexp/syntax.InstOp.
 let rx_inst_alt = 0

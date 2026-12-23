@@ -1,4 +1,4 @@
-# Functions with try, for tryVolatile in llgen.go: the catch must see every value as the body left it when the error
+# Functions with try (ll_try_volatile): the catch must see every value as the body left it when the error
 # came, for ints, floats, strings, lists and maps, in nested tries, tries in loops, and a try whose catch goes on.
 # The input chooses where the errors come, so that nothing is known when the program is compiled.
 struct Acc { n: int, f: float }

@@ -1,4 +1,4 @@
-# The executable for macOS on ARM64, as native/macho.go writes it: the load commands that the kernel
+# The executable for macOS on ARM64: the load commands that the kernel
 # and dyld check, chained fixups for the addresses in the data, and an ad-hoc code signature.
 # __TEXT holds the header, the code and the read-only part of the runtime; __RTDATA its writable
 # part; __DATA the data and globals of the program; __LINKEDIT the fixups and the signature.

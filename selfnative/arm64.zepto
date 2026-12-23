@@ -1,4 +1,4 @@
-# Code generation for ARM64, as native/arm64.go does it, the same for Linux and macOS.
+# Code generation for ARM64, the same for Linux and macOS.
 # x0-x7 and d0-d7 carry arguments and results, and they, x10-x15 and d16-d28 hold values that no call interrupts;
 # x8, x9, x16, x17 and d29-d31 are scratch for single instructions; x19-x28 and d8-d15 hold values that live
 # across calls. x18 is never touched.

@@ -1,6 +1,7 @@
-// Lists, as in runtime/rt.go. Elements are 8-byte words, or single bytes in a list of bool.
+// Lists. Elements are 8-byte words, or single bytes in a list of bool.
 #include "desc.h"
 #include "escape.h"
+#include "limit.h"
 #include "strings.h"
 
 _Noreturn void badIndex(i64 i, i64 n);
@@ -290,7 +291,7 @@ List *listRepeat(List *a, i64 n) {
     return r;
 }
 
-// rangeCount is how many numbers range(lo, hi, step) has (rt.go's rangeOf): counting them ends it also
+// rangeCount is how many numbers range(lo, hi, step) has: counting them ends it also
 // next to the largest and the smallest int.
 u64 rangeCount(i64 lo, i64 hi, i64 step) {
     if (step > 0 && lo < hi) return ((u64)hi - (u64)lo - 1) / (u64)step + 1;
@@ -439,9 +440,15 @@ static void msort_i64(i64 *dst, i64 *src, i64 n, i64 rev) {
     else if (j < n) memcpy(dst + k, src + j, (size_t)(n - j) * 8);
 }
 
-// room: null, or INT_ROOM(n) bytes; it is taken only if the list is not sorted yet.
-#define INT_ROOM(n) ((n) <= 24 ? 0 : (u64)(n) * ((n) < 256 || (n) > 0x7fffffff ? 8 : 16))
-static void sort_int_list(i64 *a, i64 n, i64 rev, void *room) {
+// int_room is how many bytes it takes to sort n > 24 numbers: 8 for each to merge them, or 16 to sort them byte by byte, which is
+// faster and only done if there is plenty of memory. Equal numbers have equal bits, so nobody sees which way it was.
+static u64 int_room(i64 n) {
+    u64 fast = (u64)n * 16;
+    return n >= 256 && n <= 0x7fffffff && rt_plenty(fast) ? fast : (u64)n * 8;
+}
+
+// given: null, or int_room(n) bytes. Room is taken only if the list is not sorted yet.
+static void sort_int_list(i64 *a, i64 n, i64 rev, const Scratch *given) {
     i64 mn = a[0], mx = a[0];
     i64 down = 0;
     if (!rev) {
@@ -465,9 +472,11 @@ static void sort_int_list(i64 *a, i64 n, i64 rev, void *room) {
         return;
     }
     Scratch own __attribute__((cleanup(scratch_end))) = {0, 0};
-    if (!room) own.size = INT_ROOM(n), room = own.p = rt_alloc(own.size, ATOMIC);
     u64 range = (u64)mx - (u64)mn;
-    if (n < 256 || n > 0x7fffffff || few_runs(down, range)) {
+    bool merge = few_runs(down, range);
+    if (!given) own.size = merge ? (u64)n * 8 : int_room(n), own.p = rt_alloc(own.size, ATOMIC), given = &own;
+    void *room = given->p;
+    if (merge || given->size < (u64)n * 16) {
         memcpy(room, a, (size_t)n * 8);
         msort_i64(a, room, n, rev);
         return;
@@ -553,14 +562,14 @@ static void sort_float_list(u64 *a, i64 n, i64 rev) {
     for (i64 i = 0; i < n; i++) odd |= a[i] == (u64)1 << 63 || a[i] << 1 > (u64)0x7ff << 53;
     for (i64 i = 1; i < n && sorted; i++) sorted = !lt_f64(a[i], a[i - 1], rev);
     if (sorted) return;
-    SCRATCH(room, INT_ROOM(n));
+    SCRATCH(room, odd ? (u64)n * 8 : int_room(n));
     if (odd) {
         memcpy(room.p, a, (size_t)n * 8);
         msort_f64(a, room.p, n, rev);
         return;
     }
     for (i64 i = 0; i < n; i++) a[i] = (u64)float_order(a[i]);
-    sort_int_list((i64 *)a, n, rev, room.p);
+    sort_int_list((i64 *)a, n, rev, &room);
     for (i64 i = 0; i < n; i++) a[i] = (i64)a[i] < 0 ? (u64)1 << 63 | -a[i] : a[i];
 }
 
@@ -715,7 +724,7 @@ i64 allOf(List *l) {
 }
 
 // --- priority queue ---
-// Hole sifting produces the exact same heap array as runtime/rt.go's swap-based siftUp/siftDown.
+// Hole sifting produces the exact same heap array as sifting by swaps, which is what version 0.2.6 did.
 
 static inline bool is_t2ii(Desc *d) {
     return d->kind == K_TUPLE && d->n == 2 && d->args[0]->kind == K_INT && d->args[1]->kind == K_INT;

@@ -741,7 +741,8 @@ fn assign_place(g: NG, p: Pos, target: Expr, op: str, x: Expr) {
         Index(_, of, _) | Field(_, of, _, _) => if inside { target } else { of }
         _ => target
     }
-    let held = row_of(g, target, if hold_key(target, op) in g.c.row_holds { [] } else { [x] }, part)
+    let stays = hold_key(target, op) in g.c.row_holds and hold_key(target, op + "?") not in g.c.row_holds  # held, and x cannot wait
+    let held = row_of(g, target, if stays { [] } else { [x] }, part)
     assign_op(g, p, target, op, x, held)
     row_done(g, held)
 }

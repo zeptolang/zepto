@@ -8,5 +8,6 @@ ok    main.zepto:163  call as a value in a loop over a list of a row
 ok    main.zepto:242  a wait after a failure in two holds
 ok    main.zepto:288  a wait in the middle of a change
 ok    main.zepto:294  a method that reads, after a fetch
-10 tests, 0 failed
+ok    main.zepto:334  an operator whose new value waits
+11 tests, 0 failed
 exit 0

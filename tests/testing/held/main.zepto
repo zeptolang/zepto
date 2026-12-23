@@ -298,4 +298,43 @@ test "a method that reads, after a fetch" {
     assert a.sum.t == [1, 2]
 }
 
+# `+=` and the like where the new value waits: the row has other blocks after the wait, and the change goes into those
+table Waiting {
+    p: Sum = Sum()
+    ps: [Sum] = [Sum()]
+    g: [[int]] = [[1]]
+    m: {str: [int]} = {"a": [1]}
+    ss: {str: {int}} = {"a": {1}}
+    xs: [int] = [1]
+    o: [int]? = [1]
+}
+
+fn later(k: int) -> int {
+    sleep(0.01)
+    return k
+}
+
+route GET "/later" () -> Events {
+    let w = Waiting.add()
+    w.xs += [later(2)]
+    w.p.t += [later(2)]
+    w.ps[-1].t += [later(2)]
+    w.g[0] += [later(2)]
+    w.m["a"] += [later(2)]
+    w.ss["a"] |= {later(2)}
+    if w.o != none { w.o += [later(2)] }
+    send(f"{w.xs} {w.p.t} {w.ps[0].t} {w.g} {w.m} {w.ss} {w.o}")
+    w.p.t *= later(2)
+    w.ss["a"] -= {later(2)}
+    w.ss["a"] ^= {later(5)}
+    w.p.t.append(later(3))
+    send(f"{w.p.t} {w.ss}")
+}
+
+test "an operator whose new value waits" {
+    let got = call("GET", "/later").body.split("\n\n")
+    assert got[0] == "data: [1, 2] [1, 2] [1, 2] [[1, 2]] {'a': [1, 2]} {'a': {1, 2}} [1, 2]"
+    assert got[1] == "data: [1, 2, 1, 2, 3] {'a': {1, 5}}"
+}
+
 fn main() {}

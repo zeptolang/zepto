@@ -590,6 +590,17 @@ fn looks_only(c: Checker, code: fn(Walk), s: Sym, method: fn(FnDecl) -> bool, re
     let called: {str} = set()  # x.name of x.name(...): whether x is only looked at depends on the method
     let mark = (e: Expr) => { fine.add(expr_key(e)) }
     let ty = (e: Expr) => c.types_at.get(expr_key(e))
+    let show = (e: Expr) => {  # print(e), str(e) and f"{e}" call its method `str`, if it has one
+        let m = shown_by(c, e)
+        if m == none or method(m) { mark(e) }
+    }
+    let show_parts = (ps: [FmtPart]) => {}
+    show_parts = (ps: [FmtPart]) => {
+        for q in ps {
+            if q.x != none { show(q.x) }
+            show_parts(q.spec)
+        }
+    }
     let loop = (source: Expr, pat: LetPat, body: fn(Walk)) => {  # the loop variable is another name for the elements
         if not same_sym(root_sym(c, source), s) { return }
         let st = ty(source)
@@ -621,7 +632,7 @@ fn looks_only(c: Checker, code: fn(Walk), s: Sym, method: fn(FnDecl) -> bool, re
             Lambda(_, _, _, body) => {
                 ok = ok and (not mentions(c, (v: Walk) => v.block(body), s) or local_fns(c, code).ends(expr_key(e)))
             }
-            FStr(_, _, parts) => mark_parts(fine, parts)
+            FStr(_, _, parts) => show_parts(parts)
             Compare(_, xs, _) => {
                 for x in xs {
                     mark(x)
@@ -660,7 +671,7 @@ fn looks_only(c: Checker, code: fn(Walk), s: Sym, method: fn(FnDecl) -> bool, re
                         let builtin = is_builtin(name) and c.is_lang(fp, name)
                         if builtin and plain and not name.startswith("heap") {
                             for a in args + [n.x for n in named] {
-                                mark(a)
+                                show(a)
                             }
                         }
                     }
@@ -798,13 +809,6 @@ fn mentions(c: Checker, code: fn(Walk), s: Sym) -> bool {
         return not found
     }))
     return found
-}
-
-fn mark_parts(fine: {str}, ps: [FmtPart]) {
-    for q in ps {
-        if q.x != none { fine.add(expr_key(q.x!)) }
-        mark_parts(fine, q.spec)
-    }
 }
 
 # all_patterns returns a pattern and all patterns inside it.

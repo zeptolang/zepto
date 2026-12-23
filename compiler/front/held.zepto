@@ -484,13 +484,8 @@ struct Rows {
             if map_type(c, x) != "" and column_of(c, x) == "" { maps.append(x) }
         }
         let printed = (e: Expr) => {  # the method `str` may change what it is called for
-            let t = c.types_at.get(expr_key(e))
-            if t == none { return }
-            for m in methods_of(prune(t)) {
-                if m.name == "str" and m.has_self and len(m.params) == 0 and not (self.method_looks)(m) {
-                    note(e)
-                }
-            }
+            let m = shown_by(c, e)
+            if m != none and not (self.method_looks)(m) { note(e) }
         }
         let defaults: {str} = set()  # those that calls work out: they are written somewhere else
         let w = Walk((s: Stmt) => true, (e: Expr) => true)
@@ -974,6 +969,11 @@ fn sees_change(rows: Rows, b: Block, names: [Sym]) -> bool {
         changed = true
         let value = match s {  # in `row.n = x` everything is worked out before the change
             AssignS(_, targets, _, x) => {
+                for t in targets[1:] {  # it is found after the one before it has been stored
+                    if any([mentions(rows.c, (w: Walk) => w.expr(t), y) for y in names]) {
+                        return true
+                    }
+                }
                 let parts = [x]
                 for t in targets {
                     match t {

@@ -16,3 +16,12 @@ lambda in a list, want 1: 1
 str, want 1 2 3: [1, 2, 3]
 return f(), want 1: 1
 no break, want [1, 2]: [1, 2]
+two targets, want [0, 7, 0]: [0, 7, 0]
+Shown 4 Shown 2 Shown 3
+['Shown 2'] Shown 2 Shown 2 Shown 2
+Shown 4 Shown 2 Shown 3
+['Shown 2'] Shown 2 Shown 2 Shown 2
+want 1 0 1: 1 0 1
+a method changes the row, so the rule holds: one.n must be from 0 to 2
+want 1: 1
+want []: []

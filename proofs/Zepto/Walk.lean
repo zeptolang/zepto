@@ -306,8 +306,10 @@ def both (a b : Ends) : Ends := match a, b with
   | [], .br e t f => match (y.ofT e).map normCond with
     | none => stop s!"branch on an unknown value {repr e}"
     | some (u, b) =>
+      let yes := { y with facts := (u, b) :: y.facts }
+      let no := { y with facts := (u, !b) :: y.facts }
       -- only the target branches: on both ways the source is where it was
-      let split (_ : Unit) := both (go { y with facts := (u, b) :: y.facts } c [] (.jmp t)) (go { y with facts := (u, !b) :: y.facts } c [] (.jmp f))
+      let split (_ : Unit) := both (go yes c [] (.jmp t)) (go no c [] (.jmp f))
       if y.knows u b then go y c [] (.jmp t)
       else if y.knows u (!b) then go y c [] (.jmp f)
       else if w.stay (c.i, c.p) then split ()
@@ -317,7 +319,7 @@ def both (a b : Ends) : Ends := match a, b with
         | [], .br e' t' f' => match (y.ofS e').map normCond with
           | none => stop "branch of the source on an unknown value"
           | some (u', b') =>
-            if u = u' then both (go y (.at_ w.S (if b = b' then t' else f')) [] (.jmp t)) (go y (.at_ w.S (if b = b' then f' else t')) [] (.jmp f))
+            if u = u' then both (go yes (.at_ w.S (if b = b' then t' else f')) [] (.jmp t)) (go no (.at_ w.S (if b = b' then f' else t')) [] (.jmp f))
             else split ()
         | _, _ => split ()
   | [], x => match alone w y c with

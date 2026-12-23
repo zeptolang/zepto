@@ -36,7 +36,10 @@ fn lower(c: Checker, files: [Source], rts: {str: int}, testing: bool = false) ->
     g.json_parse = calls_builtin(g, "parse_json") or len(p.routes) > 0 or tbls or len(p.migrates) > 0
     let has_schema = tbls or len(p.migrates) > 0 or len(p.drops) > 0
     if has_schema { reserve_tables(g) }
+    g.embedded = find_embedded(g)
     g.captured = set()
+    g.chars = set()
+    g.growing = set()
     for l in lets {
         match l {
             LetS(_, _, _, x) => {
@@ -50,6 +53,7 @@ fn lower(c: Checker, files: [Source], rts: {str: int}, testing: bool = false) ->
     for f in files {
         g.m.files.append(f.name)
     }
+    fixed_globals(g, lets)
     g.start("init_globals", [], ty_void)
     g.f.where_name = "initGlobals"
     if has_schema and not testing {
@@ -112,6 +116,8 @@ fn lower(c: Checker, files: [Source], rts: {str: int}, testing: bool = false) ->
             }
         }
     }
+    settle(g)  # owned.zepto
+    fast_loops(g.m, g.facts)  # copies instructions, so settle has to come first
     return g.m
 }
 
@@ -180,9 +186,11 @@ fn calls_builtin(g: NG, name: str) -> bool {
 
 # compile_source is the whole front: read, check and lower a program; the errors of the checker as
 # `zepto` prints them, or the refusal.
+# places=false for who changes the module afterwards, as Patcher does (selftools/): escape adds a parameter to functions
+# that return a text, and a call that is put in later would not give it.
 struct NCompiled { m: Module? = none, errors: str = "", status: int = 0 }
 
-fn compile_source(files: [Source], dir: bool, hint: fn(str) -> str, rts: {str: int}, testing: bool = false) -> NCompiled {
+fn compile_source(files: [Source], dir: bool, hint: fn(str) -> str, rts: {str: int}, testing: bool = false, places: bool = true) -> NCompiled {
     let absent: {str} = set()
     let c: Checker? = none
     while true {
@@ -209,7 +217,9 @@ fn compile_source(files: [Source], dir: bool, hint: fn(str) -> str, rts: {str: i
     if not testing { c!.prog.tests = [] }
     gen_refused = ""
     try {
-        return NCompiled(lower(c!, files, rts, testing))
+        let m = lower(c!, files, rts, testing)
+        if places { escape(m, rts) }  # escape.zepto
+        return NCompiled(m)
     } catch e {
         if env("ZC_DEBUG") != none { eprint(f"zc: in {gen_func}, line {gen_line}: {e}") }
         if gen_refused != "" {

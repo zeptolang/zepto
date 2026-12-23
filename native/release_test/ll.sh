@@ -1,11 +1,12 @@
 #!/bin/sh
-# The release build for tests, on a Mac, with the runtime of this folder: RT=DIR ll.sh zepto PROGRAM.zepto OUT
-# `zepto build --release` (release/llvm.sh) does the same for users; here there are the switches of the tests:
+# The release build for tests, on a Mac: ll.sh zepto PROGRAM.zepto OUT
+# As it stands it builds as `zepto build --release` does (release/llvm.sh), step by step. The switches of the tests need
+# a runtime that is compiled for them, and then Apple's linker or ld.lld joins everything: RT=DIR and one of
+#   LTO=0, LTO=1, CHECK=1, STRESS=N, RT_FLAGS, ZEPTO_LL_LINES=0, TARGET=darwin/amd64
 #   zepto   the command of a package, or the compiler alone, a file named zc*, which takes the images in native/rt
 #   TARGET  darwin/arm64 (the default), darwin/amd64, linux/arm64 or linux/amd64 (linked with the ld.lld of rustup, LLD)
 #   RT      where the compiled runtime is kept between builds (DIR-TARGET, -lto, -check); RT_FLAGS go to its compilation
-#   LTO=0   no link-time optimization with the bitcode of the runtime (it is on by default: programs that work with
-#           strings, lists and maps run 5-12% faster, the others the same, and a program takes about 0.5 s to build)
+#   LTO=1   link-time optimization with the bitcode of the runtime (with a switch the default), LTO=0 without
 #   CHECK=1 the check mode of llgen.zepto: the program tests every promise of the translator and the optimizer
 #   ZEPTO_LL_LINES=0 builds without the lines "at file:line in fn"
 #   ZEPTO_LL_HINTS=tbaa,-const,...  switches hints on and off (llgen.zepto)
@@ -25,6 +26,15 @@ darwin/arm64) triple=arm64-apple-macos11 ;; darwin/amd64) triple=x86_64-apple-ma
 linux/arm64) triple=aarch64-linux-gnu ;; linux/amd64) triple=x86_64-linux-gnu ;;
 *) echo "ll.sh: no target $TARGET" >&2; exit 1 ;;
 esac
+if [ -z "$LTO$CHECK$STRESS$RT_FLAGS" ] && [ "$ZEPTO_LL_LINES" != 0 ] && [ $TARGET != darwin/amd64 ]; then
+    arch=${TARGET#*/}
+    case $TARGET in darwin/arm64) cpu="-target aarch64-linux-gnu -mcpu=apple-m1 -ffixed-x18" ;; *) cpu="-target $triple" ;; esac
+    ZEPTO_TARGET=$os/arm64 "$zc" build "$src" -o "$out.native" --rt "${ZEPTO_RT:-$lib/rt_arm64.elf}" --tls "$lib/tls_arm64.elf"
+    "$zc" build --release --inline "$lib/rt_inline.ll" "$src" -o "$out.ll" --target $os/arm64 --rt "$lib/rt_arm64.elf"
+    "${ZEPTO_CLANG:-clang}" $cpu -O2 -ffp-contract=off -fno-pic -Wno-override-module -mllvm -hotcoldsplit-threshold=1000000 -mllvm -force-target-max-scalar-interleave=1 -x ir -c "$out.ll" -o "$out.o"
+    "$zc" link --release "$out.o" -o "$out" --target $TARGET --rt "$lib/rt_$arch.elf" --tls "$lib/tls_$arch.elf"
+    exit
+fi
 rt=${RT:?}-$os-${TARGET#*/}; lto=
 [ "${LTO:-1}" = 0 ] || { rt=$rt-lto; lto=-flto; }
 [ -z "$CHECK" ] || { rt=$rt-check; export ZEPTO_LL_CHECK=1; }
@@ -86,7 +96,7 @@ if [ "$os" = darwin ]; then
 else
     "$zc" lltable "$out" "$out.lines"
 fi
-[ "$(wc -c < "$out.lines")" -ge 24 ] && [ "$(od -An -tu8 -N8 "$out.lines" | tr -d ' ')" -gt 0 ] || { echo "ll.sh: the table of lines is empty" >&2; exit 1; }
+[ "$(wc -c < "$out.lines")" -ge 24 ] && [ "$(od -An -tu4 -N4 "$out.lines" | tr -d ' ')" -gt 0 ] || { echo "ll.sh: the table of lines is empty" >&2; exit 1; }
 cp "$out" "$out.first"
 strip=--strip-debug
 link "$out" "$out.lines" "$@"

@@ -97,19 +97,27 @@ tested() { "$zepto" test "$@" > "$tmp/got" 2>&1; echo "exit $?" >> "$tmp/got"; }
 tested testing/shop; same testing/shop.out
 # only --release needs clang
 for a in darwin/arm64 linux/arm64 linux/amd64; do
-    ZEPTO_CLANG=none ZEPTO_LLD=none "$zepto" build --target $a files/web -o "$tmp/none" > "$tmp/got" 2>&1 || { echo "FAIL a build for $a without clang"; cat "$tmp/got"; bad=1; }
+    ZEPTO_CLANG=none "$zepto" build --target $a files/web -o "$tmp/none" > "$tmp/got" 2>&1 || { echo "FAIL a build for $a without clang"; cat "$tmp/got"; bad=1; }
 done
 ZEPTO_CLANG=none "$zepto" build --release example.zepto -o "$tmp/none" > "$tmp/got" 2>&1; [ $? = 2 ] && grep -q "^zepto: .--release. compiles with clang" "$tmp/got" || { echo "FAIL --release without clang"; cat "$tmp/got"; bad=1; }
 tested testing/shop "every test"; same testing/shop.some.out
 tested testing/shop "no such test"; same testing/shop.none.out
 ZEPTO_RUNTIME_TESTS=1 ZEPTO_TEST_SECONDS=1 tested testing/slow; same testing/slow.out
-for t in alias text page same fetch forms answers params rules refs events own moves; do tested testing/$t; same testing/$t.out; done
+for t in alias text page same fetch forms answers params rules refs events own moves lists numbers; do tested testing/$t; same testing/$t.out; done
 "$zepto" test ../examples/polls > "$tmp/got" 2>&1 || { echo "FAIL the tests of examples/polls"; cat "$tmp/got"; bad=1; }
 # the same through LLVM: the module is written everywhere, and compiled where clang is
 lib=$(python3 -c 'import os, sys; print(os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1]))))' "$zepto")/lib/zepto # it may be a link
-if command -v clang > /dev/null && { [ "$(uname -s)" = Darwin ] || command -v ld.lld > /dev/null; }; then
+if command -v clang > /dev/null; then
     sh "$lib/llvm.sh" test testing/shop "$tmp/shoptest" "$(cat "$lib/TARGET")" > "$tmp/got" 2>&1 && "$tmp/shoptest" > "$tmp/got" 2>&1
     echo "exit $?" >> "$tmp/got"; same testing/shop.out
+    # errors that inlined functions of the runtime find name the same places
+    places=../native/release_test/places
+    "$zepto" build $places.zepto -o "$tmp/places" && "$zepto" build --release $places.zepto -o "$tmp/places-release" || bad=1
+    for i in $places-*.in; do
+        "$tmp/places" < "$i" > "$tmp/want" 2>&1; "$tmp/places-release" < "$i" > "$tmp/got" 2>&1
+        [ ! -f "${i%.in}.out" ] || cmp -s "${i%.in}.out" "$tmp/got" || { echo "FAIL the place of the error of $i"; diff "${i%.in}.out" "$tmp/got"; bad=1; }
+        cmp -s "$tmp/want" "$tmp/got" || { echo "FAIL --release: the error of $i"; diff "$tmp/want" "$tmp/got"; bad=1; }
+    done
 else
     "$lib/zc" test --release testing/shop -o "$tmp/shop.ll" --rt "$lib/rt_arm64.elf" --tls "$lib/tls_arm64.elf" && grep -q "^define" "$tmp/shop.ll" ||
         { echo "FAIL zc test --release"; bad=1; }
@@ -175,6 +183,7 @@ try 20 python3 web/test_own_data.py "$zepto"
 "$zepto" build memory/serves -o "$tmp/serves" || bad=1
 try 20 python3 memory/serves.py "$tmp/serves"
 try 5 python3 memory/pops.py "$zepto"
+try 5 python3 memory/grows.py "$zepto"
 mark "a disk that fails, the switches of the tests, own data"
 
 fi
@@ -202,8 +211,8 @@ try 20 python3 web/test_fetch.py "$zepto"
 mark fetch
 try 20 python3 web/test_every.py "$zepto"
 mark every
-for t in forms html params refs events; do try 20 python3 web/test_$t.py "$zepto"; done
-mark "forms, html, parameters, references, events"
+for t in forms html params refs events full loop; do try 20 python3 web/test_$t.py "$zepto"; done
+mark "forms, html, parameters, references, events, full memory, loop"
 
 fi
 [ $bad = 0 ] && echo "all tests pass"

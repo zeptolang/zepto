@@ -1,0 +1,9 @@
+fn more(xs: [int]) { xs.append(1) }
+
+fn grown(xs: [int]) -> int {
+    let n = len(xs)
+    more(xs)
+    return len(xs) - n
+}
+
+fn main() { print(grown([1, 2])) }

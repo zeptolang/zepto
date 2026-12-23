@@ -1,0 +1,9 @@
+# comprehensions in the arguments and the values of others
+fn main() {
+    for n in [0, 3, 9, 70, 5000] {
+        let a = [i for i in range(len([j for j in range(n + 1)]), sum([1 for j in range(n * 2)]) + 2, len([0 for q in range(2)]))]
+        let b = [[k * i for k in range(i % 9)] for i in range(n)]
+        let c = [len([x for x in range(-i, i, 3)]) for i in range(n // 10)]
+        print(len(a), sum(a), len(b), sum([sum(x) for x in b]), sum(c))
+    }
+}

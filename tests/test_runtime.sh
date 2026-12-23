@@ -15,7 +15,7 @@ Linux/x86_64/*)
     arch=amd64 script=$rt/../x86/build.sh
     clang=$(command -v clang) && LLD=${LLD:-$(command -v ld.lld)} || { echo "test_runtime.sh: no clang and ld.lld here" >&2; exit 3; }
     LLVM=${LLVM:-$(dirname "$(readlink -f "$clang")")}
-    [ -x "$LLVM/llvm-nm" ] && [ -x "$LLVM/llvm-strip" ] || { echo "test_runtime.sh: no llvm-nm and llvm-strip beside clang ($LLVM)" >&2; exit 3; }
+    [ -x "$LLVM/llvm-link" ] && [ -x "$LLVM/llvm-nm" ] && [ -x "$LLVM/llvm-strip" ] || { echo "test_runtime.sh: no llvm-link, llvm-nm and llvm-strip beside clang ($LLVM)" >&2; exit 3; }
     export LLVM LLD ;;
 */aarch64*linux*) arch=arm64 script=$rt/build.sh ;;
 *) echo "test_runtime.sh: no GCC for ARM64 Linux here" >&2; exit 3 ;;

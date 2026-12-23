@@ -137,7 +137,7 @@ test "regalloc and arm64 handle fmadd liveness on c, full spills and aliased spi
         Ins("fmadd", dst=3, a=0, b=1, c=2),
         Ins("ret", a=3),
     ])]
-    let al1 = allocate(f1, arm64_pools)
+    let al1 = a64_allocate(f1)
     assert 8 <= al1.home[0] <= 15
     assert 8 <= al1.home[1] <= 15
     assert 8 <= al1.home[2] <= 15
@@ -155,7 +155,7 @@ test "regalloc and arm64 handle fmadd liveness on c, full spills and aliased spi
     }
     ins2.append(Ins("ret", a=12))
     f2.blocks = [IrBlock(0, ins2)]
-    let al2 = allocate(f2, arm64_pools)
+    let al2 = a64_allocate(f2)
     let spilled = [r for r in range(13) if al2.home[r] < 0]
     assert len(spilled) >= 4
     let out2 = compile_arm64(f2)
@@ -170,7 +170,7 @@ test "regalloc and arm64 handle fmadd liveness on c, full spills and aliased spi
         Ins("fmadd", dst=3, a=3, b=3, c=3),
         Ins("ret", a=3),
     ])]
-    let al3 = allocate(f3, arm64_pools)
+    let al3 = a64_allocate(f3)
     assert al3.home[0] < 0 and al3.home[1] < 0 and al3.home[2] < 0 and al3.home[3] < 0
     let out3 = compile_arm64(f3)
     let want_fmadd = x_rrrr(FMADD, 31, 29, 30, 31)

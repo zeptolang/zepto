@@ -242,6 +242,22 @@ static inline const char *html_esc(u8 c, i64 *elen) {
     }
 }
 
+static inline bool html_plain(u8 c) { return c < 0x80 && c != '&' && c != '\'' && c != '<' && c != '>' && c != '"'; }
+
+// plain_to gives the first place from i on, before n, that is not html_plain: eight bytes at a time.
+static i64 plain_to(const u8 *p, i64 i, i64 n) {
+    const u64 one = 0x0101010101010101ull, top = 0x8080808080808080ull;
+    for (; i + 8 <= n; i += 8) {
+        u64 w;
+        __builtin_memcpy(&w, p + i, 8);
+        // of two bytes that differ in one bit both are found at once: & and ' (0x26, 0x27), < and > (0x3C, 0x3E)
+        u64 a = (w | one) ^ ('\'' * one), b = (w | 2 * one) ^ ('>' * one), q = w ^ ('"' * one);
+        if (((a - one) | (b - one) | (q - one) | w) & top) break; // the bytes of a, b and q are below 0x80 if those of w are
+    }
+    while (i < n && html_plain(p[i])) i++;
+    return i;
+}
+
 // escapeHTML: html.EscapeString(strings.ToValidUTF8(s, "\uFFFD"))
 Str *escapeHTML(Str *s) {
     const u8 *p = s->p;
@@ -250,8 +266,9 @@ Str *escapeHTML(Str *s) {
     while (i < n) {
         u8 c = p[i];
         if (c < 0x80) {
-            if (c == '&' || c == '\'' || c == '<' || c == '>' || c == '"') break;
-            i++;
+            i64 to = plain_to(p, i, n);
+            if (to == i) break;
+            i = to;
             continue;
         }
         i64 need = c < 0xC2 ? 0 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : c < 0xF5 ? 4 : 0;
@@ -322,7 +339,7 @@ Str *escapeHTML(Str *s) {
                 i++;
             } else {
                 i64 run = i++;
-                while (i < n && p[i] < 0x80 && p[i] != '&' && p[i] != '\'' && p[i] != '<' && p[i] != '>' && p[i] != '"') i++;
+                i = plain_to(p, i, n);
                 buf_add(&b, p + run, i - run);
             }
             continue;

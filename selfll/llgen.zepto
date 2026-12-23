@@ -21,9 +21,13 @@
 #             their headers again at every access; 1.5x on such a loop, nothing lost elsewhere).
 #   range     a length is at least 0 and below 2^60: rt_alloc could not give more.
 #   alloc     rt_alloc and list_new return a block that nothing else points to.
+#   align     the address of a new block is a multiple of 8. Said where the number of a variant is added to it, so that a
+#             `match` on a value that was made nearby is decided when the program is compiled.
 #   attrs     what clang found out about a function of the runtime (reads only, returns always).
-#   inv       rt_stack_limit does not change while the program runs. (Not true any more: every route has a stack
-#             and a limit of its own. Leave it off.)
+#   inv       rt_stack_limit stays the same while a function runs. Every route has a stack and a limit of its own, but a
+#             function that has begun on one stack goes on there: coro_enter (web.c) puts the limit back before a route
+#             that has waited runs on. So the test of the stack that a small function brings along when LLVM writes it
+#             into its caller is known to hold: it is the test that the caller has made for the same frame.
 #   inbounds  an element is inside its block, because bound or the runtime checked the index before.
 #   deref     a list or string from a field or a call is a valid pointer to at least 16 bytes: see ll_hdr_bases.
 # The three kinds of memory that a program sees (tbaa): the header words of lists and strings (load with hdr),
@@ -149,6 +153,7 @@ struct LLGen {
     # the function being written
     f: Func = Func("")
     valid: {int} = set()
+    blocks: {int} = set()  # registers with the address of a new block
     vol: {int} = set()  # the registers whose accesses are volatile (ll_try_volatile)
     n: int = 0
     ovf: {str} = set()  # the blocks that call overflow
@@ -160,6 +165,8 @@ struct LLGen {
     rare: [str] = []  # the blocks of failures, after the others
     checking: bool = false
     check: LLCheck = LLCheck()
+    limit: str = ""  # rt_stack_limit as the function found it, if it looked
+    own: bool = false  # the program is linked by zc with the ready runtime (object.zepto), not by a linker with its bitcode
 
     fn p(self, s: str) {
         self.out.append(s)
@@ -198,6 +205,9 @@ struct LLGen {
         let p = ""
         if sym == "bss" {
             p = "@bss"
+        } elif sym == "$tlsimage" and self.own {
+            self.decl[sym] = "@\"$tlsimage\" = external hidden global i8"
+            p = "@\"$tlsimage\""
         } elif sym == "$tlsimage" {  # main puts the blob there, see tls_blob
             p = "null"
         } elif sym in self.obj {
@@ -214,14 +224,18 @@ struct LLGen {
 
     # data writes the objects; only string literals are constants.
     fn data(self) {
-        self.p(f"@bss = internal global [{self.m.bss // 8 + 1} x i64] zeroinitializer, align 16\n")
+        if self.own {  # visible: the runtime reads and clears it without that this module shows it
+            self.p(f"@bss = hidden global [{self.m.bss // 8 + 1} x i64] zeroinitializer, section \".bss.zepto\", align 16\n")
+        } else {
+            self.p(f"@bss = internal global [{self.m.bss // 8 + 1} x i64] zeroinitializer, align 16\n")
+        }
         let rel: {int: str} = {}
         let rel_of: {int: DataRel} = {}
         for r in self.m.data_rel {
             rel[r.off] = self.addr(r.sym, r.add)
             rel_of[r.off] = r
         }
-        if self.m.tls and self.darwin {  # struct TlsLink: dlopen and dlsym of libSystem, as the own build has dyld bind them
+        if self.m.tls and self.darwin and not self.own {  # struct TlsLink: dlopen and dlsym of libSystem, as the own build has dyld bind them
             for k, f in enumerate(["dlopen", "dlsym"]) {
                 rel[self.m.data_sym["$tls"] + 8 + 8 * k] = "@" + f
                 self.decl[f] = "declare ptr @" + f + "(...)"
@@ -264,7 +278,8 @@ struct LLGen {
                 i += 8
             }
             flush()
-            self.p(starts[off] + " = internal " + kind + " <{ " + ", ".join(ts) + " }> <{ " + ", ".join(vs) + " }>, align 8\n")
+            let shown = if self.own and starts[off] == "@\"$tls\"" { " = hidden " } else { " = internal " }
+            self.p(starts[off] + shown + kind + " <{ " + ", ".join(ts) + " }> <{ " + ", ".join(vs) + " }>, align 8\n")
         }
     }
 
@@ -284,7 +299,7 @@ struct LLGen {
         let ext = (t: str) => if t == "i1" or t == "i8" or t == "i16" { t + " zeroext" } else { t }
         let ps = [ext(p) for p in s.params]
         let ret = s.ret
-        if ext(ret) != ret { ret = "zeroext " + ret }
+        if ext(ret) != ret and not self.own { ret = "zeroext " + ret }  # a runtime of GCC (tests/test_runtime.sh) extends no result
         if sym == "rt_alloc" or sym == "list_new" {  # a block that nothing else points to
             ret = self.hint("alloc", "noalias nonnull ") + ret
         }
@@ -307,6 +322,7 @@ struct LLGen {
     fn function(self, f: Func, promise: LLPromise) {
         self.f = f
         self.valid = promise.valid
+        self.blocks = set()
         self.n = 0
         self.ovf = set()
         self.rare = []
@@ -342,6 +358,7 @@ struct LLGen {
         for r, c in enumerate(f.cls) {
             if r not in param { self.p(f"  store {self.volatile(r)}{ll_type(c)} {ll_zero(c)}, ptr %v{r}, align 8\n") }
         }
+        self.limit = ""
         let calls = false
         for b in f.blocks {
             for i in b.ins {
@@ -354,6 +371,7 @@ struct LLGen {
             self.declare("rt_stack_overflow")
             let at = self.tmp("ptrtoint ptr " + self.tmp("call ptr @llvm.frameaddress.p0(i32 0)") + " to i64")
             let limit = self.tmp("load i64, ptr @rt_stack_limit, align 8" + self.hint("inv", ", !invariant.load !9"))
+            self.limit = limit
             let low = self.tmp(f"icmp ult i64 {at}, {limit}")
             self.p(f"  br i1 {low}, label %low, label %b{f.blocks[0].id}{self.weights()}\n")
             self.rare.append("low:\n  call void @rt_stack_overflow() #3" + ll_at(self, none) + "\n  unreachable\n")
@@ -500,6 +518,7 @@ struct LLGen {
             self.fused_call(self.fuses[self.fused[self.at_ins]], i)
             return
         }
+        if i.sym == "rt_alloc" { self.blocks.add(i.dst) }
         if i.sym == "rt_try_enter" {
             self.declare(i.sym)
             let at = ll_at(self, i)
@@ -577,9 +596,8 @@ struct LLGen {
             let lo = self.tmp(f"fcmp oge double {x}, 0xC3E0000000000000")
             let inr = self.tmp(f"and i1 {lo}, " + self.tmp(f"fcmp olt double {x}, 0x43E0000000000000"))
             bad = self.tmp(f"xor i1 {inr}, true")
-        } elif sym == "idiv" or sym == "imod" {  # Python's // and %; by 0 and -1 in core.c
-            let z = self.tmp(f"icmp eq i64 {y}, 0")
-            bad = self.tmp(f"or i1 {z}, " + self.tmp(f"icmp eq i64 {y}, -1"))
+        } elif sym == "idiv" or sym == "imod" {  # Python's // and %; by 0 and by a number below 0 in core.c
+            bad = self.tmp(f"icmp slt i64 {y}, 1")
         } elif sym == "ishl" {  # a count below 0 or over 63 or bits that fall out: core.c
             let n = self.tmp(f"and i64 {y}, 63")  # no poison for the comparison when the count is out of range
             fast = self.tmp(f"shl i64 {x}, {n}")
@@ -605,18 +623,11 @@ struct LLGen {
             fast = self.tmp(f"fptosi double {x} to i64")
         } elif sym == "idiv" or sym == "imod" {
             let r = self.tmp(f"srem i64 {x}, {y}")
-            if sym == "imod" {  # m != 0 and (m < 0) != (b < 0): m + b
-                let nz = self.tmp(f"icmp ne i64 {r}, 0")
-                let rn = self.tmp(f"icmp slt i64 {r}, 0")
-                let adj = self.tmp(f"and i1 {nz}, " + self.tmp(f"xor i1 {rn}, " + self.tmp(f"icmp slt i64 {y}, 0")))
-                let sum = self.tmp(f"add i64 {r}, {y}")
-                fast = self.tmp(f"select i1 {adj}, i64 {sum}, i64 {r}")
-            } else {  # a % b != 0 and (a < 0) != (b < 0): q - 1
-                let q = self.tmp(f"sdiv i64 {x}, {y}")
-                let nz = self.tmp(f"icmp ne i64 {r}, 0")
-                let xn = self.tmp(f"icmp slt i64 {x}, 0")
-                let adj = self.tmp(f"and i1 {nz}, " + self.tmp(f"xor i1 {xn}, " + self.tmp(f"icmp slt i64 {y}, 0")))
-                fast = self.tmp(f"sub i64 {q}, " + self.tmp(f"zext i1 {adj} to i64"))
+            let below = self.tmp(f"ashr i64 {r}, 63")  # all ones if the rest is below 0: then it is y more, and // one less
+            fast = if sym == "imod" {
+                self.tmp(f"add i64 {r}, " + self.tmp(f"and i64 {below}, {y}"))
+            } else {
+                self.tmp(f"add i64 {below}, " + self.tmp(f"sdiv i64 {x}, {y}"))
             }
         } elif sym == "ishr" {
             fast = self.tmp(f"ashr i64 {x}, " + self.tmp(f"and i64 {y}, 63"))
@@ -696,6 +707,10 @@ struct LLGen {
             self.put(i.dst, self.get(i.a))
         } elif op in ["add", "sub", "mul", "and", "or", "xor"] {
             let x = self.get(i.a)
+            if op == "add" and i.b == -1 and i.imm > 0 and i.imm < 8 and i.a in self.blocks and self.hints.get("align", false) {
+                self.decl["@llvm.assume"] = "declare void @llvm.assume(i1)"
+                self.p("  call void @llvm.assume(i1 " + self.tmp("icmp eq i64 " + self.tmp(f"and i64 {x}, 7") + ", 0") + ")\n")
+            }
             self.put(i.dst, self.tmp(f"{ll_bin[op]} i64 {x}, {self.opb(i)}"))
         } elif op in ["shl", "shr", "sar"] {  # the processor uses the low six bits of the count
             let x = self.get(i.a)
@@ -833,6 +848,13 @@ struct LLGen {
     # main fills in the ProgInfo of core.c. The collector gets the whole writable data of the executable, which holds
     # the globals of the program and the static variables of the runtime: the linker defines the names of its ends.
     fn main_fn(self) {
+        if self.own {  # the start stub of link.zepto does it, and looks for these names
+            self.p("\n")
+            for name, f in {"$init": self.m.init_fn, "$main": self.m.main_fn}.items() {
+                self.p(f"@\"{name}\" = hidden alias {ll_type(ll_result(self.fns[f]))} (), ptr {ll_fn(f)}\n")
+            }
+            return
+        }
         let from = "@\"\\01segment$start$__DATA\""
         let to = "@\"\\01segment$end$__DATA\""
         let os = 1
@@ -885,8 +907,8 @@ struct LLGen {
             }
             self.decl[name] = f"@{name} = internal constant [{len(b)} x i8] c\"" + "".join(s) + "\", align 16"
         }
-        blob("ztls.text", t.text)
-        blob("ztls.data", t.data)
+        blob("ztls.text", t.text.bytes())
+        blob("ztls.data", t.data.bytes())
         let linux = if self.darwin { 0 } else { 1 }
         self.decl["zrel_tls_map"] = "declare ptr @zrel_tls_map(ptr, i64, ptr, i64, i64, i64, i64) nounwind"
         self.p(f"  %tls = call ptr @zrel_tls_map(ptr @ztls.text, i64 {len(t.text)}, ptr @ztls.data, i64 {t.data_at}, i64 {len(t.data)}, i64 {t.mem_end}, i64 {linux})\n")
@@ -923,8 +945,13 @@ fn ll_literal(m: Module, off: int, end: int, d: [int], rel_of: {int: DataRel}) -
 
 # ll_release is zc build --release: the .ll of the module m for target into out. A target that zc build refuses, a
 # missing TLS blob or a file that cannot be written are told as zc build tells them, with exit status 1.
-fn ll_release(out: str, m: Module, target: str, rt_path: str, tls_path: str) {
+# With inline, the path of native/rt/rt_inline.ll, it is written for `zc link --release`.
+fn ll_release(out: str, m: Module, target: str, rt_path: str, tls_path: str, inline: str = "") {
     try {
+        if inline != "" {
+            write_file(out, ll_text(m, target.startswith("darwin/"), none, read_file(inline)))
+            return
+        }
         if target != "linux/arm64" and target != "darwin/arm64" { fail(f"native: target {target} is not supported yet") }
         write_file(out, ll_text(m, target.startswith("darwin/"), load_tls_for(m, rt_path, tls_path)))
     } catch e {
@@ -934,9 +961,10 @@ fn ll_release(out: str, m: Module, target: str, rt_path: str, tls_path: str) {
 }
 
 # ll_text is the module as LLVM IR (LL in llgen.go). tls is the blob of fetch, needed when the module uses it.
-fn ll_text(m: Module, darwin: bool, tls: TlsImage?) -> str {
+fn ll_text(m: Module, darwin: bool, tls: TlsImage?, inline: str = "") -> str {
     let g = LLGen(darwin, m, ll_new_places(m), tls)
-    g.hints = {"const": true, "cold": true, "inline": true, "fuse": true, "tbaa": true}
+    g.own = inline != ""
+    g.hints = {"const": true, "cold": true, "inline": true, "fuse": true, "tbaa": true, "align": true, "inv": true}
     for h in (env("ZEPTO_LL_HINTS") ?? "").split(",") {  # to measure them: "tbaa,-const"
         if h == "" { continue }
         g.hints[h.removeprefix("-")] = not h.startswith("-")
@@ -958,6 +986,10 @@ fn ll_text(m: Module, darwin: bool, tls: TlsImage?) -> str {
     g.data()
     g.out.extend(body)
     g.p("\n")
+    if g.own {
+        ll_inline(g, inline)
+        g.p("define internal i64 @\"$llvm18\"(i1 %a) { %r = zext nneg i1 %a to i64 ret i64 %r }\n")  # an older clang stops here; nothing calls it
+    }
     for s in sorted(g.decl.keys()) {
         g.p(g.decl[s] + "\n")
     }

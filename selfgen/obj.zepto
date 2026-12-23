@@ -125,8 +125,11 @@ fn closure(g: NG, params: [(str, Type)], body: Block, ret: Type, decl_params: [P
         g.store(clo, 8 * (i + 1), g.vars[s.id])
     }
     let f = g.f
+    let known = g.known
     let b = g.b
     let vars = g.vars
+    let growing_at = g.growing_at
+    let growing_early = g.growing_early
     let is_var = g.is_var
     let raw = g.raw
     let cell = g.cell
@@ -150,8 +153,11 @@ fn closure(g: NG, params: [(str, Type)], body: Block, ret: Type, decl_params: [P
     g.block(body, no_reg)
     g.finish()
     g.f = f
+    g.known = known
     g.b = b
     g.vars = vars
+    g.growing_at = growing_at
+    g.growing_early = growing_early
     g.is_var = is_var
     g.raw = raw
     g.cell = cell
@@ -196,7 +202,7 @@ fn variant_go(v: Variant) -> str {
 }
 
 fn variant_obj(g: NG, v: Variant) -> int {
-    let i = Ins("addr", new_reg(g.f, 0), sym=variant_sym(g, v))
+    let i = Ins("addr", new_reg(g.f, 0), sym=variant_sym(g, v), imm=variant_bits(g, v))
     g.emit(i)
     return i.dst
 }
@@ -263,7 +269,7 @@ fn binds_in_alternatives(q: Pattern) -> bool {
 }
 
 fn gen_match(g: NG, t: Type, x: Expr, arms: [Arm]) -> NVal {
-    let v = g.expr(x)
+    let v = if is_char(g, x) and only_literals(arms) { NVal(char_of(g, x), ty_int) } else { g.expr(x) }
     if v.r in g.is_var {
         let r = g.reg(v.t)
         g.mov(r, v.r)
@@ -272,21 +278,29 @@ fn gen_match(g: NG, t: Type, x: Expr, arms: [Arm]) -> NVal {
     let res = no_reg
     if t.k != KVoid and t.k != KNever { res = g.reg(t) }
     let dn = g.new_block()
-    for a in arms {
-        let next = g.new_block()
+    # The checker has seen that a match with a value, and one over an enum, has an arm for each value. So what comes as far as the last
+    # pattern without `if` fits it: it is not tested, nothing comes to the arms behind it, and no way leads on without a result.
+    let vt = prune(v.t)
+    let sure = -1
+    if res != no_reg or vt.k == KEnum or vt.k == KOpt and prune(vt.elem()).k == KEnum {
+        for i, a in enumerate(arms) { if a.guard == none { sure = i } }
+    }
+    for i, a in enumerate(arms) {
+        let next = if i == sure { dn } else { g.new_block() }
         let shared = len(a.pats) > 1 or binds_in_alternatives(a.pats[0])
         if shared { pdeclare(g, a.pats[0]) }
         if len(a.pats) == 1 {
-            ptest(g, a.pats[0], v, next)
+            if i != sure { ptest(g, a.pats[0], v, next) }
             pbind(g, a.pats[0], v, shared)
         } else {
             let bd = g.new_block()
-            for q in a.pats {
-                let alt = g.new_block()
-                ptest(g, q, v, alt)
+            for k, q in enumerate(a.pats) {
+                let last = i == sure and k == len(a.pats) - 1
+                let alt = if last { bd } else { g.new_block() }
+                if not last { ptest(g, q, v, alt) }
                 pbind(g, q, v, true)
                 g.jmp(bd)
-                g.enter(alt)
+                if not last { g.enter(alt) }
             }
             g.jmp(next)
             g.enter(bd)
@@ -298,6 +312,7 @@ fn gen_match(g: NG, t: Type, x: Expr, arms: [Arm]) -> NVal {
         }
         g.block(a.body, res)
         g.jmp(dn)
+        if i == sure { break }
         g.enter(next)
     }
     g.jmp(dn)
@@ -330,6 +345,13 @@ fn ptest(g: NG, q: Pattern, v0: NVal, fail_b: int) {
     if q.kind == "none" {
         g.brc(0, v.r, no_reg, 0, ok, fail_b)
         g.enter(ok)
+    } elif q.kind == "lit" and prune(q.t!).k == KStr and prune(v.t).k == KInt {  # a character as a number
+        let k = char_number(str_lit_val(g, q.lit!)!)
+        if k == none { g.jmp(fail_b) } else { g.brc(0, v.r, no_reg, k!, ok, fail_b) }
+        g.enter(ok)
+    } elif q.kind == "lit" and prune(q.t!).k == KStr and len(str_lit_val(g, q.lit!)!) <= 8 {
+        is_literal(g, v.r, str_lit_val(g, q.lit!)!, false, ok, fail_b)
+        g.enter(ok)
     } elif q.kind == "lit" {
         let lit = g.expr(q.lit!)
         let t = prune(q.t!)
@@ -347,12 +369,15 @@ fn ptest(g: NG, q: Pattern, v0: NVal, fail_b: int) {
         g.enter(ok)
     } elif q.kind == "variant" {
         let vr = q.variant!
-        g.brc(0, g.load(v.r, 0, ty_int).r, no_reg, variant_index(vr), ok, fail_b)
+        let number = if numbered(g, vr.edecl!) {
+            g.opi("and", v.r, 7)
+        } else {
+            g.load(v.r, 0, ty_int).r
+        }
+        g.brc(0, number, no_reg, variant_index(vr), ok, fail_b)
         g.enter(ok)
         for i, sub in enumerate(q.subs) {
-            if i < len(vr.fields) {
-                ptest(g, sub, g.load(v.r, 8 * (i + 1), prune(vr.fields[i].t!)), fail_b)
-            }
+            if i < len(vr.fields) { ptest(g, sub, load_payload(g, v.r, vr, i), fail_b) }
         }
     } elif q.kind == "tuple" {
         for i, sub in enumerate(q.subs) {
@@ -400,9 +425,7 @@ fn pbind(g: NG, q: Pattern, v0: NVal, set_v: bool) {
     } elif q.kind == "variant" {
         let vr = q.variant!
         for i, sub in enumerate(q.subs) {
-            if i < len(vr.fields) {
-                pbind(g, sub, g.load(v.r, 8 * (i + 1), prune(vr.fields[i].t!)), set_v)
-            }
+            if i < len(vr.fields) { pbind(g, sub, load_payload(g, v.r, vr, i), set_v) }
         }
     } elif q.kind == "tuple" {
         for i, sub in enumerate(q.subs) {
@@ -448,7 +471,7 @@ fn field_expr(g: NG, e: Expr, x: Expr, name: str, t: Type) -> NVal {
         fail(refuse(f"`.{name}` of {st.str()}"))
     }
     let i = field_index(st.sdecl!, name)
-    let v = g.load(g.expr(x).r, 8 * i, prune(st.sdecl!.fields[i].t!))
+    let v = load_field(g, g.expr(x).r, st.sdecl!, i)
     if g.c.unwraps.get(k, false) { v = g.unwrap(v) }
     return own(g, e, br, v)
 }
@@ -535,6 +558,8 @@ fn check_fn(g: NG, s: StructDecl, f: Param) -> str {
         g.strs["fn " + name] = name
         g.later.append(() => {
             g.captured = set()
+            g.chars = set()
+            g.growing = set()
             g.nsyn += 1
             let x = f"x {g.nsyn}"
             g.start(name, [(x, ty_int)], ty_int)

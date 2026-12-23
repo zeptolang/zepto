@@ -1,0 +1,11 @@
+--- a/selfnative/tidy.zepto
++++ b/selfnative/tidy.zepto
+@@ -14,7 +14,7 @@
+         tidy_powers(b, defs, uses)
+         tidy_copies(f, b, defs, uses)
+         let n = len(b.ins)
+-        if n > 1 and asks(b.ins[n - 1]) and uses[b.ins[n - 1].a] == 1 { join_test(f, b) }  # who else read the answer may be gone now
++        if n > 1 and asks(b.ins[n - 1]) { join_test(f, b) }  # who else read the answer may be gone now
+     }
+     tidy_loops(f)
+     tidy_rounds(f)

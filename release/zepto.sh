@@ -9,7 +9,11 @@ while [ -L "$self" ]; do # the command may be a link to the installed file
     to=$(readlink "$self")
     case $to in /*) self=$to ;; *) self=$(dirname "$self")/$to ;; esac
 done
-lib=$(cd "$(dirname "$self")/../lib/zepto" 2> /dev/null && pwd) && [ -x "$lib/zc" ] || {
+case $self in # no other program is started for this: on macOS each costs as much as a small compilation
+*/bin/zepto) lib=${self%/bin/zepto}/lib/zepto ;;
+*) lib=$(cd "$(dirname "$self")/../lib/zepto" 2> /dev/null && pwd) ;;
+esac
+[ -x "$lib/zc" ] || {
     echo "zepto: the compiler is not where it belongs, in lib/zepto beside the folder of $self: install Zepto again" >&2
     exit 2
 }
@@ -62,11 +66,11 @@ notemp() {
 }
 
 temp() {
-    tmp=$(mktemp -d "${TMPDIR:-/tmp}/zepto-XXXXXX" 2> /dev/null) || notemp
-    trap 'rm -rf "$tmp"; [ -z "$new" ] || rm -f "$new"' EXIT
-    trap 'exit 129' HUP
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
+    tmp=
+    still='trap "" HUP INT TERM' # a second signal must not stop the rm
+    trap "$still"'; [ -z "$tmp" ] || rm -rf "$tmp"; [ -z "$new" ] || rm -f "$new"' EXIT
+    trap "$still; exit 129" HUP; trap "$still; exit 130" INT; trap "$still; exit 143" TERM
+    tmp=$(trap "" HUP INT TERM; exec mktemp -d "${TMPDIR:-/tmp}/zepto-XXXXXX" 2> /dev/null) || notemp # or nobody knows its name
 }
 
 # compile build|test PATH OUT: with the generator of the compiler itself, or through LLVM where that was asked for.
@@ -141,7 +145,7 @@ check | build | run)
     check) exec "$lib/zc" check $json "$file" ;;
     build)
         if [ -z "$out" ] && [ -d "$file" ]; then # shop/shop
-            out=$file/$(basename "$(cd "$file" && pwd)")
+            out=$(cd "$file" && pwd); out=$file/${out##*/}
         elif [ -z "$out" ]; then
             out=${file%.zepto}
         fi
@@ -154,16 +158,32 @@ check | build | run)
             printf 'zepto: the program would replace a source file: %s\n    help: choose another name: zepto build %s -o PROGRAM\n' "$out" "$file" >&2
             exit 2
         fi
-        case $out in */*) [ ! -e "$file" ] || mkdir -p "${out%/*}" 2> /dev/null || {
+        case $out in */*) dir=${out%/*}/ ;; *) dir=. ;; esac
+        if [ -d "$dir" ]; then
+            [ -w "$dir" ] || { echo "zepto: cannot write the program to $out: Permission denied" >&2; exit 2; }
+        elif [ -e "$file" ] && ! mkdir -p "$dir" 2> /dev/null; then
             printf 'zepto: cannot write the program to %s: there is no folder %s, and it cannot be made\n' "$out" "${out%/*}" >&2
             exit 2
-        } ;; esac
-        temp
-        compile build "$file" "$tmp/prog" || exit
-        # Never written over the old program: that one may be running, and macOS kills a program whose file was changed.
+        fi
+        # The program is made beside its place and moved there whole: a build that is interrupted leaves no half program, two
+        # at once do not disturb each other, and a program that runs is not written over, for which macOS would kill it.
+        # Besides zc only mv is started: on macOS each program takes as long as a small compilation. zc gives everybody the
+        # right to run the program; where the umask says otherwise, cp obeys it.
+        case $(umask) in 0022 | 022 | 0002 | 002 | 0000 | 0) ;; *)
+            temp
+            compile build "$file" "$tmp/prog" || exit
+            new=$out.new-$$
+            log=$({ [ ! -e "$new" ] && cp "$tmp/prog" "$new" && mv -f "$new" "$out"; } 2>&1) ||
+                { echo "zepto: cannot write the program to $out: ${log##*: }" >&2; exit 2; }
+            exit ;;
+        esac
         new=$out.new-$$
-        [ ! -e "$new" ] && cp "$tmp/prog" "$new" 2> "$tmp/log" && mv -f "$new" "$out" 2> "$tmp/log" ||
-            { echo "zepto: cannot write the program to $out: $(sed 's/.*: //' "$tmp/log")" >&2; exit 2; } ;;
+        [ ! -e "$new" ] || { echo "zepto: cannot write the program to $out: $new is in the way" >&2; exit 2; }
+        # a second signal must not stop the rm
+        away='trap "" HUP INT TERM; rm -f "$new"; exit'
+        trap "$away 129" HUP; trap "$away 130" INT; trap "$away 143" TERM
+        compile build "$file" "$new" || { status=$?; [ ! -e "$new" ] || rm -f "$new"; exit $status; }
+        log=$(mv -f "$new" "$out" 2>&1) || { rm -f "$new"; echo "zepto: cannot write the program to $out: ${log##*: }" >&2; exit 2; } ;;
     run)
         temp
         compile build "$file" "$tmp/prog" || exit

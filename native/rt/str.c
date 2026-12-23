@@ -1,6 +1,7 @@
 // Strings.
 #include "rt.h"
 #include "strings.h"
+#include "simd.h"
 
 static inline Str *str_empty_(void) {
     if (__builtin_expect(!rt_str_tab.one[0].len, 0)) return rt_str_init_empty();
@@ -69,51 +70,31 @@ Str *str_c(const char *c) {
     return str_new((const u8 *)c, n);
 }
 
-// Two texts of the same length, more than one byte.
-static __attribute__((noinline)) i64 eq_same_len(Str *a, Str *b, i64 n) {
-    const u8 *p = a->p, *q = b->p;
-    if (p == q) return 1;
-    if (n >= 8) {
-        u64 x, y;
-        __builtin_memcpy(&x, p, 8);
-        __builtin_memcpy(&y, q, 8);
-        if (x != y) return 0;
-        if (n > 8) {
-            i64 i = 8;
-            for (; i + 8 <= n; i += 8) {
-                __builtin_memcpy(&x, p + i, 8);
-                __builtin_memcpy(&y, q + i, 8);
-                if (x != y) return 0;
-            }
-            if (i < n) {
-                __builtin_memcpy(&x, p + n - 8, 8);
-                __builtin_memcpy(&y, q + n - 8, 8);
-                if (x != y) return 0;
-            }
-        }
-        return 1;
-    }
-    if (n >= 4) {
-        u32 x, y, x2, y2;
-        __builtin_memcpy(&x, p, 4);
-        __builtin_memcpy(&y, q, 4);
-        __builtin_memcpy(&x2, p + n - 4, 4);
-        __builtin_memcpy(&y2, q + n - 4, 4);
-        return ((x ^ y) | (x2 ^ y2)) == 0;
-    }
-    u16 x, y;
-    __builtin_memcpy(&x, p, 2);
-    __builtin_memcpy(&y, q, 2);
-    return x == y && p[n - 1] == q[n - 1];
-}
+// not static: strEq is inlined into programs too (release/rt_inline.sh)
+__attribute__((noinline)) bool rt_same_bytes(const u8 *p, const u8 *q, i64 n) { return p == q || same_bytes(p, q, n); }
 
 // Small enough to be compiled into its callers (LTO): most comparisons end at the length or at the only byte.
+// Whether the n bytes at s->p are those of a literal, for the code generator, which has compared the lengths: `both` is its
+// first and its last 4 bytes (4 <= n <= 8) or 2 bytes (n is 2 or 3), the first ones lowest.
+i64 strIs4(Str *s, i64 n, i64 both) {
+    u32 a, b;
+    __builtin_memcpy(&a, s->p, 4);
+    __builtin_memcpy(&b, s->p + n - 4, 4);
+    return ((u64)b << 32 | a) == (u64)both;
+}
+i64 strIs2(Str *s, i64 n, i64 both) {
+    u16 a, b;
+    __builtin_memcpy(&a, s->p, 2);
+    __builtin_memcpy(&b, s->p + n - 2, 2);
+    return ((u32)b << 16 | a) == (u64)both;
+}
+
 i64 strEq(Str *a, Str *b) {
     if (a == b) return 1;
     i64 n = a->len;
     if (n != b->len) return 0;
     if (n == 1) return a->p[0] == b->p[0];
-    return n == 0 || eq_same_len(a, b, n);
+    return n == 0 || rt_same_bytes(a->p, b->p, n);
 }
 
 static inline i64 cmp_u64_be(u64 x, u64 y) {

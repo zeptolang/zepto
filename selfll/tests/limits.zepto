@@ -1,0 +1,49 @@
+# Every waiting route has a stack and a limit of its own (selfll/tests/limits.py): small functions, deep recursion and
+# recursion without an end, before and after a wait, while other routes wait or run.
+fn down(n: int) -> int {
+    if n == 0 { return 0 }
+    return down(n - 1) + 1
+}
+
+fn small(n: int) -> int { return if n > 2 { down(3) + n } else { n } }
+
+fn endless(n: int) -> int { return endless(n + 1) + 1 }
+
+# every level holds a list that it has only begun
+fn wide(n: int) -> int { return sum([wide(n + 1) for _ in range(100000)]) }
+fn wide_fail(n: int) -> int { return sum([if n < 0 { 1 } else { fail(f"no {wide_fail(n + 1)}") } for _ in range(100000)]) }
+
+fn sums(n: int) -> int {
+    let s = 0
+    for i in range(n) { s += small(i) }
+    return s
+}
+
+route GET "/wait/{n}" (n: int(0..5000), ms: int = 100) -> Events {
+    send(down(n) + sums(20))
+    sleep(float(ms) / 1000.0)
+    send([down(k * n) for k in range(3)])
+    sleep(float(ms) / 1000.0)
+    send(sums(50))
+}
+
+route GET "/late" (ms: int = 100) -> Events {
+    send("begin")
+    sleep(float(ms) / 1000.0)
+    try { send(endless(0)) } catch e { send("caught " + e) }
+    send("not reached")
+}
+
+route GET "/endless" () -> int { return endless(0) }
+
+route GET "/wide" () -> int { return wide(0) }
+
+route GET "/wide-fail" () -> int { return wide_fail(0) }
+
+route GET "/down/{n}" (n: int(0..5000)) -> int { return down(n) + sums(20) }
+
+fn main() {
+    print(sums(100))
+    serve(port=int(args()[0]), data=args()[1])
+    print("stopped", sums(100), down(3000))
+}

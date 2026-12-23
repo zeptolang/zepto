@@ -1411,7 +1411,8 @@ static _Noreturn void play_differs(i64 rec, const char *fmt, ...) {
     sys_exit(3);
 }
 
-static const char *kind_name(int k) {
+// (Not inlined: clang makes a table of these texts, which needs no relocations only if one place reads it.)
+static __attribute__((noinline)) const char *kind_name(int k) {
     switch (k) {
     case K_TIME: return "asked for the time";
     case REC_TOKEN: return "asked for a random token";
@@ -2575,6 +2576,8 @@ void play_req_info(i64 rec, Str *method, Str *path, Str *route) {
     copy_tables(".before-", rec);
 }
 
+void (*rt_journal_compact)(void);
+
 static void play_end(void) {
     if (!pl.loose) return;
     // The tables as a file with one line for each row: that is easy to compare.
@@ -2583,7 +2586,7 @@ static void play_end(void) {
     journal_peek(&path, &size, &lines);
     if (!path) return;
     *lines = (i64)1 << 60;
-    journal_compact();
+    rt_journal_compact();
 }
 
 void rec_finish(void) {

@@ -1,0 +1,330 @@
+# Loops over lists by index, for laws.py: what selfgen/loops.zepto does with them is tested here, not proven. First marked loads that move
+# before a loop: the list may be missing, or the loop never gets to the place that reads it. Then checks that a fast copy leaves out: loops
+# that go one too far on either side, and loops that change what the tests before them have read.
+struct Node {
+    ys: [int] = []
+    xs: [int]? = none
+    next: Node? = none
+    name: str = ""
+    tag: str? = none
+}
+
+enum Shape { Empty, Line(xs: [int]), Two(a: [int]?, b: Node) }
+
+let maybe: [int]? = none
+let node: Node? = none
+let rows: [[int]?] = []
+
+# narrowed outside of the loop, on one way only; the loop runs on both
+fn both_ways(xs: [int]?, n: int) -> int {
+    let t = 0
+    let have = xs != none
+    for i in range(n) {
+        if have and xs != none { t += xs[i] }
+        t += 1
+    }
+    return t
+}
+
+# a chain of copies of an optional, tested by another name than the one that is read
+fn copies(xs: [int]?, n: int) -> int {
+    let a = xs
+    let b = a
+    let c = b
+    let t = 0
+    for i in range(n) {
+        if c != none { t += c[i] + len(c) }
+        if a == none { t -= 1 }
+    }
+    return t
+}
+
+# `!` in the loop on a way that is never taken when it is none
+fn bang(xs: [int]?, n: int, use: bool) -> int {
+    let t = 0
+    for i in range(n) {
+        if use { t += xs![i] }
+        t += i
+    }
+    return t
+}
+
+fn chain(x: Node?, n: int) -> int {
+    let t = 0
+    for i in range(n) {
+        if x != none and x.next != none and x.next.xs != none { t += x.next.xs[i] }
+        if x != none and x.tag != none and x.tag[i % 3] == "b" { t += 100 }
+        t += 1
+    }
+    return t
+}
+
+# a pattern binds the list
+fn shapes(s: Shape, n: int) -> int {
+    return match s {
+        Empty => -1
+        Line(xs) => {
+            let t = 0
+            for i in range(n) {
+                t += xs[i]
+            }
+            t
+        }
+        Two(a, b) => {
+            let t = 0
+            for i in range(n) {
+                if a != none { t += a[i] }
+                if b.xs != none { t += b.xs[i] }
+            }
+            t
+        }
+    }
+}
+
+# straight over a match: there is no way to the loop on which no list was made
+fn one_of(s: Shape) -> int {
+    let t = 0
+    for x in (match s { Empty => [1], Line(xs) => xs, Two(_, b) => [len(b.xs ?? [])] }) { t = t * 10 + x }
+    return t
+}
+
+# match in the loop
+fn inside(s: Shape, n: int) -> int {
+    let t = 0
+    for i in range(n) {
+        t += match s {
+            Line(xs) => xs[i]
+            Two(a, b) => if a != none { a[i] } else { len(b.ys) }
+            _ => 7
+        }
+    }
+    return t
+}
+
+# globals, assigned between two loops and by a call before the second
+fn globals(n: int) -> int {
+    let t = 0
+    for i in range(n) {
+        if maybe != none { t += maybe[i] }
+        if node != none and node.xs != none { t += node.xs[i] }
+    }
+    set_them()
+    for i in range(n) {
+        if maybe != none { t += maybe[i] * 10 }
+        if node != none and node.xs != none { t += node.xs[i] * 10 }
+    }
+    maybe = none
+    node = none
+    return t
+}
+
+fn set_them() {
+    maybe = [1] * 9
+    node = Node(xs=[2] * 9)
+}
+
+# an element that is optional, one that is a struct with an optional field, one that is a list
+fn elements(rs: [[int]?], ns: [Node], k: int, n: int) -> int {
+    let t = 0
+    for i in range(n) {
+        if k < len(rs) and rs[k] != none { t += rs[k]![i] }
+        if k < len(ns) and ns[k].xs != none { t += ns[k].xs![i] }
+        if k < len(ns) and i < len(ns[k].ys) { t += ns[k].ys[i] }
+    }
+    return t
+}
+
+# the loop ends an outer loop's round, in which the list may go away and come back
+fn outer(xs: [int]?, n: int) -> int {
+    let t = 0
+    let ys = xs
+    for r in range(4) {
+        for i in range(n) {
+            if ys != none { t += ys[i] }
+        }
+        ys = if r % 2 == 0 { none } else { [r] * n }
+    }
+    return t
+}
+
+# in a closure and behind try
+fn caught(xs: [int]?, n: int) -> int {
+    let sum = (k: int) => {
+        let t = 0
+        for i in range(k) {
+            if xs != none { t += xs[i] }
+        }
+        return t
+    }
+    let t = 0
+    try {
+        t = sum(n)
+        for i in range(n) {
+            t += xs![i]
+        }
+    } catch e {
+        t -= len(e)
+        for i in range(n) {
+            if xs != none { t += xs[i % 2] }
+        }
+    }
+    return t
+}
+
+# while with a step, downwards; a list that is replaced inside the loop
+fn down(xs: [int]?, n: int) -> int {
+    let t = 0
+    let i = n - 1
+    let zs = xs ?? []
+    while i >= 0 {
+        if len(zs) > i { t += zs[i] }
+        if xs != none { t += xs[i] }
+        i -= 2
+    }
+    for j in range(0, n, 3) {
+        if j == 3 { zs = [9] * n }
+        if j >= 3 { t += zs[j] }
+    }
+    return t
+}
+
+# --- one too far ---
+
+fn up_to(xs: [int], a: int, n: int, d: int) -> int {
+    let t = 0
+    for i in range(a, n) {
+        t += xs[i + d]
+    }
+    return t
+}
+
+fn write_to(xs: [int], a: int, n: int, d: int) -> int {
+    let i = a
+    while i <= n {
+        xs[i - d] = i
+        i += 1
+    }
+    return xs[0]
+}
+
+fn from_top(xs: [int], n: int, step: int) -> int {
+    let t = 0
+    let i = n
+    while i >= 0 {
+        t += xs[i]
+        i -= step
+    }
+    return t
+}
+
+fn squares(xs: [int], n: int, w: int) -> int {
+    let t = 0
+    for y in range(n) {
+        for x in range(w) {
+            t += xs[y * w + x]
+        }
+    }
+    return t
+}
+
+fn letters(s: str, n: int) -> int {
+    let t = 0
+    for i in range(n) {
+        if s[i] == "a" { t += 1 }
+    }
+    return t
+}
+
+fn tried(f: fn() -> int) -> str {
+    try {
+        return str(f())
+    } catch e {
+        return "!" + e
+    }
+}
+
+# --- what the loop changes ---
+
+struct Pen { n: int, ink: [int], other: [int] }
+
+let size = 3
+let page: [int] = [1, 2, 3, 4]
+
+fn shorter(p: Pen, n: int) -> int {
+    let t = 0
+    for i in range(n) {
+        t += p.ink[i]
+        if i == 1 { p.ink = p.other }
+    }
+    return t
+}
+
+fn wider(p: Pen, xs: [int], n: int) -> int {
+    let t = 0
+    for i in range(n) {
+        t += xs[i + p.n]
+        p.n += 1
+    }
+    return t
+}
+
+fn global_size(xs: [int], n: int) -> int {
+    let t = 0
+    for i in range(n) {
+        t += xs[i + size]
+        if i == 1 { size = 100 }
+    }
+    return t
+}
+
+fn global_page(n: int) -> int {
+    let t = 0
+    for i in range(n) {
+        t += page[i]
+        if i == 1 { page = [7] }
+    }
+    return t
+}
+
+fn rows_change(rs: [[int]], k: int, n: int) -> int {
+    let t = 0
+    for i in range(n) {
+        t += rs[k][i]
+        if i == 1 { rs[k] = rs[0] }
+    }
+    return t
+}
+
+fn edges() {
+    for a in [-2, -1, 0, 1, 2] {
+        for d in [-1, 0, 1] {
+            for n in [3, 4, 5, 9223372036854775807] {
+                print(tried(() => up_to([1, 2, 3, 4], a, n, d)), tried(() => write_to([1, 2, 3, 4], a, n, d)), tried(() => write_to([1, 2, 3, 4], a, n - 1, d)))
+            }
+        }
+        print(tried(() => from_top([1, 2, 3, 4], a + 2, 1)), tried(() => from_top([1, 2, 3, 4], a + 2, 2)), tried(() => letters("abca", a + 3)))
+        print(tried(() => squares([1] * 12, 3, a + 3)), tried(() => squares([1] * 12, a + 3, 4)), tried(() => squares([1] * 12, 4611686018427387904, a + 3)))
+    }
+    print(tried(() => shorter(Pen(0, [1, 2, 3, 4], [5]), 4)), tried(() => shorter(Pen(0, [1, 2, 3, 4], [5, 6, 7, 8]), 4)))
+    print(tried(() => wider(Pen(0, [], []), [1, 2, 3, 4], 4)), tried(() => wider(Pen(0, [], []), [1, 2, 3, 4], 2)))
+    print(tried(() => global_size([1] * 8, 5)), size, tried(() => global_page(4)), page)
+    print(tried(() => rows_change([[5], [1, 2, 3, 4]], 1, 4)), tried(() => rows_change([[5, 6, 7, 8], [1, 2, 3, 4]], 1, 4)))
+}
+
+fn main() {
+    edges()
+    let v = [3, 1, 4, 1, 5, 9, 2, 6]
+    for n in [0, 1, 5, 8] {
+        print(both_ways(none, n), both_ways(v, n), copies(none, n), copies(v, n), bang(none, n, false), bang(v, n, true))
+        print(chain(none, n), chain(Node(), n), chain(Node(next=Node()), n), chain(Node(next=Node(xs=v), tag="abc"), n))
+        print(shapes(Empty, n), shapes(Line(v), n), shapes(Two(none, Node()), n), shapes(Two(v, Node(xs=v)), n))
+        print(one_of(Empty), one_of(Line(v)), one_of(Two(none, Node(xs=v))))
+        print(inside(Empty, n), inside(Line(v), n), inside(Two(none, Node(ys=v)), n), inside(Two(v, Node()), n))
+        print(globals(n), globals(n))
+        for k in range(4) {
+            print(elements([none, v], [Node(), Node(xs=v), Node(ys=v)], k, n), end=" ")
+        }
+        print(elements([], [], 0, n))
+        print(outer(none, n), outer(v, n), caught(none, n), caught(v, n), down(none, n), down(v, n))
+    }
+}

@@ -104,6 +104,14 @@ fn native_what(e: Expr) -> str {
     }
 }
 
+# store_items writes the elements of a new list.
+fn store_items(g: NG, l: int, et: Type, xs: [NVal]) {
+    let data = g.load(l, list_data_off, ty_int).r
+    for i, x in enumerate(xs) {
+        g.emit(Ins("store", a=data, imm=i * elem_size(et), c=x.r, size=elem_size(et)))
+    }
+}
+
 fn expr_data(g: NG, e: Expr, t: Type) -> NVal {
     match e {
         NoneLit(_) => return NVal(g.konst(0), t)
@@ -111,12 +119,7 @@ fn expr_data(g: NG, e: Expr, t: Type) -> NVal {
             let a = g.operands(xs)
             let et = t.elem()
             let l = g.new_list(et, len(a))
-            if len(a) > 0 {
-                let data = g.load(l, list_data_off, ty_int).r
-                for i, x in enumerate(a) {
-                    g.emit(Ins("store", a=data, imm=i * elem_size(et), c=x.r, size=elem_size(et)))
-                }
-            }
+            if len(a) > 0 { store_items(g, l, et, a) }
             return NVal(l, t)
         }
         TupleLit(_, xs) => {
@@ -239,9 +242,13 @@ fn expr_data(g: NG, e: Expr, t: Type) -> NVal {
         }
         FStr(fp, html, parts) => {
             if html { return html_str(g, fp, parts) }
-            return gen_fstr(g, html, parts)
+            return gen_fstr(g, parts)
         }
         Comp(_, kind, key, val, clauses) => {
+            if kind == "l" and len(clauses) == 1 and len(clauses[0].ifs) == 0 and not g.ends_in(val) {
+                let sized = comp_sized(g, val, clauses[0], t.elem())
+                if sized != no_reg { return NVal(sized, t) }
+            }
             let res = if kind == "l" { g.new_list(t.elem(), 0) } else { new_map(g, t) }
             comp_level(g, kind, key, val, clauses, 0, res)
             return NVal(res, t)
@@ -249,6 +256,122 @@ fn expr_data(g: NG, e: Expr, t: Type) -> NVal {
         _ => {}
     }
     fail(refuse(native_what(e)))
+}
+
+# comp_sized is [val for names in source] over a range or a list: the number of elements is known before the loop, so the
+# list has its room, and its length, from the start (list_for), and every element is only a store. Nobody sees the list
+# before it is full. Over any other source the result is no_reg, and nothing has been written; so too if the value has a
+# `break` or `continue`, which are about the elements of the list, or a `try`, after which the check mode knows nothing.
+#   k counts the elements, room is how many fit now. The first room is 32 KB at most, so that a loop that fails early does not
+#   take the memory for all, and 64 bytes if the value calls something: that may be a recursion, where every level holds
+#   a list that it has only begun. When the elements have come so far, the room grows eightfold, or twofold (list_more).
+fn comp_sized(g: NG, val: Expr, cl: CompClause, et: Type) -> int {
+    let src = cl.source
+    let fl = g.flags(src)
+    let pat = cl.names
+    let ranged = "r" in fl
+    let numbered = "e" in fl and len(pat.subs) == 2
+    let pairs = "i" in fl and len(pat.subs) == 2  # of a map
+    if not ranged and not numbered and (pairs or prune(g.vty(src)).k != KList or is_call_of(g, src, "read_lines")) { return no_reg }
+    if g.c.jumpy_defaults or expr_key(val) in g.c.jumpy { return no_reg }
+    let hold = (r: int) => {
+        let own = new_reg(g.f, 0)
+        g.mov(own, r)
+        return own
+    }
+    let i = no_reg  # the number of a range, if it is not k, and its step, if it is not 1: every register counts here
+    let step = no_reg
+    let n = no_reg
+    let top = no_reg  # what n of range(n) is counted from: mostly a variable that has its register already, so n needs none
+    let l = no_reg  # the list, and what enumerate counts from
+    let off = no_reg
+    let lt = et
+    if ranged {
+        let a = g.operands(g.argv(src))
+        let lo = if len(a) == 1 { g.konst(0) } else { a[0].r }
+        if len(a) == 3 { step = hold(a[2].r) }
+        n = hold(g.rt("rangeCount", ty_int, [lo, if len(a) == 1 { a[0].r } else { a[1].r }, if len(a) == 3 { step } else { g.konst(1) }]))
+        if len(a) > 1 { i = hold(lo) }
+        if len(a) == 1 { top = if a[0].r in g.is_var and assigns([val]) { hold(a[0].r) } else { a[0].r } }
+    } elif numbered {
+        let argv = g.argv(src)
+        let a = g.operands(argv)
+        l = hold(a[0].r)
+        off = hold(a[1].r)
+        lt = g.vty(argv[0]).elem()
+        n = g.list_len(l)
+    } else {
+        l = hold(g.expr(src).r)
+        lt = prune(g.vty(src)).elem()
+        n = g.list_len(l)
+    }
+    let first = Ins("const", new_reg(g.f, 0), imm=64 // elem_size(et))
+    g.emit(first)
+    let res = g.rt("list_for", list_of(et), [n, g.konst(elem_size(et)), g.konst(kind_of(scalar(et))), first.dst])
+    let room = hold(g.list_len(res))
+    let k = hold(g.konst(0))
+    let head = g.new_block()
+    let bd = g.new_block()
+    let next = g.new_block()
+    let full = g.new_block()
+    let more = g.new_block()
+    let after = g.new_block()
+    g.jmp(head)
+    g.enter(head)
+    g.brc(2, k, if ranged { room } else { g.op("min", 0, g.list_len(l), room) }, 0, bd, full)
+    g.enter(bd)
+    if ranged {
+        g.assign_pat(pat, NVal(if i == no_reg { k } else { i }, ty_int), true)
+    } elif numbered {
+        g.assign_pat(pat.subs[0], NVal(g.op("add", 0, k, off), ty_int), true)
+        g.assign_pat(pat.subs[1], g.elem_load(l, k, lt), true)
+    } else {
+        let elem = g.elem_load(l, k, lt)
+        if not g.c.looks.get(pos_key(pat.pos), false) { elem = own_elem(g, src, 0, elem) }
+        g.assign_pat(pat, elem, true)
+    }
+    g.elem_store(res, k, g.expr(val), et)
+    let quiet = not any([calls(b) for b in g.made[head:]])
+    if quiet { first.imm = (1 << 15) // elem_size(et) }
+    g.jmp(next)
+    g.enter(next)
+    g.emit(Ins("add", k, k, imm=1))
+    if step != no_reg {
+        g.emit(Ins("add", i, i, step))
+    } elif i != no_reg {
+        g.emit(Ins("add", i, i, imm=1))
+    }
+    g.jmp(head)
+    g.enter(full)
+    if ranged {
+        if top != no_reg { n = top }
+        g.brc(if top != no_reg { 5 } else { 0 }, k, n, 0, after, more)  # range(-3) has no numbers
+    } else {
+        n = g.list_len(l)  # the elements may have changed it
+        g.brc(5, k, n, 0, after, more)
+    }
+    g.enter(more)
+    g.rt("list_more", none, [res, n, g.konst(if quiet { 8 } else { 2 })])
+    g.mov(room, g.list_len(res))
+    g.jmp(head)
+    g.enter(after)
+    if not ranged {
+        let short = g.new_block()
+        let done = g.new_block()
+        g.brc(0, k, room, 0, done, short)
+        g.enter(short)
+        g.rt("list_cut", none, [res, k])
+        g.jmp(done)
+        g.enter(done)
+    }
+    return res
+}
+
+# calls reports whether the block calls a function, other than the one that ends the program or throws at its end.
+fn calls(b: IrBlock) -> bool {
+    let n = len(b.ins)
+    let last = if n > 1 and b.ins[-1].op == "dead" { n - 2 } else { n }
+    return any([i.op in ["call", "callr"] for i in b.ins[:last]])
 }
 
 fn comp_level(g: NG, kind: str, key: Expr?, val: Expr, clauses: [CompClause], i: int, res: int) {
@@ -277,92 +400,44 @@ fn comp_level(g: NG, kind: str, key: Expr?, val: Expr, clauses: [CompClause], i:
     })
 }
 
-# fstr translates an f-string: each field is evaluated and formatted before the next, then joined.
-fn gen_fstr(g: NG, html: bool, parts: [FmtPart]) -> NVal {
-    let out: [int] = []
-    for q in parts {
-        if q.x == none {
-            out.append(g.str(q.lit))
-            continue
-        }
-        let xs: [Expr] = [q.x!]
-        let fs = fmt_spec(g, q)
-        if fs != none {
-            if fs.width != none { xs.append(fs.width!) }
-            if fs.prec != none { xs.append(fs.prec!) }
-        }
-        let a = g.operands(xs)
-        let at = 0
-        let v = a[at]
-        at += 1
-        if fs == none {
-            out.append(to_str(g, v))
-            continue
-        }
-        let w = no_reg
-        let p = no_reg
-        if fs.width != none {
-            w = a[at].r
-            at += 1
-        } else {
-            w = g.konst(0)
-        }
-        if fs.prec != none {
-            p = a[at].r
-            at += 1
-        } else {
-            p = g.konst(-1)
-        }
-        let vk = prune(v.t).k
-        let fname = if vk == KInt {
-            "fmtInt"
-        } elif vk == KBig {
-            "fmtBig"
-        } elif vk == KFloat {
-            "fmtFloat"
-        } elif vk == KStr {
-            "fmtStr"
-        } else {
-            ""
-        }
-        if fname == "" {
-            fname = "fmtStr"
-            v = NVal(to_str(g, v), ty_str)
-        }
-        let flags = fs.align | fs.sign << 8 | fs.typ << 16 | fs.comma << 24
-        if fs.alt { flags = flags | 1 << 32 }
-        if fs.zero { flags = flags | 1 << 33 }
-        out.append(g.rt(fname, ty_str, [v.r, g.str(fs.fill), g.konst(flags), w, p]))
-    }
-    return NVal(concat(g, out), ty_str)
-}
-
-# concat joins strings into one, the parts of an f-string.
-fn concat(g: NG, out: [int]) -> int {
-    if len(out) == 0 { return g.str("") }
-    if len(out) == 1 { return out[0] }
-    if len(out) == 2 { return g.rt("rt_cat", ty_str, [out[0], out[1]]) }
-    return of_parts(g, "strConcatN", out)
-}
-
-# of_parts calls a function of the runtime that takes a list of strings on the stack and their number.
-fn of_parts(g: NG, name: str, out: [int]) -> int {
-    let fat = g.f.frame_words
-    g.f.frame_words += len(out)
-    let i = Ins("frame", new_reg(g.f, 0), imm=fat)
-    g.emit(i)
-    for n, p in enumerate(out) {
-        g.store(i.dst, 8 * n, p)
-    }
-    return g.rt(name, ty_str, [i.dst, g.konst(len(out))])
-}
-
 # is_call_of: e is a call of the built-in function with this name (and not of something the program calls so).
 fn is_call_of(g: NG, e: Expr, want: str) -> bool {
     if not g.bare(e) { return false }
     return match e {
         Call(_, Ident(_, name), _, _) => name == want and call_form(g, e) == "builtin"
         _ => false
+    }
+}
+
+# parts_of: a loop over s.split(), s.split(sep) or s.splitlines() needs no list of all pieces. It evaluates s and sep and
+# gives the function that emits the call for the next few of them, a list or 0, and where the frame has the place of the
+# next ones (-1: nothing is left), or none if e is something else.
+fn parts_of(g: NG, e: Expr) -> (fn() -> int, int)? {
+    if not g.bare(e) { return none }
+    match e {
+        Call(_, Field(_, _, name, _), _, _) => {
+            if name != "split" and name != "splitlines" { return none }
+            let argv = g.argv(e)
+            if len(argv) > 2 or g.vty(argv[0]).k != KStr or any([g.ends_in(x) for x in argv]) { return none }
+            let regs: [int] = []
+            for v in g.operands(argv) {
+                let r = new_reg(g.f, 0)
+                g.mov(r, v.r)
+                regs.append(r)
+            }
+            let at = array_of(g, [g.konst(0)])
+            regs.append(at)
+            let start = g.pos
+            let take = () => {  # an error there is one of the place where the loop begins, not of the end of its body
+                let was = g.pos
+                g.at(start)
+                let part = g.rt(f"str_{name}_part{if len(argv) == 2 { "_" } else { "" }}", Type(KList, [ty_str]), regs)
+                g.at(was)
+                return part
+            }
+            return (take, at)
+        }
+        _ => return none
     }
 }
 
@@ -392,7 +467,49 @@ fn loop_data(g: NG, e: Expr, pat: LetPat, body: fn()) {
         return r
     }
     let et = g.vty(e)
-    if "e" in fl and split {
+    let numbered = "e" in fl and split
+    let parts = if not numbered {
+        parts_of(g, e)
+    } elif g.int_lit(g.argv(e)[1]) != none {
+        parts_of(g, g.argv(e)[0])
+    } else {
+        none
+    }
+    if parts != none {
+        let take, at = parts!
+        let count = new_reg(g.f, 0)
+        if numbered { g.mov(count, g.expr(g.argv(e)[1]).r) }
+        let l = new_reg(g.f, 0)
+        let n = new_reg(g.f, 0)
+        let more = g.new_block()
+        let call = g.new_block()
+        let got = g.new_block()
+        g.jmp(more)  # not to the head: no way leads to the load of a piece before there is a list (HeadersOk in proofs/)
+        g.enter(head)
+        g.brc(2, i, n, 0, bd, more)
+        g.enter(more)
+        g.brc(5, g.load(at, 0, ty_int).r, no_reg, 0, call, after)
+        g.enter(call)
+        let part = take()
+        g.br(part, got, after)
+        g.enter(got)
+        g.mov(l, part)
+        g.mov(n, g.list_len(part))
+        g.mov(i, g.konst(0))
+        g.jmp(bd)
+        g.enter(bd)
+        let piece = g.elem_load(l, i, ty_str)
+        if numbered {
+            g.assign_pat(pat.subs[0], NVal(g.op("add", 0, count, g.konst(0)), ty_int), true)
+            g.assign_pat(pat.subs[1], piece, true)
+        } else {
+            g.assign_pat(pat, piece, true)
+        }
+        run(() => {
+            inc()
+            if numbered { g.emit(Ins("add", count, count, imm=1)) }
+        })
+    } elif "e" in fl and split {
         let argv = g.argv(e)
         let a = g.operands(argv)
         let l = hold(a[0])
@@ -416,13 +533,10 @@ fn loop_data(g: NG, e: Expr, pat: LetPat, body: fn()) {
         }, body)
     } elif is_call_of(g, e, "read_lines") {  # one line at a time instead of a list of all
         let text = hold(NVal(g.rt("read_all_", ty_str, []), ty_str))
-        let at = Ins("frame", new_reg(g.f, 0), imm=g.f.frame_words)
-        g.f.frame_words += 1
-        g.emit(at)
-        g.store(at.dst, 0, g.konst(0))
+        let at = array_of(g, [g.konst(0)])
         g.jmp(head)
         g.enter(head)
-        let line = g.rt("str_next_line", ty_str, [text, at.dst])
+        let line = g.rt("str_next_line", ty_str, [text, at])
         g.br(line, bd, after)
         g.enter(bd)
         g.assign_pat(pat, NVal(line, ty_str), true)
@@ -441,14 +555,14 @@ fn loop_data(g: NG, e: Expr, pat: LetPat, body: fn()) {
     } elif et.k == KStr {
         let s = hold(g.expr(e))
         let n = g.load(s, 0, ty_int).r
+        let p = g.hdr(s, 8)
         let k = new_reg(g.f, 0)
         g.mov(i, g.konst(0))
         g.jmp(head)
         g.enter(head)
         g.brc(2, i, n, 0, bd, after)
         g.enter(bd)
-        g.mov(k, g.rt("strRuneLen", ty_int, [s, i]))
-        g.assign_pat(pat, NVal(g.rt("strSub", ty_str, [s, i, k]), ty_str), true)
+        char_next(g, pat, s, p, i, k)
         run(() => { g.emit(Ins("add", i, i, k)) })
     } elif et.k == KMap or et.k == KSet {
         let m = g.expr(e)
@@ -495,6 +609,7 @@ fn place_of(g: NG, e: Expr) -> NPlace {
             }
             return NPlace(() => {
                 if sym.id in g.cell { return g.load(g.vars[sym.id], 0, sym.t) }
+                if sym.id in g.growing_at { return g.expr(e) }
                 let t = g.reg(sym.t)
                 g.mov(t, g.vars[sym.id])
                 return NVal(t, sym.t)
@@ -528,7 +643,10 @@ fn place_of(g: NG, e: Expr) -> NPlace {
                     g.rt("table_after", none, [table_addr(g, held.table), held.row])
                 })
             }
-            return NPlace(() => g.load(xr, 8 * i, ft), (v: NVal) => g.store(xr, 8 * i, v.r))
+            return NPlace(() => load_field(g, xr, st.sdecl!, i), (v: NVal) => {
+                if field_key(st.sdecl!, i) in g.embedded.at { fail(f"native: internal error: `.{name}` lies in its struct and is assigned") }
+                g.store(xr, 8 * i, v.r)
+            })
         }
         Index(_, x, ie) => {
             let xt = g.vty(x)

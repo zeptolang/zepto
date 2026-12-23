@@ -1,0 +1,47 @@
+# See grows.py: `s += x` finds no memory, which the program catches. The text is as before then, and goes on growing.
+fn long_part(big: str) -> [int] {
+    let s = ""
+    for i in range(2) { s += "a" * 300 }
+    let got = [len(s[-1:])]  # it is read: its buffer waits with those of s + x
+    for k in range(3) {
+        try { s += big } catch e { got.append(len(s)) }
+        for i in range(2) { s += "b" }
+        got.append(len(s))
+    }
+    assert s == "a" * 600 + "bbbbbb", s
+    return got
+}
+
+# None of several parts stays.
+fn parts(big: str) -> [int] {
+    let s = "start"
+    let got: [int] = []
+    for i in range(3) {
+        try { s += "ab" + str(i) + big } catch e { got.append(len(s)) }
+        for c in "é1" { s += c }
+        try { s += f"{i}-{s[0]}" + s[1] + big[:3] } catch e { got.append(-1) }
+    }
+    assert s == "starté10-stxxxé11-stxxxé12-stxxx", s
+    return got
+}
+
+fn kept(big: str) -> [int] {
+    let all: [str] = []
+    let s = ">"
+    let failed = 0
+    for i in range(60) {
+        for k in range(i) { s += "0123456789" }
+        all.append(s)
+        try { s = s + big } catch e { failed += 1 }
+        s += "|"
+        if i % 7 == 6 { s = ">" }
+    }
+    let n = 0
+    for x in all { n += len(x) + x.count("|") }
+    return [failed, n]
+}
+
+fn main() {
+    let big = "x" * 30000000
+    print(long_part(big), parts(big), kept(big))
+}

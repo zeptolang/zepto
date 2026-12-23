@@ -24,7 +24,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - name: clang and lld, for the release build and on x86-64 for the runtime of the tests
+      - name: clang for the release build, with lld and llvm on x86-64 for the runtime of the tests
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y clang lld llvm
       - name: The compiler, built by the published one and then by itself (fixed point)

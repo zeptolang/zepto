@@ -15,13 +15,58 @@ Str *strAt(Str *s, i64 i);
 i64 byteAt(Str *s, i64 i);
 Str *strBack(Str *s, i64 i);
 void rt_bounds(i64 n, i64 a, i64 ka, i64 b, i64 kb, i64 step, i64 *lo, i64 *hi);
+_Noreturn void rt_bad_bound(i64 x);
+
+// One bound of x[a:b] with the step 1, as rt_bounds has it; def is where the slice begins or ends without this bound.
+static inline i64 bound1(i64 n, i64 x, i64 k, i64 def) {
+    if (k == NO_BOUND) return def;
+    if (k == FROM_END) x = (i64)((u64)x + (u64)n);
+    else if (__builtin_expect(x < 0, 0)) rt_bad_bound(x);
+    if (x < 0) x = 0;
+    return x > n ? n : x;
+}
 Str *strSlice(Str *s, i64 a, i64 ka, i64 b, i64 kb, i64 step);
 List *strChars(Str *s);
 Str *strCat(Str *a, Str *b);
 Str *strRepeat(Str *s, i64 n);
 i64 strHasLower(Str *s, Str *sub);
 i64 strHas(Str *s, Str *sub);
+i64 strEq(Str *a, Str *b);
+i64 strIs2(Str *s, i64 n, i64 both);
+i64 strIs4(Str *s, i64 n, i64 both);
 Str *str_next_line(Str *s, i64 *at);     // the line at byte *at (as str_splitlines cuts them), 0 at the end
+
+// A variable that takes s += x in a loop (selfgen/growing.zepto) is a Growing in the frame of its function: the bytes lie in
+// a buffer with room behind them, and a text is made when the variable is read. The text is a copy, and the buffer serves the
+// next value too; but one that is long, that began with a long one, or that is read more than once while it grows, is the
+// buffer itself, which goes to those of s + x then: more bytes come behind those of the text.
+typedef struct {
+    u8 *at, *end; // the next byte and the end of the room. at == p and `made`: the value lies only there, and end is p too
+    Str *made;    // the value as a text, 0 if it has grown since
+    u8 *p;        // the buffer
+    i64 how;      // its size, and in the lowest four bits GROW_
+    u8 own[80];   // the first buffer, and the one after a buffer that went away with a text
+} Growing;        // 15 words: GROWING in growing.zepto
+enum {
+    GROW_GONE = 1,   // another value gets another buffer: a text lies in this one, or it is large
+    GROW_READ = 2,   // the next text of the value is no copy: it is not the first, or the value began with a long one
+    GROW_BITS = 15   // these end with the value
+};
+void grow_new(Growing *g); // the empty text
+void grow_clear(Growing *g);
+void grow_set(Growing *g, Str *s);
+void grow_add(Growing *g, Str *s);
+void grow_parts(Growing *g, Str **parts, i64 n); // all of them or none
+void grow_word(Growing *g, u64 w, i64 n); // the first n bytes of w
+void grow_char(Growing *g, i64 c);        // a character as a number
+void grow_int(Growing *g, i64 v);         // core.c
+Str *grow_text(Growing *g);
+i64 grow_len(Growing *g);
+
+List *str_split_part(Str *s, i64 *at); // the next pieces for a loop, 0 at the end
+List *str_split_part_(Str *s, Str *sep, i64 *at);
+List *str_splitlines_part(Str *s, i64 *at);
+i64 rt_line_end(Str *s, i64 a, i64 *next); // the end of the line that begins at byte a < s->len, and where the next one begins
 i64 strRuneLen(Str *s, i64 i);       // bytes of the character at byte i (1 for an invalid byte, 0 at the end)
 Str *strSub(Str *s, i64 i, i64 n);   // bytes [i, i+n), unchecked, sharing s
 i64 ord(Str *s);

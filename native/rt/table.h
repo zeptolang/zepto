@@ -89,8 +89,9 @@ typedef struct ProgramDecl {
     i64 serves; // the program calls serve(): tables may not be used before it
 } ProgramDecl;
 
-// Before the first use of a table, at the start of the program.
+// Before the first use of a table, at the start of a program that has tables.
 void tables_init(ProgramDecl *p);
+void tables_start(void); // for the server and call(): the same for a program that has none
 
 // --- what the code of a program calls ---
 

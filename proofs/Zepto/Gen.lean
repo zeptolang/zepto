@@ -66,7 +66,8 @@ def headsOf (p : Prog) : Heads := Id.run do
     rank := rank + 1
   return out
 
-/-- Registers with one assignment that is a copy, a constant or a header word: what they equal as long as nothing changes it. -/
+/-- Registers with one assignment that is a copy, a constant, a register and a constant added, or a header word: what they equal
+as long as nothing changes it. -/
 def oneDefs (f : Code) (params : List Nat) : HashMap Nat Term := Id.run do
   let mut defs : HashMap Nat Nat := {}
   for p in params do defs := defs.insert p 1
@@ -84,16 +85,21 @@ def oneDefs (f : Code) (params : List Nat) : HashMap Nat Term := Id.run do
   let mut const : HashMap Nat W := {}
   for b in f.blocks do for i in b do
     if let some d := i.dst then if one d && (i.op == "const" || i.op == "fconst") then const := const.insert d (BitVec.ofInt 64 i.imm)
+  let mut adds : HashMap Nat Term := {}  -- the address of a list inside a struct
+  for b in f.blocks do for i in b do
+    if let (some d, some a) := (i.dst, i.a) then
+      if i.op == "add" && i.b.isNone && one d && one a then adds := adds.insert d (mkAdd (.reg (root a)) (BitVec.ofInt 64 i.imm))
+  let base (r : Nat) : Term := adds.getD (root r) (.reg (root r))
   for b in f.blocks do for i in b do
     if let some d := i.dst then if one d then
       match i.op with
       | "mov" => if copy.contains d then
-          let r := root d
-          out := out.insert d (match const[r]? with | some v => .cst v | none => .reg r)
+          out := out.insert d (match const[root d]? with | some v => .cst v | none => base d)
       | "frame" => out := out.insert d (.sym frameSym (8 * i.imm))
       | "const" | "fconst" => out := out.insert d (.cst (BitVec.ofInt 64 i.imm))
+      | "add" => if let some t := adds[d]? then out := out.insert d t
       | "load" => if i.hdr && i.b.isNone then
-          if let some a := i.a then if one a then out := out.insert d (.hdr 0 (mkAdd (.reg (root a)) (BitVec.ofInt 64 i.imm)))
+          if let some a := i.a then if one a then out := out.insert d (.hdr 0 (mkAdd (base a) (BitVec.ofInt 64 i.imm)))
       | _ => pure ()
   return out
 
@@ -103,13 +109,17 @@ structure Same where
   s : List Nat := []
   t : List Nat := []
   terms : List Term := []
+  own : List (Nat × Term) := []  -- members, and what each was computed from
 
 /-- Takes apart what is not the same on one more way into the cut. -/
 def Same.split (c : Same) (y : Sym) : List Same := Id.run do
   let mut out : HashMap Term Same := {}
   for r in c.s do if let some v := y.getS r then out := out.alter v fun o => some (let o := o.getD {}; { o with s := r :: o.s })
   for l in c.t do if let some v := y.getT l then out := out.alter v fun o => some (let o := o.getD {}; { o with t := l :: o.t })
-  return out.fold (fun acc v o => { s := o.s.reverse, t := o.t.reverse, terms := c.terms.filter fun t => y.ofS t == some v } :: acc) []
+  let holds (v : Term) (t : Term) : Bool := y.ofS t == some v
+  return out.fold (fun acc v o =>
+    let own := c.own.filter fun e => (o.s.contains e.1 || o.t.contains e.1) && holds v e.2
+    { s := o.s.reverse, t := o.t.reverse, terms := c.terms.filter (holds v), own := own } :: acc) []
 
 /-- The first way into a cut: the groups are made, and every term goes to the one whose value it has. -/
 def Same.split' (c : Same) (terms : List Term) (y : Sym) : List Same := Id.run do
@@ -121,7 +131,30 @@ def Same.split' (c : Same) (terms : List Term) (y : Sym) : List Same := Id.run d
     let v := match g.s, g.t with | r :: _, _ => y.getS r | [], l :: _ => y.getT l | _, _ => none
     { g with terms := (v.bind (byValue[·]?)).getD [] }
 
-def Same.size (c : Same) : Nat := c.s.length + c.t.length + c.terms.length
+def Same.size (c : Same) : Nat := c.s.length + c.t.length + c.terms.length + c.own.length
+
+/-- What is left of n if every operation in t takes one. -/
+def Term.within : Nat → Term → Option Nat
+  | 0, _ => none
+  | n + 1, .lo _ _ a | n + 1, .op1 _ a | n + 1, .load _ _ a | n + 1, .hdr _ a => a.within n
+  | n + 1, .op2 _ a b | n + 1, .find _ a b => (a.within n).bind (b.within ·)
+  | n + 1, .op3 _ a b c => ((a.within n).bind (b.within ·)).bind (c.within ·)
+  | n + 1, _ => some n
+
+/-- What registers of P with one assignment were computed from, as terms: true until one of the registers in it changes, or what was loaded. -/
+def computed (P : Prog) (params : List Nat) : HashMap Nat Term := Id.run do
+  let mut count : HashMap Nat Nat := {}
+  for p in params do count := count.insert p 1
+  for b in P.blocks do for o in b.ops do if let some d := o.dst? then count := count.insert d (count.getD d 0 + 1)
+  let mut out : HashMap Nat Term := {}
+  for b in P.blocks do for o in b.ops do
+    if let .set d e := o then if count[d]? = some 1 then out := out.insert d e
+  return out
+
+/-- t by way of the registers that are `live`; for the others, what they were computed from. -/
+def by_ (comp : HashMap Nat Term) (live : Nat → Bool) : Nat → Term → Term
+  | 0, t => t
+  | n + 1, t => (subst (fun r => some (if live r then .reg r else match comp[r]? with | some e => by_ comp live n e | none => .reg r)) 0 0 t).getD t
 
 /-- A value that is a header word, by way of the registers that hold its base now. -/
 def viaBase (y : Sym) (rs : List Nat) (v : Term) : List Term :=
@@ -131,15 +164,27 @@ def viaBase (y : Sym) (rs : List Nat) (v : Term) : List Term :=
     match b with | .op2 .add b c => (regs b).map fun r => .hdr 0 (.op2 .add (.reg r) c) | _ => []
   | _ => []
 
-/-- The claims: every member has the value of the first known term, or of the first register of the source. -/
+/-- The claims: every member has the value of the first known term, or of what one of them was computed from, or of the first register of the source.
+(In the first round of a loop `i + 1` may be the value of `i` too: a term that speaks of a member says nothing. And in a long calculation a term with
+all that went into it could be of any size: from some size on the register stands for itself.) -/
 def claims (cs : List Same) : List (Nat × Term) × List (Nat × Term) := Id.run do
   let mut fs : List (Nat × Term) := []
   let mut rel : List (Nat × Term) := []
+  let mut made : List (Nat × Term × Same) := []
   for c in cs do
-    let t := match c.terms, c.s with | t :: _, _ => some t | [], r :: _ => some (.reg r) | [], [] => none
-    if let some t := t then
-      for r in c.s do if t ≠ .reg r then fs := (r, t) :: fs
+    match c.terms, c.own.find? (fun e => e.2.regs.all fun r => !c.s.contains r), c.s with
+    | [], some (r, t), _ => made := (r, t, c) :: made
+    | [], none, [] => pure ()
+    | terms, _, s =>
+      let t := terms.headD (.reg (s.headD 0))
+      for r in s do if t ≠ .reg r then fs := (r, t) :: fs
       for l in c.t do rel := (l, t) :: rel
+  let mut known : HashMap Nat Term := .ofList fs
+  for (_, t, c) in made.mergeSort (fun a b => a.1 ≤ b.1) do
+    let t' := (({ s := known } : Sym).ofS t).getD t
+    let t := if (t'.within 100).isSome then t' else match c.s with | r :: _ => .reg r | [] => t'
+    for r in c.s do if t ≠ .reg r then fs := (r, t) :: fs; known := known.insert r t
+    for l in c.t do rel := (l, t) :: rel
   -- what is known of a register goes into the values of the others
   for _ in [0:3] do
     let y : Sym := { s := .ofList fs }
@@ -148,10 +193,11 @@ def claims (cs : List Same) : List (Nat × Term) × List (Nat × Term) := Id.run
 
 /-- The cuts for a target whose blocks begin at `places` of the source: what holds on the first way into a cut is claimed, and what does
 not hold on another way is taken away, until nothing changes. `known`, `oneT`: values of registers of source and target that are
-assigned once; `liveS`, `liveT`: what a cut has to speak about; the
+assigned once, `comp` what others were computed from; `liveS`, `liveT`: what a cut has to speak about; the
 source has `nS` registers, those from there on are new in the target. -/
 def findCuts (w : Pair) (places : Array (Option (Nat × Nat))) (liveS liveT : Nat → List Nat)
-    (one oneT : HashMap Nat Term) (nS entry : Nat) (entryRel : List (Nat × Term)) : Except String Cuts := do
+    (one oneT : HashMap Nat Term) (nS entry : Nat) (entryRel : List (Nat × Term))
+    (comp : HashMap Nat Term := {}) : Except String Cuts := do
   let (S, T) := (w.S, w.T)
   let catching := T.handlers
   let mut cuts : Cuts := places.mapIdx fun j p => p.map fun p => { at_ := p, catches := catching.contains j }
@@ -180,10 +226,15 @@ def findCuts (w : Pair) (places : Array (Option (Nat × Nat))) (liveS liveT : Na
           let rs := liveS k
           let ls := liveT k
           let rs := rs ++ (ls.filter fun l => l < nS && !rs.contains l)
+          let live : HashSet Nat := .ofList rs
+          let made := if comp.isEmpty then [] else (rs ++ ls.filter (!live.contains ·)).flatMap fun r => match (comp[r]? : Option Term) with
+            | none | some (Term.reg _) | some (Term.cst _) | some (Term.sym ..) => []
+            | some e => [(r, by_ comp live.contains 5 e), (r, e)].filter fun (e : Nat × Term) => (e.2.within 100).isSome
+          let defs := rs.filterMap (one[·]?) ++ ls.filterMap (oneT[·]?)
           let terms := (rs.filterMap y.getS ++ ls.filterMap y.getT).flatMap (viaBase y rs)
-            ++ rs.filterMap (one[·]?) ++ ls.filterMap (oneT[·]?)
+            ++ (if comp.isEmpty then [] else defs.map (by_ comp live.contains 5)) ++ defs
           -- by value; the terms go to the group whose value they have
-          (Same.split' { s := rs, t := ls } terms y, true)
+          (Same.split' { s := rs, t := ls, own := made } terms y, true)
       if changed then
         same := same.insert k cs
         let (facts, rel) := claims cs

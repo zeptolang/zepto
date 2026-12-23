@@ -5,6 +5,19 @@
 // and adds keys can see. Every key and every string value is a new object each time it is used, and every answer
 // is compared: values, order, entry numbers, errors, texts.
 #include "host.h"
+#include "../escape.h"
+typedef struct MapPlace MapPlace;
+Map *map_new_at(MapPlace *to, Desc *kd, i64 kkind, i64 vkind);
+void map_drop(Map *m);
+enum { PLACES = 40000 };
+static u8 *places; static i64 nplaces, dropped;
+static Map *new_in_frame(Desc *kd, i64 kkind, i64 vkind) {
+    if (!places || nplaces == PLACES) return map_new(kd, kkind, vkind);
+    u64 *w = (u64 *)(places + 160 * nplaces++);
+    for (int i = 0; i < 20; i++) w[i] = 0x1111111111111111ull * (u64)(i + 1); // what lay there before
+    return map_new_at((MapPlace *)w, kd, kkind, vkind);
+}
+#define map_new new_in_frame
 #include <math.h>
 
 static u64 rnd_s;
@@ -26,19 +39,21 @@ static _Noreturn void wrong(int line, const char *cond) {
 #define CHECK(x) ((x) ? (void)0 : wrong(__LINE__, #x))
 
 // --- keys ---
-enum { INT, NEAR, BOOL, FLOAT, ENUM, STRING, TUPLE, NESTED, WORDS3, KINDS };
-static const char *kind_name[] = {"int", "int in steps", "bool", "float", "enum", "str", "tuple", "nested tuple", "tuple of words"};
+enum { INT, NEAR, BOOL, FLOAT, ENUM, STRING, TUPLE, NESTED, WORDS3, FLOAT2, TEXTS2, MIXED7, MIXED8, KINDS };
+static const char *kind_name[] = {"int", "int in steps", "bool", "float", "enum", "str", "tuple", "nested tuple", "tuple of words", "tuple of an int and a float", "tuple of two texts", "tuple of 7", "tuple of 8"};
 #define POOL 17000
 #define NAN_ID 7 // of the kinds with floats: not equal to itself
 static Desc D_int = {K_INT, 0}, D_bool = {K_BOOL, 0}, D_float = {K_FLOAT, 0}, D_str = {K_STR, 0}, D_enum = {K_ENUM, 0};
 static struct { i64 kind, n; Desc *a[2]; } D_is, D_tf;
 static struct { i64 kind, n; Desc *a[3]; } D_ibe;
+static struct { i64 kind, n; Desc *a[8]; } D_if, D_iii, D_ss, D_7, D_8;
+static const char mixed[] = "sissbisi"; // the fields of the two long ones: str, int, bool
 static struct { i64 kind, n; Desc *a[1]; } D_set;
 static struct { i64 kind, n; Desc *a[2]; } D_map;
 static u64 variant[64];
 
 static i64 pool(int t) { return t == BOOL ? 2 : t == ENUM ? 60 : POOL; }
-static bool has_nan(int t, i64 id) { return (t == FLOAT || t == NESTED) && id == NAN_ID; }
+static bool has_nan(int t, i64 id) { return (t == FLOAT || t == NESTED || t == FLOAT2) && id == NAN_ID; }
 static bool scalar(int t) { return t < ENUM; }
 
 static Str *text_of(i64 id) { // texts of 0 to 70 bytes; many differ in one byte only, at any place
@@ -80,15 +95,25 @@ static u64 key(int t, i64 id) {
     case ENUM: return (u64)&variant[id];
     case STRING: return (u64)text_of(id);
     }
-    u64 *p = rt_alloc(16, SCAN);
-    if (t == WORDS3) p = rt_alloc(24, SCAN), p[0] = int_of(id / 8), p[1] = (u64)id & 1, p[2] = (u64)&variant[id >> 1 & 3];
+    u64 *p = rt_alloc(t >= MIXED7 ? 64 : 16, SCAN);
+    if (t >= MIXED7) { // a few bits of the id in every field, so that ids differ in one field only, in each of them
+        i64 rest = id;
+        for (i64 i = 0; i < (t == MIXED7 ? 7 : 8); i++) {
+            i64 many = mixed[i] == 'b' ? 2 : i == 6 ? 71 : 4, x = i == 7 ? id % 3 : rest % many;
+            p[i] = mixed[i] == 's' ? (u64)text_of(i == 6 ? x + 71 : x * 40 + i) : (u64)x;
+            rest /= many;
+        }
+        CHECK(rest == 0);
+    } else if (t == FLOAT2) p[0] = (u64)id & 1, p[1] = float_bits(float_of(id));
+    else if (t == TEXTS2) p[0] = (u64)text_of(id % 131), p[1] = (u64)text_of(id / 131);
+    else if (t == WORDS3) p = rt_alloc(24, SCAN), p[0] = int_of(id / 8), p[1] = (u64)id & 1, p[2] = (u64)&variant[id >> 1 & 3];
     else if (t == TUPLE) p[0] = int_of(id % 100), p[1] = (u64)text_of(id / 100);
     else p[0] = key(TUPLE, id == NAN_ID ? 0 : id / 10), p[1] = float_bits(id == NAN_ID ? (f64)NAN : (f64)(id % 10)); // ids that differ
     return (u64)p;
 }
 
 static Desc *desc(int t) {
-    return t <= NEAR ? &D_int : t == BOOL ? &D_bool : t == FLOAT ? &D_float : t == ENUM ? &D_enum : t == STRING ? &D_str : t == TUPLE ? (Desc *)&D_is : t == NESTED ? (Desc *)&D_tf : (Desc *)&D_ibe;
+    return t <= NEAR ? &D_int : t == BOOL ? &D_bool : t == FLOAT ? &D_float : t == ENUM ? &D_enum : t == STRING ? &D_str : t == TUPLE ? (Desc *)&D_is : t == NESTED ? (Desc *)&D_tf : t == WORDS3 ? (Desc *)&D_ibe : t == FLOAT2 ? (Desc *)&D_if : t == TEXTS2 ? (Desc *)&D_ss : t == MIXED7 ? (Desc *)&D_7 : (Desc *)&D_8;
 }
 
 // id 0..9 of NESTED without the nan is {tuple 0, id}; NAN_ID must not be found as {tuple 0, 7.0}, which no other id is.
@@ -185,10 +210,10 @@ static void lists(int t, Map *m, Model *w, bool set) {
     for (i64 j = m_next(w, 0), first = 1; j >= 0; j = m_next(w, j + 1), first = 0) {
         if (!first) buf_c(&b, ", ");
         // 0.0 and -0.0 are one key but two texts: the first one stays in the map
-        u64 shown = t == FLOAT && w->es[j].id == 0 ? list_get(k, 0) : key(t, w->es[j].id);
-        if (t == FLOAT && w->es[j].id == 0)
+        u64 shown = key(t, w->es[j].id);
+        if ((t == FLOAT || t == FLOAT2) && w->es[j].id == 0)
             for (i64 q = 0; q < k->len; q++)
-                if (bits_float(list_get(k, q)) == 0) shown = list_get(k, q);
+                if (bits_float(t == FLOAT ? list_get(k, q) : ((u64 *)list_get(k, q))[1]) == 0) shown = list_get(k, q);
         if (t == ENUM) buf_c(&b, "V");
         else buf_str(&b, rt_show(desc(t), shown));
         if (!set) buf_c(&b, ": "), buf_str(&b, rt_show(strs ? &D_str : &D_int, value(w->es[j].v)));
@@ -426,18 +451,31 @@ static u64 pattern(int p, i64 i) {
     case 6: return (u64)i * 7919 % 500009;
     case 7: return (u64)rt_sprintf("%d", i);
     case 8: return (u64)rt_sprintf("/users/%d/orders?page=1&sort=name", i * 64);
+    case 9: return (u64)rt_sprintf("client-%d", 100000 + i);
+    case 10: return (u64)rt_sprintf("%d-client", 100000 + i);
     }
-    u64 *t = rt_alloc(16, ATOMIC);
-    t[0] = (u64)i & 255, t[1] = (u64)i >> 8;
+    u64 *t = rt_alloc(24, SCAN), x = (u64)i & 255, y = (u64)i >> 8;
+    switch (p) { // two fields go into one multiplication
+    case 11: t[0] = x, t[1] = y; break;
+    case 12: t[0] = t[1] = (u64)i; break;
+    case 13: t[0] = (u64)i << 32, t[1] = (u64)i; break;
+    case 14: t[0] = (u64)i, t[1] = (u64)-i; break;
+    case 15: t[0] = x << 56, t[1] = y << 48; break;
+    case 16: t[0] = 0, t[1] = (u64)i * 4096; break;
+    case 17: t[0] = x < y ? x : y, t[1] = x < y ? y + 1000 : x; break;
+    case 18: t[0] = (u64)rt_sprintf("%d", x), t[1] = (u64)rt_sprintf("%d", y); break;
+    case 19: t[0] = (u64)rt_sprintf("warehouse %d", x), t[1] = (u64)rt_sprintf("item number %d", y); break;
+    case 20: t[0] = t[1] = (u64)rt_sprintf("%d", i); break;
+    default: t[0] = t[1] = 5, t[2] = (u64)i;
+    }
     return (u64)t;
 }
+static struct { i64 kind, n; Desc *a[2]; } D_ii;
 static void hashes(void) {
-    static struct { i64 kind, n; Desc *a[2]; } ii;
-    ii.kind = K_TUPLE, ii.n = 2, ii.a[0] = ii.a[1] = &D_int;
     static u8 low[1 << 17], high[1 << 17], tag[1 << 16];
     what = "the hash";
-    for (int p = 0; p < 10; p++) {
-        Desc *d = p < 4 || p == 6 ? &D_int : p < 6 ? &D_float : p < 9 ? &D_str : (Desc *)&ii;
+    for (int p = 0; p < 22; p++) {
+        Desc *d = p < 4 || p == 6 ? &D_int : p < 6 ? &D_float : p < 11 ? &D_str : p < 18 ? (Desc *)&D_ii : p < 21 ? (Desc *)&D_ss : (Desc *)&D_iii;
         i64 n = 1 << 16, a = 0, b = 0, c = 0;
         memset(low, 0, sizeof low), memset(high, 0, sizeof high), memset(tag, 0, sizeof tag);
         for (i64 i = 0; i < n; i++) {
@@ -449,6 +487,58 @@ static void hashes(void) {
         step = p; // random numbers would take 51,573 of 131,072 places, and 41,427 of 65,536
         CHECK(a > 47000 && b > 47000 && c > 37000);
     }
+}
+
+// The index itself, for the same patterns: 57,000 entries in 131,072 slots. By chance 3 of 100 groups of 8 slots are empty and
+// 5 are full; keys that went to the same places would leave far more empty.
+static void slots(void) {
+    what = "the index";
+    for (int p = 0; p < 22; p++) {
+        Desc *d = p < 4 || p == 6 ? &D_int : p < 6 ? &D_float : p < 11 ? &D_str : p < 18 ? (Desc *)&D_ii : p < 21 ? (Desc *)&D_ss : (Desc *)&D_iii;
+        Map *m = map_new(d, SCAN, ATOMIC);
+        for (i64 i = 0; i < 57000; i++) map_set(m, pattern(p, i), (u64)i);
+        u32 *f = (u32 *)m, isize = f[12], *idx = *(u32 **)((u8 *)m + 24); // see Map
+        i64 empty = 0, full = 0;
+        step = p;
+        CHECK(isize == 1 << 17);
+        for (u32 g = 0; g < isize; g += 8) {
+            int in_use = 0;
+            for (u32 j = 0; j < 8; j++) in_use += idx[g + j] >> 31;
+            empty += in_use == 0, full += in_use == 8;
+        }
+        CHECK(empty < isize / 8 * 6 / 100 && full < isize / 8 * 9 / 100);
+    }
+}
+
+u64 map_packed(Map *m);
+void map_pack(Map *m, u8 *out);
+// A map packed into one block (the rows of tables: pack.c) has the same entries and nothing that points out of the block.
+static void packs(void) {
+    what = "packing";
+    for (int t = 0; t < 2; t++)
+        for (i64 n = 0; n < 50; n++)
+            for (int how = 0; how < 6; how++) { // what is removed: nothing, all from the end, all from the beginning, all but one, every second, the first
+                Map *m = map_new(t ? &D_str : &D_int, t ? SCAN : ATOMIC, ATOMIC);
+                bool there[50] = {0};
+#define KEY(i) (t ? (u64)rt_sprintf(i & 1 ? "a longer text %d" : "%d", (int)(i)) : (u64)(i) * 7)
+                for (i64 i = 0; i < n; i++) map_set(m, KEY(i), (u64)i + 1), there[i] = true;
+                for (i64 i = 0; i < n; i++) {
+                    i64 j = how == 1 ? n - 1 - i : i;
+                    if (how == 0 || (how == 3 && j == n / 2) || (how == 4 && j % 2) || (how == 5 && j)) continue;
+                    CHECK(map_pop(m, KEY(j)) == (u64)j + 1), there[j] = false;
+                }
+                step = n * 100 + how * 10 + t;
+                u64 size = map_packed(m), *b = malloc(size + 8);
+                b[size / 8] = 0x1234567890abcdef;
+                map_pack(m, (u8 *)b);
+                Map *r = (Map *)b;
+                CHECK(size % 8 == 0 && b[size / 8] == 0x1234567890abcdef && map_len(r) == map_len(m));
+                CHECK(map_len(m) || *(u32 **)((u8 *)r + 24) == 0); // see Map: pack.c does not look for the index of an empty map
+                for (i64 i = 0; i < n; i++) CHECK(map_has(r, KEY(i)) == there[i] && map_getOr(r, KEY(i), 0) == (there[i] ? (u64)i + 1 : 0));
+                CHECK(map_len(m) == map_len(r)); // m is needed up to here: it holds the keys, the collector does not look into b
+                free(b);
+            }
+#undef KEY
 }
 
 // --- what the collector reads ---
@@ -472,8 +562,128 @@ static void kinds(void) {
     for (i64 i = 0; i < 1000; i++) set_add(s, (u64)i);
     CHECK(host_atomic < 40000); // 8 bytes for an element, 4 for a slot, and what was thrown away while it grew
 }
-u64 map_packed(Map *m);
-void map_pack(Map *m, u8 *out);
+#endif
+
+// A map with far more entries than the others, and one that lives long with few.
+static void big(i64 n) {
+    what = "many ints";
+    Map *m = map_new(&D_int, ATOMIC, ATOMIC);
+    for (step = 0; step < n; step++) map_set(m, (u64)step * 3, (u64)step);
+    for (step = 0; step < n; step++) CHECK(map_getOr(m, (u64)step * 3, 1) == (u64)step && !map_has(m, (u64)step * 3 + 1));
+    for (step = 0; step < n; step += 2) CHECK(map_pop(m, (u64)step * 3) == (u64)step);
+    i64 e = 1;
+    for (i64 i = 0; (i = map_next(m, i, n / 2)) >= 0; i++, e += 2) CHECK(map_key(m, i) == (u64)e * 3 && map_val(m, i) == (u64)e);
+    CHECK(e == n + 1);
+    what = "a stack and a queue";
+    m = map_new(&D_int, ATOMIC, ATOMIC);
+    for (i64 i = 0; i < 20; i++) map_set(m, (u64)i, 0);
+    for (step = 0; step < n; step++) {
+        map_set(m, (u64)step + 100, 1), map_pop(m, (u64)step + 100); // removed at the end
+        map_set(m, (u64)-1 - (u64)step, 1), map_pop(m, step < 20 ? (u64)step : (u64)-1 - (u64)(step - 20)); // and at the beginning
+    }
+    CHECK(map_len(m) == 20);
+    u32 *f = (u32 *)m; // the beginning of Map: count (8 bytes), n, cap, es, idx, dead, kd, isize
+    CHECK(f[2] <= 64 && f[3] <= 128 && f[12] <= 256);
+}
+
+#ifdef PLAIN_ALLOC
+// No memory for the entries or for the index: the error can be caught, and the map is as it was. A copy has room for as many
+// entries as it holds, so that afterwards its index grows at other times than its entries.
+static void no_room(void) {
+    what = "no room";
+    i64 failed = 0;
+    for (i64 from = 0; from < 100; from++) {
+        Map *m = map_new(&D_int, ATOMIC, ATOMIC);
+        for (i64 i = 0; i < from; i++) map_set(m, (u64)i * 7, (u64)i);
+        if (from) m = map_copy(m);
+        for (i64 n = from; n < 500; n++)
+            for (u64 most = 0;; most = most ? most * 2 : 64) {
+                host_most = most;
+                bool no = TRY(map_set(m, (u64)n * 7, (u64)n));
+                host_most = ~0ull;
+                CHECK(map_len(m) == n + !no);
+                if (!no) break;
+                failed++;
+                for (i64 i = 0; i < n + 2; i++) CHECK(map_getOr(m, (u64)i * 7, 9999) == (i < n ? (u64)i : 9999));
+            }
+    }
+    CHECK(failed > 1000);
+    // While entries are removed: after a pop that fails the map is as it was, and the next one works.
+    failed = 0;
+    for (i64 from = 20; from < 2000; from = from * 5 / 4) {
+        Map *m = map_new(&D_int, ATOMIC, ATOMIC);
+        for (i64 i = 0; i < from; i++) map_set(m, (u64)i * 7, (u64)i);
+        for (i64 i = 0; i < from; i++) {
+            host_most = i ? 64 + below(4096) : 0; // (the first one needs memory to mark it)
+            bool no = TRY(map_pop(m, (u64)i * 7));
+            host_most = ~0ull;
+            i64 seen = 0, len = map_len(m); // a loop sees just the entries there are
+            for (i64 j = 0; (j = map_next(m, j, len)) >= 0; j++, seen++) CHECK(map_key(m, j) == (u64)(from - len + seen) * 7);
+            CHECK(seen == len && ((List *)map_keys(m))->len == len);
+            CHECK(len == from - i - !no && map_getOr(m, (u64)i * 7, 9999) == (no ? (u64)i : 9999));
+            if (no) CHECK(map_pop(m, (u64)i * 7) == (u64)i);
+            failed += no;
+            CHECK(map_len(m) == from - i - 1 && !map_has(m, (u64)i * 7));
+            for (i64 j = i + 1; j < from; j += 1 + j / 16) CHECK(map_getOr(m, (u64)j * 7, 9999) == (u64)j);
+        }
+    }
+    CHECK(failed > 10);
+}
+
+// The same for keys that are pieces of a longer text or lie in the frame of a caller: the map copies them, and there is no
+// memory for the copy. Each block that an insert asks for is refused in turn; then the same key comes again, or another one.
+static bool no_room_for(int how, Map *m, Str *k, i64 v, i64 turn) { // (setjmp in the loops below: GCC reads their variables too early)
+    host_fail = turn;
+    bool no = how == 0 ? TRY(map_set(m, (u64)k, (u64)v)) : how == 1 ? TRY(map_setdefault(m, (u64)k, (u64)v)) : TRY(set_add(m, (u64)k));
+    host_fail = 0;
+    return no;
+}
+static void no_room_keys(void) {
+    what = "no room for the copy of a key";
+    static const i64 lens[] = {2, 7, 8, 48, 49};
+    enum { MOST = 80 };
+    u8 room[sizeof(TextPlace) + (u64)below(8)]; // of a size that the compiler does not know, as in frame_keys
+    TextPlace *at = (TextPlace *)room;
+    i64 failed = 0, done = 0;
+    for (int how = 0; how < 3; how++) {
+        for (int l = 0; l < 5; l++) {
+            for (int again = 0; again < 2; again++) {
+                i64 len = lens[l], n = 0, turn = 1, ids[MOST];
+                Map *m = how == 2 ? map_new(&D_str, SCAN, ATOMIC) : map_new(&D_str, SCAN, SCAN);
+                for (i64 id = 0; n < MOST; id += !again || turn == 1) {
+                    step = id;
+                    u8 *b;
+                    Str *whole = str_buf(400, &b), *k = rt_alloc(sizeof(Str), SCAN);
+                    memset(b, 'w', 400), memcpy(b + 100, &id, 2);
+                    *k = (Str){len, whole->p + 100};
+                    if (id % 3 == 2) {
+                        memcpy(at->bytes, k->p, PLACE_TEXT);
+                        at->s = (Str){len, len <= PLACE_TEXT ? at->bytes : k->p}, k = &at->s;
+                    }
+                    bool no = no_room_for(how, m, k, id, turn);
+                    if (no) failed++, turn++;
+                    else ids[n++] = id, turn = 1;
+                    CHECK(map_len(m) == n && map_has(m, (u64)k) == !no);
+                    i64 seen = 0;
+                    for (i64 i = 0; (i = map_next(m, i, n)) >= 0; i++, seen++) {
+                        Str *is = (Str *)map_key(m, i);
+                        i64 x = 0;
+                        CHECK(seen < n && is->len == len && !in_frame(is));
+                        memcpy(&x, is->p, 2);
+                        CHECK(x == ids[seen] && map_has(m, (u64)is) && (how == 2 || map_at(m, (u64)is) == (u64)x));
+                    }
+                    CHECK(seen == n);
+                    if (!no && ++done % 4 == 0) { // it goes again, and nothing of it stays
+                        if (how == 2) set_remove(m, (u64)k);
+                        else CHECK(map_pop(m, (u64)k) == (u64)id);
+                        CHECK(map_len(m) == --n && !map_has(m, (u64)k));
+                    }
+                }
+            }
+        }
+    }
+    CHECK(failed > 1000);
+}
 void map_spread(Map *m, const u64 *dead, i64 n);
 // A row that gets its map back (parts.c) has it as before if there is no memory to give the entries their old places.
 static void spread(void) {
@@ -518,26 +728,111 @@ static void spread(void) {
 }
 #endif
 
-// A map with far more entries than the others, and one that lives long with few.
-static void big(i64 n) {
-    what = "many ints";
-    Map *m = map_new(&D_int, ATOMIC, ATOMIC);
-    for (step = 0; step < n; step++) map_set(m, (u64)step * 3, (u64)step);
-    for (step = 0; step < n; step++) CHECK(map_getOr(m, (u64)step * 3, 1) == (u64)step && !map_has(m, (u64)step * 3 + 1));
-    for (step = 0; step < n; step += 2) CHECK(map_pop(m, (u64)step * 3) == (u64)step);
-    i64 e = 1;
-    for (i64 i = 0; (i = map_next(m, i, n / 2)) >= 0; i++, e += 2) CHECK(map_key(m, i) == (u64)e * 3 && map_val(m, i) == (u64)e);
-    CHECK(e == n + 1);
-    what = "a stack and a queue";
-    m = map_new(&D_int, ATOMIC, ATOMIC);
-    for (i64 i = 0; i < 20; i++) map_set(m, (u64)i, 0);
-    for (step = 0; step < n; step++) {
-        map_set(m, (u64)step + 100, 1), map_pop(m, (u64)step + 100); // removed at the end
-        map_set(m, (u64)-1 - (u64)step, 1), map_pop(m, step < 20 ? (u64)step : (u64)-1 - (u64)(step - 20)); // and at the beginning
+// Texts of 0 to 7 bytes are told apart by all their bytes and their length, wherever they lie: also at the end of the memory.
+#include <sys/mman.h>
+static void short_texts(void) {
+    what = "short texts";
+    static const u8 bytes[] = {0, 1, 'a', 0x80, 0xff};
+    enum { MOST = 5 + 25 + 125 + 625 + 1 };
+    static Str at_end[MOST + 40];
+    u64 page = 16384;
+    u8 *mem = mmap(0, (MOST + 40) * page * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    CHECK(mem != MAP_FAILED);
+    Map *m = map_new(&D_str, SCAN, ATOMIC), *s = map_new(&D_str, SCAN, ATOMIC);
+    i64 n = 0;
+    for (i64 len = 0; len <= 7; len++) {
+        i64 all = len == 0 ? 1 : len == 1 ? 5 : len == 2 ? 25 : len == 3 ? 125 : len == 4 ? 625 : 10;
+        for (i64 i = 0; i < all; i++, n++) {
+            u8 b[8];
+            for (i64 j = 0, x = i; j < 7; j++, x /= 5) b[j] = len > 4 && j == i % 5 ? 'x' : bytes[(x + (len > 4 ? i / 5 : 0)) % 5];
+            u8 *end = mem + (2 * n + 1) * page; // no page behind it can be read
+            memcpy(end - len, b, (u64)len);
+            mprotect(end, page, PROT_NONE);
+            at_end[n] = (Str){len, end - len};
+        }
     }
-    CHECK(map_len(m) == 20);
-    i64 *f = (i64 *)m; // count, n, cap, es, idx, isize
-    CHECK(f[1] <= 64 && f[2] <= 128 && f[5] <= 256);
+    for (i64 i = 0; i < n; i++) {
+        step = i;
+        Str *here = str_new(at_end[i].p, at_end[i].len), *there = &at_end[i];
+        bool had = map_has(m, (u64)here);
+        CHECK(map_has(m, (u64)there) == had && map_has(s, (u64)here) == had);
+        map_set(m, (u64)(i & 1 ? here : there), (u64)i), set_add(s, (u64)(i & 1 ? there : here));
+        CHECK(map_at(m, (u64)here) == (u64)i && map_at(m, (u64)there) == (u64)i && map_has(s, (u64)there));
+        CHECK(rt_hash(&D_str, (u64)here) == rt_hash(&D_str, (u64)there));
+        i64 same = 0;
+        for (i64 j = 0; j < i; j++) same += at_end[j].len == here->len && !memcmp(at_end[j].p, here->p, (u64)here->len);
+        CHECK(had == (same > 0));
+    }
+    CHECK(map_len(m) == map_len(s) && map_len(m) >= MOST);
+    munmap(mem, (MOST + 40) * page * 2);
+}
+
+// A key that lies in the frame of a caller (escape.h) and is something else after the call: the map has a copy.
+static void frame_keys(i64 most) {
+    what = "keys in a frame";
+    u8 room[(u64)most * 8]; // of a size that the compiler does not know: such a place is in the real stack also with the sanitizers
+    CHECK(sizeof room >= sizeof(TextPlace));
+    TextPlace *at = (TextPlace *)room;
+    static const i64 lens[] = {1, 7, 8, 9, 16, 17, 48};
+    for (int how = 0; how < 3; how++) {
+        for (int l = 0; l < 7; l++) {
+            Map *m = how == 2 ? map_new(&D_str, SCAN, ATOMIC) : map_new(&D_str, SCAN, SCAN);
+            for (i64 i = 0; i < most && i < (l ? 1 << 30 : 200); i++) {
+                step = i;
+                i64 n = lens[l];
+                memset(at->bytes, 'k', PLACE_TEXT), memcpy(at->bytes, &i, n < 8 ? (u64)n : 8);
+                at->s = (Str){n, at->bytes};
+                if (how == 0) map_set(m, (u64)&at->s, (u64)i);
+                else if (how == 1) map_setdefault(m, (u64)&at->s, (u64)i);
+                else set_add(m, (u64)&at->s);
+                memset(room, 0xee, sizeof room);
+                CHECK(map_len(m) == i + 1);
+            }
+            for (i64 i = 0; i < map_len(m); i++) {
+                step = i;
+                Str *k = (Str *)map_key(m, i);
+                i64 n = lens[l], x = 0;
+                CHECK(!in_frame(k) && k->len == n && !in_frame(k->p));
+                memcpy(&x, k->p, n < 8 ? (u64)n : 8);
+                CHECK(x == i && map_has(m, (u64)k) && (how == 2 || map_at(m, (u64)k) == (u64)i));
+            }
+        }
+    }
+}
+
+// A key that is a short piece of a longer text gets its own bytes, so that the map does not keep the long text; one that has
+// its bytes behind its head is kept as it is, and a long piece shares the bytes.
+static void piece_keys(void) {
+    what = "keys that are pieces";
+    static const i64 lens[] = {0, 1, 2, 8, 9, 47, 48, 49, 200};
+    for (int how = 0; how < 3; how++) {
+        for (int l = 0; l < 9; l++) {
+            i64 n = lens[l];
+            Map *m = how == 2 ? map_new(&D_str, SCAN, ATOMIC) : map_new(&D_str, SCAN, SCAN);
+            for (i64 i = 0; i < 40; i++) {
+                step = i;
+                u8 *b;
+                Str *whole = str_buf(400, &b), *own = str_buf(n, &b), *piece = rt_alloc(sizeof(Str), SCAN);
+                memset((u8 *)whole->p, 'w', 400), memset(b, 'w', (u64)n);
+                if (n) ((u8 *)whole->p)[100] = b[0] = (u8)(i + 1);
+                *piece = (Str){n, whole->p + 100};
+                Str *k = i & 1 ? own : piece;
+                i64 before = map_len(m);
+                if (how == 0) map_set(m, (u64)k, (u64)i);
+                else if (how == 1) map_setdefault(m, (u64)k, (u64)i);
+                else set_add(m, (u64)k);
+                if (map_len(m) == before) { // only the empty text comes again
+                    CHECK(n == 0 && i > 0);
+                    continue;
+                }
+                Str *is = (Str *)map_key(m, before);
+                CHECK(is->len == n && !memcmp(is->p, own->p, (u64)n) && map_has(m, (u64)own) && map_has(m, (u64)piece));
+                if (i & 1) CHECK(is == own);
+                else if (n <= PLACE_TEXT) CHECK(n == 0 || (u64)(is->p - whole->p) >= 400);
+                else CHECK(is == piece);
+            }
+        }
+    }
 }
 
 static void corners(void) {
@@ -697,39 +992,62 @@ static void corners(void) {
         CHECK(((u8 *)ks->data)[0] == 1 && ((u8 *)ks->data)[1] == 0);
     }
 
-    // s |= t with an empty s: it stays a set (its entries are keys alone: `pair`, offset 93 in Map, is 0)
+    // s |= t with an empty s: it stays a set (its entries are keys alone: `pair`, offset 53 in Map, is 0)
     for (int strings = 0; strings < 2; strings++) {
         Desc *d = strings ? &D_str : &D_int;
         Map *t = map_new(d, strings ? SCAN : ATOMIC, ATOMIC), *u = map_new(d, strings ? SCAN : ATOMIC, ATOMIC);
         for (i64 i = 0; i < 40; i++) set_add(t, strings ? (u64)rt_sprintf("%d", i) : (u64)i);
         map_update(u, t);
         CHECK(map_len(u) == 40 && eqSet(u, t) && eqSet(t, u));
-        CHECK(((u8 *)u)[93] == 0 && ((u8 *)t)[93] == 0);
+        CHECK(((u8 *)u)[53] == 0 && ((u8 *)t)[53] == 0);
         map_update(u, u);
         CHECK(map_len(u) == 40 && eqSet(u, t));
     }
 
-    // map_clear must reset m->last to NONE (offset 88 in Map)
+    // a stack: what is removed at the end leaves marks in the index only, and they must not fill it
     {
-        Map *cm = map_new(&D_int, ATOMIC, ATOMIC);
-        u32 *last_p = (u32 *)((u8 *)cm + 88);
-        CHECK(*last_p == 0xffffffffu);
-        map_set(cm, 10, 100), map_set(cm, 20, 200);
-        CHECK(map_find(cm, 10) != 0 && *last_p == 0);
-        map_clear(cm);
-        CHECK(*last_p == 0xffffffffu && map_len(cm) == 0);
-        map_set(cm, 30, 300), map_set(cm, 40, 400);
-        CHECK(map_len(cm) == 2 && map_at(cm, 30) == 300 && map_at(cm, 40) == 400);
-        CHECK(map_getOr(cm, 40, 0) == 400 && *last_p == 1);
-        map_clear(cm);
-        CHECK(*last_p == 0xffffffffu);
-        map_set(cm, 30, 301);
-        CHECK(map_len(cm) == 1 && map_at(cm, 30) == 301);
+        Map *x = map_new(&D_int, ATOMIC, ATOMIC);
+        for (i64 i = 0; i < 20; i++) map_set(x, (u64)i, 1);
+        for (i64 i = 100; i < 20000; i += 10) {
+            for (i64 j = 0; j < 10; j++) map_set(x, (u64)(i + j), 1);
+            for (i64 j = 9; j >= 0; j--) CHECK(map_pop(x, (u64)(i + j)) == 1 && !map_has(x, (u64)(i + j)));
+            CHECK(map_len(x) == 20);
+        }
     }
+    // a set that was begun as a map (json.c, table.c) stays whole when it goes on as a set, and the other way round
+    for (int strings = 0; strings < 2; strings++)
+        for (int first = 0; first < 2; first++) {
+            Map *x = map_new(strings ? &D_str : &D_int, strings ? SCAN : ATOMIC, ATOMIC);
+            for (i64 i = 0; i < 60; i++) {
+                u64 k = strings ? (u64)rt_sprintf("%d", (int)i) : (u64)i;
+                if ((i / 5 % 2 == 0) == first) map_set(x, k, 0);
+                else set_add(x, k);
+                if (i > 10) set_add(x, k), map_set(x, k, 0);
+                CHECK(map_len(x) == i + 1);
+                for (i64 j = 0; j <= i; j++) CHECK(map_has(x, strings ? (u64)rt_sprintf("%d", (int)j) : (u64)j));
+            }
+            for (i64 i = 0; i < 60; i++) CHECK(set_pop(x) != 0 || (!strings && i == 0));
+            CHECK(map_len(x) == 0);
+        }
+    // after map_clear nothing is found that was there before, whether the map was small or had an index
+    for (int strings = 0; strings < 2; strings++)
+        for (i64 size = 1; size <= 40; size++) {
+#define KEY(i) (strings ? (u64)rt_sprintf("%d", (int)(i)) : (u64)(i))
+            Map *cm = map_new(strings ? &D_str : &D_int, strings ? SCAN : ATOMIC, ATOMIC);
+            for (i64 i = 0; i < size; i++) map_set(cm, KEY(i), (u64)i);
+            CHECK(map_find(cm, KEY(size - 1)) != 0);
+            map_clear(cm);
+            CHECK(map_len(cm) == 0 && map_next(cm, 0, 0) == -1);
+            for (i64 i = 0; i < size; i++) CHECK(!map_has(cm, KEY(i)) && map_find(cm, KEY(i)) == 0);
+            map_set(cm, KEY(size), 301);
+            CHECK(map_len(cm) == 1 && map_at(cm, KEY(size)) == 301 && !map_has(cm, KEY(0)) && map_getOr(cm, KEY(0), 5) == 5);
+#undef KEY
+        }
 }
 
 int main(int argc, char **argv) {
     host_init(__builtin_frame_address(0));
+    volatile i64 np = PLACES; u8 room_of_places[np * 160]; memset(room_of_places, 0, (u64)np * 160); places = room_of_places;
     i64 ops = argc > 1 ? atoll(argv[1]) : 1000000;
     rnd_s = argc > 2 ? (u64)atoll(argv[2]) : 1;
     if (ops == 0) { // a number that must be another one in every process
@@ -740,13 +1058,18 @@ int main(int argc, char **argv) {
     D_is.a[0] = &D_int, D_is.a[1] = &D_str, D_tf.a[0] = (Desc *)&D_is, D_tf.a[1] = &D_float;
     for (u64 i = 0; i < 64; i++) variant[i] = i;
     D_set.kind = K_SET, D_map.kind = K_MAP;
-    hashes();
+    D_ii.kind = K_TUPLE, D_ii.n = 2, D_ii.a[0] = D_ii.a[1] = &D_int;
+    D_if.kind = D_iii.kind = K_TUPLE, D_if.n = 2, D_iii.n = 3, D_if.a[0] = D_iii.a[0] = D_iii.a[1] = D_iii.a[2] = &D_int, D_if.a[1] = &D_float;
+    D_ss.kind = D_7.kind = D_8.kind = K_TUPLE, D_ss.n = 2, D_7.n = 7, D_8.n = 8, D_ss.a[0] = D_ss.a[1] = &D_str;
+    for (int i = 0; i < 8; i++) D_7.a[i] = D_8.a[i] = mixed[i] == 's' ? &D_str : mixed[i] == 'i' ? &D_int : &D_bool;
+    hashes(), slots(), short_texts(), packs(), frame_keys(300), piece_keys();
     if (argc > 3) map_weak(), weak = true; // a third argument
     corners();
 #ifdef PLAIN_ALLOC
     kinds();
-    spread();
     if (!weak) big(20000);
+    no_room(), no_room_keys();
+    spread();
 #else
     if (!weak) big(1000000);
 #endif
@@ -768,6 +1091,8 @@ int main(int argc, char **argv) {
         sets(t, ops);
         printf("%s: ok\n", what);
     }
+    for (i64 i = 0; i < nplaces; i++) { Map *m = (Map *)(places + 160 * i); i64 cap = ((u32 *)m)[3]; map_drop(m), map_drop(m); dropped += cap > 0; u64 *w = (u64 *)m; CHECK(cap ? !w[2] && !w[3] && !w[4] : w[2] == 0 || w[2] == (u64)(w + 8)); }
+    printf("maps in the frame: %lld, with entries at the end %lld\n", (long long)nplaces, (long long)dropped);
     printf("MAP OK\n");
     return 0;
 }

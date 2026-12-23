@@ -78,41 +78,59 @@ fn let_syms(q: LetPat, out: [Sym]) {
     }
 }
 
-# constant_globals are the ids of the global variables that never change after the start (globalsOf of
-# fast.go): of a type that cannot change in place, and never assigned anywhere.
+# constant_globals are the ids of the global variables that never change after the start: of a type that cannot change in
+# place, and never assigned anywhere.
 fn constant_globals(g: NG) -> {str} {
-    let p = g.c.prog
-    let consts: {str} = set()
     let syms: [Sym] = []
-    for l in p.lets {
+    for l in g.c.prog.lets {
         let_syms(let_pat(l), syms)
     }
-    for s in syms {
-        if n_immutable(s.t) {
-            consts.add(s.id)
-        } else {
-            consts.discard(s.id)
-        }
-    }
-    let w = Walk((s: Stmt) => {
-        match s {
-            AssignS(_, targets, _, _) => {
-                for t in targets {
-                    match t {
-                        Ident(tp, tname) => {
-                            let ts = g.sym_at(tp, tname)
-                            if ts != none and ts.id in g.gids { consts.discard(ts.id) }
-                        }
-                        _ => {}
-                    }
-                }
+    return {s.id for s in syms if n_immutable(s.t) and s.id not in g.c.reassigned}
+}
+
+# fixed_globals finds the global variables that are one number from start to end: their first value is an int or a bool
+# that is written down (`let day = 24 * 60 * 60`), no code assigns to them, and none can use them earlier. Where they are
+# used stands that number itself, so a division by one is as fast as by a literal.
+fn fixed_globals(g: NG, lets: [Stmt]) {
+    let found: {str: int} = {}
+    for l in lets {
+        match l {
+            LetS(_, pat, _, x) => {
+                if len(pat.subs) > 0 or pat.sym == none or pat.name == "_" { continue }
+                let s = pat.sym!
+                if s.id in g.c.early_globals or prune(s.t).k not in [KInt, KBool] { continue }
+                let v = written_number(g, x)
+                if v != none { found[s.id] = v }
             }
             _ => {}
         }
-        return true
-    }, (e: Expr) => true)
-    walk_all(g, w)
-    return consts
+    }
+    if len(found) == 0 { return }
+    let constant = constant_globals(g)
+    g.fixed = {id: v for id, v in found.items() if id in constant}
+}
+
+# written_number is the value of a literal int or bool, or of + - * between such ints.
+fn written_number(g: NG, x: Expr) -> int? {
+    if not g.bare(x) { return none }
+    let v = big(0)
+    match x {
+        IntLit(_, n) => { v = n }
+        BoolLit(_, b) => { v = big(if b { 1 } else { 0 }) }
+        Unary(_, op, y) => {
+            let a = written_number(g, y)
+            if op != "-" or a == none { return none }
+            v = -big(a)
+        }
+        Binary(_, op, l, r) => {
+            let a = written_number(g, l)
+            let b = written_number(g, r)
+            if a == none or b == none { return none }
+            if op == "+" { v = big(a) + big(b) } elif op == "-" { v = big(a) - big(b) } elif op == "*" { v = big(a) * big(b) } else { return none }
+        }
+        _ => { return none }
+    }
+    return if is_int64(v) { int(v) } else { none }
 }
 
 # walk_all goes through all the code of the program.
@@ -415,6 +433,8 @@ fn reads_body(g: NG, start: FnDecl) -> bool {
 # bind_N of the Go build does: in the same order, with the same errors.
 fn bind_route(g: NG, i: int, r: RouteDecl, rf: FnDecl) {
     g.captured = set()
+    g.chars = set()
+    g.growing = set()
     g.start(f"bind_{i}", [("q bind", ty_int)], ty_int)
     g.quiet = true  # the Go build writes it without lines of the program
     let q = g.vars["q bind"]
@@ -478,7 +498,7 @@ fn bind_route(g: NG, i: int, r: RouteDecl, rf: FnDecl) {
                 g.mov(v, partial_body(g, q, t))
             } else {
                 let node = g.rt("web_json", ty_int, [q])
-                g.mov(v, g.unword(g.rt("json_conv", ty_int, [node, g.desc(t)]), t).r)
+                g.mov(v, g.unword(g.rt("json_conv", ty_int, [node, made_by_rt(g, t)]), t).r)
             }
             if t.k != KPartial and p.te != none { rules(g, p.te!, t, NVal(v, t), bad_param) }
         } elif how == "field" {
@@ -490,7 +510,7 @@ fn bind_route(g: NG, i: int, r: RouteDecl, rf: FnDecl) {
             let done = g.new_block()
             g.br(c, has, nb)
             g.enter(has)
-            g.mov(v, g.unword(g.rt("json_conv", ty_int, [c, g.desc(t)]), t).r)
+            g.mov(v, g.unword(g.rt("json_conv", ty_int, [c, made_by_rt(g, t)]), t).r)
             if p.te != none {
                 rules(g, p.te!, t, NVal(v, t), (m: int) => {
                     g.rt("json_broken", none, [c, m])
@@ -603,7 +623,7 @@ fn partial_body(g: NG, q: int, t: Type) -> int {
         g.br(c, sent, done)
         g.enter(sent)
         g.store(has, 8 * i, g.konst(1))
-        let x = g.unword(g.rt("json_conv", ty_int, [c, g.desc(f.t!)]), prune(f.t!))
+        let x = g.unword(g.rt("json_conv", ty_int, [c, made_by_rt(g, f.t!)]), prune(f.t!))
         if f.te != none {
             rules(g, f.te!, f.t!, x, (m: int) => {
                 g.rt("json_broken", none, [c, m])
@@ -681,6 +701,7 @@ fn partial_call(g: NG, x: Expr, name: str, args: [Expr]) -> NVal {
     }
     if name == "apply" {
         let to = g.vty(argv[1]).sdecl!
+        word_by_word(g, to)
         if to.table { g.rt("table_before", none, [table_addr(g, to), a[1].r]) }
         for i, fd in enumerate(s.fields) {
             let j = field_index(to, fd.name)

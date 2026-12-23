@@ -20,14 +20,17 @@ extern i64 rt_caught_status, rt_caught_has;
 _Noreturn void failStatus(i64 status, Str *msg);
 List *list_copy(List *l);
 void *map_copy(void *m);
-typedef struct Map { // the beginning of the struct in map.c
-    i64 count, n, cap;
-    void *es;
-    i64 *idx;
-    i64 isize, used;
+typedef struct Map { // the struct in map.c
+    i64 count;
+    u32 n, cap;
+    void *es, *idx, *dead;
     Desc *kd;
-    i64 kkind, vkind;
+    u32 isize;
+    u8 how, pair, kkind, vkind;
+    u64 used;
 } Map;
+_Static_assert(__builtin_offsetof(Map, n) == 8 && __builtin_offsetof(Map, es) == 16 && __builtin_offsetof(Map, idx) == 24 && __builtin_offsetof(Map, dead) == 32 && __builtin_offsetof(Map, kd) == 40
+               && __builtin_offsetof(Map, isize) == 48 && __builtin_offsetof(Map, how) == 52 && __builtin_offsetof(Map, used) == 56 && sizeof(Map) == 64, "map.c");
 void *map_new(Desc *kd, i64 kkind, i64 vkind);
 i64 map_next(void *m, i64 i, i64 n);
 u64 map_key(void *m, i64 i);
@@ -1476,7 +1479,41 @@ bool table_broken(TableDecl *d, i64 *id, Str **why, Str **fix) {
 
 // --- the start ---
 
+extern void (*rt_data_open)(Str *dir);
+extern void (*rt_data_close)(void);
+extern i64 (*rt_tx_commit)(void);
+extern void (*rt_tx_undo)(void);
+extern bool (*rt_tx_changed)(void);
+extern i64 (*rt_data_sync)(void);
+extern bool (*rt_data_lost)(i64 no);
+extern bool (*rt_data_in_doubt)(void);
+extern i64 (*rt_data_losses)(void);
+extern i64 (*rt_tables_changing)(void);
+
+// The server, tests and the log call the tables only through these, so that a release program without them does without
+// their code: it takes from the runtime what it can reach (selfnative/shrink.zepto).
+static void be_called(void) {
+    rt_data_open = data_open;
+    rt_data_close = data_close;
+    rt_tx_commit = tx_commit;
+    rt_tx_undo = tx_undo;
+    rt_tx_changed = tx_changed;
+    rt_data_sync = data_sync;
+    rt_data_lost = data_lost;
+    rt_data_in_doubt = data_in_doubt;
+    rt_data_losses = data_losses;
+    rt_tables_changing = tables_changing;
+    rt_tables_reset = tables_reset;
+    rt_journal_compact = journal_compact;
+}
+
+void tables_start(void) {
+    static ProgramDecl none;
+    if (!program) tables_init(&none);
+}
+
 void tables_init(ProgramDecl *p) {
+    be_called();
     bool arena = rt_arena_on;
     rt_arena_on = false;
     TryFrame f;

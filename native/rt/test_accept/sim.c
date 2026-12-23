@@ -23,6 +23,11 @@ u64 map_val(void *m, i64 i);
 void __asan_handle_no_return(void);
 _Noreturn void sim_exit(i64 code);
 
+// --- what table.c sets for web.c, record.c and test_rt.c, which are not here ---
+void (*rt_data_open)(Str *dir), (*rt_data_close)(void), (*rt_tx_undo)(void), (*rt_tables_reset)(void), (*rt_journal_compact)(void);
+i64 (*rt_tx_commit)(void), (*rt_data_sync)(void), (*rt_data_losses)(void), (*rt_tables_changing)(void);
+bool (*rt_tx_changed)(void), (*rt_data_lost)(i64 no), (*rt_data_in_doubt)(void);
+
 // --- the parts of core.c and gc.c ---
 TryFrame *rt_try_top, *rt_fail_hook_frame, *rt_route_frame;
 Str *rt_route_trace;
@@ -42,6 +47,9 @@ __asm__(".text\n.globl _rt_try_enter\n.p2align 2\n_rt_try_enter:\n"
         "  ldp d12, d13, [x0, #144]\n  ldp d14, d15, [x0, #160]\n  ldr x10, [x0, #8]\n  mov sp, x10\n  mov x0, x1\n  ret\n");
 _Noreturn void rt_unwind(TryFrame *f, Str *msg);
 void rt_try_leave(TryFrame *f) { rt_try_top = f->prev; }
+// misc.c takes the time from wait.c, which is not part of this program: the tables never ask for it.
+i64 rt_now(void) { fprintf(stderr, "sim: the clock was read\n"); abort(); }
+void rt_clock_linux(i64 id, i64 *ts) { (void)id, (void)ts, rt_now(); }
 static char errs[1 << 16];
 static i64 nerrs;
 void rt_err_str(Str *s) { if (nerrs + s->len < (i64)sizeof errs) memcpy(errs + nerrs, s->p, s->len), nerrs += s->len; }
@@ -103,6 +111,18 @@ void *rt_alloc(u64 size, int kind) {
         request[nrequest++] = p;
     }
     return p;
+}
+// Gone at once, so that the sanitizer sees who still reads it. What is no block of rt_alloc stays, as in gc.c: the data of a map
+// or a list in a row lies in the block of the row.
+int __sanitizer_get_ownership(const volatile void *p);
+void rt_free_block(void *p, u64 size) {
+    (void)size;
+#if __has_feature(address_sanitizer)
+    if (!__sanitizer_get_ownership(p)) return;
+    for (i64 i = nrequest; i-- > 0;)
+        if (request[i] == p) { request[i] = 0; break; }
+    free(p);
+#endif
 }
 
 // The memory of the tables (store.h). What is freed is gone at once, and what is retired is gone when the request is over, as

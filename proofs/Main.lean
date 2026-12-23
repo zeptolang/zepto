@@ -5,19 +5,20 @@ open Zepto
 def parts (f : Fn) : Except String Unit × List (String × (Unit → Except String Unit)) :=
   -- a step gets the lists for the collector from the one before it, and is not looked at if that is refused
   let after {α β} (a : Except String α) (g : α → Except String β) : Except String Unit := match a with | .ok l => (g l).map fun _ => () | .error _ => .ok ()
-  if f.place2.isEmpty then
+  if f.insAt.isEmpty then
     let opt := checkOpt f armRoots
-    (checkFn f, [("optimizer", fun _ => opt.map fun _ => ()), ("machine code", fun _ => after opt (checkArm f))])
+    (checkFn f, [("optimizer", fun _ => opt.map fun _ => ()), ("tidy", fun _ => after opt (checkTidy f armRoots)),
+      ("machine code", fun _ => after opt fun l => after (checkTidy f armRoots l) (checkArm f))])
   else
     let opt := checkOpt f xKept
-    (checkX86 f, [("optimizer", fun _ => opt.map fun _ => ()), ("tidy", fun _ => after opt (checkTidy f)),
-      ("machine code", fun _ => after opt fun l => after (checkTidy f l) (checkCode f))])
+    (checkX86 f, [("optimizer", fun _ => opt.map fun _ => ()), ("tidy", fun _ => after opt (checkTidy f xKept)),
+      ("machine code", fun _ => after opt fun l => after (checkTidy f xKept l) (checkCode f))])
 
 /-- For `tests/flips.py`: a change of one or two bits in the code of f that is accepted nevertheless, found in so many attempts; the random
 numbers begin with x. Places that the linker fills in are left alone. Gives the word (for x86-64 the byte) and its new value. -/
 def change (f : Fn) (tries x : Nat) : Option (Nat × Nat) := Id.run do
-  let fixed (w : Nat) : Bool := f.rels.any fun r => if f.place2.isEmpty then r.at_ = w else r.at_ ≤ w && w < r.at_ + 4
-  let bits := if f.place2.isEmpty then 32 else 8
+  let fixed (w : Nat) : Bool := f.rels.any fun r => if f.insAt.isEmpty then r.at_ = w else r.at_ ≤ w && w < r.at_ + 4
+  let bits := if f.insAt.isEmpty then 32 else 8
   let mut x := x
   for _ in [0:tries] do
     x := (x * 6364136223846793005 + 1442695040888963407) % 2 ^ 64

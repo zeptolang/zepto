@@ -3596,7 +3596,7 @@ fn zx_main() {
 fn build_start(files: [Source], out: str) {
     let rt_path = env("ZEPTO_RT") ?? "native/rt/rt_arm64.elf"
     let rt = read_runtime(rt_path)
-    let res = compile_source(files + [Source("harness.zepto", changes_harness)], true, (name: str) => "", rt.syms, true)
+    let res = compile_source(files + [Source("harness.zepto", changes_harness)], true, (name: str) => "", rt.syms, true, places=false)
     if res.errors != "" {
         eprint(res.errors, end="")
         exit(2)

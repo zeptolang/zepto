@@ -581,7 +581,7 @@ theorem checkOpt_sound {f : Fn} {regs : List Nat} {l' : Lists} (h : checkOpt f r
   rename_i hshown
   exact ⟨S, P, _, hS, hP, shownOk_sound (by simpa using hshown), fun E s ht hh hf => checkStep_sound h ht (fun _ => hh) hf⟩
 
-theorem checkTidy_sound {f : Fn} {l l' : Lists} (h : checkTidy f l = .ok l') : ∃ S P, f.after.prog true [] = .ok S ∧ f.tidy.prog true [] = .ok P ∧
+theorem checkTidy_sound {f : Fn} {regs : List Nat} {l l' : Lists} (h : checkTidy f regs l = .ok l') : ∃ S P, f.after.prog true [] = .ok S ∧ f.tidy.prog true [] = .ok P ∧
     ∀ (E : Env) (s : State E), s.tries = [] → ¬ EndsWith (S.show l) (begin_ (S.show l) s) .fault → Agree (S.show l) (P.show l') s := by
   simp only [checkTidy, bind, Except.bind] at h
   split at h
@@ -654,18 +654,27 @@ theorem checkFn_sound {f : Fn} (h : checkFn f = .ok ()) : ∃ (S T : Prog) (entr
   split at h
   · simp at h
   rename_i l1 hopt
+  split at h
+  · simp at h
+  rename_i l2 htidy
   obtain ⟨S, A, l, hS, hA, hw, h1⟩ := checkOpt_sound hopt
+  obtain ⟨A', B, hA', hB, h2⟩ := checkTidy_sound htidy
+  rw [hA] at hA'; cases hA'
   simp only [checkArm, bind, Except.bind] at h
   split at h
   · simp at h
   rename_i t hT
   obtain ⟨T, entry, sites⟩ := t
-  obtain ⟨A', l', hA', hr, h2⟩ := checkMachine_sound h fun l => mem_start _
-  rw [hA] at hA'; cases hA'
-  exact ⟨S, T, entry, sites, l, l', hS, hT, h2 _ h1, hw, hr, by simpa using hframes⟩
+  obtain ⟨B', l', hB', hr, h3⟩ := checkMachine_sound h fun l => mem_start _
+  rw [hB] at hB'; cases hB'
+  refine ⟨S, T, entry, sites, l, l', hS, hT, h3 _ ?_, hw, hr, by simpa using hframes⟩
+  intro E s ht hh hf
+  obtain ⟨h5, h6⟩ := h1 E s ht hh hf
+  obtain ⟨h7, _⟩ := h2 E s ht fun x => hf ((h5 _).2 x)
+  exact ⟨fun r => (h5 r).trans (h7 r), h6⟩
 
 /-- **The same for x86-64.** Between the instructions before `optimize` and the machine code stand those after `optimize`, and those that
-`x86_tidy` and `x86_lower` make of them. -/
+`tidy` and `x86_lower` make of them. -/
 theorem checkX86_sound {f : Fn} (h : checkX86 f = .ok ()) : ∃ (S T : Prog) (entry : Nat) (sites : List (Nat × Nat)) (l l' : Lists),
     f.before.prog true [] = .ok S ∧ x86Prog f = .ok (T, entry, sites) ∧
     Runs (S.show l) (T.show l') entry (x86Start f) xKept ∧

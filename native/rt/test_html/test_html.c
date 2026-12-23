@@ -473,6 +473,28 @@ int main(void) {
         check_esc(buf, len);
     }
 
+    // Eight bytes are looked at at a time: every byte at every place of texts of 1 to 24, alone and with a neighbour that has one bit less or more
+    for (i64 len = 1; len <= 24; len++)
+        for (i64 at = 0; at < len; at++)
+            for (int c = 0; c < 256; c++) {
+                u8 buf[24];
+                memset(buf, 'a', sizeof buf);
+                buf[at] = (u8)c;
+                check_esc(buf, len);
+                if (at + 1 < len) buf[at + 1] = (u8)(c ^ 1 << (len & 7)), check_esc(buf, len);
+            }
+    // Long texts, mostly plain, around the size that fits on the stack (320 of 640) and with much to escape
+    for (int t = 0; t < 20000; t++) {
+        static const char *const some[] = {"&", "'", "<", ">", "\"", "\xC3\xA4", "\xE2\x82\xAC", "\xF0\x9F\x98\x80", "\xFF", "\xE2\x82", "%", "=", "!", "\x7f"};
+        u8 buf[1500];
+        i64 len = 0, want = t % 2 ? 300 + (i64)(rnd() % 40) : (i64)(rnd() % 1400), rare = 1 + (i64)(rnd() % 30);
+        while (len < want) {
+            const char *x = rnd() % (u64)rare ? "b" : some[rnd() % (sizeof some / sizeof some[0])];
+            while (*x) buf[len++] = (u8)*x++;
+        }
+        check_esc(buf, len);
+    }
+
     // 6. joinHtml() basic check
     Str *parts[3] = {S("<li>"), S("ok"), S("</li>")};
     List l0 = {0, 0, 0, 8, SCAN};

@@ -10,16 +10,16 @@ fn main() {
         texts[i] = f"{i}"
     }
     nums.pop(0)  # this map knows already which entries are gone: it needs memory only when it is squeezed
+    let gone = 1
+    let failed = [0, 0]
     let hold: [str] = []
     for size in [1000000, 100000, 10000, 1000] {
         try {
             while true {
-                hold.append(f"{len(hold)}" + "x" * size)
+                hold.append("x" * size)  # leaves no garbage: a collection would find room in it
             }
         } catch e {}
     }
-    let gone = 1
-    let failed = [0, 0]
     for i in range(1, 200000) {
         try {
             nums.pop(i)

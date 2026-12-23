@@ -1,0 +1,31 @@
+[0, 0, 1, 0] ACDEFGHJK
+[0, 0, 1, 0] aBCdgjLM
+[0, 0, 0, 0] ACDeGhIJkLM
+[1, 0, 1, 0] abdgjLM
+[1, 1, 1, 0] AcDEfGHJK
+[1, 0, 1, 1] aBcdgjl
+[1, 0, 1, 1] AcDeGhiJkl
+[1, 0, 1, 1] abdgjl
+[0, 0, 1, 0] ACDEFGHJK
+[0, 0, 1, 1] aBCdgjLm
+[0, 0, 0, 1] ACDeGhIJkLm
+[1, 0, 1, 1] abdgjLm
+[1, 1, 1, 0] AcDEfGHJK
+[1, 0, 1, 1] aBcdgjl
+[1, 0, 1, 1] AcDeGhiJkl
+[1, 0, 1, 1] abdgjl
+ab 145 135 1345 15
+ 1245 1235 12345 125
+a 45 35 345 5
+xyz 145 135 1345 15
+xyz1 4 3 34 
+xyz9 145 135 1345 15
+zero 245 235 235 25
+word 245 235 2345 25
+[4, 9, 6, 4] [2, 3, 6, 2, 4] [0, 0, 6] [0, 0, 6, -3, 6]
+no
+no
+yes
+index out of range [2] with length 2
+index out of range [3] with length 2
+not 0

@@ -1175,6 +1175,7 @@ static __attribute__((noinline)) void list_grow_fast(List *l) {
     i64 cap = l->cap < 16 ? 16 : l->cap * 2;
     void *d = rt_alloc((u64)cap * (u64)l->esz, (int)l->kind);
     if (l->len > 0) memcpy(d, l->data, (size_t)l->len * (size_t)l->esz);
+    if (l->cap) rt_free(l->data, (u64)l->cap * (u64)l->esz);
     l->data = d;
     l->cap = cap;
 }
@@ -1819,7 +1820,7 @@ _Noreturn void json_broken(JNode *n, Str *m) { broken(n, m); }
 u64 json_conv(JNode *n, Desc *d) { return conv(n, d); }
 
 // parse_json(text) as the type d describes: the value as a word.
-u64 json_parse(Str *text, Desc *d) {
+static LONG_JOB u64 json_parse_job(Str *text, Desc *d) {
     FastParser fp;
     fp.p = text->p;
     fp.end = text->p + text->len;
@@ -1845,6 +1846,11 @@ u64 json_parse(Str *text, Desc *d) {
     return conv(n, d);
 }
 
+u64 json_parse(Str *text, Desc *d) {
+    rt_long_job(text->len);
+    return json_parse_job(text, d);
+}
+
 // --- writing ---
 
 typedef struct {
@@ -1862,12 +1868,13 @@ static __attribute__((noinline)) void jbuf_grow(Buf *b, i64 extra) {
     while (cap < need) cap *= 2;
     u8 *q = rt_alloc((u64)cap, ATOMIC);
     if (b->n > 0) memcpy(q, b->p, (size_t)b->n);
+    if (b->cap) rt_free(b->p, (u64)b->cap);
     b->p = q;
     b->cap = cap;
 }
 
 static inline u8 *jbuf_reserve(Buf *b, i64 extra) {
-    if (__builtin_expect(b->cap - b->n < extra, 0)) jbuf_grow(b, extra);
+    if (__builtin_expect(LONE(b->cap) - b->n < extra, 0)) jbuf_grow(b, extra);
     return b->p + b->n;
 }
 
@@ -1948,7 +1955,8 @@ static inline void jbuf_null(Buf *b) {
 }
 
 // Fast shortest-decimal float formatting for [1e-4, 1e16) and +-0.0, using the exact same
-// unrounded-scaling algorithm and constants as float.c's shortFloat / showFloat.
+// unrounded-scaling algorithm and constants as float.c's shortFloat / showFloat. Numbers with at most four digits behind the
+// point have a shorter way, with the same text.
 static inline i64 j_bitlen64(u64 x) { return x ? 64 - __builtin_clzll(x) : 0; }
 static inline i64 j_log10Pow2(i64 x) { return (x * 78913) >> 18; }
 static inline i64 j_log2Pow10(i64 x) { return (x * 108853) >> 15; }
@@ -1997,6 +2005,21 @@ static inline void jbuf_float(Buf *b, f64 f) {
             if ((f64)iv == f) {
                 jbuf_int(b, iv);
                 jbuf_2(b, '.', '0');
+                return;
+            }
+        }
+        // At most four digits behind the point, as in money. n has at most 15 digits, and no two such decimals give the same
+        // double: if n / 10000 gives this one, it is also its shortest text.
+        if (a < 1e11) {
+            i64 n = (i64)(a * 10000 + 0.5);
+            if ((f64)n / 10000 == a) {
+                i64 hi = n % 10000 / 100, lo = n % 100;
+                if (neg) jbuf_byte(b, '-');
+                jbuf_int(b, n / 10000);
+                u8 *dst = jbuf_reserve(b, 5);
+                dst[0] = '.';
+                __builtin_memcpy(dst + 1, digits2 + 2 * hi, 2), __builtin_memcpy(dst + 3, digits2 + 2 * lo, 2);
+                b->n += lo ? 4 + (lo % 10 != 0) : 2 + (hi % 10 != 0);
                 return;
             }
         }
@@ -2153,27 +2176,43 @@ static __attribute__((noinline)) void jbuf_str_slow(Buf *b, const u8 *sp, i64 sl
     jbuf_byte(b, '"');
 }
 
+// Copies the text to dst up to the first character that JSON writes in another way, or that is not ASCII; gives its place, or n.
+static inline i64 copy_plain(u8 *dst, const u8 *p, i64 n) {
+    i64 i = 0;
+    u64 w, stop;
+    for (; i + 8 <= n; i += 8) {
+        __builtin_memcpy(&w, p + i, 8), __builtin_memcpy(dst + i, &w, 8);
+        if (__builtin_expect((stop = swar_ascii_stop(w)) != 0, 0)) return i + (__builtin_ctzll(stop) >> 3); // its lowest bit is right
+    }
+    if (i == n) return n;
+    if (n >= 8) { // the last eight, some of them once more
+        __builtin_memcpy(&w, p + n - 8, 8), __builtin_memcpy(dst + n - 8, &w, 8);
+        stop = swar_ascii_stop(w);
+        return __builtin_expect(stop != 0, 0) ? n - 8 + (__builtin_ctzll(stop) >> 3) : n;
+    }
+    if (n >= 4) {
+        u32 first, last;
+        __builtin_memcpy(&first, p, 4), __builtin_memcpy(&last, p + n - 4, 4);
+        __builtin_memcpy(dst, &first, 4), __builtin_memcpy(dst + n - 4, &last, 4);
+        stop = swar_ascii_stop(first | (u64)last << 32);
+        if (__builtin_expect(stop == 0, 1)) return n;
+        i = __builtin_ctzll(stop) >> 3;
+        return i < 4 ? i : n - 8 + i;
+    }
+    for (; i < n && p[i] >= 0x20 && p[i] < 0x80 && p[i] != '"' && p[i] != '\\'; i++) dst[i] = p[i];
+    return i;
+}
+
 static inline void jbuf_str(Buf *b, Str *s, bool stored) {
     const u8 *sp = s->p;
     i64 slen = s->len;
     u8 *dst = jbuf_reserve(b, slen + 2);
     *dst++ = '"';
-    i64 i = 0;
-    while (i + 8 <= slen) {
-        u64 w;
-        __builtin_memcpy(&w, sp + i, 8);
-        if (__builtin_expect(swar_ascii_stop(w) != 0, 0)) break;
-        __builtin_memcpy(dst + i, &w, 8);
-        i += 8;
-    }
-    for (; i < slen; i++) {
-        u8 c = sp[i];
-        if (__builtin_expect(c < 0x20 || c >= 0x80 || c == '"' || c == '\\', 0)) {
-            b->n += 1 + i;
-            jbuf_str_slow(b, sp, slen, i, stored);
-            return;
-        }
-        dst[i] = c;
+    i64 i = copy_plain(dst, sp, slen);
+    if (__builtin_expect(i < slen, 0)) {
+        b->n += 1 + i;
+        jbuf_str_slow(b, sp, slen, i, stored);
+        return;
     }
     dst[slen] = '"';
     b->n += slen + 2;
@@ -2190,23 +2229,12 @@ static inline void jbuf_key_flat(Buf *b, Str *k, bool comma, bool stored) {
         *q++ = ' ';
     }
     *q++ = '"';
-    i64 i = 0;
-    while (i + 8 <= slen) {
-        u64 w;
-        __builtin_memcpy(&w, sp + i, 8);
-        if (__builtin_expect(swar_ascii_stop(w) != 0, 0)) break;
-        __builtin_memcpy(q + i, &w, 8);
-        i += 8;
-    }
-    for (; i < slen; i++) {
-        u8 c = sp[i];
-        if (__builtin_expect(c < 0x20 || c >= 0x80 || c == '"' || c == '\\', 0)) {
-            b->n = (q + i) - b->p;
-            jbuf_str_slow(b, sp, slen, i, stored);
-            jbuf_2(b, ':', ' ');
-            return;
-        }
-        q[i] = c;
+    i64 i = copy_plain(q, sp, slen);
+    if (__builtin_expect(i < slen, 0)) {
+        b->n = (q + i) - b->p;
+        jbuf_str_slow(b, sp, slen, i, stored);
+        jbuf_2(b, ':', ' ');
+        return;
     }
     q += slen;
     q[0] = '"';
@@ -2402,7 +2430,7 @@ static void wvalue_flat(Buf *b, Desc *d, u64 v, i64 level, bool stored) {
         wstruct_flat(b, d, (u64 *)v, level, stored, false);
         return;
     case K_ENUM: {
-        u64 *x = (u64 *)v;
+        u64 *x = enum_block(v);
         Variant *vd = (Variant *)d->args[1 + x[0]];
         if (enum_builtin(d)) {
             if (vd->n == 0) {
@@ -2544,7 +2572,7 @@ static void wvalue_indent(Writer *w, Desc *d, u64 v) {
         wclose(w, '}');
         return;
     case K_ENUM: {
-        u64 *x = (u64 *)v;
+        u64 *x = enum_block(v);
         Variant *vd = (Variant *)d->args[1 + x[0]];
         if (enum_builtin(d)) {
             if (vd->n == 0) {
@@ -2599,7 +2627,7 @@ static i64 min_elem_bytes(Desc *d) {
 }
 
 // to_json(v, indent) for a value of the type d describes.
-Str *json_write(Desc *d, u64 v, i64 indent) {
+static LONG_JOB Str *json_write_job(Desc *d, u64 v, i64 indent) {
     Buf b = {0};
     if (d->kind == K_LIST) {
         List *l = (List *)v;
@@ -2620,6 +2648,11 @@ Str *json_write(Desc *d, u64 v, i64 indent) {
     Writer w = {b, indent, 0, false, false};
     wvalue_indent(&w, d, v);
     return buf_done(&w.b);
+}
+
+Str *json_write(Desc *d, u64 v, i64 indent) {
+    rt_long_job(d->kind == K_LIST ? ((List *)v)->len * 16 : 0);
+    return json_write_job(d, v, indent);
 }
 
 // --- for the data file (json.h) ---

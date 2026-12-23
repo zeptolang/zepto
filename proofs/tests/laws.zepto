@@ -203,6 +203,28 @@ fn lines() -> int {  # a text until the input ends (here at once), and then none
     return t
 }
 
+fn pieces(text: str, sep: str) -> int {  # the pieces of a text come a few at a time, and before the first there is no list
+    let t = 0
+    for w in text.split() { t += len(w) }
+    for w in text.split(sep) { if w == "ab" or w.startswith("c") { t += 100 } elif w == "" { t += 7 } }
+    for i, w in enumerate(text.split(sep), 1) { t += i * len(w) }
+    for i, line in enumerate(text.splitlines()) { for c in line { if c == "a" { t += i } elif c > "x" { t -= 1 } } }
+    return t
+}
+
+fn grown(n: int) -> str {  # a text that grows lies in the frame, and a loop that only reads it takes it once
+    let s = ""
+    let t = 0
+    for i in range(n) {
+        s += chr(97 + i % 26)
+        if s == "a" or s.endswith("z") { t += 1 }
+        for j in range(3) { if j < len(s) and s[j] == "b" { t += j } }
+    }
+    let i = 0
+    while i < len(s) { if s[i] == "c" { t += i }; i += 1 }
+    return f"{s} {t}"
+}
+
 fn add(a: float, b: float) -> float { return a + b }
 
 fn show(x: float) -> str {  # everything that a program can find out about a float
@@ -242,6 +264,7 @@ fn main() {
     print(changes([4, 5, 6]), cleared([4, 5, 6]), appended([4, 5, 6]), popped([4, 5, 6]), keys({1: 1}))
     let c = Counter(n=0, step=2, on=false)
     print(stores(c, Row(c=Counter(n=1, step=0, on=true), of=(1, 2)), [1, 2, 3], 9), c, total)
+    print(pieces("ab cd,,ab\nca xyz,ab", ","), pieces("", ","), pieces(" \n ", "--"), grown(0), grown(60))
     nans()
     print("the laws hold")
 }

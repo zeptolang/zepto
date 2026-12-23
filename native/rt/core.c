@@ -1,11 +1,12 @@
 // Start-up, system calls, errors, output, and the int and float helpers of runtime/rt.go.
 #include "desc.h"
 #include "fetch.h"
+#include "copy.h"
 #include "limit.h"
 #include "record.h"
 #include "rt.h"
+#include "strings.h"
 #include "sys.h"
-#include "table.h"
 
 i64 rt_os; // 0 Linux, 1 macOS
 
@@ -250,20 +251,29 @@ void (*rt_out_hook)(const u8 *p, i64 n);
 bool rt_seen;
 void rt_mark(void) { rt_seen = true; } // the program calls it where it may change a global variable (selfgen/web.zepto)
 
+static __attribute__((noinline)) void out_full(const u8 *p, i64 n) { // rt_out when the buffer has no room for p
+    flushOut();
+    if (n >= (i64)sizeof out_buf) {
+        write_all(1, p, n);
+        return;
+    }
+    memcpy(out_buf, p, n);
+    out_n = n;
+}
+
 void rt_out(const u8 *p, i64 n) {
     rt_seen = true;
     if (rt_out_hook) {
         rt_out_hook(p, n);
         return;
     }
-    if (n >= (i64)sizeof out_buf) {
-        flushOut();
-        write_all(1, p, n);
+    i64 at = out_n;
+    if (n >= (i64)sizeof out_buf || at + n > (i64)sizeof out_buf) {
+        out_full(p, n);
         return;
     }
-    if (out_n + n > (i64)sizeof out_buf) flushOut();
-    memcpy(out_buf + out_n, p, n);
-    out_n += n;
+    out_n = at + n;
+    memcpy(out_buf + at, p, n); // the last thing it does: so no compiler has to save a register for it
 }
 
 void rt_out_str(Str *s) { rt_out(s->p, s->len); }
@@ -298,10 +308,81 @@ static i64 fmt_int(u8 *end, i64 v) { // writes backwards from end, returns the l
     return end - p;
 }
 
+static const u64 powers10[20] = {
+    1ull, 10ull, 100ull, 1000ull, 10000ull, 100000ull, 1000000ull, 10000000ull, 100000000ull, 1000000000ull, 10000000000ull,
+    100000000000ull, 1000000000000ull, 10000000000000ull, 100000000000000ull, 1000000000000000ull, 10000000000000000ull,
+    100000000000000000ull, 1000000000000000000ull, 10000000000000000000ull};
+static i64 int_len(i64 v) { // of its text
+    u64 u = (v < 0 ? 0 - (u64)v : (u64)v) | 1; // 0 has one digit too; no power of ten above 1 is odd
+    i64 t = (64 - __builtin_clzll(u)) * 1233 >> 12;
+    return t + (u >= powers10[t]) + (v < 0);
+}
+
+// The digits of v < 10^8 as one word, the first one in the lowest byte: 4 + 4 digits, then 2 + 2, then 1 + 1, side by side.
+static u64 digits8(u64 v) {
+    u64 high = v / 10000, x = high | (v - high * 10000) << 32;
+    u64 q = (x * 10486 >> 20) & 0x0000007F0000007Full;
+    x = q | (x - q * 100) << 16;
+    q = (x * 103 >> 10) & 0x000F000F000F000Full;
+    return q | (x - q * 10) << 8;
+}
+
+// The length of the text of v >= 100 or v < 0, and in *w this text if it has at most eight digits and no sign, else 0.
+static i64 long_int_text(i64 v, u64 *w) {
+    if ((u64)v >= 100000000) return *w = 0, int_len(v);
+    u64 d = digits8((u64)v);
+    i64 zeros = __builtin_ctzll(d | 1ull << 63) & ~7;
+    *w = (d | 0x3030303030303030ull) >> zeros;
+    return 8 - (zeros >> 3);
+}
 void rt_out_int(i64 v) {
     u8 b[24];
     i64 n = fmt_int(b + 24, v);
     rt_out(b + 24 - n, n);
+}
+
+// The length of the text of v, and in *w this text, its first byte lowest, if it is short, else 0.
+static i64 int_text(i64 v, u64 *w) {
+    if ((u64)v < 10) return *w = '0' + (u64)v, 1;
+    if ((u64)v >= 100) return long_int_text(v, w);
+    u64 t = (u64)v * 103 >> 10;
+    *w = (t | ((u64)v - 10 * t) << 8) + 0x3030;
+    return 2;
+}
+
+// print: all its parts, with what stands between and behind them, straight into the buffer. a[i] is a whole number if bit i
+// of ints is set, else a Str *.
+void rt_out_parts(const i64 *a, i64 n, i64 ints) {
+    u64 is_int = (u64)ints;
+    if (rt_out_hook) {
+        for (i64 i = 0; i < n; i++, is_int >>= 1) {
+            if (is_int & 1) rt_out_int(a[i]);
+            else rt_out_str((Str *)a[i]);
+        }
+        return;
+    }
+    rt_seen = true;
+    i64 at = out_n;
+    for (i64 i = 0; i < n; i++, is_int >>= 1) {
+        i64 k;
+        if (is_int & 1) {
+            if (at + 24 > (i64)sizeof out_buf) out_n = at, flushOut(), at = out_n; // no number is longer than 20
+            u64 w;
+            k = int_text(a[i], &w);
+            if (w) __builtin_memcpy(out_buf + at, &w, 8);
+            else fmt_int(out_buf + at + k, a[i]);
+        } else {
+            Str *s = (Str *)a[i];
+            k = s->len;
+            if (at + k > (i64)sizeof out_buf) {
+                out_n = at, rt_out_str(s), at = out_n;
+                continue;
+            }
+            copy_bytes(out_buf + at, s->p, k);
+        }
+        at += k;
+    }
+    out_n = at;
 }
 
 void rt_out_bool(i64 v) {
@@ -361,6 +442,13 @@ Str *showInt(i64 v) {
         __builtin_memcpy(dst + n - 4, &w2, 4);
     }
     return s;
+}
+
+void grow_int(Growing *g, i64 v) {
+    u64 w;
+    i64 n = int_text(v, &w);
+    if (w) return grow_word(g, w, n);
+    grow_add(g, showInt(v));
 }
 
 Str *showBool(i64 v) {
@@ -760,34 +848,52 @@ void rt_globals_zero(void) {
     if (prog.globals_end > prog.globals) memset(prog.globals, 0, (size_t)(prog.globals_end - prog.globals));
 }
 
+// The table of lines (prog.lines): the number of entries, the entries {address, line, file, function} in the order of
+// the addresses, and the names. The compiler's own code has an entry for the return address of every call, counted in
+// CODE_UNITs. The table of a release build (selfll/lltable.zepto) is marked with LINES_RANGES: an entry holds for all
+// addresses, in bytes, up to the next one, and code that was inlined has several entries for one address, the innermost
+// function first; line 0 is code without a line.
+#define LINES_RANGES ((u64)1 << 63)
+static u64 line_count(void) { return *(u64 *)prog.lines & ~LINES_RANGES; }
+
+// line_of gives the entries for the return address lr, and how many they are.
+static const u32 *line_of(u64 lr, i64 *count) {
+    *count = 0;
+    if (!prog.lines || lr <= (u64)prog.text || lr - (u64)prog.text > 0xffffffffu) return 0;
+    const u32 *es = (const u32 *)(prog.lines + 8);
+    u64 n = line_count(), at = lr - (u64)prog.text, lo = 0, hi = n;
+    bool ranges = *(u64 *)prog.lines & LINES_RANGES;
+    if (ranges) at--; // the call is the instruction before it
+    else if (at % CODE_UNIT) return 0;
+    else at /= CODE_UNIT;
+    while (lo < hi) { // the first entry after at
+        u64 m = (lo + hi) / 2;
+        if (es[4 * m] <= at) lo = m + 1;
+        else hi = m;
+    }
+    if (lo == 0) return 0;
+    u64 first = lo - 1;
+    if (!ranges) return *count = es[4 * first] == at, es + 4 * first;
+    while (first > 0 && es[4 * (first - 1)] == es[4 * first]) first--;
+    if (es[4 * first + 1] == 0) return 0;
+    *count = (i64)(lo - first);
+    return es + 4 * first;
+}
+
 // trace gives "    at file:line in fn" for the calls that lead to the error, innermost first, as
 // rt.go does: the return addresses on the chain of frame records that the table knows, at most 8.
 // Without names it is runtime/web.go's zeptoTrace ("    at file:line"), up to the frame stop.
 static Str *trace(bool names, u64 *stop) {
     Buf b = {0};
     if (!prog.lines) return buf_done(&b);
-    u64 n = *(u64 *)prog.lines;
-    const u32 *es = (const u32 *)(prog.lines + 8);
-    const char *strs = (const char *)(es + 4 * n);
+    const char *strs = (const char *)(prog.lines + 8) + 16 * line_count();
     u64 *fp = __builtin_frame_address(0);
     for (int shown = 0, steps = 0; shown < 8 && steps < 100000; steps++) {
-        if ((u8 *)fp < rt_stack_lo + (1u << 16) || (u8 *)fp >= rt_stack_hi || ((u64)fp & 15) || (stop && fp >= stop)) break;
-        u64 lr = fp[1];
-        if (lr >= (u64)prog.text && (lr - (u64)prog.text) % CODE_UNIT == 0) {
-            u64 at = (lr - (u64)prog.text) / CODE_UNIT;
-            u64 lo = 0, hi = n;
-            while (lo < hi) {
-                u64 m = (lo + hi) / 2;
-                if (es[4 * m] < at) lo = m + 1;
-                else hi = m;
-            }
-            if (lo < n && es[4 * lo] == at) {
-                const char *file = strs + es[4 * lo + 2], *fn = strs + es[4 * lo + 3];
-                Str *s = names ? rt_sprintf("    at %c:%d in %c\n", file, (i64)es[4 * lo + 1], fn) : rt_sprintf("    at %c:%d\n", file, (i64)es[4 * lo + 1]);
-                buf_str(&b, s);
-                shown++;
-            }
-        }
+        if ((u8 *)fp < rt_stack_lo + (1u << 16) || (u8 *)fp >= rt_stack_hi || ((u64)fp & 7) || (stop && fp >= stop)) break;
+        i64 k;
+        const u32 *e = line_of(fp[1], &k);
+        for (; k > 0 && shown < 8; k--, e += 4, shown++)
+            buf_str(&b, names ? rt_sprintf("    at %c:%d in %c\n", strs + e[2], (i64)e[1], strs + e[3]) : rt_sprintf("    at %c:%d\n", strs + e[2], (i64)e[1]));
         u64 *next = (u64 *)fp[0];
         if (next <= fp) break;
         fp = next;
@@ -858,35 +964,23 @@ static i64 put_line(u8 *b, i64 n, i64 cap, const u32 *e, const char *strs, bool 
     return put(b, n, cap, "\n", 1);
 }
 
-// The entry of the table of lines for the return address lr, or 0.
-static const u32 *line_of(u64 lr) {
-    if (!prog.lines || lr < (u64)prog.text || (lr - (u64)prog.text) % CODE_UNIT) return 0;
-    u64 n = *(u64 *)prog.lines, at = (lr - (u64)prog.text) / CODE_UNIT, lo = 0, hi = n;
-    const u32 *es = (const u32 *)(prog.lines + 8);
-    while (lo < hi) {
-        u64 m = (lo + hi) / 2;
-        if (es[4 * m] < at) lo = m + 1;
-        else hi = m;
-    }
-    return lo < n && es[4 * lo] == at ? es + 4 * lo : 0;
-}
-
 // overflow_trace writes into ovf_buf the lines of the calls on the chain of frame records from fp
 // (and first, the return address lr when it is not 0), innermost TOP and outermost BOTTOM, and
 // returns their length. It allocates nothing: it may run in a signal handler.
 static i64 overflow_trace(u64 *fp, u64 lr, u64 *stop, bool names) {
     if (!prog.lines) return 0;
-    const char *strs = (const char *)(prog.lines + 8) + 16 * *(u64 *)prog.lines;
+    const char *strs = (const char *)(prog.lines + 8) + 16 * line_count();
     const u32 *last[BOTTOM];
     i64 n = 0, cap = sizeof ovf_buf, count = 0;
     for (;;) {
-        const u32 *e = lr ? line_of(lr) : 0;
-        if (e) {
+        i64 k = 0;
+        const u32 *e = lr ? line_of(lr, &k) : 0;
+        for (; k > 0; k--, e += 4) {
             if (count < TOP) n = put_line(ovf_buf, n, cap, e, strs, names);
             last[count % BOTTOM] = e;
             count++;
         }
-        if ((u8 *)fp < rt_stack_lo + GUARD || (u8 *)fp >= rt_stack_hi || ((u64)fp & 15) || (stop && fp >= stop)) break;
+        if ((u8 *)fp < rt_stack_lo + GUARD || (u8 *)fp >= rt_stack_hi || ((u64)fp & 7) || (stop && fp >= stop)) break;
         lr = fp[1];
         u64 *next = (u64 *)fp[0];
         fp = next > fp ? next : 0;
@@ -1071,33 +1165,9 @@ static void route_test_run(void) {
     }
 }
 
-extern void (*rt_data_open)(Str *dir);
-extern void (*rt_data_close)(void);
-extern i64 (*rt_tx_commit)(void);
-extern void (*rt_tx_undo)(void);
-extern bool (*rt_tx_changed)(void);
-extern i64 (*rt_data_sync)(void);
-extern bool (*rt_data_lost)(i64 no);
-extern bool (*rt_data_in_doubt)(void);
-extern i64 (*rt_data_losses)(void);
-extern i64 (*rt_tables_changing)(void);
-
-static ProgramDecl empty_program;
 
 static void run(void) {
-    rt_data_open = data_open;
-    rt_data_close = data_close;
-    rt_tx_commit = tx_commit;
-    rt_tx_undo = tx_undo;
-    rt_tx_changed = tx_changed;
-    rt_data_sync = data_sync;
-    rt_data_lost = data_lost;
-    rt_data_in_doubt = data_in_doubt;
-    rt_data_losses = data_losses;
-    rt_tables_changing = tables_changing;
-    rt_tables_reset = tables_reset;
     rt_fetch_reset = rt_fetch_test;
-    tables_init(&empty_program);
     rec_start();
     prog.init();
     if (route_test) route_test_run();

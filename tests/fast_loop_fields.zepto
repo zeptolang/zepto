@@ -1,0 +1,107 @@
+# Index loops over lists that lie inside their structs (selfgen/embed.zepto): loops.zepto gives them a fast copy too.
+struct Row { n: int, a: [int] = [], b: [int] = [] }
+struct Two { left: Row, right: Row }
+struct Page { rows: [Row] = [], flags: [bool] = [], marks: [float] = [] }
+
+fn filled(n: int) -> Row {
+    let r = Row(n)
+    for i in range(n) {
+        r.a.append(i * 3 % 17)
+        r.b.append(0)
+    }
+    return r
+}
+
+fn shift(r: Row, by: int) {
+    for i in range(by, r.n) { r.b[i] = r.a[i - by] + 1 }
+}
+
+# both structs may be the same one
+fn mix(to: Row, from: Row) {
+    for i in range(1, to.n) { to.a[i] = from.a[i - 1] + to.a[i] }
+}
+
+fn pick(t: Two, right: bool) -> int {
+    let r = if right { t.right } else { t.left }
+    let s = 0
+    for i in range(len(r.a)) { s += r.a[i] * (i + 1) }
+    return s
+}
+
+# the struct changes in the loop, so its list does too
+fn zigzag(t: Two) -> int {
+    let r = t.left
+    let other = t.right
+    let s = 0
+    for i in range(6) {
+        s = s * 3 + r.a[i]
+        let x = r
+        r = other
+        other = x
+    }
+    return s
+}
+
+# a field of a struct in a field changes in the loop
+fn replace(t: Two, by: Row) -> int {
+    let s = 0
+    for i in range(5) {
+        s = s * 5 + t.left.a[i]
+        if i == 2 { t.left = by }
+    }
+    return s
+}
+
+fn of_page(p: Page, k: int) -> (int, float) {
+    let s = 0
+    let f = 0.0
+    for i in range(len(p.flags)) {
+        if p.flags[i] {
+            s += p.rows[k].a[i]
+            f += p.marks[i]
+        }
+    }
+    return (s, f)
+}
+
+fn too_far(r: Row, n: int) -> int {
+    let s = 0
+    for i in range(n) {
+        s += r.a[i]
+        r.b[i] = s
+    }
+    return s
+}
+
+fn main() {
+    let r = filled(12)
+    shift(r, 0)
+    print(r.b)
+    shift(r, 5)
+    print(r.b, r.a)
+    mix(r, r)
+    print(r.a)
+    let t = Two(filled(7), filled(9))
+    mix(t.left, t.right)
+    print(t.left.a, t.right.a, pick(t, true), pick(t, false))
+    print(zigzag(t), replace(t, filled(6)), t.left.n)
+    let p = Page()
+    for i in range(6) {
+        p.rows.append(filled(8 + i))
+        p.flags.append(i % 2 == 0)
+        p.marks.append(float(i) / 4.0)
+    }
+    print(of_page(p, 0), of_page(p, 5))
+    let q = filled(4)
+    try {
+        print(too_far(q, 6))
+    } catch e {
+        print(e, q.b)
+    }
+    try {
+        print(of_page(p, 6))
+    } catch e {
+        print(e)
+    }
+    print(too_far(Row(0), 0))
+}

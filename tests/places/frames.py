@@ -3,12 +3,13 @@
 in loops and handed from function to function: what compiler/ir/escape.zepto puts into frames. No program has a `try`, because a function with
 one, or called in one, has no places. Every program is written twice, in Zepto and in Python; what Python prints is right.
 
-usage: frames.py PACKAGE [--n 200] [--seed 1] [--jobs 2] [--work DIR] [--modes plain,check,stress,release] [--rt STRESS.elf] [--show SEED] [--keep]
+usage: frames.py PACKAGE [--n 200] [--seed 1] [--jobs 2] [--work DIR] [--modes plain,check,stress,release] [--rt STRESS.elf] [--rs PACKAGE2] [--show SEED] [--keep]
 PACKAGE   a folder with bin/zepto
 modes     plain: as it is. check: built with ZEPTO_ESCAPE=check (old places are overwritten). stress: with the runtime STRESS.elf of
           native/release_test/stress.py, which collects at every allocation and overwrites what is freed; built with check too.
-          release: --release. releasestress: --release with that runtime.
---far     read programs on stdin and run them (for a container): see run_far
+          release: --release. releasestress: --release with a second package (--rs), because --release takes no other runtime from the
+          environment: a copy of PACKAGE with STRESS.elf as lib/zepto/rt_arm64.elf and an rt_inline.ll that ends before its first `define`
+          (else rt_alloc is inlined as it is, and nothing collects).
 Exit status 1 if a program is wrong. A wrong program is made shorter and left in DIR."""
 import argparse, collections, contextlib, io, os, random, signal, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -437,15 +438,15 @@ def right(fns):
     return child.stdout if child.returncode == 0 else ("!" + child.stderr[-300:] if "Discard" not in child.stderr else None)
 
 class Tool:
-    def __init__(self, package, rt, work): self.zc = os.path.join(os.path.abspath(package), "bin/zepto"); self.rt = rt and os.path.abspath(rt); self.work = work
+    def __init__(self, package, rt, rs, work): self.zc = os.path.join(os.path.abspath(package), "bin/zepto"); self.rs = rs and os.path.join(os.path.abspath(rs), "bin/zepto"); self.rt = rt and os.path.abspath(rt); self.work = work
     def one(self, name, text, want, mode):
         """None if the program does what it should, else what it does."""
         src, exe = f"{self.work}/{name}.zepto", f"{self.work}/{name}-{mode}"; env = dict(os.environ); env.pop("ZEPTO_ESCAPE", None)
         with open(src, "w") as f: f.write(text)
         if "check" in mode or "stress" in mode: env["ZEPTO_ESCAPE"] = "check"
-        if "stress" in mode: env["ZEPTO_RT"] = self.rt
+        if mode == "stress": env["ZEPTO_RT"] = self.rt
         try:
-            b = subprocess.run([self.zc, "build"] + (["--release"] if "release" in mode else []) + [src, "-o", exe], capture_output=True, text=True, env=env, timeout=300)
+            b = subprocess.run([self.rs if mode == "releasestress" else self.zc, "build"] + (["--release"] if "release" in mode else []) + [src, "-o", exe], capture_output=True, text=True, env=env, timeout=300)
             if b.returncode: return "BUILD " + (b.stdout + b.stderr).strip()[-500:]
             for step in (["1", "3"] if "stress" in mode else ["0"]):
                 r = subprocess.run([exe], capture_output=True, env=dict(env, STRESS=step), timeout=120); out = r.stdout.decode("utf-8", "replace")
@@ -492,10 +493,11 @@ def shorter(fns, bad, limit=260):
 
 def main():
     a = argparse.ArgumentParser(); a.add_argument("package"); a.add_argument("--n", type=int, default=200); a.add_argument("--seed", type=int, default=1); a.add_argument("--jobs", type=int, default=2)
-    a.add_argument("--work"); a.add_argument("--modes", default="plain,check"); a.add_argument("--rt"); a.add_argument("--show", type=int); a.add_argument("--keep", action="store_true"); a.add_argument("--short", type=int, default=3)
+    a.add_argument("--work"); a.add_argument("--modes", default="plain,check"); a.add_argument("--rt"); a.add_argument("--rs"); a.add_argument("--show", type=int); a.add_argument("--keep", action="store_true"); a.add_argument("--short", type=int, default=3)
     o = a.parse_args()
+    if "releasestress" in o.modes and not o.rs or "stress" in o.modes.split(",") and not o.rt: a.error("stress needs --rt, releasestress needs --rs")
     if o.show is not None: f = program(o.show); print(zepto(f)); print("# Python:", (right(f) or "too long").replace("\n", "\n# ")); return 0
-    work = o.work or tempfile.mkdtemp(); os.makedirs(work, exist_ok=True); tool = Tool(o.package, o.rt, work); count = collections.Counter(); first = collections.defaultdict(list)
+    work = o.work or tempfile.mkdtemp(); os.makedirs(work, exist_ok=True); tool = Tool(o.package, o.rt, o.rs, work); count = collections.Counter(); first = collections.defaultdict(list)
     def test(seed):
         fns = program(seed); want = right(fns)
         if want is None: return seed, None, "too long", None

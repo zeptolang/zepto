@@ -6,7 +6,7 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 
 - A flood of logins holds up the logins of everybody else, though not other requests: a service checks at most about 40 passwords a second on a fast ARM64 processor, and only a few on an x86-64 processor without SHA instructions. If the machine is busy with other programs too, the other requests wait as well.
 - **Somebody who opens many large requests and never finishes them keeps other large ones out**, without a login: together they may take an eighth of the limit for memory, and the next one gets 503. Everything else goes on. Limit the number of connections in a proxy.
-- **Answers that nobody reads can fill the memory.** Then requests that change something get 500, and a few small ones that arrive in two pieces are closed without an answer, until those clients have gone. The service itself goes on. What the system has taken over from an answer does not count for the limit: 400 clients that read answers of 1 MB slowly held 332 MB there. In a small container that can end the service.
+- **Answers that nobody reads can fill the memory.** Then a part of the other requests gets 500 or 503, `/health` too, until those clients have gone. In our tests with 200 such clients 78 to 100 % of the requests to `/health` were answered, and of others at worst a third. A few small requests that arrive in two pieces can be closed without an answer. The service itself goes on. What the system has taken over from an answer does not count for the limit: 400 clients that read answers of 1 MB slowly held 332 MB there. In a small container that can end the service. Limit the number of connections in a proxy.
 - `read_file("files/" + name)` with a name from a query or a body can read outside the folder: only names that are a part of the path are checked. Allow only the characters that you need.
 - `fetch` with an address from a request reaches whatever the server can reach, unless you write `public=true` (see [SPEC-ops.md](SPEC-ops.md)).
 
@@ -16,6 +16,7 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 - `fetch` reads an answer completely, so a service cannot pass on the events of another one as they come.
 - One request runs at a time: a report that goes over a million rows holds up all others until it is done.
 - A body without a `Content-Type` is read as JSON.
+- On macOS a program that calls `serve()` a second time misses a stop signal (`SIGTERM`, `SIGINT`) that came between the two calls. Send it again. Linux is not affected.
 - `every` does nothing, without a message, in a program that never calls `serve`.
 - A cookie with characters outside ASCII reads as `none`. In a form a `bool` is only `on`, `true` or `false`.
 
@@ -40,9 +41,12 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 
 - **A program that catches "out of memory" with `try` and goes on can end with a wrong result and exit status 0**, in either kind of build. An example is one that reads line after line, each in a `try`, and counts those that fail: a line for which there was no memory counts as a bad one. `try` catches this error like every other. If you rely on the result, do not go on after it: let the program stop, or look at the message in `catch e`.
 - **Right at the limit for memory an ordinary build and one with `--release` can differ.** They do not hold exactly the same number of bytes, so memory can run out one step earlier in one of them. Then the message can name a neighbouring line, one build can end with "out of memory" where the other still finishes, and a program that catches the error can count differently. With enough memory both give the same.
+- With full memory a connection can be closed without an answer although the change was stored, and the log says nothing. We saw it with two requests sent in one go of which the second asked for 3 MB.
+- Near the limit, after a route that made more than 1 MB, one large block can stay in use until the program ends. Then large requests are refused, though nothing needs that memory. We saw it in 12 of 63 runs of a test at the limit.
 
 ## Compiler
 
+- A global variable that holds a function and has the name of a built-in one, as in `let sha256 = (s: str) => ...`, means the built-in one where it is used above its line in the first value of another global variable or in a default value. There is no message. Functions written with `fn` are not affected.
 - A struct or variant that has the name of a built-in function, such as `gcd`, and holds a function is refused in the first value of a global variable if that function reads the variable: "global `menu` needs its own value for its first value". Give the type another name.
 - Global variables whose first values need each other, as in `let a = [b[0]]` and `let b = [a[0]]`, pass `zepto check` and end the build with "native: ... is not supported yet", without a line. Fill one of them in a function.
 - A change of a copy of a part of a row is refused if nobody can see it. If the copy was also put somewhere else, for example into a list, the compiler says nothing.

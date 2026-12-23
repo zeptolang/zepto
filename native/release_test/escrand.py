@@ -222,7 +222,7 @@ def one(j):
         try: q = subprocess.run([exe], capture_output=True, timeout=6); got.append((q.returncode, q.stdout, q.stderr))
         except subprocess.TimeoutExpired: got.append('slow')
         os.remove(exe)
-        if got[0] == 'slow': return n, 'slow', src, ''
+        if got[-1] == 'slow': return n, 'slow', src, ''
     os.remove(p)
     bad = [m for m, x in zip(('1', 'check'), got[1:]) if x != got[0]]
     return n, 'DIFFERS: ' + ' '.join(bad) if bad else 'same', src, ''

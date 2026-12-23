@@ -170,6 +170,7 @@ int main(int argc, char **argv) {
         for (i64 i = 0; i < nbl; i++) free(bl[i]);
         nbl = 0;
     }
+    free(any);
     printf("%lld lists, %lld elements, %lld wrong\n%s\n", (long long)lists, (long long)items, (long long)bad, bad ? "SORTS FAILED" : "SORTS OK");
     return bad != 0;
 }

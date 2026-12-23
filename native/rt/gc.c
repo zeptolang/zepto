@@ -1151,7 +1151,7 @@ __attribute__((used)) void rt_gc_from(u8 *sp) {
     // Where more than half of what was made is still alive, the heap is being filled, and the next collection would find little to
     // free as well: it comes later, but after GROWING more at most, so that a large heap does not take much more memory. A small
     // one would only take more: marking it costs nothing.
-    if (live_bytes > MIN_HEAP && live_bytes > before && live_bytes - before > made / 2) threshold += threshold < GROWING ? threshold : GROWING;
+    if (live_bytes > 2 * MIN_HEAP && live_bytes > before && live_bytes - before > made / 2) threshold += threshold < GROWING ? threshold : GROWING;
     // What the request may still take, so that it is stopped in time, but at least an eighth of its share. If nobody has
     // measured what it holds, it can be all that is alive.
     u64 holds = one || !rt_in_route ? own : live_bytes, left = holds < rt_limit_one / 8 * 7 ? rt_limit_one - holds : rt_limit_one / 8;

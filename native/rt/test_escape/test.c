@@ -25,6 +25,10 @@ Str *text_ret(Str *s, u8 *frame, u64 size, TextPlace *to);
 BIG2(bigAdd) BIG2(bigSub) BIG2(bigMul) BIG2(bigDiv) BIG2(bigMod)
 Big *bigOf(i64 v), *bigNeg(Big *a), *bigOf_at(BigPlace *to, i64 v), *bigNeg_at(BigPlace *to, Big *a), *big_ret(Big *b, u8 *frame, u64 size, BigPlace *to);
 
+typedef struct ListPlace { List l; u64 words[PLACE_LIST]; } ListPlace;
+List *list_new_in(ListPlace *to, i64 len, i64 esz, int kind);
+void list_drop(List *l);
+
 static u64 rnd_s;
 static u64 rnd(void) {
     u64 z = (rnd_s += 0x9e3779b97f4a7c15ull);
@@ -181,12 +185,41 @@ static void themselves(Frame *f) {
     CHECK(fmtStr_at(to, s, pad, 0, 3, -1) == s && text_own(s) == s);
 }
 
-int main(int argc, char **argv) {
+// A list in a frame that holds anything at first: the list is like a new one, and nothing of what was there stays for the collector to see.
+static void lists(void) {
+    ListPlace f;
+    static const i64 lens[] = {0, 1, 3, 7, 8, 9, 40, 64, 65, 300};
+    what = "a list in a frame";
+    for (step = 0; step < 40; step++) {
+        i64 len = lens[step / 4], esz = step & 1 ? 1 : 8, room = PLACE_LIST * 8;
+        int kind = step & 2 ? ATOMIC : esz == 1 ? ATOMIC : SCAN;
+        memset(&f, 0xA5, sizeof f);
+        List *l = list_new_in(&f, len, esz, kind);
+        CHECK(l == &f.l && l->len == len && l->esz == esz && l->kind == kind && l->cap * esz >= len * esz);
+        CHECK(((u64 *)l->data == f.words) == (len * esz <= room) && l->cap == (len * esz <= room ? room / esz : len));
+        for (i64 i = 0; i < l->cap * esz; i++) CHECK(((u8 *)l->data)[i] == 0);
+        memset(l->data, 0x5A, (size_t)(l->cap * esz));
+        list_drop(l);
+        CHECK(l->cap == 0 && l->data == 0);
+        for (i64 i = 0; i < PLACE_LIST && kind == SCAN && len * esz <= room; i++) CHECK(f.words[i] == 0);
+        list_drop(l); // nothing is there any more
+        CHECK(l->cap == 0);
+    }
+    // No memory for it: the function may go on behind a try and give the list back.
+    memset(&f, 0xA5, sizeof f);
+#ifdef PLAIN_ALLOC
+    host_most = 1000;
+#endif
+    CHECK(TRY(list_new_in(&f, (i64)1 << 45, 8, ATOMIC)) && !strncmp(caught, "out of memory", 13) && f.l.cap == 0);
+}
+
+static __attribute__((noinline)) int run(int argc, char **argv, void *top) {
     i64 ops = argc > 1 ? atoll(argv[1]) : 1000000;
     rnd_s = argc > 2 ? (u64)atoll(argv[2]) : 1;
-    host_init(__builtin_frame_address(0));
+    host_init(top);
     Frame f = {.before = 0x1111, .between = 0x2222, .after = 0x3333};
     themselves(&f);
+    lists();
     Str *ct[N] = {0};
     Big *cb[N] = {0};
     for (step = 0; step < ops; step++) {
@@ -195,4 +228,8 @@ int main(int argc, char **argv) {
         CHECK(f.before == 0x1111 && f.between == 0x2222 && f.after == 0x3333);
     }
     printf("ESCAPE OK: %lld operations\n", (long long)ops);
+    return 0;
 }
+
+// The collector looks at the stack from here on: with gcc the variables of a function lie above its own frame address.
+int main(int argc, char **argv) { return run(argc, argv, __builtin_frame_address(0)); }

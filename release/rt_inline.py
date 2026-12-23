@@ -17,7 +17,7 @@ out, and a function that needs something newer is not offered.
 import hashlib, re, sys
 
 LIMIT = 25  # instructions: more made programs slower to compile and not faster to run (wt/handoff/build-time.md)
-LONGER = {"rt_alloc", "strSlice", "list_for"}  # little is left of them with the constants that programs give them
+LONGER = {"rt_alloc", "strSlice", "strSlice_at", "strSub_at", "list_new_in", "map_new_at", "list_for"}  # little is left of them with the constants that programs give them
 CONSTANT = 256  # bytes of a constant that is copied
 INTRINSICS = re.compile(r"llvm\.(memcpy|memmove|memset|[su](add|sub|mul)\.with\.overflow|[su](min|max)|abs|ct[lt]z|ctpop|bswap|fsh[lr]|"
                         r"fabs|sqrt|floor|ceil|trunc|copysign|fma|minimum|maximum|expect)\.")

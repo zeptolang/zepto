@@ -1,7 +1,8 @@
 """The loop of a service, its fast ways through a request, and that they answer as the slow ones do:
 idle clients cost the others nothing; time limits hold while others are busy; the Date header is right; answers of all sizes,
 with and without headers of the program; which route takes a path; what is refused in a head, at every place of eight bytes;
-requests in a row behind an answer that waits (for the disk, a fetch, an Events route, a client that has not read a megabyte).
+requests in a row behind an answer that waits (for the disk, a fetch, an Events route, a client that has not read a megabyte);
+a client with many requests in a row does not keep the others waiting until all of them are done.
 
     python3 tests/web/test_loop.py path/to/zepto [--binary]     --binary: the path is the service itself
 """
@@ -30,6 +31,22 @@ route GET "/n/{y}/c/{z}" (y: str, z: str) -> str { return f"n-c {y} {z}" }
 route GET "/n/m/{x}/d" (x: str) -> str { return f"n-m {x}" }
 route GET "/{y}/q" (y: str) -> str { return f"y-q {y}" }
 route GET "/p/{x}" (x: str) -> str { return f"p-x {x}" }
+
+let served: [int] = []
+route GET "/served" -> str { return f"{len(served)}" }
+fn busy(n: int) -> str {
+    let t = 0
+    for i in range(n) { t = (t + i * i) % 1000003 }
+    served.append(t)
+    return f"served {len(served)}."
+}
+struct In { text: str }
+route GET "/busy/{n}" (n: int) -> str { return busy(n) }
+route POST "/busy/{n}" (n: int, store: bool = false) -> str {
+    if store { Note.add(text="b") }
+    return busy(n)
+}
+route POST "/busybody/{n}" (n: int, body: In) -> str { return busy(n) }
 
 route POST "/note" -> str {
     Note.add(text="n")
@@ -285,6 +302,75 @@ def waits(c, s):
             c(got.count(b"HTTP/1.1 200 OK") == len(row) and got.endswith(last), f"in a row: {name}{f', read after {slow} s' if slow else ''}", f"{got.count(b'HTTP/1.1 200 OK')} of {len(row)} answers")
 
 
+def turns(c, s):
+    """Three clients send 150 requests each at once, 5 ms of work for each request. How many are done when another client, who came
+    later, has its answer? All 450 if one turn of the loop serves whatever has come."""
+    def get(k, path): k.sendall(b"GET %s HTTP/1.1\r\nHost: a\r\n\r\n" % path.encode())
+    def served():
+        get(other, "/served")
+        return int(other.recv(4096).split(b"\r\n\r\n")[1])
+    other, n, took = dial(s), 1000, 0
+    while took < 0.005:
+        n *= 2
+        get(other, f"/busy/{n}")
+        began = time.time()
+        other.recv(4096)
+        took = time.time() - began
+    plain = b"GET /busy/%d HTTP/1.1\r\nHost: a\r\n\r\n" % n
+    stores = b"POST /busy/%d?store=true HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\n\r\n" % n
+    body = b'{"text": "%s"}' % (b"b" * 9000)
+    bodies = b"POST /busybody/%d HTTP/1.1\r\nHost: a\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s" % (n, len(body), body)
+    for name, req in ("requests", plain), ("requests that store", stores), ("requests with 9 KB", bodies):
+        before, many = served(), [dial(s) for i in range(3)]
+        senders = [threading.Thread(target=k.sendall, args=(req * 150,)) for k in many]  # more than the socket takes at once
+        for t in senders: t.start()
+        seen = []
+        for i in range(5):
+            time.sleep(0.05)
+            seen.append(served() - before)
+        c(seen[0] < 225 and seen[-1] < 450, f"{name} in a row and another client: served before its answers, of 450", seen)
+        order = []
+        for k in many:
+            got = b""
+            while got.count(b"served ") < 150 and (more := k.recv(1 << 16)): got += more
+            order.append([int(x.split(b".")[0]) for x in got.split(b"served ")[1:]])
+        for t in senders: t.join()
+        for k in many: k.close()
+        c([len(x) for x in order] == [150] * 3 and all(x == sorted(x) for x in order), f"{name} in a row: every answer, in their order", [len(x) for x in order])
+        c(sorted(sum(order, [])) == list(range(before + 1, before + 451)), f"{name} in a row: each is served once")
+
+    # beside ten clients that ask one after another, 5 ms of work each: how many of theirs are served meanwhile?
+    stop, steady = [], [dial(s) for i in range(10)]
+    def busy(k):
+        while not stop:
+            k.sendall(plain)
+            k.recv(4096)
+    clients = [threading.Thread(target=busy, args=(k,)) for k in steady]
+    for t in clients: t.start()
+    time.sleep(0.1)
+    text = b'{"text": "%s"}' % (b"u" * 900000)
+    before, k = served(), dial(s)
+    k.sendall(b"POST /busybody/1 HTTP/1.1\r\nHost: a\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n"
+              + b"".join(b"%x\r\n%s\r\n" % (len(x), x) for x in (text[i:i + 8192] for i in range(0, len(text), 8192))) + b"0\r\n\r\n")
+    ok, n = b" 200 OK" in k.recv(4096), served() - before
+    k.close()
+    c(ok and n < 400, "an upload in 110 chunks does not wait for a turn with each of them: served meanwhile", n)
+    before, many, got = served(), [dial(s) for i in range(5)], []
+    def wait(k):
+        have = b""
+        while have.count(b"served ") < 20 and (more := k.recv(1 << 16)): have += more
+        got.append(have.count(b"served "))
+    ts = [threading.Thread(target=wait, args=(k,)) for k in many]
+    for k in many: k.sendall(plain * 20)
+    for t in ts: t.start()
+    for t in ts: t.join()
+    n = served() - before - 100
+    c(got == [20] * 5 and n < 500, "100 requests in a row beside clients that ask one after another: served of theirs meanwhile", (got, n))
+    stop.append(1)
+    for t in clients: t.join()
+    for k in many + steady + [other]: k.close()
+
+
 def main():
     path, opts = args()
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
@@ -297,6 +383,7 @@ def main():
         t.start()
         for part in answers, paths, heads: part(c, s)
         t.join()
+        turns(c, s)
         waits(c, s)  # after limits: a connection that lingers wakes the loop too
         idle(c, s)
     finally:

@@ -53,6 +53,10 @@ i64 rt_os = 1;
 i64 rt_os = 0;
 #endif
 
+// --- the stack that runs (core.c sets the bounds in a program): in_frame and in_stack of escape.h ask for it ---
+extern u8 *rt_stack_lo, *rt_stack_hi; // weak in escape.c
+static inline void host_stack(void *top) { rt_stack_hi = (u8 *)top + 4096, rt_stack_lo = rt_stack_hi - (8 << 20); }
+
 // --- errors: the message goes to caught, and back to the last try ---
 static jmp_buf try_buf;
 static char caught[4096];
@@ -119,7 +123,7 @@ void *rt_alloc(u64 size, int kind) {
 }
 void rt_free_block(void *p, u64 size) { (void)size, free(p); }
 void rt_gc(void) {}
-static void host_init(void *top) { (void)top; }
+static void host_init(void *top) { host_stack(top); }
 #else
 i64 rt_now(void) { return 0; } // the collector measures its pauses with it
 // the limit for memory (limit.h): none here
@@ -132,7 +136,7 @@ Str *rt_size_text(u64 bytes) { return rt_sprintf("%d bytes", (i64)bytes); }
 void rt_gc(void);
 void rt_gc_init(u8 *globals, u8 *globals_end, u8 *rtdata, u8 *rtdata_end, void *top);
 u64 host_roots[64]; // what a test keeps alive beside its stack
-static void host_init(void *top) { rt_gc_init((u8 *)host_roots, (u8 *)(host_roots + 64), 0, 0, top); }
+static void host_init(void *top) { host_stack(top), rt_gc_init((u8 *)host_roots, (u8 *)(host_roots + 64), 0, 0, top); }
 #ifdef __APPLE__
 __asm__(".text\n.globl _rt_gc\n.p2align 2\n_rt_gc:\n"
         "  stp x29, x30, [sp, #-96]!\n  mov x29, sp\n"

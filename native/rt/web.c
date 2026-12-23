@@ -997,6 +997,15 @@ static void kev_u(i64 *e, i64 fd, i64 filter, i64 flags, u64 udata) {
 static void kev(i64 *e, i64 fd, i64 filter, i64 flags) { kev_u(e, fd, filter, flags, 0); }
 
 // Watches a connection for reading and/or writing.
+static void unpoll(Conn *c) {
+    if (L) sc(21, 0, poll_fd, 2, c->fd, 0, 0, 0); // EPOLL_CTL_DEL
+    else {
+        i64 e[8];
+        kev(e, c->fd, -1, 2), kev(e + 4, c->fd, -2, 2); // EV_DELETE
+        sc(0, 363, poll_fd, (i64)e, 2, 0, 0, 0);
+    }
+}
+
 static void poll_conn(Conn *c, bool read, bool write, bool add) {
     if (c->closed || c->fd < 0) return;
     if (!add && c->poll_r == read && c->poll_w == write) return;
@@ -1039,6 +1048,12 @@ static void conn_close_ptr(Conn *c) {
     }
     c->idx = -1;
 }
+
+// A client may send many requests without a wait for the answers. When a turn of the loop has lasted so long, each connection gets
+// one request served in it and no more, or everybody else would wait until all of them are done.
+enum { TURN = 10000000 };
+static i64 turn; // when this one began, or when its changes were on the disk, in nanoseconds
+static bool turn_over(void) { return rt_now() - turn > TURN; }
 
 // The client leaves too much unread: until it has taken that, it is not read and gets no more answers.
 static bool full(Conn *c) { return c->out.n - c->sent + c->queued > OUT_MAX; }
@@ -2924,8 +2939,10 @@ static bool stack_room(void) {
     return false;
 }
 static bool only_reads(Req *q) { return eq_c(q->method, "GET") || eq_c(q->method, "HEAD"); }
+static bool route_begun; // in this step of guarded
 static void begin_route(void *x) {
     struct Begin *b = x;
+    route_begun = true;
     Req *q = b->q;
     q->body = b->chunks ? buf_done(b->chunks) : b->n > 0 ? str_new(b->p, b->n) : S("");
     q->no_query = !parse_query(q);
@@ -3346,11 +3363,56 @@ static void conn_make(void *p) {
     poll_conn(c, true, false, true);
 }
 
+enum { IN_ONCE = 65536 };
+static u8 *in_tmp; // of on_read, which every connection goes through first; nothing in it is needed once work has begun
+
+// The answer of a service that has no memory for a request. It goes past the buffers, which could need a page. Its text is made
+// once for each Date and lies outside of the heap, or many of them would take the last free blocks from the routes. And nothing
+// is collected for it: clients that hold all there is could keep the service busy with that.
+enum { FULL_DATE = 40 }; // where the Date stands in it
+static bool say_full(i64 fd) {
+    static u8 text[320];
+    static i64 n;
+    static const char body[] = "{\"error\": \"no memory for this request at the moment\"}";
+    bool was = rt_reserve(true);
+    Str *date = rt_http_date();
+    if (!n || memcmp(text + FULL_DATE, date->p, date->len) != 0) {
+        Str *s = rt_sprintf("HTTP/1.1 503 Service Unavailable\r\nDate: %s\r\nContent-Type: application/json\r\nX-Content-Type-Options: nosniff\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%c", date, (i64)sizeof body - 1, body);
+        if (s->len <= (i64)sizeof text) memcpy(text, s->p, s->len), n = s->len;
+    }
+    rt_reserve(was);
+    return (L ? sc(206, 0, fd, (i64)text, n, 0x4000, 0, 0) : sys_write(fd, text, n)) == n; // see flush_conn
+}
+
+// Clients that got it may still be sending, so they wait the 500 ms of flush_conn too. But only their files do, here: a Conn for
+// each would hold the last pages, which routes need. If there are too many, the oldest goes.
+enum { PARTED = 64 };
+static struct {
+    i64 fd, until;
+} parted[PARTED];
+static i64 parted_at, parted_n; // the oldest, and how many
+
+static void part_end(void) {
+    i64 fd = parted[parted_at].fd;
+    for (i64 k = 0; k < 64 && in_tmp && sys_read(fd, in_tmp, IN_ONCE) > 0; k++) {} // see end_linger
+    sclose(fd);
+    parted_at = (parted_at + 1) % PARTED, parted_n--;
+}
+
+static void part(i64 fd) {
+    sc(210, 134, fd, 1, 0, 0, 0, 0);
+    if (parted_n == PARTED) part_end();
+    i64 i = (parted_at + parted_n++) % PARTED;
+    parted[i].fd = fd, parted[i].until = now_ms() + 500;
+}
+
 static void conn_new(i64 fd) {
     Str *msg = tried(conn_make, (void *)fd);
     if (!msg) return;
     if (!rt_is_no_memory(msg)) fail(msg);
-    sclose(fd);
+    nonblock(fd);
+    if (say_full(fd)) part(fd);
+    else sclose(fd);
 }
 
 // The next request, the rest of one, or idleness: the time for it begins now.
@@ -3364,8 +3426,6 @@ static void time_next(Conn *c) {
 // The last answer waits until work has seen the end of the body, as its head may still change (splice_close).
 static bool held(Conn *c) { return c->hold && c->drain; }
 
-enum { IN_ONCE = 65536 };
-static u8 *in_tmp; // of on_read, which every connection goes through first; nothing in it is needed once work has begun
 
 // Bytes of the client that nobody reads would turn the close into a reset, which can take the answer from a client that has not
 // read it yet: true if there are some behind the last request.
@@ -3414,12 +3474,7 @@ static bool flush_conn(Conn *c) {
     if (c->closing && !c->waitclose) c->waitclose = leftover(c); // remembered: this may be called again while c waits
     if (c->closing && c->waitclose) { // shut the writing side, read nothing more, close after 500 ms
         sc(210, 134, c->fd, 1, 0, 0, 0, 0);
-        if (L) sc(21, 0, poll_fd, 2, c->fd, 0, 0, 0); // EPOLL_CTL_DEL
-        else {
-            i64 e[8];
-            kev(e, c->fd, -1, 2), kev(e + 4, c->fd, -2, 2); // EV_DELETE
-            sc(0, 363, poll_fd, (i64)e, 2, 0, 0, 0);
-        }
+        unpoll(c);
         c->linger = now_ms() + 500, c->reading = false, conns_wait = true;
         c->in = c->out = (Buf){0}, c->at = 0, c->body = 0; // many that wait must not take the memory from others
         count_in(c);
@@ -3470,15 +3525,27 @@ static void splice_close(Conn *c) {
         }
 }
 
+// There is no memory to read a request. 503 is the true answer if no route has begun in this step, no earlier request waits for
+// its answer, and what is read is not the rest of a request that has been decided (drain, closing).
+static bool refused(Conn *c) {
+    if (route_begun || c->closed || c->closing || c->drain || c->active || c->qhead || c->out.n || !say_full(c->fd)) return false;
+    unpoll(c);
+    part(c->fd);
+    c->fd = -1;
+    conn_close_ptr(c);
+    return true;
+}
+
 // Runs a step of the server for a connection. If it finds no memory, that connection ends, and the service goes on.
 static void guarded(Conn *c, void (*step)(void *)) {
+    route_begun = false;
     Str *msg = tried(step, c);
     if (!msg) return;
     rt_arena_on = false;
     if (!rt_is_no_memory(msg)) fail(msg);
     rt_reserve(true);
     err_log(rt_sprintf("a connection was closed: %s\n", msg));
-    conn_close_ptr(c);
+    if (!refused(c)) conn_close_ptr(c);
     rt_reserve(false);
 }
 
@@ -3524,7 +3591,12 @@ static void work_now(void *p) {
     if (c->hold && !c->drain) c->hold = c->reading = c->body_wait = false, c->t0 = c->idle_at = 0; // the body is read away
     if (c->body && !chunked_on(c)) c->body_need = c->body->left > 0 ? c->body->left : 0;
     else
-        while (!full(c) && !c->closed && !c->closing && !c->stop_read && !c->drain && !c->active && serve_one(c)) {}
+        while (!full(c) && !c->closed && !c->closing && !c->stop_read && !c->drain && !c->active && serve_one(c)) {
+            if (c->in.n > c->at && turn_over()) { // the others first
+                if (ready(c)) c->pending_work = conns_wait = true;
+                break;
+            }
+        }
     if (c->closed) return;
     if (c->at > 0 && (c->at == c->in.n || c->at > (1 << 16))) { // compact or drop what was used
         i64 rest = c->in.n - c->at;
@@ -3636,9 +3708,9 @@ static void on_read(void *p) {
     // not on the stack: what earlier calls have left there would stay alive in the part that is not written
     if (!in_tmp && !(in_tmp = sys_mmap(IN_ONCE))) failc("out of memory");
     u8 *tmp = in_tmp;
-    i64 total_read = 0;
+    i64 total_read = 0, served = c->served;
     for (;;) {
-        if (c->closed || c->active) return;
+        if (c->closed || c->active || c->pending_work) return;
         if ((c->closing || c->stop_read) && !c->drain) {
             if (c->poll_w) poll_conn(c, false, true, false); // what still comes would wake the loop until the client reads
             break;
@@ -3713,10 +3785,11 @@ static void on_read(void *p) {
         work(c);
         if (c->closed || c->active) return;
         if ((c->closing || c->stop_read) && !c->drain) return;
-        if (full(c)) break;
-        if (r < want || total_read >= MAX_HEADER + (4 << 20)) break;
+        if (full(c) || c->pending_work) break;
+        if (r < want || total_read >= MAX_HEADER + (4 << 20)) break; // what is left wakes the loop again
+        if (c->served != served && turn_over()) break; // not in the middle of a request: a body in chunks comes in many small pieces
     }
-    if (c->closed || c->active) return;
+    if (c->closed || c->active || c->pending_work) return; // whole requests that wait for their turn are no unfinished ones
     no_room(c);
     if (!c->closed && !c->active && !c->qhead && !c->pending_work && c->eof && c->out.n == 0 && !c->linger) conn_close_ptr(c);
 }
@@ -3814,6 +3887,7 @@ static void flush_queued(Conn *c, i64 synced, bool lost_pass, bool run_next) {
 static void sync_and_flush(void) {
     if (!rt_data_sync) return;
     i64 synced = rt_data_sync();
+    turn = rt_now(); // the time of the disk is nobody's turn, or a slow one would sync each request in a row alone
     if (rec_on && synced != last_synced) rec_sync(synced == -1);
     if (synced == -1) {
         for (i64 i = nconns - 1; i >= 0; i--)
@@ -3883,7 +3957,8 @@ static void more_files(void) {
 
 // No file is free for a new client: those that have their answer and only wait to be closed give theirs back. True if there were some.
 static bool give_way(void) {
-    bool any = false;
+    bool any = parted_n > 0;
+    while (parted_n > 0) part_end();
     for (i64 i = nconns - 1; i >= 0; i--)
         if (conns[i]->linger) end_linger(conns[i]), any = true;
     return any;
@@ -4092,6 +4167,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             }
         }
         conns_wait = some;
+        if (parted_n > 0 && wait_ns > (parted[parted_at].until - ms_now) * 1000000LL) wait_ns = (parted[parted_at].until - ms_now) * 1000000LL;
         if (shutting) {
             i64 rem = stop_at_ns - now_ns;
             if (rem < wait_ns) wait_ns = rem;
@@ -4123,6 +4199,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             n = sc(0, 363, poll_fd, 0, 0, (i64)evs, 256, (i64)ts);
         }
         if (n == 0) stack_pool_trim_idle();
+        i64 woke = turn = rt_now();
         for (i64 k = 0; k < n; k++) {
             u64 tag;
             bool rd = false, wr = false, err_hup = false;
@@ -4201,13 +4278,17 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             }
         }
         // Kick any deferred pipelined work (e.g., after data_sync == -1 finished resuming paused coroutines)
-        for (i64 i = conns_wait ? nconns - 1 : -1; i >= 0; i--) {
-            if (i >= nconns) continue;
-            Conn *c = conns[i];
-            if (c->pending_work) {
-                c->pending_work = false;
-                if (ready(c)) go_on(c);
-            }
+        // They take turns, so that a new client does not wait for one request of each: at least one, more while this turn is young,
+        // or as long as the new events took, as a stream of those would leave next to nothing for them. But at most 0.2 s.
+        static i64 at;
+        bool any = false;
+        i64 since = rt_now(), share = since - turn < 200000000 ? since - turn : 200000000;
+        for (i64 k = conns_wait ? nconns : 0; k > 0 && nconns > 0 && !(any && turn_over() && rt_now() - since > share); k--) {
+            if (--at < 0 || at >= nconns) at = nconns - 1;
+            Conn *c = conns[at];
+            if (!c->pending_work) continue;
+            c->pending_work = false;
+            if (ready(c)) go_on(c), any = true;
         }
         // Resume ready coroutines (ready fds, timers, stream write completions, disconnects, SIGTERM on Events)
         now_ns = rt_now();
@@ -4250,21 +4331,23 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
         static u64 made;
         if (rt_made() - made > 1 << 20) made = rt_made(), stack_clear();
         // Check idle/read/linger timeouts (disabled while a route coroutine or queued answer is pending). The limits are in whole
-        // seconds: once in each is enough, but for connections that linger.
+        // seconds: once in each is enough, but for connections that linger. Nobody is late with what this turn has not looked at.
         now_ns = rt_now();
-        i64 now = now_ns / 1000000000 + 1, ms = now_ns / 1000000;
+        i64 now = woke / 1000000000 + 1, ms = now_ns / 1000000;
+        while (parted_n > 0 && ms >= parted[parted_at].until) part_end();
         bool look = conns_wait || now != limits_at;
         limits_at = now;
         for (i64 i = look ? nconns - 1 : -1; i >= 0; i--) {
             if (i >= nconns) continue;
             Conn *c = conns[i];
-            if (c->active || c->qhead) continue;
+            if (c->active || c->qhead || c->pending_work) continue;
             if (c->linger && ms >= c->linger) end_linger(c);
             else if (!c->linger && now > (c->due ? c->due : c->deadline)) conn_close_ptr(c);
         }
     }
     sync_and_flush();
     while (nconns > 0) conn_close_ptr(conns[nconns - 1]);
+    while (parted_n > 0) part_end();
     if (listen_fd >= 0) sclose(listen_fd), listen_fd = -1;
     if (sig_fd >= 0) sclose(sig_fd), sig_fd = -1;
     if (poll_fd >= 0) sclose(poll_fd), poll_fd = -1;

@@ -6,6 +6,18 @@
 // is compared: values, order, entry numbers, errors, texts.
 #include "host.h"
 #include "../escape.h"
+typedef struct MapPlace MapPlace;
+Map *map_new_at(MapPlace *to, Desc *kd, i64 kkind, i64 vkind);
+void map_drop(Map *m);
+enum { PLACES = 40000 };
+static u8 *places; static i64 nplaces, dropped;
+static Map *new_in_frame(Desc *kd, i64 kkind, i64 vkind) {
+    if (!places || nplaces == PLACES) return map_new(kd, kkind, vkind);
+    u64 *w = (u64 *)(places + 160 * nplaces++);
+    for (int i = 0; i < 20; i++) w[i] = 0x1111111111111111ull * (u64)(i + 1); // what lay there before
+    return map_new_at((MapPlace *)w, kd, kkind, vkind);
+}
+#define map_new new_in_frame
 #include <math.h>
 
 static u64 rnd_s;
@@ -945,6 +957,7 @@ static void corners(void) {
 
 int main(int argc, char **argv) {
     host_init(__builtin_frame_address(0));
+    volatile i64 np = PLACES; u8 room_of_places[np * 160]; memset(room_of_places, 0, (u64)np * 160); places = room_of_places;
     i64 ops = argc > 1 ? atoll(argv[1]) : 1000000;
     rnd_s = argc > 2 ? (u64)atoll(argv[2]) : 1;
     if (ops == 0) { // a number that must be another one in every process
@@ -988,6 +1001,8 @@ int main(int argc, char **argv) {
         sets(t, ops);
         printf("%s: ok\n", what);
     }
+    for (i64 i = 0; i < nplaces; i++) { Map *m = (Map *)(places + 160 * i); i64 cap = ((u32 *)m)[3]; map_drop(m), map_drop(m); dropped += cap > 0; u64 *w = (u64 *)m; CHECK(cap ? !w[2] && !w[3] && !w[4] : w[2] == 0 || w[2] == (u64)(w + 8)); }
+    printf("maps in the frame: %lld, with entries at the end %lld\n", (long long)nplaces, (long long)dropped);
     printf("MAP OK\n");
     return 0;
 }

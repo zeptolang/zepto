@@ -1241,6 +1241,7 @@ static Answer *attempt_once(Coro *co, Route *r, Req *q) {
             bool was = rt_arena_on;
             rt_arena_on = rt_in_route = false; // the route has ended: the copy is the server's
             got->wire.cap = wire_size(got->body);
+            if (conn_alive(co->conn, co->conn_gen)) got->wire.cap += co->conn->out.n + co->conn->queued; // what goes out before it
             got->wire.p = rt_alloc((u64)got->wire.cap, ATOMIC);
             rt_arena_on = was;
         }

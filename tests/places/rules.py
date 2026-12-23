@@ -120,7 +120,7 @@ def plain(t, v):
 def slim(v):  # null and a missing field are the same
     return {k: slim(x) for k, x in v.items() if x is not None} if isinstance(v, dict) else [slim(x) for x in v] if isinstance(v, list) else v
 
-CLI, WEB = ["returned", "struct", "arg", "let", "opt", "list", "direct", "assign", "append", "either", "value", "map", "store"], ["body", "field", "partial", "query"]
+CLI, WEB = ["returned", "struct", "arg", "let", "opt", "list", "direct", "assign", "append", "either", "value", "map", "store", "inferred"], ["body", "field", "partial", "query"]
 def program(seed, ways, tuples):
     m = Make(seed, tuples); types = [m.type() for _ in range(3)]; z = []; web = any(w in WEB for w in ways)
     for i, t in enumerate(types):
@@ -128,26 +128,33 @@ def program(seed, ways, tuples):
         o = "" if t.k == "opt" else "?"
         z += [f"fn returned{i}(t: str) -> {w} {{ return parse_json(t) }}", f"fn struct{i}(t: str) -> {w} {{ let b: B{i} = parse_json(t); return b.f }}", f"fn take{i}(v: {w}) -> {w} {{ return v }}", f"fn arg{i}(t: str) -> {w} {{ return take{i}(parse_json(t)) }}",
               f"fn let{i}(t: str) -> {w} {{ let b: W{i} = parse_json(t); return b.b!.f }}", f"fn list{i}(t: str) -> [{w}] {{ return parse_json(t) }}"]
-        if any(w in ways for w in CLI[6:]):
+        if any(w in ways for w in CLI[6:-1]):
             one = next((lit(t, v) for v in (m.value(t, 0) for _ in range(30)) if ok(t, v)), None)
             z += [f"fn direct{i}(t: str) -> {w} {{ let v: {w} = parse_json(t); return v }}", f"fn append{i}(t: str) -> {w} {{ let l: [{w}] = []; l.append(parse_json(t)); return l[0] }}",
                   f"fn value{i}(t: str) -> {w} {{ let p: fn(str) -> {w} = (t: str) => parse_json(t); return p(t) }}", f'fn map{i}(t: str) -> {w} {{ let d: {{str: {w}}} = parse_json(t); return d["f"] }}']
             z += [f"fn assign{i}(t: str) -> {w} {{ let v: {w} = {one}; v = parse_json(t); return v }}", f"fn either{i}(t: str) -> {w} {{ return if len(t) > 0 {{ parse_json(t) }} else {{ take{i}({one}) }} }}",
                   f"fn store{i}(t: str) -> {w} {{ let b = B{i}({one}); b.f = parse_json(t); return b.f }}"] if one is not None else [f"fn assign{i}(t: str) -> {w} {{ return parse_json(t) }}", f"fn either{i}(t: str) -> {w} {{ return parse_json(t) }}", f"fn store{i}(t: str) -> {w} {{ return parse_json(t) }}"]
+        if "inferred" in ways and t.k in ("int", "str", "float") and t.rule:  # the type comes from an operator or a built-in: the rule of its operand is not declared here
+            a = {"int": ["a + b", "a * b", "-a", "a - 1", "min(a, b)", "max(a, 9)", "abs(a)", "sum([a, b])", "a // 2", "a % 7", "[a, b][0] + 1", "divmod(a, 7)[0]", "a ^ b", "[x * 2 for x in [a, b]][0]"],
+                 "str": ['a + b', 'a.upper()', 'f"{a}{b}"', 'a.replace("a", "b")', 'a[:1]', 'a + "x"', '", ".join([a, b])', "a * 2", "str(a)"], "float": ["a + b", "a * 2.0", "-a", "min(a, b)", "abs(a)", "a / 2.0"]}[t.k]
+            e, how = m.r.choice(a), m.r.randrange(5)
+            z += [f"fn inferred{i}(t: str) -> {t.k} {{ return from{i}({lit(t, m.value(t, 0))}, {lit(t, m.value(t, 0))}, t) }}", f"fn from{i}(a: {w}, b: {w}, t: str) -> {t.k} {{ " +
+                  [f'let r = if t == "" {{ {e} }} else {{ parse_json(t) }}; return r', f"let l = [{e}]; l.append(parse_json(t)); return l[1]", f"let r = {e}; r = parse_json(t); return r", f'let r = match t {{ "" => {e}, _ => parse_json(t) }}; return r',
+                   f'let d = {{"k": {e}}}; d["m"] = parse_json(t); return d["m"]'][how] + " }"]
         if o: z.append(f"fn opt{i}(t: str) -> {w}? {{ return parse_json(t) }}")
         if web:
             z += [f'route POST "/body{i}" (body: B{i}) -> {w} {{ return body.f }}', f'route POST "/field{i}" (f: {w} = body) -> {w} {{ return f }}', f'route POST "/partial{i}" (body: partial B{i}) -> str {{ return if body.has("f") {{ to_json(body.f) }} else {{ "nothing" }} }}']
             if t.k in ("str", "int", "float") and t.rule: z.append(f'route GET "/query{i}" (f: {w}) -> {w} {{ return f }}')
-    calls = [(f"{w}{i}", w, i) for i in range(3) for w in ways if w in CLI and not (w == "opt" and types[i].k == "opt")]
+    calls = [(f"{w}{i}", w, i) for i in range(3) for w in ways if w in CLI and not (w == "opt" and types[i].k == "opt") and not (w == "inferred" and not (types[i].k in ("int", "str", "float") and types[i].rule))]
     main = "fn main() {\n    let port = int(env(\"PORT\") ?? \"0\")\n    if port > 0 { serve(port=port, data=env(\"DATA\")!); return }\n" if web else "fn main() {\n"
     main += "    for line in read_lines() {\n        let name, t = line.split(\"\\t\")\n        try {\n"
-    main += "".join(f"            {'if' if k == 0 else '} elif'} name == \"{c}\" {{ print(\"yes \" + to_json({c}(t)))\n" for k, (c, w, i) in enumerate(calls)) + "            }\n        } catch e { print(\"no \" + e.replace(\"\\n\", \" \")) }\n    }\n}\n"
+    main += "".join(f"            {'if' if k == 0 else '} elif'} name == \"{c}\" {{ print(\"yes \" + to_json({c}(t)))\n" for k, (c, w, i) in enumerate(calls)) + ("            }\n" if calls else "") + "        } catch e { print(\"no \" + e.replace(\"\\n\", \" \")) }\n    }\n}\n"
     docs = []
     for i, t in enumerate(types):
         for k in range(14):
             v = m.value(t, [0, 0, .08, .2, .4][k % 5]); good = ok(t, v)
             for w in ways:
-                if w in CLI and any(c[1] == w and c[2] == i for c in calls): docs.append((w, i, {"struct": {"f": v}, "let": {"b": {"f": v}}, "list": [v], "map": {"f": v}}.get(w, v), good, plain(t, v)))
+                if w in CLI and any(c[1] == w and c[2] == i for c in calls): docs.append((w, i, {"struct": {"f": v}, "let": {"b": {"f": v}}, "list": [v], "map": {"f": v}}.get(w, v), good or w == "inferred", plain(t, v)))
                 if w in ("body", "partial"): docs.append((w, i, {"f": v}, good, plain(t, v)))
                 if w == "field": docs.append((w, i, {"f": v}, good, plain(t, v)))
                 if w == "query" and t.k in ("str", "int", "float") and t.rule: docs.append((w, i, v, good, v))

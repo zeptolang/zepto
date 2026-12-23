@@ -24,7 +24,8 @@ fn column_of(c: Checker, x: Expr) -> str {
     return ""
 }
 
-# Changed is what code may change in rows while it runs: columns ("Table.column", or "Table." for all of a table).
+# Changed is what code may change while it runs: columns of rows ("Table.column", or "Table." for all of a table) and maps
+# outside of rows, by their type ("{str: int}").
 # waits: it lets other requests run, or runs whole routes, which may change anything.
 struct Changed {
     cols: {str} = set()
@@ -49,6 +50,7 @@ struct Rows {
     method_looks: fn(FnDecl) -> bool
     fns: {str: Reached} = {}  # by fn_key
     values: Reached? = none  # all function values of the program together: which one a call runs is not known
+    spared: {str} = set()  # assignments that do not count, by expr_key of the target
     defaults: Reached? = none  # the default values of all fields and enum values: parse_json works them out
 
     # reads tells what a piece of code does itself. code and scan visit the same code.
@@ -62,11 +64,21 @@ struct Rows {
             let col = column_of(c, e)
             if col != "" { out.cols.add(col) }
         }
+        let note_map = (x: Expr) => {
+            let t = c.types_at.get(expr_key(x))
+            if t != none and prune(t).k == KMap and column_of(c, x) == "" {
+                out.cols.add(prune(t).str())
+            }
+        }
         code(Walk((s: Stmt) => {
             match s {
                 AssignS(_, targets, _, _) => {
                     for t in targets {
                         note(t)
+                        match t {
+                            Index(_, x, _) => { if expr_key(t) not in self.spared { note_map(x) } }
+                            _ => {}
+                        }
                     }
                 }
                 _ => {}
@@ -85,7 +97,10 @@ struct Rows {
                     }
                     match callee {
                         Field(_, x, name, _) => {
-                            if m == none and name in changing { note(x) }
+                            if m == none and name in changing {
+                                note(x)
+                                note_map(x)
+                            }
                             if name == "apply" and len(args) == 1 {
                                 let xt = c.types_at.get(expr_key(x))
                                 let to = c.types_at.get(expr_key(args[0]))
@@ -163,8 +178,9 @@ struct Rows {
         return self.values!
     }
 
-    # all adds what the functions change that r calls, and those that they call.
-    fn all(self, r: Reached) -> Changed {
+    # all adds what the functions change that r calls, and those that they call. If only one column or type of map is asked
+    # for (want), it stops when that is found.
+    fn all(self, r: Reached, want: str = "") -> Changed {
         let out = Changed(r.own.cols.copy(), r.own.waits)
         let todo = r.refs.fns + r.refs.strs
         let value = r.refs.value
@@ -177,7 +193,7 @@ struct Rows {
                 todo.extend(v.refs.fns)
                 todo.extend(v.refs.strs)
             }
-            if len(todo) == 0 { return out }
+            if len(todo) == 0 or want != "" and out.hits(want) { return out }
             let f = todo.pop()
             let k = fn_key(f)
             if k in seen { continue }
@@ -194,12 +210,12 @@ struct Rows {
         return out
     }
 
-    fn of_block(self, b: Block) -> Changed {
-        return self.all(self.reads((w: Walk) => w.block(b), (s: Scan) => s.block(b, true)))
+    fn of_block(self, b: Block, want: str = "") -> Changed {
+        return self.all(self.reads((w: Walk) => w.block(b), (s: Scan) => s.block(b, true)), want)
     }
 
-    fn of_exprs(self, xs: [Expr]) -> Changed {
-        return self.all(self.reads((w: Walk) => w.exprs(xs), (s: Scan) => s.exprs(xs, true)))
+    fn of_exprs(self, xs: [Expr], want: str = "") -> Changed {
+        return self.all(self.reads((w: Walk) => w.exprs(xs), (s: Scan) => s.exprs(xs, true)), want)
     }
 
     # of_method is what a method changes that is called with these arguments, while they are worked out and while it runs.
@@ -319,6 +335,75 @@ fn copy_held(c: Checker, rows: Rows) {
             Call(p, callee, args, _) => {
                 let info = c.calls.get(call_key(p, callee, len(args))) ?? CallInfo()
                 if info.builtin and any_part([e]) { taken(e, rows.of_exprs([e])) }
+            }
+            _ => {}
+        }
+        return true
+    }))
+}
+
+# copy_items finds the loops `for k, v in m.items()` that may change m, or another name of it. items() gives a list, of what
+# is in the map then; the loop goes over the map itself, and there over a copy (c.items_copied).
+fn copy_items(c: Checker, rows: Rows) {
+    let loop = (source: Expr, pat: LetPat, body: fn(str) -> Changed) => {
+        match source {
+            Call(_, Field(_, m, "items", _), _, _) => {
+                let t = c.types_at.get(expr_key(m))
+                if len(pat.subs) == 2 and t != none and prune(t).k == KMap and column_of(c, m) == "" {
+                    if body(prune(t).str()).hits(prune(t).str()) {
+                        c.items_copied.add(expr_key(source))
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    # m[k] = x in a loop over m, with the key of the loop: this entry has been read already.
+    let spare = (source: Expr, pat: LetPat, body: Block) => {
+        let key = if len(pat.subs) == 2 { pat.subs[0].sym } else { none }
+        match source {
+            Call(_, Field(_, Ident(mp, _), "items", _), _, _) => {
+                let m = c.ident_syms.get(pos_key(mp))
+                if key == none or key.id in c.reassigned or m == none { return }
+                let w = Walk((s: Stmt) => {
+                    match s {
+                        AssignS(_, targets, _, _) => {
+                            for t in targets {
+                                match t {
+                                    Index(_, Ident(xp, _), Ident(kp, _)) => {
+                                        if same_sym(c.ident_syms.get(pos_key(xp)), m) and same_sym(c.ident_syms.get(pos_key(kp)), key) {
+                                            rows.spared.add(expr_key(t))
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    return true
+                }, (e: Expr) => true)
+                w.block(body)
+            }
+            _ => {}
+        }
+    }
+    walk_everything(c, Walk((s: Stmt) => {
+        match s {
+            ForS(_, pat, source, body) => {
+                spare(source, pat, body)
+                loop(source, pat, (want: str) => rows.of_block(body, want))
+                rows.spared.clear()
+            }
+            _ => {}
+        }
+        return true
+    }, (e: Expr) => {
+        match e {
+            Comp(_, _, _, _, clauses) => {
+                for cl in clauses {
+                    loop(cl.source, cl.names, (want: str) => rows.of_exprs([e], want))
+                }
             }
             _ => {}
         }

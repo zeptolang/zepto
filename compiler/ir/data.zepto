@@ -535,6 +535,7 @@ fn loop_data(g: NG, e: Expr, pat: LetPat, body: fn()) {
     } elif "i" in fl and split {
         let m_arg = g.argv(e)[0]
         let m = g.expr(m_arg)
+        if expr_key(e) in g.c.items_copied { m = NVal(g.rt("map_copy", m.t, [m.r]), m.t) }
         let mt = prune(m.t)
         map_loop(g, m.r, (held: int, j: int) => {
             g.assign_pat(pat.subs[0], map_key(g, held, j, mt), true)

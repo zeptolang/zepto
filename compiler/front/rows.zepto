@@ -313,7 +313,10 @@ fn changes_plainly(c: Checker, code: fn(Walk), s: Sym?) -> bool {
 }
 
 fn rows(c: Checker) {
-    if not any([s.table for s in c.prog.structs]) { return }
+    if not any([s.table for s in c.prog.structs]) {
+        copy_items(c, Rows(c, (m: FnDecl) => true))
+        return
+    }
     let looks: {str: bool} = {}  # methods that surely only look at self, by fn_key
     let method_looks = (m: FnDecl) => false
     method_looks = (m: FnDecl) => {
@@ -412,6 +415,7 @@ fn rows(c: Checker) {
     refuse = false  # nothing was ever refused in the default value of a field
     w.exprs(field_defaults(c))
     copy_held(c, changes)
+    copy_items(c, changes)
     lost_changes(c)  # lost.zepto
 }
 

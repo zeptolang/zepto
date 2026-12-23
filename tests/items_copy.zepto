@@ -1,0 +1,92 @@
+# `m.items()` is a list of what is in the map when it is called, also as the source of a loop that changes the map.
+struct Bag { m: {str: int} = {} }
+
+fn main() {
+    let m = {"a": 1, "b": 2}
+    for k, v in m.items() {
+        m["b"] = 100
+        print(k, v)
+    }
+    let n = {"a": 1, "b": 2}
+    let l = n.items()
+    for k, v in l {
+        n["b"] = 100
+        print(k, v)
+    }
+    let o = {"a": 1, "b": 2}
+    for v in o.values() {
+        o["b"] = 100
+        print(v)
+    }
+    let p = {"a": 1, "b": 2}
+    for i, (k, v) in enumerate(p.items()) {
+        p["b"] = 100
+        print(i, k, v)
+    }
+    let q = {"a": 1, "b": 2}
+    for t in q.items() {
+        q["b"] = 100
+        print(t)
+    }
+    let s = {"a": 1, "b": 2}
+    fn set_(x: int) -> int {
+        s["b"] = 100
+        return x
+    }
+    print([set_(v) for k, v in s.items()])
+    for k in s.keys() {
+        s.pop(k)
+        print(k, len(s))
+    }
+    try {
+        for k, v in q.items() {
+            q.pop(k)
+            print(k, len(q))
+        }
+    } catch e {
+        print(e)
+    }
+    let a = {"a": 1, "b": 2}
+    let b = a
+    for k, v in a.items() {
+        b["b"] = 100
+        b[k + "!"] = v
+    }
+    print(a)
+    for k, v in a.items() {
+        a[k] = v * 2
+    }  # needs no copy
+    for k, v in a.items() {
+        a[k] += v
+    }
+    print(a)
+    for k, v in a.items() {
+        k = "b"
+        a[k] = 7
+        print(v, end=" ")
+    }
+    print()
+    let bag = Bag({"x": 1, "y": 2})
+    for k, v in bag.m.items() {
+        fill(bag)
+        print(k, v, end=" ")
+    }
+    print(bag)
+    let f = () => { bag.m["y"] += 1000 }
+    print([(k, v) for k, v in bag.m.items() if run(f) == 0], bag)
+    for k, v in bag.m.items() {
+        bag.m = {}
+        print(k, v, end=" ")
+    }
+    print(bag)
+}
+
+fn fill(b: Bag) {
+    b.m["y"] = 50 + len(b.m)
+    b.m[f"z{len(b.m)}"] = 0
+}
+
+fn run(f: fn()) -> int {
+    f()
+    return 0
+}

@@ -1109,7 +1109,11 @@ static void stack_pool_trim_idle(void) {
 }
 
 static u8 *stack_take(void) {
-    if (pool_n > 0) return stack_pool[--pool_n].base;
+    if (pool_n > 0) {
+        u8 *old = stack_pool[--pool_n].base;
+        stack_pool[pool_n].base = 0; // when this one goes, a large block may get its place, and the address would keep it
+        return old;
+    }
     u8 *s = sys_mmap(CORO_STACK_SIZE);
     if (!s) failc("out of memory");
     sc(226, 74, (i64)s, CORO_GUARD, 0, 0, 0, 0); // mprotect(PROT_NONE) guard
@@ -1118,6 +1122,10 @@ static u8 *stack_take(void) {
 }
 
 static void stack_unmap(u8 *s) {
+#ifdef ZEPTO_RUNTIME_TESTS
+    for (i64 i = 0; i < CORO_POOL_MAX; i++)
+        if (stack_pool[i].base == s) failc("the pool still has the address of a stack that goes");
+#endif
     sys_munmap(s, CORO_STACK_SIZE);
     rt_held -= CORO_COUNTS, stacks--;
 }
@@ -4327,7 +4335,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
     if (sig_fd >= 0) sclose(sig_fd), sig_fd = -1;
     if (poll_fd >= 0) sclose(poll_fd), poll_fd = -1;
     if (workers_n) workers_end();
-    while (pool_n > 0) stack_unmap(stack_pool[--pool_n].base);
+    while (pool_n > 0) stack_unmap(stack_take());
     rt_wait_loop = saved_wait_loop;
     rt_fetch_changed = saved_fetch_changed, rt_fetch_stored = 0;
     pw_may_leave = 0, pw_leave = 0;

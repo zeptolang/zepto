@@ -198,7 +198,13 @@ Str *rt_http_date(void) {
 
 Str *today_(void) {
     i64 s, ns, y, mo, d, h, mi, sec;
+    clock_before();
     wall(&s, &ns);
+    i64 from = floordiv(s, 86400) * 86400, len = 86400;
+#ifdef ZEPTO_RUNTIME_TESTS
+    if (env_(S("ZEPTO_TEST_DAY"))) from = s, len = 1, s = s % 1000000 * 86400; // each second is another day
+#endif
+    clock_told(from * 1000, (from + len) * 1000 - 1);
     if (rec_run) rec_time(&s, &ns);
     unix_split(s, &y, &mo, &d, &h, &mi, &sec);
     return date_text(y, mo, d);

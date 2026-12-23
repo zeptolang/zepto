@@ -1242,6 +1242,25 @@ static Answer *failed_as(Coro *co, Req *q, Str *msg) {
     return err;
 }
 
+// What a route in a reader writes with eprint: kept until its run has ended, because main may have to run it again and would write it a second time.
+static struct {
+    i64 n;
+    u8 p[4096]; // who writes more leaves the route to main at once
+} said;
+
+static bool say_later(const u8 *p, i64 n) {
+    if (!rt_not_here) return false;
+    if (said.n + n > (i64)sizeof said.p) only_in_main();
+    memcpy(said.p + said.n, p, (size_t)n);
+    said.n += n;
+    return true;
+}
+
+static void run_ended(void) { // from here on it is not thrown away
+    rt_not_here = 0;
+    if (said.n) rt_write_all(2, said.p, said.n), said.n = 0;
+}
+
 static Answer *attempt_once(Coro *co, Route *r, Req *q) {
     volatile Answer *a = 0;
     TryFrame f;
@@ -1273,6 +1292,7 @@ static Answer *attempt_once(Coro *co, Route *r, Req *q) {
         }
         if (rec_run) rec_room();
         if (rt_tx_commit) got->wait = rt_tx_commit();
+        run_ended();
         a = got;
         rt_try_leave(&f);
         rt_route_frame = saved;
@@ -1282,7 +1302,9 @@ static Answer *attempt_once(Coro *co, Route *r, Req *q) {
     rt_route_frame = saved;
     rt_trace_stop = saved_stop;
     if (rt_tx_undo) rt_tx_undo();
-    return co->left ? 0 : failed_as(co, q, msg);
+    if (co->left) return 0;
+    run_ended();
+    return failed_as(co, q, msg);
 }
 
 // --- passwords are hashed beside other requests (password.h) ---
@@ -4132,7 +4154,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             bool busy = ncoros > 0;
             for (i64 i = 0; i < nconns && !busy; i++)
                 busy = conns[i]->reading || conns[i]->out.n > 0 || conns[i]->active != 0 || conns[i]->qhead != 0;
-            if (workers_n && !worker_me && workers_left()) busy = true; // they may still give a connection back
+            if (workers_n && (worker_me ? !peer_has_all(0) : workers_left())) busy = true; // what readers have read of requests for main is answered, too
             if (!busy) break;
             if (now_ns >= stop_at_ns) { // srv.Shutdown 1 s deadline expired: cancel remaining coroutines
                 stop_expired = true;

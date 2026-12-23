@@ -57,6 +57,25 @@ route POST "/clock/{id}" (id: int, looks: bool = true, work: int = 0) -> [int] {
     return [i.n, t, x]
 }
 
+// how many changes it has seen, and which day it is
+route GET "/day/{id}" (id: int) -> [str] { return [str((Item.get(id) ?? fail(404, "no such item")).n), today()] }
+route POST "/day/{id}" (id: int) -> [str] {
+    let i = Item.get(id) ?? fail(404, "no such item")
+    let day = today()
+    i.n += 1
+    return [str(i.n), day]
+}
+
+// writes a line to the log. If the clock moves meanwhile, a reader leaves the route to main
+route GET "/said" (what: str, size: int = 0, work: int = 0, fails: bool = false) -> int {
+    eprint("said", what, letter(size) * size)
+    let from = now_ms()
+    let x = 0
+    for k in range(work * 100000) { x = (x * 31 + k) % 1000003 }
+    if fails { return [from][1] }
+    return now_ms() - from + x * 0
+}
+
 // needs so many MB for a moment, and leaves them behind
 route GET "/heap/{id}" (id: int, mb: int) -> int {
     let i = Item.get(id) ?? fail(404, "no such item")

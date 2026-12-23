@@ -45,4 +45,5 @@ i64 rt_fork(void);             // 0 in the new process, or a negative errno
 bool two_sockets(i32 *s);      // two ends of one stream; no other program gets them
 void ignore_signal(i64 sig);
 void jproc_not_mine(void);     // in a process that is forked while there is one: lets go of it
+void jproc_ends(i64 i, i64 pid); // when this program has ended, however that happens, the journal process ends that one, too. i: below 64; pid 0: nobody
 #endif

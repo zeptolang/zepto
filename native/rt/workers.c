@@ -21,6 +21,7 @@ typedef struct Words { // of one process, to be read by all
     _Atomic i64 asked; // of main: how often one of them has asked
     _Atomic bool asks; // of main: it waits for what the others give back
     _Atomic bool stops; // of main: from here on readers end, and nobody takes their place
+    _Atomic i64 pid;    // of a reader, written by the template
     i64 did[DIDS];
 #ifdef ZEPTO_RUNTIME_TESTS
     u64 most;
@@ -346,10 +347,12 @@ void peer_gone(i64 i) {
     *q = (Peer){.fd = -1};
 }
 
-static void has_gone(Peer *q, i64 fd) { // the message that it came with
-    if (fd < 0) return;
-    if (rt_os == 0) sys_close(fd);
-    else fds_add(&q->sent, fd);
+static i64 has_gone(Peer *q, i64 fd) { // with the first bytes of its message, and by them the other side knows it: not when the last ones have gone. Gives -1
+    bool was = rt_reserve(true);
+    if (fd >= 0 && rt_os == 0) sys_close(fd);
+    else if (fd >= 0) fds_add(&q->sent, fd);
+    rt_reserve(was);
+    return -1;
 }
 
 void peer_send(i64 i, const Msg *m, i64 fd, const u8 *p) {
@@ -357,7 +360,8 @@ void peer_send(i64 i, const Msg *m, i64 fd, const u8 *p) {
     i64 all = (i64)sizeof *m + m->n, n = 0;
     if (m->kind == MSG_CONN) given[i]++;
     if (q->fd >= 0 && !q->first) n = send_some(q->fd, (const u8 *)m, sizeof *m, p, m->n, fd);
-    if (n == all) return has_gone(q, fd);
+    if (n > 0) fd = has_gone(q, fd);
+    if (n == all) return;
     if (q->fd < 0 || (n < 0 && !must_wait(n))) { // nobody is there: peer_read will say so
         if (fd >= 0) sys_close(fd);
         return;
@@ -374,11 +378,12 @@ void peer_send(i64 i, const Msg *m, i64 fd, const u8 *p) {
 }
 
 bool peer_waits(i64 i) { return peers[i].first != 0; }
+bool peer_has_all(i64 i) { return peers[i].fd < 0 || (!peers[i].first && !peers[i].sent.n); }
 
 void peer_flush(i64 i) {
     Peer *q = &peers[i];
     for (Out *o; (o = q->first);) {
-        i64 n = send_some(q->fd, o->b.p + o->at, o->b.n - o->at, 0, 0, o->at ? -1 : o->fd);
+        i64 n = send_some(q->fd, o->b.p + o->at, o->b.n - o->at, 0, 0, o->fd);
         if (n < 0) {
             if (!must_wait(n)) { // peer_read will say so
                 if (o->fd >= 0) sys_close(o->fd);
@@ -388,8 +393,8 @@ void peer_flush(i64 i) {
             }
             return;
         }
+        o->fd = has_gone(q, o->fd);
         if ((o->at += n) < o->b.n) continue;
-        has_gone(q, o->fd);
         if (!(q->first = o->next)) q->last = 0;
     }
 }
@@ -433,7 +438,13 @@ bool peer_next(i64 i, Msg *m, i64 *fd, const u8 **p) {
 
 void reader_gone(i64 i) { // it has died, and the template cannot say so
     view_reader_gone(i);
-    atomic_store_explicit(&words[i].conns, 0, memory_order_relaxed), atomic_store_explicit(&words[i].held, 0, memory_order_relaxed);
+    atomic_store_explicit(&words[i].conns, 1 << 30, memory_order_relaxed); // nobody waits for this one to accept
+    atomic_store_explicit(&words[i].held, 0, memory_order_relaxed);
+}
+
+void reader_alone(i64 i) { // nobody forks it again, and nobody ends it with main
+    if (peers[i].fd < 0) reader_gone(i);
+    jproc_ends(i, peers[i].fd < 0 ? 0 : words[i].pid);
 }
 
 i64 workers_reader(void) { // one without a route first: what comes to another one waits until that ends
@@ -484,12 +495,19 @@ static void close_(i64 *fd) {
     *fd = -1;
 }
 
+static bool no_reader(void) {
+    static bool said;
+    if (!said) rt_err_str(S("the system refuses the memory or the descriptors for another reader process: tried again every 0.1 s\n"));
+    said = true;
+    return false;
+}
+
 static bool fork_reader(i64 i, i64 main_fd) { // true in the reader
     i32 pair[2], life[2];
     Slot *s = &slots[i];
     s->next = rt_now() + 100000000; // if something fails here
-    if (!two_sockets(pair)) return false;
-    if (!two_sockets(life)) return sys_close(pair[0]), sys_close(pair[1]), false;
+    if (!two_sockets(pair)) return no_reader();
+    if (!two_sockets(life)) return sys_close(pair[0]), sys_close(pair[1]), no_reader();
     i64 pid = rt_fork();
     if (pid == 0) {
         for (i64 k = 0; k < workers_n; k++) close_(&slots[k].life);
@@ -497,13 +515,14 @@ static bool fork_reader(i64 i, i64 main_fd) { // true in the reader
         worker_me = i;
         rt_held = others = 0;
         rt_others = memory_look;
-        workers_run(false); // the one before may have died in a route
+        workers_run(false), workers_count(0); // the one before may have died in a route
         peers_make(1), peer_at(0, pair[1]);
         return true;
     }
     sys_close(pair[1]), sys_close(life[1]);
-    if (pid < 0) return sys_close(pair[0]), sys_close(life[0]), false;
+    if (pid < 0) return sys_close(pair[0]), sys_close(life[0]), no_reader();
     s->pid = pid, s->life = life[0], s->born = rt_now();
+    atomic_store_explicit(&words[i].pid, pid, memory_order_relaxed); // before the message
     Msg m = {.kind = MSG_READER, .who = i};
     send_some(main_fd, (const u8 *)&m, sizeof m, 0, 0, pair[0]); // a small one into an empty socket: it goes as a whole
     if (rt_os == 0) sys_close(pair[0]);
@@ -541,21 +560,22 @@ static void template_runs(i64 main_fd) { // returns in the readers
         f[0] = (Poll){(i32)main_fd, 1, 0};
         for (i64 i = 1; i < workers_n; i++) f[i] = (Poll){(i32)slots[i].life, 1, 0}; // -1 is skipped
         if (wait_for(f, workers_n, until ? (until > now ? until - now : 0) : -1) <= 0) continue;
+        if (f[0].revents) { // first of all: when main has ended, readers end too, and that is nothing for the log
+            Msg m;
+            i64 none, got = receive_some(main_fd, (u8 *)&m, sizeof m, &none);
+            if (got <= 0) { // a reader in a long route would keep the port, and the next program could not listen
+                for (i64 i = 1; i < workers_n; i++)
+                    if (slots[i].pid) sys_call(129, 37, slots[i].pid, 9, 0, 0, 0, 0);
+                sys_exit(0);
+            }
+            if (m.kind == MSG_STOP) stops = true;
+            for (i64 k = 0; m.kind == MSG_TOOK && k < m.who; k++) sys_close(fds_take(&ends));
+        }
         for (i64 i = 1; i < workers_n; i++)
             if (f[i].revents && slots[i].pid) {
                 stops |= atomic_load_explicit(&words[0].stops, memory_order_acquire); // a reader may be faster than the message to this process
                 reader_ended(i, stops);
             }
-        if (!f[0].revents) continue;
-        Msg m;
-        i64 none, got = receive_some(main_fd, (u8 *)&m, sizeof m, &none);
-        if (got <= 0) { // main has ended. A reader in a long route would keep the port, and the next program could not listen
-            for (i64 i = 1; i < workers_n; i++)
-                if (slots[i].pid) sys_call(129, 37, slots[i].pid, 9, 0, 0, 0, 0);
-            sys_exit(0);
-        }
-        if (m.kind == MSG_STOP) stops = true;
-        for (i64 k = 0; m.kind == MSG_TOOK && k < m.who; k++) sys_close(fds_take(&ends));
     }
 }
 
@@ -612,10 +632,29 @@ bool workers_left(void) {
     return false;
 }
 
+static void until_ended(i64 fd) { // until the process on the other side has. Nobody wants what it has still sent
+    u8 b[256];
+    for (i64 now, none, got, end = rt_now() + 1000000000; (now = rt_now()) < end;) {
+        got = receive_some(fd, b, sizeof b, &none);
+        if (none >= 0) sys_close(none);
+        if (got > 0 || none == LOST_FD) continue;
+        if (!would_wait(got)) return;
+        Poll f = {(i32)fd, 1, 0};
+        wait_for(&f, 1, end - now);
+    }
+}
+
 void workers_end(void) {
-    i64 st;
-    for (i64 i = 0; i < workers_n; i++) peer_gone(i); // whoever is still there ends now
+    i64 st = 0;
+    peer_gone(0); // the template ends now, and before that it ends the readers that are left
     while (sys_call(260, 7, template_pid, (i64)&st, 0, 0, 0, 0) == -E_INTR) {}
+    for (i64 i = 1; i < workers_n; i++) {
+        if (peers[i].fd >= 0 && peer_read(i)) {
+            if (st) sys_call(129, 37, words[i].pid, 9, 0, 0, 0, 0); // it has been killed itself. The reader is there, so its number is still its own
+            until_ended(peers[i].fd); // or it could still have the port
+        }
+        peer_gone(i), jproc_ends(i, 0);
+    }
 #ifdef ZEPTO_RUNTIME_TESTS
     if (env_(S("ZEPTO_TEST_COUNTS"))) rt_err_str(rt_sprintf("the tables: %d KB, and %d KB from the system\n", (i64)shared_used() >> 10, (i64)shared_held() >> 10));
     if (env_(S("ZEPTO_TEST_COUNTS")))

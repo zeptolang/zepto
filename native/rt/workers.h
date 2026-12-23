@@ -77,9 +77,11 @@ void peer_new(i64 i, i64 fd); // the socket of a MSG_READER. The reader hears th
 // Never waits: what the socket does not take is kept. fd: a descriptor (or -1); from here on it belongs to the message.
 void peer_send(i64 i, const Msg *m, i64 fd, const u8 *p);
 bool peer_waits(i64 i);      // there is something left to send
+bool peer_has_all(i64 i);    // there is not, and (macOS) no descriptor is on its way, so this process may end
 void peer_flush(i64 i);
 bool peer_read(i64 i);       // what there is. False: the other side has ended; what has come before can still be taken
 bool peer_next(i64 i, Msg *m, i64 *fd, const u8 **p); // the next whole message. p is good until the next call for a peer
 void reader_gone(i64 i);     // takes back what a dead reader held. No other one may have its number yet
+void reader_alone(i64 i);    // main: the template is dead, and this reader is there or not. Does what the template did for it
 void peer_gone(i64 i);       // closes the socket and what was on its way
 #endif

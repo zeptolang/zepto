@@ -322,7 +322,12 @@ Str *showFloat(f64 f);
 
 void rt_out_float(f64 f) { rt_out_str(showFloat(f)); }
 
-void rt_err_str(Str *s) { rt_seen = true, write_all(2, s->p, s->len); }
+bool (*rt_err_keeps)(const u8 *p, i64 n); // web.c
+
+void rt_err_str(Str *s) {
+    rt_seen = true;
+    if (!rt_err_keeps || !rt_err_keeps(s->p, s->len)) write_all(2, s->p, s->len);
+}
 
 Str *showInt(i64 v) {
     if ((u64)v < 100) {

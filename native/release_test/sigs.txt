@@ -198,6 +198,7 @@ journal_warn_edited	void	ptr	nounwind
 journal_why	ptr		nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)
 journal_write	i64	ptr	nounwind
 jproc_done	i64	ptr,ptr,ptr	nofree norecurse nounwind memory(readwrite, inaccessiblemem: none)
+jproc_ends	void	i64,i64	nofree norecurse nounwind willreturn memory(readwrite, inaccessiblemem: none)
 jproc_fd	i64		nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)
 jproc_forget	void		nofree norecurse nosync nounwind memory(readwrite, argmem: none, inaccessiblemem: none)
 jproc_go	void	i64	nounwind
@@ -339,6 +340,7 @@ parts_share	ptr	ptr,ptr	nounwind
 peer_fd	i64	i64	nofree norecurse nosync nounwind willreturn memory(read, inaccessiblemem: none)
 peer_flush	void	i64	nounwind
 peer_gone	void	i64	nounwind
+peer_has_all	i1	i64	nofree norecurse nosync nounwind willreturn memory(read, inaccessiblemem: none)
 peer_new	void	i64,i64	nounwind
 peer_next	i1	i64,ptr,ptr,ptr	nounwind
 peer_read	i1	i64	nounwind
@@ -374,6 +376,7 @@ read_file	ptr	ptr	nounwind
 read_line_	ptr		nounwind
 read_lines_	ptr		nounwind
 read_type	ptr	ptr	nounwind
+reader_alone	void	i64	nounwind
 reader_gone	void	i64	nounwind
 rec_again	void		nounwind
 rec_answer	void	i64,i64,ptr	nounwind

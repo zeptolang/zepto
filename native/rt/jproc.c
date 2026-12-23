@@ -37,6 +37,7 @@ typedef struct Shared {
     i64 sync;                               // it was the fsync
     __attribute__((aligned(128))) i64 server_asleep;
     __attribute__((aligned(128))) i64 process_asleep;
+    i64 orphans[64];                         // the server: processes that this one ends when the server has ended
     char path[8192];
     __attribute__((aligned(128))) u8 ring[RING];
 } Shared;
@@ -146,7 +147,11 @@ static _Noreturn void process(void) {
         if (file_of(w) == file && (error || place_of(w) <= done)) {
             u8 b[64];
             i64 n = sys_read(P.bell, b, sizeof b);
-            if (n <= 0 && n != -E_INTR) sys_exit(0); // the server has ended
+            if (n <= 0 && n != -E_INTR) { // the server has ended
+                for (i64 i = 0; i < 64; i++)
+                    if (get(&J->orphans[i])) sys_call(129, 37, J->orphans[i], 9, 0, 0, 0, 0);
+                sys_exit(0);
+            }
         }
         set(&J->process_asleep, 0);
     }
@@ -261,6 +266,10 @@ static i64 on_disk(void) {
 }
 
 i64 jproc_fd(void) { return P.pid ? P.bell : -1; }
+
+void jproc_ends(i64 i, i64 pid) {
+    if (J) set(&J->orphans[i], pid);
+}
 
 // The process has died (kill -9, no memory, or it could not open the file). What it has not confirmed is still in the ring.
 static void take_over(void) {

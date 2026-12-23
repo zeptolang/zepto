@@ -83,5 +83,19 @@ try "main hears signals only after the fork" first_ones web.c '    sigs(); // be
     workers_start(beside_main);' '    workers_start(beside_main);
     if (!worker_me) sigs();'
 try "a read without memory for its answer loses the connection" large_waits web.c 'if (msg && !view_direct) fail(msg);' 'if (msg) fail(msg);'
+try "the stop: a reader ends before main has all that it has read" stop_behind web.c '(worker_me ? !peer_has_all(0) : workers_left())' '(!worker_me && workers_left())'
+try "the stop: main closes the connections that readers give it" stop_behind webwork.h 'c->reading = c->body_wait = true;' ';'
+try "nobody ends the readers when their template is dead" template_first workers.c 'if (st) sys_call(129, 37, words[i].pid, 9, 0, 0, 0, 0);' ''
+try "the journal process lets them live on after main" template_first jproc.c 'if (get(&J->orphans[i])) sys_call(' 'if (0) sys_call('
+try "main waits for readers that are dead to take a connection" template_first workers.c '1 << 30, memory_order_relaxed); // nobody' '0, memory_order_relaxed); // nobody'
+try "the log tells of readers that end with main" template_first workers.c '        if (f[0].revents) { // first' '        for (i64 i = 1; i < workers_n; i++) if (f[i].revents && slots[i].pid) reader_ended(i, stops);
+        if (f[0].revents) { // first'
+try "a reader writes to the log at once" logged core.c 'if (!rt_err_keeps || !rt_err_keeps(s->p, s->len)) write_all' 'write_all'
+try "what a run has written that is thrown away goes to the log" logged webwork.h '    said.n = 0;' ''
+try "the error stands before what the route has written" logged web.c '    run_ended();
+    return failed_as(co, q, msg);' '    Answer *err = failed_as(co, q, msg);
+    run_ended();
+    return err;'
+try "the day follows no rule" days misc.c '    clock_told(from * 1000, (from + len) * 1000 - 1);' '    (void)from, (void)len;'
 seq "$n" | xargs -P "${JOBS:-3}" -n 1 sh tests/workers/read_broken.sh "$zc" one "$t" > "$t/found"
 sort "$t/found"; [ $bad = 0 ] && [ "$(grep -c "^caught: " "$t/found")" = "$n" ] && echo "ALL $n CAUGHT" || { echo "SOME NOT CAUGHT"; exit 1; }

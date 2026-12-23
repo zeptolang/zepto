@@ -2,6 +2,7 @@
 // from one process to another. Included by web.c before web_serve.
 
 void rt_err_str(Str *s);
+extern bool (*rt_err_keeps)(const u8 *p, i64 n); // core.c: true if what goes to the log is kept for now
 static i64 turn_events; // how much there was to do in this turn of the loop
 
 // Watches the socket to another process.
@@ -26,8 +27,9 @@ static void poll_peers(void) { // what could not be sent whole goes on when ther
         if (peer_fd(i) >= 0 && peer_waits(i)) poll_peer(i, false);
 }
 
-// The run goes on in main, from its start. Nobody has seen anything of this one, because a reader's routes change nothing.
+// The run goes on in main, from its start. Nobody has seen anything of this one: a reader's routes change nothing, and what they write is kept.
 static _Noreturn void web_not_here(bool room) {
+    said.n = 0;
     coro_cur->left = coro_cur->not_here = true, coro_cur->no_room = room;
     leave_route();
 }
@@ -99,6 +101,7 @@ static void conn_filled(void *p) {
     const Msg *m = taken_now.m;
     c->served = m->served, c->t0 = m->t0;
     c->last_post = m->flags & CONN_POSTED, c->must = m->flags & CONN_MUST, c->no_room = m->flags & CONN_ROOM;
+    c->reading = c->body_wait = true; // the head of its request has come, so it is answered also when the service stops
     buf_add(&c->in, taken_now.p, m->n);
 }
 
@@ -141,8 +144,7 @@ static void on_peer(i64 i, bool writes) {
     if (worker_me) sys_exit(0); // main has ended
     peer_gone(i); // a reader: the template starts another one, and takes back what this one held
     if (i == 0 && !shutting) rt_err_str(S("the process that starts readers has ended: none of them is replaced from here on\n"));
-    for (i64 k = 1; peer_fd(0) < 0 && k < workers_n; k++) // without it that is left to main
-        if (peer_fd(k) < 0) reader_gone(k);
+    for (i64 k = 1; peer_fd(0) < 0 && k < workers_n; k++) reader_alone(k);
 }
 
 // In each process that serves beside main, first of all.
@@ -153,4 +155,5 @@ static void beside_main(void) {
     rt_data_sync = 0, rt_data_lost = 0, rt_data_in_doubt = 0, rt_data_losses = 0, rt_data_fd = 0;
     rt_data_rest = 0, rt_data_news = 0, rt_data_settle = 0, rt_data_close = 0;
     neverys = 0;
+    rt_err_keeps = say_later;
 }

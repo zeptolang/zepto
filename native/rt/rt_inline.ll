@@ -21,7 +21,7 @@
 ;;%struct.Str
 %struct.Str = type { i64, ptr }
 ;;%struct.Words
-%struct.Words = type { i64, i64, i64, i64, i64, i64, i8, i8, [3 x i64], [48 x i8], i64, [120 x i8] }
+%struct.Words = type { i64, i64, i64, i64, i64, i64, i8, i8, i64, [3 x i64], [40 x i8], i64, [120 x i8] }
 ;;@J
 @J = external hidden global [8 x i8], align 8
 ;;@P
@@ -1514,6 +1514,21 @@ define available_externally hidden ptr @journal_why() nofree norecurse nosync  w
 declare hidden i64 @journal_write(ptr readonly) nounwind
 ;;@jproc_done
 declare hidden i64 @jproc_done(ptr writeonly, ptr writeonly, ptr writeonly) nofree norecurse nounwind
+;;@jproc_ends @J
+define available_externally hidden void @jproc_ends(i64 %0, i64 %1) nofree norecurse  willreturn #0 {
+  %3 = load ptr, ptr @J, align 8
+  %4 = icmp eq ptr %3, null
+  br i1 %4, label %8, label %5
+
+5:                                                ; preds = %2
+  %6 = getelementptr inbounds i8, ptr %3, i64 392
+  %7 = getelementptr inbounds i64, ptr %6, i64 %0
+  store atomic i64 %1, ptr %7 release, align 8
+  br label %8
+
+8:                                                ; preds = %5, %2
+  ret void
+}
 ;;@jproc_fd @P
 define available_externally hidden i64 @jproc_fd() nofree norecurse nosync  willreturn #0 {
   %1 = load i64, ptr @P, align 8
@@ -2174,6 +2189,30 @@ define available_externally hidden i64 @peer_fd(i64 %0) nofree norecurse nosync 
 declare hidden void @peer_flush(i64) nounwind
 ;;@peer_gone
 declare hidden void @peer_gone(i64) nounwind
+;;@peer_has_all %struct.Peer @peers
+define available_externally hidden i1 @peer_has_all(i64 %0) nofree norecurse nosync  willreturn #0 {
+  %2 = load ptr, ptr @peers, align 8
+  %3 = getelementptr inbounds %struct.Peer, ptr %2, i64 %0
+  %4 = load i64, ptr %3, align 8
+  %5 = icmp slt i64 %4, 0
+  br i1 %5, label %14, label %6
+
+6:                                                ; preds = %1
+  %7 = getelementptr inbounds i8, ptr %3, i64 8
+  %8 = load ptr, ptr %7, align 8
+  %9 = icmp eq ptr %8, null
+  br i1 %9, label %10, label %14
+
+10:                                               ; preds = %6
+  %11 = getelementptr inbounds i8, ptr %3, i64 32
+  %12 = load i64, ptr %11, align 8
+  %13 = icmp eq i64 %12, 0
+  br label %14
+
+14:                                               ; preds = %10, %6, %1
+  %15 = phi i1 [ true, %1 ], [ false, %6 ], [ %13, %10 ]
+  ret i1 %15
+}
 ;;@peer_new
 declare hidden void @peer_new(i64, i64) nounwind
 ;;@peer_next
@@ -2325,12 +2364,45 @@ declare hidden ptr @read_lines_() nounwind
 declare hidden ptr @read_type(ptr) nounwind
 ;;@reader
 @reader = external hidden global [8 x i8], align 8
+;;@reader_alone %struct.Peer %struct.Words @jproc_ends @peers @view_reader_gone @words
+define available_externally hidden void @reader_alone(i64 %0) #0 {
+  %2 = load ptr, ptr @peers, align 8
+  %3 = getelementptr inbounds %struct.Peer, ptr %2, i64 %0
+  %4 = load i64, ptr %3, align 8
+  %5 = icmp slt i64 %4, 0
+  br i1 %5, label %6, label %14
+
+6:                                                ; preds = %1
+  call void @view_reader_gone(i64 %0) nobuiltin nomerge nounwind
+  %7 = load ptr, ptr @words, align 8
+  %8 = getelementptr inbounds %struct.Words, ptr %7, i64 %0
+  store atomic i64 1073741824, ptr %8 monotonic, align 128
+  %9 = getelementptr inbounds i8, ptr %8, i64 16
+  store atomic i64 0, ptr %9 monotonic, align 16
+  %10 = load ptr, ptr @peers, align 8
+  %11 = getelementptr inbounds %struct.Peer, ptr %10, i64 %0
+  %12 = load i64, ptr %11, align 8
+  %13 = icmp slt i64 %12, 0
+  br i1 %13, label %19, label %14
+
+14:                                               ; preds = %6, %1
+  %15 = load ptr, ptr @words, align 8
+  %16 = getelementptr inbounds %struct.Words, ptr %15, i64 %0
+  %17 = getelementptr inbounds i8, ptr %16, i64 56
+  %18 = load atomic i64, ptr %17 seq_cst, align 8
+  br label %19
+
+19:                                               ; preds = %14, %6
+  %20 = phi i64 [ %18, %14 ], [ 0, %6 ]
+  call void @jproc_ends(i64 %0, i64 %20) nobuiltin nomerge nounwind
+  ret void
+}
 ;;@reader_gone %struct.Words @view_reader_gone @words
 define available_externally hidden void @reader_gone(i64 %0) #0 {
   call void @view_reader_gone(i64 %0) nobuiltin nomerge nounwind
   %2 = load ptr, ptr @words, align 8
   %3 = getelementptr inbounds %struct.Words, ptr %2, i64 %0
-  store atomic i64 0, ptr %3 monotonic, align 128
+  store atomic i64 1073741824, ptr %3 monotonic, align 128
   %4 = getelementptr inbounds i8, ptr %3, i64 16
   store atomic i64 0, ptr %4 monotonic, align 16
   ret void
@@ -5110,7 +5182,7 @@ define available_externally hidden void @workers_did(i64 %0) nofree norecurse no
   %2 = load ptr, ptr @words, align 8
   %3 = load i64, ptr @worker_me, align 8
   %4 = getelementptr inbounds %struct.Words, ptr %2, i64 %3
-  %5 = getelementptr inbounds i8, ptr %4, i64 56
+  %5 = getelementptr inbounds i8, ptr %4, i64 64
   %6 = getelementptr inbounds i64, ptr %5, i64 %0
   %7 = load i64, ptr %6, align 8
   %8 = add i64 %7, 1

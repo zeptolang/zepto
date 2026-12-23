@@ -606,6 +606,74 @@ def stop_slow(exe, test, w):
         check(good, "the short one has its answer", a, f"{took:.2f} s"); check(took < most, f"{'beside a long one' if long else 'with only the short one'} the stop took {took:.2f} s"); return took
     return f"stopped after {one_of(True, 3):.2f} s, with only the short route after {one_of(False, .9):.2f} s"
 
+def stop_behind(exe, test, w):
+    """SIGTERM while main is in a route. Many requests for main have come before it, more than a socket between two processes takes: all of them get their answers, and what is told is there after the next start."""
+    s = Server(test, folder("sb"), w); s.add("one"); t = time.time(); s.ask("POST", "/clock/1?work=300", {}); work = int(300 * .6 / (time.time() - t)) + 1; n = 200; pad = "t" * (20000 if LINUX else 600); head = {"Content-Type": "application/json"}
+    first = s.conn(); cs = [s.conn() for _ in range(n)]; [s.ask("GET", "/n/1", None, c) for c in [first, *cs]]; first.request("POST", f"/clock/1?work={work}", "{}", head); time.sleep(.1)
+    for i, c in enumerate(cs): c.request("POST", "/items", json.dumps({"key": f"k{i}", "text": pad}), head)
+    time.sleep(.3); s.p.send_signal(signal.SIGTERM)
+    def answer(c):
+        try: return c.getresponse().status
+        except (OSError, http.client.HTTPException) as e: return type(e).__name__
+    a = answer(first); got = [answer(c) for c in cs]; took = time.time(); check(s.p.wait(20) == 0, "exit code after SIGTERM", s.said()); s.gone(); check(a == 200 and got.count(201) == n, f"{got.count(201)} of {n} requests that came before SIGTERM are answered", a, sorted(set(map(str, got))))
+    s = Server(test, s.folder, w); there = s.items(); check(all(f"k{i}" in there for i, x in enumerate(got) if x == 201), "what was told is there after the next start"); s.stop()
+    # one after the other on the same connection: the first one in a reader, the second one for main
+    if w: s = Server(test, folder("sb"), w); s.add("one"); t = time.time(); s.ask("GET", "/slow/1?millions=20"); m = int(20 * .3 / (time.time() - t)) + 1; c = socket.create_connection(("127.0.0.1", s.port), timeout=20); c.sendall(f"GET /slow/1?millions={m} HTTP/1.1\r\nHost: x\r\n\r\nPOST /clock/1 HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n".encode()); time.sleep(.1); s.stop(); b = until_end(c); check(b is not None and b.count(b"HTTP/1.1 200") == 2, "two on one connection are answered", b)
+    return f"{n} answered"
+
+def until_end(c): # all that comes until the server closes the connection; None: it does not
+    out = b""
+    try:
+        while b := c.recv(1 << 16): out += b
+        return out
+    except TimeoutError: return None
+
+def large_heads(exe, test, w):
+    """A request whose head does not fit into a socket between two processes, on a connection that ends with it. The client sees the end, and so do those who come later."""
+    s = Server(test, folder("lh"), w); s.add("one"); ends = {}
+    for what, size, n in (("small", 100, 10), ("large", 40000, 12), ("small, later", 100, 20), ("very large", 400000, 6), ("small, at the end", 100, 20)):
+        def one(k):
+            with socket.create_connection(("127.0.0.1", s.port), timeout=3) as c: c.sendall(b"POST /clock/1 HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: 0\r\nX-Pad: " + b"p" * size + b"\r\n\r\n"); return until_end(c)
+        a = at_once(n, one); good = sum(isinstance(x, bytes) and x.startswith(b"HTTP/1.1 200") for x in a); check(good == n, f"{what}: {good} of {n} see their answer and the end of the connection", [x for x in a if not isinstance(x, bytes)][:2])
+    s.stop()
+
+def logged(exe, test, w):
+    """What a route writes to the log is there once, also if a reader has left it to main, and before the error with which it ends."""
+    s = Server(test, folder("lg"), w, ZEPTO_TEST_COUNTS=1); n = 30
+    a = [s.ask("GET", f"/said?what=a{k}.&work={k % 3 * 3}") for k in range(n)] + [s.ask("GET", f"/said?what=b{k}.&size={(3000, 5000, 70000)[k % 3]}") for k in range(n)] + [s.ask("GET", f"/said?what=c{k}.&fails=true&work={k % 2 * 3}") for k in range(n)]
+    check([x[0] for x in a] == [200] * 2 * n + [500] * n, "answers", {x[0] for x in a}); s.stop(); text = s.said(); count = {f"{x}{k}": text.count(f"said {x}{k}. ") for x in "abc" for k in range(n)}; check(set(count.values()) == {1}, "each line is there once", {k: v for k, v in count.items() if v != 1})
+    lines = text.split("\n"); wrong = [k for k in range(n) if "GET /said" not in lines[next(i for i, l in enumerate(lines) if l.startswith(f"said c{k}.")) + 1]]; check(not wrong, "the error stands behind what the route has written", wrong[:3], text[-600:])
+    if w > 1: left = sum(int(x) for x in re.findall(r"process [1-9]\d*: .*?left (\d+)", text)); check(left >= 5, "this is no test: readers have left only", left, "routes"); return f"{left} left to main"
+
+def days(exe, test, w):
+    """Nobody who has not seen a change tells a later day than this change has. (Here each second is another day.)"""
+    if w < 2: return
+    s = Server(test, folder("dy"), w, ZEPTO_TEST_SYNC_MS=50, ZEPTO_TEST_DAY=1); s.add("one"); end = time.time() + 3; told = {}; reads = []
+    def one(k):
+        c = s.conn()
+        while time.time() < end: n, day = json.loads(s.ask(*(("GET", "/day/1", None) if k else ("POST", "/day/1", {})), c)[1]); reads.append((int(n), day)) if k else told.update({int(n): day})
+    a = at_once(6, one); s.stop(); wrong = [r for r in reads if r[1] > told.get(r[0] + 1, "9")]; check(a == [None] * 6 and len(told) > 5 and len(reads) > 200 and not wrong, f"{len(wrong)} of {len(reads)} beside {len(told)} changes tell a day that is too late", wrong[:2], [x for x in a if x][:1])
+    return f"{len(told)} changes, {len(reads)} reads"
+
+def template_first(exe, test, w):
+    """The process that starts readers is killed, and then the program ends. Nobody is left over, also not in a long route, and the port is free."""
+    if w < 2: return
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        s = Server(test, folder("tf"), w); s.add("one"); os.kill(s.kids[1], signal.SIGKILL); time.sleep(.2); check("the process that starts readers has ended" in s.said(), "main says so", s.said())
+        ts = [threading.Thread(target=lambda: at_once(1, lambda _: s.ask("GET", "/slow/1?millions=1000000"))) for _ in range(2 * w)]; [t.start() for t in ts]; time.sleep(.3); s.p.send_signal(sig); s.p.wait(20); t = time.time()
+        while time.time() < t + 5:
+            with socket.socket() as c:
+                c.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                try: c.bind(("127.0.0.1", s.port)); c.listen(); break
+                except OSError: time.sleep(.005)
+        took = time.time() - t; s.gone(); [t.join() for t in ts]; check(took < (.1 if sig == signal.SIGTERM else 1), f"after {sig.name} the port is free after {took:.2f} s"); s = Server(test, s.folder, w); check(s.ask("GET", "/n/1") == (200, "0"), "the next start"); s.stop()
+    s = Server(test, folder("tf"), w); s.add("one") # all of them are gone: main does not wait for one of them to take a new connection
+    def many(): t = time.time(); [s.ask("GET", "/n/1") for _ in range(200)]; return time.time() - t
+    before = min(many() for _ in range(3)); os.kill(s.kids[1], signal.SIGKILL); [os.kill(k, signal.SIGKILL) for k in s.kids[2:]]; time.sleep(.2); after = min(many() for _ in range(3)); check(after < 3 * before, f"200 connections took {before:.2f} s, and {after:.2f} s without readers"); s.stop(); shown = f"200 connections: {before:.2f} s, without readers {after:.2f} s"
+    for _ in range(12): # killed as soon as it answers: that readers end then is nothing for the log
+        s = Server(test, folder("tf"), w); s.kill(); s.gone(); check("reader process" not in s.said(), "the log after kill -9", s.said())
+    return shown
+
 def chunked(f):
     n = 0
     while size := int(f.readline(), 16): n += len(f.read(size)); f.readline()
@@ -702,7 +770,7 @@ try:
     cpu = "arm64" if platform.machine() in ("arm64", "aarch64") else "amd64"; exes = []
     for rt, name in ((RT, "service"), (RT_TEST, "service-test")):
         exes.append(f"{BOX}/{name}"); subprocess.run([ZC, "build", HERE + "/service.zepto", "-o", exes[-1], "--target", f"{'linux' if LINUX else 'darwin'}/{cpu}", "--rt", rt, "--tls", os.path.dirname(RT) + "/tls_arm64.elf"], check=True)
-    for f in (order, failing, once, twice, big_lines, piles, bell, gone, full, closed, mixed, no_line, rewritten, stopped, journal_killed, server_killed, in_turn, full_pipe, few_files, clocks, tokens, stop_slow, first_ones, limited, starved, asked, main_gives, emptied, streams_hold, large_waits, serve_twice, slow_holds, held, main_killed, template_killed, readers_killed):
+    for f in (order, failing, once, twice, big_lines, piles, bell, gone, full, closed, mixed, no_line, rewritten, stopped, journal_killed, server_killed, in_turn, full_pipe, few_files, clocks, tokens, days, logged, large_heads, stop_slow, stop_behind, template_first, first_ones, limited, starved, asked, main_gives, emptied, streams_hold, large_waits, serve_twice, slow_holds, held, main_killed, template_killed, readers_killed):
         if ONLY and f.__name__ != ONLY: continue
         for w in (MANY, 0):
             t = time.time(); n = len(bad)

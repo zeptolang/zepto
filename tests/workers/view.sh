@@ -22,11 +22,11 @@ echo 'void nowhere_away(void) { if (failed) memset(to_write(area->nowhere), 0xDD
 sed -i 's/^static bool sound(Space \*s) { /void nowhere_away(void);\n&nowhere_away(); /' "$t/view.c"
 grep -q '{ nowhere_away(); return' "$t/view.c"
 # a collection forgets own rows, so none may come while a tree is being changed
-sed -i 's/^    void \*p = rt_gc_dead ? .*$/    in_take = true;\n&\n    in_take = false;/; s/^static void \*take(Space \*s, u64 size) {$/bool in_take;\n&/; s/^    void \*p = store_alloc(size);.*$/    in_take = true;\n&\n    in_take = false;/' "$t/index.c"
-[ "$(grep -c 'in_take = ' "$t/index.c")" = 2 ]
+sed -i 's/^    void \*p = rt_gc_dead ? .*$/    in_take = true;\n&\n    in_take = false;/; s/^static void \*take(Space \*s, u64 size) {$/bool in_take;\n&/; s/^    void \*p = store_alloc(size);.*$/    in_take = true;\n&\n    in_take = false;/' "$t/vindex.c"
+[ "$(grep -c 'in_take = ' "$t/vindex.c")" = 2 ]
 sed -i 's/^static void forget_dead(void) {$/extern bool in_take;\nvoid view_halt(void);\n&\n    if (in_take) view_halt();/' "$t/view.c"
 grep -q 'if (in_take) view_halt' "$t/view.c"
-echo 'void spare_away(void) { if (nspare) store_free(spare[--nspare]); }' >> "$t/index.c"
+echo 'void spare_away(void) { if (nspare) store_free(spare[--nspare]); }' >> "$t/vindex.c"
 sed -i 's/^    tx.no++;$/&\n    void hurt_from_here(void);\n    hurt_from_here();/' "$t/table.c"
 grep -q 'hurt_from_here();' "$t/table.c"
 sed -i 's/used - unshared > (rt_limit .* 8 << 20))/used - unshared > 2000)/' "$t/table.c" # what is read goes over a few rows at a time

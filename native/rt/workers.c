@@ -536,13 +536,13 @@ void workers_hello(void) {
 
 // --- the template ---
 
-typedef struct Slot {
+typedef struct Seat {
     i64 pid;
     i64 life; // a socket whose other end the reader has: it closes when the reader ends, however that happens
     i64 born, next; // not to be forked again before this time
     i64 quick; // how many in this place, one after the other, ended within a second
-} Slot;
-static Slot slots[WORKERS_MOST];
+} Seat;
+static Seat slots[WORKERS_MOST];
 static Fds ends; // main's ends of the sockets to the readers, until main has them (macOS)
 
 static void close_(i64 *fd) {
@@ -559,7 +559,7 @@ static bool no_reader(void) {
 
 static bool fork_reader(i64 i, i64 main_fd) { // true in the reader
     i32 pair[2], life[2];
-    Slot *s = &slots[i];
+    Seat *s = &slots[i];
     s->next = rt_now() + 100000000; // if something fails here
     if (!two_sockets(pair)) return no_reader();
     if (!two_sockets(life)) return sys_close(pair[0]), sys_close(pair[1]), no_reader();
@@ -588,7 +588,7 @@ static bool fork_reader(i64 i, i64 main_fd) { // true in the reader
 
 static void reader_ended(i64 i, bool stops) {
     i64 st = 0, now = rt_now();
-    Slot *s = &slots[i];
+    Seat *s = &slots[i];
     jproc_ends(i, 0); // before anybody else can have its number
     while (sys_call(260, 7, s->pid, (i64)&st, 0, 0, 0, 0) == -E_INTR) {} // wait4
     close_(&s->life);
@@ -604,7 +604,7 @@ static void reader_ended(i64 i, bool stops) {
 
 static void template_runs(i64 main_fd) { // returns in the readers
     bool stops = false;
-    for (i64 i = 0; i < workers_n; i++) slots[i] = (Slot){.life = -1};
+    for (i64 i = 0; i < workers_n; i++) slots[i] = (Seat){.life = -1};
     for (;;) {
         i64 now = rt_now(), until = 0, alive = 0;
         for (i64 i = 1; i < workers_n; i++) {

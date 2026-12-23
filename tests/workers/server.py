@@ -589,7 +589,7 @@ def serve_twice(exe, test, w):
     s = Server.__new__(Server); s.port, s.p = port, p; servers.append(s); kids = []
     for go in (1, 2):
         end = time.time() + 20; up = None
-        while time.time() < end and not up:
+        while time.time() < end and (not up or json.loads(up[1])[0] < go): # in the first moment after the signal the first one may still answer
             try: up = s.ask("GET", "/which")
             except (OSError, http.client.HTTPException): time.sleep(.005)
         check(up and json.loads(up[1]) == [go, 0, go - 1], f"{w}: what a route sees of the globals, service {go}", up); now = s.family(w); check(len(now) == (0 if not w else 1 if w == 1 else w + 1) and not any(alive(k) for k in kids), f"{w}: only the processes of service {go}", now, kids); kids += now

@@ -37,7 +37,7 @@ static void keep_check(void) {
 }
 
 // One in HURT requests for memory finds none; or the one that the first number in the file HURT_AT counts down to, and as many as the second one says. The third one takes a spare
-// node (index.c) away at the end of each transaction.
+// node (vindex.c) away at the end of each transaction.
 Str *env_(Str *name);
 i64 strToInt(Str *s);
 void spare_away(void);
@@ -103,22 +103,23 @@ static void view_check(void) {
         byid_scan(&each, &p->rows, INT64_MIN);
         for (Row r; (r = (Row)byid_next(&each));)
             for (i64 c = 1; c < t->d->ncols; c++) mine += far(t, r, c) != 0;
-        if (t->rows.top != p->rows.top || t->rows.prefix != p->rows.prefix || t->rows.shift != p->rows.shift) view_wrong("the view is not the version", t, 0);
+        if (t->rows.tree.top != p->rows.top || t->rows.tree.prefix != p->rows.prefix || t->rows.tree.shift != p->rows.shift) view_wrong("the view is not the version", t, 0);
         for (i64 c = 0; c < t->d->ncols; c++) {
             Index *x = t->index[c];
             if (x && (!p->by[c].there || x->ids != p->by[c].ids || x->mixed != p->by[c].mixed)) view_wrong("an index is not that of the version", t, c);
             if (!p->by[c].there) continue;
             if (byval_check(p->by[c].ids, &ids, &nodes)) view_wrong(byval_check(p->by[c].ids, &ids, &nodes), t, c);
             mine += (u64)nodes;
-            Index y = {type_of(t, c), c, (Ids *)&p->rows, p->by[c].ids, p->by[c].mixed};
+            Index y = {.d = type_of(t, c), .col = c, .rows = (ById *)&p->rows, .ids = p->by[c].ids, .mixed = p->by[c].mixed};
             ByIdScan all;
             byid_scan(&all, &p->rows, INT64_MIN);
             for (Row r; (r = (Row)byid_next(&all));) {
                 if (!reflexive(y.d, r[c])) continue;
+                Rows rows;
                 Walk w;
                 bool found = false;
-                walk(&w, index_rows(&y, r[c]));
-                for (Row o; w.rows.n && !found && (o = walk_next(&w));) found = o == r;
+                index_rows(&y, r[c], &rows), walk(&w, &rows);
+                for (Row o; rows.n && !found && (o = walk_next(&w));) found = o == r;
                 if (!found) view_wrong("a row is not in its index", t, (i64)r[0]);
                 ids--;
             }

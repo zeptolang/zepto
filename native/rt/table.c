@@ -281,18 +281,22 @@ bool tables_in_test;
 // With several workers the trees also show rows that lie in the shared memory (view.h): the program gets a row of this worker for
 // such a one, but to look at it that is not needed. There the first of two values that are compared must be the one in the row:
 // looking up in a map writes into it.
-static Row shown(Table *t, i64 id) { return id > t->last ? 0 : ids_get(&t->rows, id); }
+static inline Row shown(Table *t, i64 id) { return id > t->last ? 0 : ids_get(&t->rows, id); }
 
 static Rec *changes(void);
 
-static Row own(Table *t, Row r) {
-    if (!view_on || !r || !is_shared(r)) return r;
+static __attribute__((noinline)) Row own_of_view(Table *t, Row r) {
+    if (!r || !is_shared(r)) return r;
     if (view_direct && !t->v.maps) return r;
     if (!(r = view_own(t, r))) rt_no_memory();
     return r;
 }
 
-static Row by_id(Table *t, i64 id) { return own(t, shown(t, id)); }
+static inline Row own(Table *t, Row r) { return UNLIKELY(view_on) ? own_of_view(t, r) : r; }
+
+static __attribute__((noinline)) Row by_id_of_view(Table *t, i64 id) { return own_of_view(t, shown(t, id)); }
+
+static inline Row by_id(Table *t, i64 id) { return UNLIKELY(view_on) ? by_id_of_view(t, id) : shown(t, id); }
 
 static bool same_value(Table *t, const u64 *a, const u64 *b, i64 c) { return rt_eq(field_desc(t->d->row, c), a[c], b[c]); }
 
@@ -357,9 +361,7 @@ static Index *index_of(Table *t, i64 col) {
     if (view_on) return t->index[col] = view_index(t, col, changes());
     Index *x = index_new(field_desc(t->d->row, col), col, &t->rows);
     if (!x) return 0;
-    ByIdScan all;
-    byid_scan(&all, &t->rows, INT64_MIN);
-    for (Row r; (r = (Row)byid_next(&all));)
+    for (Row r = 0; (r = ids_after(&t->rows, r ? (i64)r[0] : 0, !r));)
         if (!index_add(x, filed(r, col), r)) {
             index_free(x);
             return 0;
@@ -371,11 +373,12 @@ static Index *index_of(Table *t, i64 col) {
 static bool rows_with(Table *t, i64 col, u64 v, Rows *out) {
     if (col == 0) {
         Row r = shown(t, (i64)v);
-        *out = (Rows){.n = r != 0, .first = r};
+        out->n = r != 0, out->ref = (u64)r;
+        if (UNLIKELY(view_on)) *out = (Rows){r != 0, {(u64)r}, 0, 0, 0};
         return true;
     }
     Index *x = index_of(t, col);
-    if (x) *out = index_rows(x, v);
+    if (x) index_rows(x, v, out);
     return x != 0;
 }
 
@@ -947,7 +950,7 @@ static Wrong conflict(Table *t, Row r) {
         if (!(t->d->cols[c].flags & COL_UNIQUE)) continue;
         if (!rows_with(t, c, r[c], &rows)) return (Wrong){.what = NO_MEMORY};
         Walk w;
-        walk(&w, rows);
+        walk(&w, &rows);
         for (Row o; rows.n && (o = walk_next(&w));)
             if (o != r) return (Wrong){.what = TAKEN, .col = c};
     }
@@ -956,11 +959,11 @@ static Wrong conflict(Table *t, Row r) {
         Rows few = {0}; // the shortest list of rows that have one of the values
         for (i64 i = 1; i <= set[0]; i++) {
             if (!rows_with(t, set[i], r[set[i]], &rows)) return (Wrong){.what = NO_MEMORY};
-            if (i == 1 || rows.n < few.n) few = rows;
+            if (i == 1 || rows.n < few.n) rows_put(&few, &rows);
             if (rows.n == 0) break;
         }
         Walk w;
-        walk(&w, few);
+        walk(&w, &few);
         for (Row o; few.n && (o = walk_next(&w));) {
             bool same = o != r;
             for (i64 j = 1; j <= set[0] && same; j++) same = same_value(t, o, r, set[j]);
@@ -999,13 +1002,13 @@ static Wrong check_row(Table *t, Row r) {
 static Table *ready(TableDecl *d) {
     if (program->serves && !data_is_open && !tables_in_test && !rt_in_test)
         failf("table `%s` is used before serve() has read the stored rows, so it would look empty: use tables in routes, and write a `migrate` to change stored rows at the start", d->name);
-    if (view_lame) rt_no_memory();
+    if (UNLIKELY(view_on) && view_lame) rt_no_memory();
     return d->table;
 }
 
 static Table *alive(TableDecl *d, Row r) {
     Table *t = d->table;
-    if (view_lame) rt_no_memory();
+    if (UNLIKELY(view_on) && view_lame) rt_no_memory();
     if (by_id(t, (i64)r[0]) != r) failf("this row of %s was deleted", d->name);
     return t;
 }
@@ -1264,7 +1267,7 @@ void table_delete(TableDecl *d, Row r) {
             if (!q->cascade) continue;
             if (!(ok = referring(q, k->r, &rows))) break;
             Walk w;
-            walk(&w, rows);
+            walk(&w, &rows);
             for (Row o; ok && rows.n && (o = walk_next(&w));) {
                 if (view_on && is_shared(o) && !(o = view_own(q->from, o))) ok = false; // own() would leave marks behind
                 else if (!REC(o) || !REC(o)->doomed) ok = doom(&all, q->from, o);
@@ -1277,7 +1280,7 @@ void table_delete(TableDecl *d, Row r) {
             if (q->cascade) continue;
             if (!(ok = referring(q, k->r, &rows))) break;
             Walk w;
-            walk(&w, rows);
+            walk(&w, &rows);
             for (Row o; ok && rows.n && (o = walk_next(&w));) {
                 if (view_on && is_shared(o) && !(o = view_own(q->from, o))) ok = false;
                 if (!ok || (REC(o) && REC(o)->doomed)) continue;
@@ -1308,7 +1311,7 @@ void table_delete(TableDecl *d, Row r) {
         }
         k->deleted = true;
     }
-    if (view_lame) rt_no_memory();
+    if (UNLIKELY(view_on) && view_lame) rt_no_memory();
 }
 
 Row table_get(TableDecl *d, i64 id) { return by_id(ready(d), id); }
@@ -1320,22 +1323,23 @@ static bool matches(Table *t, Row r, i64 n, const u64 *conds) {
 }
 
 // The shortest list of rows that meet one of the conditions; n > 0.
-static Rows candidates(Table *t, i64 n, const u64 *conds) {
-    Rows best = {0}, rows;
+static void candidates(Table *t, i64 n, const u64 *conds, Rows *best) {
+    Rows rows;
     for (i64 i = 0; i < n; i++) {
-        if (!rows_with(t, (i64)conds[2 * i], conds[2 * i + 1], &rows)) rt_no_memory();
-        if (i == 0 || rows.n < best.n) best = rows;
-        if (rows.n == 0) break;
+        Rows *to = i ? &rows : best;
+        if (!rows_with(t, (i64)conds[2 * i], conds[2 * i + 1], to)) rt_no_memory();
+        if (i && rows.n < best->n) rows_put(best, &rows);
+        if (to->n == 0) break;
     }
-    return best;
 }
 
 Row table_find(TableDecl *d, i64 n, const u64 *conds) {
     Table *t = ready(d);
     if (n == 0) return own(t, ids_after(&t->rows, 0, true));
-    Rows rows = candidates(t, n, conds);
+    Rows rows;
+    candidates(t, n, conds, &rows);
     Walk w;
-    walk(&w, rows);
+    walk(&w, &rows);
     for (Row r; rows.n && (r = walk_next(&w));)
         if (n == 1 || matches(t, r, n, conds)) return own(t, r);
     return 0;
@@ -1350,15 +1354,16 @@ static List *all_own(Table *t, List *l) {
 List *table_all(TableDecl *d, i64 n, const u64 *conds) {
     if (n == 0) return table_list(d);
     Table *t = ready(d);
-    Rows rows = candidates(t, n, conds);
+    Rows rows;
+    candidates(t, n, conds, &rows);
     if (n == 1) {
         List *l = list_new(rows.n, 8, SCAN);
-        if (rows.n) rows_copy(rows, l->data);
+        if (rows.n) rows_copy(&rows, l->data);
         return all_own(t, l);
     }
     List *l = list_new(0, 8, SCAN);
     Walk w;
-    walk(&w, rows);
+    walk(&w, &rows);
     for (Row r; rows.n && (r = walk_next(&w));)
         if (matches(t, r, n, conds)) list_push(l, (u64)r);
     return all_own(t, l);
@@ -1367,11 +1372,12 @@ List *table_all(TableDecl *d, i64 n, const u64 *conds) {
 i64 table_count(TableDecl *d, i64 n, const u64 *conds) {
     Table *t = ready(d);
     if (n == 0) return t->n;
-    Rows rows = candidates(t, n, conds);
+    Rows rows;
+    candidates(t, n, conds, &rows);
     if (n == 1) return rows.n;
     i64 c = 0;
     Walk w;
-    walk(&w, rows);
+    walk(&w, &rows);
     for (Row r; rows.n && (r = walk_next(&w));) c += matches(t, r, n, conds);
     return c;
 }
@@ -1379,8 +1385,13 @@ i64 table_count(TableDecl *d, i64 n, const u64 *conds) {
 List *table_list(TableDecl *d) {
     Table *t = ready(d);
     List *l = list_new(t->n, 8, SCAN);
-    byid_all(&t->rows, (const void **)l->data);
-    return all_own(t, l);
+    if (view_on) {
+        byid_all(&t->rows.tree, (const void **)l->data);
+        return all_own(t, l);
+    }
+    Row r = 0;
+    for (i64 i = 0; i < t->n; i++) ((u64 *)l->data)[i] = (u64)(r = ids_after(&t->rows, r ? (i64)r[0] : 0, !r));
+    return l;
 }
 
 Row table_next(TableDecl *d, i64 *pos) { // pos is the last row
@@ -1526,12 +1537,13 @@ i64 table_collisions(TableDecl *d, Clash *out) {
         if (!(d->cols[c].flags & COL_UNIQUE)) continue;
         Index *x = index_of(t, c);
         if (!x) rt_no_memory();
-        if (index_single(x)) continue;
+        if (index_single(x, t->n)) continue;
         Row r = 0;
         while (n < MAX_CLASHES && (r = ids_after(&t->rows, r ? (i64)r[0] : 0, !r))) {
-            Rows rows = index_rows(x, r[c]);
+            Rows rows;
+            index_rows(x, r[c], &rows);
             Walk w;
-            walk(&w, rows);
+            walk(&w, &rows);
             Row first = rows.n ? walk_next(&w) : r;
             if (first == r) continue;
             Buf v = {0};

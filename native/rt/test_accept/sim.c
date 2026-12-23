@@ -193,8 +193,19 @@ void (*rt_gc_more)(void);
 void (*rt_gc_dead)(void);
 void store_keep(void *p) { (void)p; abort(); }
 bool store_dying(void *p) { (void)p; abort(); }
-i64 rt_now(void) { abort(); }
 i64 net_send(i64 fd, const u8 *p, i64 n) { (void)fd, (void)p, (void)n; abort(); }
+void *store_alloc_now(u64 size) { (void)size; abort(); }
+void store_release(void) { abort(); }
+u64 store_used(void) { return 0; }
+u64 store_took, store_shared, store_shared_free, st_most_held;
+void (*rt_shrink)(void), (*rt_not_here)(bool room);
+i64 (*rt_data_fd)(void);
+bool (*rt_data_rest)(void);
+void (*rt_data_news)(void), (*rt_data_settle)(void), (*rt_data_not_mine)(void);
+void rt_make_room(void) { abort(); }
+i64 clock_latest(void) { abort(); }
+void clock_before(void) {}
+void clock_told(i64 first, i64 last) { (void)first, (void)last; }
 void rt_gc_scan(void *from, void *to) { (void)from, (void)to; }
 void rt_gc_poll(void) {}
 
@@ -1125,10 +1136,9 @@ static void regress_all(void) {
                 request_over();
                 if (!arena_ok) { printf("FOUND: regress NaN is_add=%d at %lld leaked rt_arena_on\n", is_add, (long long)at); bad++; return; }
                 if (!hit) { tx_undo(); break; }
-                // A spare node (index.c) may have stood in for what was missing: then the row has been added.
-                if (is_add && table_size(td) != (e ? 7 : 8)) { printf("FOUND: regress NaN table_add %s at %lld, and there are %lld rows\n", e ? "failed" : "worked", (long long)at, (long long)table_size(td)); bad++; return; }
+                if (is_add && table_size(td) != 7) { printf("FOUND: regress NaN table_add left ghost row at %lld\n", (long long)at); bad++; return; }
                 u64 c1[2] = {2, float_bits(1.0)};
-                if (!is_add && table_find(td, 1, c1) != (e ? r1 : 0)) { printf("FOUND: regress NaN table_after %s, and the index is wrong at %lld\n", e ? "failed" : "worked", (long long)at); bad++; return; }
+                if (!is_add && table_find(td, 1, c1) != r1) { printf("FOUND: regress NaN table_after corrupted index at %lld\n", (long long)at); bad++; return; }
                 tx_undo();
             }
         }

@@ -23,7 +23,7 @@ def one(program, workers, rows, mix):
         x = json.loads(subprocess.run([a.load, str(a.port), str(a.rows), "2", "16", "0", str(a.seconds), "0", mix, "1"], capture_output=True, text=True).stdout.splitlines()[0]); after = all_of(p)
         n = x["rps"] * a.seconds; return {"instructions": (after[0] - before[0]) / n, "cycles": (after[1] - before[1]) / n, "per second": x["rps"], "start": start[0], "start, s": t, "MB": m, "bad": x["s5"] + x["errors"]}
     finally: p.kill(); p.wait(); shutil.rmtree(d)
-f = tempfile.NamedTemporaryFile(); f.write(subprocess.run([a.data, "zepto", str(a.rows)], capture_output=True, check=True).stdout); f.flush()
+f = tempfile.NamedTemporaryFile(); f.write(subprocess.run([a.data, str(a.rows)], capture_output=True, check=True).stdout); f.flush()
 who = [(w.split("=", 1)[0], *(w.split("=", 1)[1].rsplit(":", 1) if ":" in w else (w.split("=", 1)[1], "0"))) for w in a.what]; load = []; first = {}
 print(f"{a.rows} rows" + "".join(f"{n:>26}" for n, _, _ in who))
 for kind, mix in KINDS.items():

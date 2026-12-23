@@ -167,7 +167,7 @@ static void show(Table *t, i64 c) { // the index as it is in the version
 
 static void show_table(Table *t, const Part *p) {
     t->v.touched = false, t->v.part = p;
-    t->rows = p->rows, t->n = p->n, t->last = p->last;
+    t->rows.tree = p->rows, t->n = p->n, t->last = p->last;
     for (i64 c = 0; c < t->d->ncols; c++) {
         if (t->index[c] && !p->by[c].there) store_free(t->index[c]), t->index[c] = 0;
         show(t, c);
@@ -180,7 +180,7 @@ void view_reset(void) {
     for (i64 i = 0; i < ntables; i++) { // while the version before is still held
         Table *t = tables[i];
         if (!t->v.touched) continue;
-        byid_free(s, &t->rows, VIEW, 0, 0);
+        byid_free(s, &t->rows.tree, VIEW, 0, 0);
         for (i64 c = 0; c < t->d->ncols; c++)
             if (t->index[c]) byval_free(s, t->index[c]->ids, VIEW);
     }
@@ -203,7 +203,7 @@ static bool sound(Space *s) { return s->ready(s, TREE_NODES); }
 
 // The index of the column for the row that has this id in p->rows or comes there: old and new may be 0.
 static void file(Space *s, Table *t, Part *p, i64 c, Row old, Row new) {
-    Index x = {type_of(t, c), c, &p->rows, p->by[c].ids, p->by[c].mixed};
+    Index x = {.d = type_of(t, c), .col = c, .rows = &p->rows, .ids = p->by[c].ids, .mixed = p->by[c].mixed};
     if (old && new && rt_eq(x.d, old[c], new[c])) return;
     if (new) index_add_in(s, &x, new[c], new);
     if (old && sound(s)) index_cut_in(s, &x, old[c], new ? new : old);
@@ -316,7 +316,7 @@ static bool built(Table *t, i64 c) { // an index, by a commit of its own
         commit_undo();
         return false;
     }
-    Index x = {type_of(t, c), c, &p->rows, 0, false};
+    Index x = {.d = type_of(t, c), .col = c, .rows = &p->rows};
     ByIdScan all;
     byid_scan(&all, &p->rows, INT64_MIN);
     for (Row r; (r = (Row)byid_next(&all)) && index_add_in(&s, &x, r[c], r);) {}
@@ -390,7 +390,7 @@ static void lost_part(Space *s, i64 i, const void *part, u64 since, void *arg) {
 static void forget_all(void) {
     for (i64 i = 0; i < ntables; i++) {
         byid_free(space_here(), &tables[i]->v.own, 0, 0, 0);
-        tables[i]->v.own = (Ids){0};
+        tables[i]->v.own = (ById){0};
     }
 }
 
@@ -443,8 +443,10 @@ static u64 size_here(Table *t, Row r) {
 
 bool view_let_go(Table *t) {
     u64 let = 0, some = rt_limit / 32 < 8 << 20 ? rt_limit / 32 : 8 << 20;
-    for (Row r; (r = ids_after(&t->rows, 0, true));) {
-        i64 id = (i64)r[0];
+    bool first = true;
+    i64 id = 0;
+    for (Row r; (r = ids_after(&t->rows, id, first)); first = false) {
+        id = (i64)r[0];
         if (!view_room_for(t, id)) {
             rt_gc(), store_release();
             if (!view_room_for(t, id)) return false;
@@ -464,16 +466,14 @@ static void look(void) { // at the newest version, while there is nobody else an
 
 bool view_take(Table *t, void (*done)(Table *t, Row r)) {
     const Part *p = part_of(t);
-    for (i64 most = INT64_MAX, n, failed = 0; t->rows.top || !p || p->last != t->last; p = part_of(t)) {
+    for (i64 most = INT64_MAX, n, failed = 0; ids_after(&t->rows, 0, true) || !p || p->last != t->last; p = part_of(t)) {
         Space s;
-        ByIdScan c;
         count();
         Version *w = commit_begin(&s);
         Part *next = w ? commit_part(w, t->v.no, part_size(t)) : 0;
-        byid_scan(&c, &t->rows, INT64_MIN);
         n = 0;
         bool all = true;
-        for (Row r; next && n < most && sound(&s) && !shared_busy() && (r = (Row)byid_next(&c)); n++) {
+        for (Row r = 0; next && n < most && sound(&s) && !shared_busy() && (r = ids_after(&t->rows, r ? (i64)r[0] : 0, !r)); n++) {
             Row old = (Row)byid_get(&next->rows, (i64)r[0]), new = 0;
             if (!IS_GONE(r) && !(all = (new = pack(t, old, r)) != 0)) break;
             byid_set(&s, &next->rows, (i64)r[0], new);
@@ -490,9 +490,11 @@ bool view_take(Table *t, void (*done)(Table *t, Row r)) {
             continue;
         }
         look();
-        for (failed = 0; n > 0; n--) {
-            Row r = ids_after(&t->rows, 0, true);
-            i64 id = (i64)r[0];
+        bool first = true;
+        failed = 0;
+        for (i64 id = 0; n > 0; n--, first = false) {
+            Row r = ids_after(&t->rows, id, first);
+            id = (i64)r[0];
             done(t, r);
             ids_set(&t->rows, id, 0), ids_trim(&t->rows, id);
         }

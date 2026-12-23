@@ -1,8 +1,8 @@
 #!/bin/sh
 # view_broken.sh ZC [NAME]    in the container: can the tests of the shared tables (native/rt/view.c) fail at all? Builds the runtime of view.sh with
 # one mistake at a time, JOBS=3 side by side, and runs same.py, ../memory/model.py, the failing disk of server.py, and the model with memory that
-# fails at every place (--each). When a time limit ends a run, or a port was taken, nothing has been found. NAME: only the mistakes with these words in their name.
-zc=$(realpath "$1"); only=$2; cd "$(dirname "$0")/../.." || exit 1
+# fails at every place (--each). When a time limit ends a run, or a port was taken, nothing has been found. NAME: only the mistakes with these words in their name. PART=2/3: only the second third of them.
+zc=$(realpath "$1"); only=$2; cd "$(dirname "$0")/../.." || exit 1; PART=${PART:-1/1}
 here=$(pwd); export ZEPTO_WORKERS=1; ulimit -c 0
 limits() { # FOLDER PORT: the memory limit, with the runtime as it is: the other one collects so often that this shows little
     "$zc" build tests/memory/limit -o "$1/limit" --rt "$1/plain.elf" --tls native/rt/tls_arm64.elf || exit 1
@@ -30,6 +30,7 @@ fi
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT; bad=0; n=0
 try() { # NAME FILE OLD NEW
     case $1 in *"$only"*) ;; *) return 0 ;; esac
+    all=$((${all:-0} + 1)); [ $((all % ${PART#*/})) = $((${PART%/*} % ${PART#*/})) ] || return 0
     n=$((n + 1)); mkdir -p "$t/$n/rt"; echo "$1" > "$t/$n/name"; cp native/rt/*.c native/rt/*.h native/rt/build.sh native/rt/tls_arm64.elf "$t/$n/rt" || exit 1
     python3 - "$t/$n/rt/$2" "$3" "$4" <<'PY' || { echo "for: $1"; bad=1; }
 import sys
@@ -44,7 +45,7 @@ fi
 try "an own row does not wait for the collector" view.c '            view_remember(t, r), view_loosen(t, r);' '            view_remember(t, r);'
 try "an own row is not remembered" view.c '            view_remember(t, r), view_loosen(t, r);' '            view_loosen(t, r);'
 try "own rows that nobody has any more are not forgotten" view.c 'view_forget(t, gone[k]);' '(void)gone;'
-try "own rows are forgotten in the middle of a change of the tree that finds them" index.c 'rt_gc_dead ? store_alloc_now(size) : store_alloc(size)' 'store_alloc(size)'
+try "own rows are forgotten in the middle of a change of the tree that finds them" vindex.c 'rt_gc_dead ? store_alloc_now(size) : store_alloc(size)' 'store_alloc(size)'
 try "own rows are forgotten that somebody still has" view.c 'store_dying(r - ROW_HEAD)' '(store_dying(r - ROW_HEAD) || (r[0] & 1))'
 try "a row that was dropped is lost" view.c '    if (old) drop_row(t, old, new);
     return sound(s);' '    return sound(s);'
@@ -132,7 +133,7 @@ try "the limit: a line gets its end when the commit has begun" table.c '    if (
     if (line) journal_end(&l);'
 try "the limit: whole pages that are free do not make up for anything" table.c 'rt_room_to_grow() || (view_on && view_may_grow());' 'rt_room_to_grow();'
 try "the limit: no few pages more while there are holes" view.c '(store_shared_free > rt_limit / 32 ? rt_limit / 32 : 0)' '0'
-try "the limit: a request is refused before the copies of the last one have gone back" gc.c 'if (too_little() && (rt_shrink || rt_others)) release();' 'if (too_little() && rt_shrink) rt_shrink();'
+try "the limit: a request is refused before the copies of the last one have gone back" gc.c 'if (!saying && (rt_shrink || rt_others) && left() < rt_limit / 64) release();' 'if (!saying && rt_shrink && left() < rt_limit / 64) rt_shrink();'
 try "the limit: full tables give all free pages back, and new rows find none" view.c 'shared_shrink(rt_limit / 32)' 'shared_shrink(0)'
 try "the limit: the start does not say how full the tables are" journal.c '    say_full(path);
     journal.fd' '    (void)say_full, journal.fd'

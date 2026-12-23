@@ -51,10 +51,27 @@ u64 value_copy(Desc *d, u64 v);
 static inline u64 filed(Row r, i64 col) { return REC(r) ? REC(r)->filed[col] : r[col]; }
 
 // --- by id ---
+// A tree of three levels: ranges of 32,768 ids, sorted; in each a list of 512 leaves; in each leaf the rows of 64 ids.
+// The tables in the shared memory have trees of another kind, which keep old versions (trees.h): there view_on is true.
 
-typedef ById Ids;
+extern bool view_on; // view.h
+#define UNLIKELY(x) __builtin_expect(x, 0)
 
-Row ids_get(Ids *x, i64 id);          // or 0
+typedef struct Span {
+    i64 at; // the ids at * 32768 ...
+    Row **leaves;
+} Span;
+
+typedef union Ids {
+    struct {
+        Span *spans;
+        i64 n, cap;
+    };
+    ById tree;
+} Ids;
+
+Row flat_get(Ids *x, i64 id);
+static inline Row ids_get(Ids *x, i64 id) { return UNLIKELY(view_on) ? (Row)byid_get(&x->tree, id) : flat_get(x, id); } // or 0
 bool ids_room(Ids *x, i64 id);        // so that ids_set needs no memory; false if there is none
 bool ids_place(Ids *x, i64 id);       // whether there is room already
 void ids_set(Ids *x, i64 id, Row r);  // r is 0 to take it out: the place stays, for undoing, until ids_trim
@@ -64,12 +81,31 @@ void ids_free(Ids *x);
 
 // --- by value ---
 
+typedef struct Slot {
+    u64 h;
+    u64 rows; // see Rows; 0: empty
+} Slot;
+
+typedef struct Seg { // the values whose hashes end with the same bits
+    u32 n, size, bits, pad;
+    Slot s[];
+} Seg;
+
 typedef struct Index {
     Desc *d;
     i64 col;
-    Ids *rows; // of the table
-    ByVal ids;
-    bool mixed; // two different values had the same hash
+    union {
+        struct { // extendible hashing: a segment that is full is split in two
+            i64 bits; // dir has 2^bits entries
+            Seg **dir;
+            i64 n; // values
+        };
+        struct { // in the shared memory
+            ById *rows; // of the table
+            ByVal ids;
+            bool mixed; // two different values had the same hash
+        };
+    };
 } Index;
 
 // What a column holds: a word; something that cannot change, which the program and the row share; or something that can,
@@ -91,7 +127,7 @@ typedef struct Table {
         i64 no;           // its place in a version
         const void *part; // the table there, as the view began
         bool touched;     // the view has changed it
-        Ids own;          // the rows of this worker
+        ById own;         // the rows of this worker
         bool maps;        // a column holds a map or a set, or can: looking up in one writes into it
     } v;
 } Table;
@@ -99,7 +135,10 @@ typedef struct Table {
 // The rows with one value, in the order of ids.
 typedef struct Rows {
     i64 n;
-    Row first;
+    union {
+        u64 ref; // a row; or, with a tag in the lowest bits, a Few or a Many of index.c
+        Row first; // in the shared memory, and there also
+    };
     Index *x;
     const void *list; // 0: there is only the first
     u64 v;
@@ -107,34 +146,53 @@ typedef struct Rows {
 
 typedef struct Walk {
     Rows rows;
-    u32 at, n;
-    ListScan c;
-    const void *next[LIST_RUN];
+    union {
+        struct {
+            i64 part, at;
+        };
+        struct {
+            u32 k, n;
+            ListScan c;
+            const void *next[LIST_RUN];
+        };
+    };
 } Walk;
 
 Index *index_new(Desc *d, i64 col, Ids *rows); // or 0
 void index_free(Index *x);
 bool index_add(Index *x, u64 v, Row r); // false, and nothing has changed, if there is no memory
 void index_cut(Index *x, u64 v, Row r); // needs no memory
-bool index_add_in(Space *s, Index *x, u64 v, Row r); // the same for the next version (view.c)
-void index_cut_in(Space *s, Index *x, u64 v, Row r);
-Space *space_here(void); // every node is changed in place
-Space *space_view(void); // only those that were made with it: they have the time VIEW
-#define VIEW ((u64)1 << 63)
-Rows index_rows(Index *x, u64 v);
+void index_rows(Index *x, u64 v, Rows *out);
 bool reflexive(Desc *d, u64 v);         // v == v; what holds a NaN is not
-bool index_single(Index *x);
+bool index_single(Index *x, i64 rows); // surely no value stands in two of so many rows
 u64 hash_of(Desc *d, u64 v);
 
-void walk(Walk *w, Rows rows); // nobody may change the table while it goes on
-bool walk_more(Walk *w);
-bool walk_has(Walk *w, Row r);
-static inline Row walk_next(Walk *w) { // or 0
-    while (w->at < w->n || walk_more(w)) {
-        Row r = (Row)w->next[w->at++];
-        if (!w->rows.list || !w->rows.x->mixed || walk_has(w, r)) return r;
-    }
-    return 0;
+void vwalk(Walk *w);
+static inline void rows_put(Rows *to, const Rows *rows) {
+    to->n = rows->n, to->ref = rows->ref;
+    if (UNLIKELY(view_on)) *to = *rows; // nothing else is set in one process
 }
-void rows_copy(Rows rows, u64 *out);
+static inline void walk(Walk *w, const Rows *rows) { // nobody may change the table while it goes on
+    rows_put(&w->rows, rows), w->part = w->at = 0;
+    if (UNLIKELY(view_on)) vwalk(w);
+}
+Row walk_next(Walk *w); // or 0
+void rows_copy(const Rows *rows, u64 *out);
+
+// --- vindex.c: the same for tables in the shared memory ---
+
+#define VIEW ((u64)1 << 63)
+Space *space_here(void); // every node is changed in place
+Space *space_view(void); // only those that were made with it: they have the time VIEW
+bool vids_room(ById *x, i64 id);
+void vids_set(ById *x, i64 id, Row r);
+Row vids_after(ById *x, i64 id); // the row with this id or the next higher one
+Index *vindex_new(Desc *d, i64 col, ById *rows);
+void vindex_free(Index *x);
+void vindex_cut(Index *x, u64 v, Row r);
+void vindex_rows(Index *x, u64 v, Rows *out);
+Row vwalk_next(Walk *w);
+void vrows_copy(const Rows *rows, u64 *out);
+bool index_add_in(Space *s, Index *x, u64 v, Row r); // space_view(), or that of the next version (view.c)
+void index_cut_in(Space *s, Index *x, u64 v, Row r);
 #endif

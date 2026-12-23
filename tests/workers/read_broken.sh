@@ -1,7 +1,7 @@
 #!/bin/sh
 # read_broken.sh ZC [NAME]    in the container: can the tests of several processes (native/rt/workers.c, webwork.h) fail at all? Builds the runtime with
-# one mistake at a time, JOBS=3 side by side, and runs the test that must see it, with four processes. NAME: only the mistakes with these words.
-zc=$(realpath "$1"); only=$2; cd "$(dirname "$0")/../.." || exit 1; ulimit -c 0
+# one mistake at a time, JOBS=3 side by side, and runs the test that must see it, with four processes. NAME: only the mistakes with these words. PART=2/3: only the second third of them.
+zc=$(realpath "$1"); only=$2; cd "$(dirname "$0")/../.." || exit 1; ulimit -c 0; PART=${PART:-1/1}
 if [ "$2" = one ]; then
     d="$3/$4"; name=$(cat "$d/name"); test=$(cat "$d/test")
     sh "$d/rt/build.sh" > "$d/build" 2>&1 && HOOKS="$d/test.elf" sh "$d/rt/build.sh" > "$d/build" 2>&1 || { echo "DOES NOT BUILD: $name: $(grep -m1 error "$d/build" | cut -c1-150)"; exit 0; }
@@ -15,6 +15,7 @@ fi
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT; n=0; bad=0
 try() { # NAME TEST FILE OLD NEW
     case $1 in *"$only"*) ;; *) return 0 ;; esac
+    all=$((${all:-0} + 1)); [ $((all % ${PART#*/})) = $((${PART%/*} % ${PART#*/})) ] || return 0
     n=$((n + 1)); mkdir -p "$t/$n/rt"; printf %s "$1" > "$t/$n/name"; printf %s "$2" > "$t/$n/test"; cp native/rt/*.c native/rt/*.h native/rt/build.sh native/rt/tls_arm64.elf "$t/$n/rt" || exit 1
     python3 - "$t/$n/rt/$3" "$4" "$5" <<'PY' || { echo "NO SUCH PLACE: $1"; bad=1; }
 import sys

@@ -770,13 +770,11 @@ fn map_val(g: NG, m: int, j: int, t: Type) -> NVal {
 fn keys_of(g: NG, l: NVal, key: NVal) -> (int, Type) {
     let kt = prune(prune(key.t).ret!)
     let et = prune(l.t).elem()
-    let keys = no_reg
-    if elem_size(kt) != 8 {
-        keys = g.rt("list_new", list_of(kt), [g.konst(0), g.konst(8), g.konst(1)])
-    } else {
-        keys = g.new_list(kt, 0)
-    }
     let n = g.load(l.r, list_len_off, ty_int).r
+    # As many keys as elements, a word for each: nobody else sees the list, so it has its length from the start.
+    let keys = g.rt("list_new", list_of(kt), [n, g.konst(8), g.konst(kind_of(scalar(kt)))])
+    let data = g.hdr(keys, list_data_off)
+    if scalar(kt) { g.known.flat.append(data) }
     let i = new_reg(g.f, 0)
     g.mov(i, g.konst(0))
     let head = g.new_block()
@@ -788,7 +786,7 @@ fn keys_of(g: NG, l: NVal, key: NVal) -> (int, Type) {
     g.enter(bd)
     g.bound(i, g.load(l.r, list_len_off, ty_int).r)
     let k = call_fnval(g, key.r, [g.elem_load(l.r, i, et)], kt)
-    g.rt("list_push", none, [keys, g.word(k)])
+    g.emit(Ins("store", a=data, b=i, c=g.word(k), size=8))
     g.emit(Ins("add", i, i, imm=1))
     g.jmp(head)
     g.enter(after)

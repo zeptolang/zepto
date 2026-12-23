@@ -7,7 +7,6 @@
 typedef struct Side { u64 w[MOST]; } Side;
 
 List *list_for(u64 n, i64 esz, int kind, u64 first);
-void list_grow(List *l, i64 need);
 void sortList(List *l, Desc *d, i64 rev);
 void sortByKeys(List *l, List *keys, Desc *kd, i64 rev);
 
@@ -27,8 +26,19 @@ static inline void wipe(u64 *p, i64 esz) { // so that the list keeps nothing ali
 List *flat_new(i64 len, i64 esz, int kind) { return list_new(len, esz, kind); }
 List *flat_for(u64 n, i64 esz, int kind, u64 first) { return list_for(n, esz, kind, first); }
 
+// The room is 128 bytes at first, and then twice as many each time: as many elements as fill the block. (Eight elements of 24 bytes, 16, 32
+// and so on would leave a quarter of the larger blocks unused, and share the blocks of 192 bytes with structs, which then lie apart.)
+__attribute__((noinline)) void flat_room_grow(List *l) {
+    u64 esz = l->esz, size = 2 * l->cap * esz;
+    if (size <= 128) size = 128;
+    else if (size <= 8192) size = (u64)2 << (63 - __builtin_clzll(size - 1));
+    void *d = rt_alloc(size / esz * esz, l->kind);
+    if (l->len > 0) memcpy(d, l->data, l->len * esz);
+    if (l->cap) rt_free(l->data, l->cap * esz);
+    l->data = d, l->cap = size / esz;
+}
+
 // flat_room makes the list longer by one element and says where its words go. Nothing may be allocated before they are there.
-__attribute__((noinline)) void flat_room_grow(List *l) { list_grow(l, l->len + 1); }
 #ifdef __clang__
 __attribute__((always_inline))
 #endif
@@ -77,7 +87,7 @@ void flat_insert(List *l, i64 i, const u64 *v) { // v may be an element of the l
         if (i < 0) i = 0;
     }
     if (i > l->len) i = l->len;
-    list_grow(l, l->len + 1);
+    if (l->len == l->cap) flat_room_grow(l);
     memmove(at(l, i + 1), at(l, i), (size_t)((l->len - i) * esz));
     l->len++;
     put(at(l, i), x.w, esz);
@@ -103,8 +113,9 @@ void flat_sort(List *l, List *keys, Desc *d, i64 rev) {
     i64 n = l->len;
     if (keys && n != keys->len) failc("the list was changed while the keys to sort it were calculated");
     if (n < 2) return;
-    SCRATCH(room, (u64)n * 16);
-    u64 *a = room.p, *b = a + n;
+    bool both = l->esz > 8 && keys && keys->esz > 8;
+    SCRATCH(room, (u64)n * (both ? 16 : 8));
+    u64 *a = room.p, *b = both ? a + n : a;
     List order = *l, by = {0};
     if (l->esz > 8) {
         for (i64 i = 0; i < n; i++) a[i] = (u64)at(l, i);

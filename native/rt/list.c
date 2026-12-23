@@ -38,8 +38,6 @@ static __attribute__((noinline)) void grow(List *l, i64 need) {
     l->data = d, l->cap = cap;
 }
 
-void list_grow(List *l, i64 need) { grow(l, need); } // for flat.c
-
 // The room that a list of n elements would have after n times append, if that is at most a third more than n; else n. A list
 // made with exactly 30 elements would have room for 60 after the first append, and one of 4,000,000 for twice as many.
 // (grow() must double, not go to the next power of two: pop(0) makes the room smaller, too, and a queue of 65,535 elements would
@@ -1029,7 +1027,9 @@ void heapify(List *h, Desc *d) {
     if (n < 2) return;
     if (h->esz > 8) {
         flat_heapify(h, d);
-    } else if (h->esz == 8) {
+        return;
+    }
+    if (h->esz == 8) {
         u64 *a = (u64 *)h->data;
         if (is_t2ii(d)) {
             for (i64 i = (n >> 1) - 1; i >= 0; i--) sift_down_t2ii(a, n, i, a[i]);

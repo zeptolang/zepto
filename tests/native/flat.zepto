@@ -1,7 +1,7 @@
 # Lists whose elements lie side by side (selfgen/flat.zepto): every way in which a program could notice it. Each case has an element type of
 # its own. The line `# refuse T: why` says that the elements of [T] must stay blocks of their own (a pair may also be copied); `# flat T` that
-# they should lie side by side. native/release_test/flatcases.py reads these lines, compares them with what the compiler decided
-# (ZEPTO_FLAT=say) and runs the program with ZEPTO_FLAT=0, 1 and check: it must print the same.
+# they should lie side by side; `# either T` that it does not matter. native/release_test/flatcases.py reads these lines, compares them with what the compiler decided
+# (ZEPTO_FLAT=say) and runs the program with ZEPTO_FLAT=0, all and check: it must print the same.
 
 # --- an element is held while the list moves ---
 
@@ -147,7 +147,7 @@ fn a9() {
     print("a9", a.x, a.y, [p.x * 100 + p.y for p in ps])
 }
 
-# refuse A10: taken out of the list and held while something new comes to its place
+# flat A10: taken out of the list and held while something new comes to its place: right if it is copied out
 struct A10 { x: int, y: int = 0 }
 fn a10() {
     let ps = [A10(1), A10(2)]
@@ -572,7 +572,7 @@ fn e1() {
     print("e1", a, ps)
 }
 
-# refuse (int, str): a heap; what was taken out is read after something new came in
+# flat (int, str): a heap; what was taken out is read after something new came in: right if it is copied out
 fn e2() {
     let h: [(int, str)] = []
     for i in range(20) { heappush(h, (i * 7 % 20, "n" + str(i))) }
@@ -669,6 +669,106 @@ fn e10() {
     print("e10", ps[0].y, ps[1].y)
 }
 
+# refuse A17: a function writes over an element of its parameter while the caller holds it
+struct A17 { x: int, y: int = 0 }
+fn a17_put(ps: [A17], i: int) { ps[i] = A17(50 + i) }
+fn a17() {
+    let ps = [A17(1), A17(2)]
+    let a = ps[1]
+    a17_put(ps, 1)
+    a.y = 3
+    print("a17", a.x, ps[1].x, ps[1].y)
+}
+
+# refuse A18: a function calls the function value that it gets, and that one makes the list longer
+struct A18 { x: int, y: int = 0 }
+fn a18_call(f: fn(int), n: int) { for i in range(n) { f(i) } }
+fn a18() {
+    let ps = [A18(1), A18(2)]
+    let a = ps[1]
+    a18_call(i => ps.append(A18(i)), 30)
+    a.y = 3
+    print("a18", ps[1].x, ps[1].y)
+}
+
+# refuse A19: a function takes an element out and gives it back
+struct A19 { x: int, y: int = 0 }
+fn a19_take(ps: [A19]) -> A19 {
+    let a = ps.pop()
+    a.y += 1
+    return a
+}
+fn a19() {
+    let ps = [A19(i, 10 * i) for i in range(5)]
+    let a = a19_take(ps)
+    let b = a19_take(ps)
+    print("a19", a.x, a.y, b.x, b.y, a == b, len(ps))
+}
+
+# refuse A20: what was taken out in the round before is read after the next one was taken out
+struct A20 { x: int, y: int = 0 }
+fn a20() {
+    let ps = [A20(i, i * i) for i in range(6)]
+    let last: A20? = none
+    let t = 0
+    while len(ps) > 0 {
+        let a = ps.pop()
+        if last != none { t = t * 7 + last.y - a.x }
+        last = a
+    }
+    print("a20", t, last)
+}
+
+# refuse A21: a function value gives an element back, then the list grows
+struct A21 { x: int, y: int = 0 }
+fn a21() {
+    let ps = [A21(1), A21(2)]
+    let nth = (i: int) => ps[i]
+    let a = nth(1)
+    for i in range(20) { ps.append(A21(i)) }
+    a.y = 3
+    print("a21", ps[1].x, ps[1].y)
+}
+
+# refuse E11: in a struct from JSON
+struct E11 { x: int, y: int = 0 }
+struct E11Doc { name: str, items: [E11] }
+fn e11() {
+    let d: E11Doc = parse_json("{\"name\": \"doc\", \"items\": [{\"x\": 1}, {\"x\": 2, \"y\": 3}]}")
+    d.items.append(E11(4, 5))
+    let t = 0
+    for p in d.items { t = t * 10 + p.x + p.y }
+    print("e11", d.name, t, d.items[1].y, to_json(d))
+}
+
+# either E12: a variable changes between the making of the struct and `append`
+struct E12 { x: int, y: int = 0 }
+fn e12() {
+    let ps: [E12] = []
+    let x = 1
+    for i in range(12) {
+        let p = E12(x, i)
+        x += 3
+        ps.append(p)
+    }
+    print("e12", ps)
+}
+
+# either (int, int, int, int): put into the list and read afterwards: then it needs its block, too
+fn e13() {
+    let ts: [(int, int, int, int)] = []
+    let t = 0
+    for i in range(12) {
+        let a = i * i
+        ts.append((a, i, i, i))
+        let q = (a, i, i + 1, i + 2)
+        a += 100
+        ts.append(q)
+        t += q.0 + q.3 + a
+    }
+    print("e13", t, ts[3], ts[-1])
+}
+
 # --- these may lie side by side ---
 
 # flat G1
@@ -700,6 +800,25 @@ fn g2() {
     print("g2", check)
 }
 
+# flat (str, str, bool): the functions of heaps and sort() with elements that are no two ints, an even and an odd number of them
+fn g5() {
+    for n in [1, 2, 7, 8, 33, 40] {
+        let ps: [(str, str, bool)] = []
+        for i in range(n) { ps.append((str(i * 37 % 41), "g" + str(i), i % 3 == 0)) }
+        heapify(ps)
+        print("g5", ps)
+        let last = ""
+        for i in range(n // 2) {
+            let a, b, c = heappop(ps)
+            last += a + b + str(c)
+        }
+        print("g5", last, len(ps))
+        ps.reverse()
+        ps.sort()
+        print("g5", ps)
+    }
+}
+
 # flat [str]
 fn g3() {
     let by: [[str]] = [[] for _ in range(10)]
@@ -724,7 +843,7 @@ fn g4() {
         at = p.next
     }
     ps[3] = G4(0, 7.5)
-    print("g4", t, at, ps[3], ps[:0])
+    print("g4", t, at, ps[3], len(ps))
 }
 
 fn main() {
@@ -744,6 +863,11 @@ fn main() {
     a14()
     a15()
     a16(1)
+    a17()
+    a18()
+    a19()
+    a20()
+    a21()
     b1()
     b2()
     b3()
@@ -781,8 +905,12 @@ fn main() {
     e8()
     e9()
     e10()
+    e11()
+    e12()
+    e13()
     g1()
     g2()
     g3()
     g4()
+    g5()
 }

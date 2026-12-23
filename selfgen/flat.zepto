@@ -16,8 +16,8 @@
 #          the same `pop` when it runs again, nor the function.
 # What is put into a list is copied. A pair never changes, so nobody can tell. A struct or a list must be OWNED: new, and not read afterwards.
 #
-# ZEPTO_FLAT="say N" and "check N" leave out the first N types.
-# ZEPTO_FLAT=0 switches the step off; =say prints the decision for every type; =check moves all elements to a new place after every
+# ZEPTO_FLAT="say N", "all N" and "check N" leave out the first N types.
+# ZEPTO_FLAT=0 switches the step off; =all does not ask whether it pays; =say prints the decision for every type; =check moves all elements to a new place after every
 # instruction that may do so, and fills the old one with garbage (tests/native/flat.zepto, flat_reader.zepto,
 # native/release_test/flatcases.py, flatplant.py, flatrand.py).
 
@@ -266,6 +266,34 @@ fn flat_visit(z: FlatWork, key: int) {
     }
 }
 
+# flat_code is the function that the function value in register r is, if it was written right here, as in ps.sort(key=p => p.x); else -1.
+fn flat_code(z: FlatWork, s: OwnFn, r: int) -> int {
+    let code = -1
+    let made = false
+    let p = s.head[own_root(s, r)]
+    while p >= 0 {
+        let i = s.ins[s.at[p]]
+        if s.slot[p] == OWN_DEF {
+            if i.op == "mov" { p = s.next[p]; continue }
+            if made or i.op != "call" or i.sym != "rt_alloc" { return -1 }
+            made = true
+        } elif s.slot[p] == OWN_A and i.op == "store" and i.imm == 0 and i.b == -1 {
+            if code != -1 { return -1 }
+            let q = s.head[own_root(s, i.c)]
+            while q >= 0 {
+                if s.slot[q] == OWN_DEF {
+                    let a = s.ins[s.at[q]]
+                    if code != -1 or a.op != "addr" { return -1 }
+                    code = z.o.known.get(a.sym) ?? -1
+                }
+                q = s.next[q]
+            }
+        }
+        p = s.next[p]
+    }
+    return if made { code } else { -1 }
+}
+
 # flat_list: a [T] stands at `slot` of instruction i. The result says what is wrong with that.
 fn flat_list(z: FlatWork, k: int, tid: int, i: Ins, n: int, slot: int) -> str {
     let f = flat_fn(z, k)
@@ -396,13 +424,13 @@ fn flat_elem(z: FlatWork, k: int, c: int, tid: int, i: Ins, n: int, slot: int) -
         return ""
     }
     if slot < OWN_ARG { return f"`{i.op}` of an element" }
-    if i.op == "callr" { return "a function value gets an element" }
     let j = slot - OWN_ARG
-    let to = z.o.known.get(i.sym)
-    if to != none {
+    let to = if i.op == "callr" { flat_code(z, own_fn(z.o, k), i.args[0]) } else { z.o.known.get(i.sym) ?? -1 }
+    if to >= 0 {
         flat_give(z, to, z.o.m.funcs[to].params[j], FLAT_ELEM, tid, how, 0)
         return ""
     }
+    if i.op == "callr" { return "a function value gets an element" }
     if i.sym == "list_put" { return if j == 0 { "" } else { "the head of an element is copied" } }
     let rule = z.rules.get(i.sym) ?? ""
     let sign = if j + 1 < len(rule) { rule[j + 1] } else { "" }
@@ -520,6 +548,7 @@ fn flatten(g: NG) -> {int} {
     }
     if z.live != 0 {
         flat_prove(z)
+        if mode != "check" and mode != "all" { flat_pays(z) }
         for k in z.fns.keys() {
             if any([z.live >> x.tid & 1 == 1 for x in z.fns[k].sites]) {
                 flat_change(z, k)
@@ -589,6 +618,18 @@ fn flat_prove(z: FlatWork) {
     }
 }
 
+# flat_pays: is every pair or struct that is put into such a list made where it is put, or an element of one before? What a function
+# gives back is a block already: it would be copied, and lie around until the next collection.
+fn flat_pays(z: FlatWork) {
+    for x in z.sources {
+        let t = z.fl.types[x.2]
+        if z.live >> x.2 & 1 == 0 or t.list { continue }
+        let s = own_fn(z.o, x.0)
+        if flat_role(z, x.0, x.1, FLAT_ELEM) == x.2 or flat_parts(s, x.1, t.words, x.3) != none { continue }
+        flat_refuse(z, x.2, "does not pay: what is put into the list is a block already", x.0, x.3)
+    }
+}
+
 # --- the change ---
 
 # flat_parts: is register v a new block, of which nobody knows but instruction n, which puts it into a list? Then these are the instructions
@@ -597,14 +638,16 @@ fn flat_parts(s: OwnFn, v: int, words: int, n: int) -> [int]? {
     let made = -1
     let fills = [-1] * words
     let used = 0
+    let movs: [int] = []  # `let p = P(1, 2)`, and then ps.append(p)
     let p = s.head[own_root(s, v)]
     while p >= 0 {
         let q = s.at[p]
         let i = s.ins[q]
         let slot = s.slot[p]
         p = s.next[p]
-        if i.op == "mov" { return none }
-        if slot == OWN_DEF {
+        if i.op == "mov" {
+            if q not in movs { movs.append(q) }
+        } elif slot == OWN_DEF {
             if made != -1 or i.op != "call" or i.sym != "rt_alloc" { return none }
             made = q
         } elif q == n {
@@ -617,11 +660,13 @@ fn flat_parts(s: OwnFn, v: int, words: int, n: int) -> [int]? {
     }
     if made == -1 or used != 1 or -1 in fills or made > n or own_block(s, made) != own_block(s, n) { return none }
     let values = {s.ins[q].c for q in fills}
-    if v in values or any([q < made or q > n for q in fills]) { return none }
-    for q in range(made, n) {
-        if s.ins[q].dst in values { return none }
+    if v in values or any([q < made or q > n for q in fills + movs]) { return none }
+    let q = made
+    while q < n {  # the words are read at n
+        if q != made and s.ins[q].dst in values and q > min([x for x in fills if s.ins[x].c == s.ins[q].dst]) { return none }
+        q += 1
     }
-    return fills + [made]
+    return fills + movs + [made]
 }
 
 # flat_empty: is register v a new empty list, of which nobody knows but instruction n? Then this is the instruction that makes it.
@@ -730,7 +775,7 @@ fn flat_change(z: FlatWork, k: int) {
 fn flat_words(s: OwnFn, v: int, words: int, n: int, e: FlatEdit, edits: {int: [Ins]}) -> [int] {
     let parts = flat_parts(s, v, words, n)
     if parts == none { return [e.put(Ins("load", new_reg(e.f, 0), v, imm=8 * j, size=8)) for j in range(words)] }
-    for q in parts { edits[q] = [] }
+    for q in parts { edits[q] = [] }  # and the block is not made
     return [s.ins[q].c for q in parts[:words]]
 }
 

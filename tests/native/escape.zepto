@@ -47,6 +47,20 @@ fn twice(n: int) -> str {  # two values for the place of the caller, both alive
     return if n % 2 == 0 { a } else { b }
 }
 
+fn one_of(n: int) -> str {  # the same, with texts that do not grow
+    let a = str(n * 1001)
+    let b = str(n * 77 + 5)
+    if len(a) + len(b) == n { show(a) }
+    return if n % 2 == 0 { a } else { b }
+}
+
+fn one_of_bigs(n: int) -> big {
+    let a = big(n) * big(1001)
+    let b = big(n) * big(77)
+    if a == b { show("none") }
+    return if n % 2 == 0 { a } else { b }
+}
+
 fn search(n: int) -> str {  # now and then one of two is returned, both alive
     for i in range(100) {
         let a = str(i * 37) + "a"
@@ -226,7 +240,7 @@ fn main() {
         if s > best { best = s }
     }
     print(best)
-    for i in range(6) { print(through(i), twice(i), upper(i), either("l" + str(i), "r" + str(i), i % 2 == 0)) }
+    for i in range(6) { print(through(i), twice(i), one_of(i), one_of_bigs(i), upper(i), either("l" + str(i), "r" + str(i), i % 2 == 0)) }
     print([search(i) for i in range(10)])
     for i in range(9) { store(i) }
     for i in range(3) {

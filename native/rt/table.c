@@ -505,8 +505,7 @@ static void table_roots(void) {
 
 static void clear_tx(void) {
     no_changes();
-    if (view_on) view_reset(), rt_gc_owe(store_grown()); // the copies that the route had are garbage from here on. Collections have seen them in use,
-                                                         // so nobody else counts them, and after many collections the next one would not come
+    if (view_on) view_reset(); // the copies that the route had are garbage from here on
     tx.first = tx.last = 0, tx.nloose = 0;
     tx.no++;
 }

@@ -52,8 +52,6 @@ u64 store_took;
 #define ARENA_OF(p) ((SArena *)((u64)(p) & ~(ALIGN - 1)))
 #define PAGE_OF(p) (((u64)(p) & (ALIGN - 1)) >> PAGE_SHIFT)
 
-// Rows that several workers share lie elsewhere (view.c counts them): what is here goes with the request and is no growth of the tables.
-static void took(u64 bytes) { store_took += store_shared ? 0 : bytes; }
 static _Noreturn void broken(const char *what) {
     static const char say[] = "internal error in the memory of the tables: ";
     i64 n = 0;
@@ -86,7 +84,7 @@ static SArena *map_arena(u64 npages) {
     SArena *a = (SArena *)base;
     a->a.base = base, a->a.npages = npages, a->a.store = 1;
     for (i64 i = 0; i < HEAD_PAGES; i++) a->a.state[i] = P_HEAD;
-    st_mapped += size, rt_held += size, took(size);
+    st_mapped += size, rt_held += size, store_took += size;
     i64 i = store_narenas++;
     for (; i > 0 && store_arenas[i - 1] > &a->a; i--) store_arenas[i] = store_arenas[i - 1];
     store_arenas[i] = &a->a;
@@ -176,7 +174,7 @@ static u8 *take_pages(u64 n, u8 state) {
     bool given = false;
     for (u64 p = first; p < first + n; p++) {
         u64 bit = (u64)1 << (p & 63);
-        if (a->given[p >> 6] & bit) given = true, st_given -= PAGE, rt_held += PAGE, took(PAGE);
+        if (a->given[p >> 6] & bit) given = true, st_given -= PAGE, rt_held += PAGE, store_took += PAGE;
         a->free[p >> 6] &= ~bit, a->idle[p >> 6] &= ~bit, a->given[p >> 6] &= ~bit;
         a->a.state[p] = p == first ? state : P_CONT, a->a.back[p] = (u16)(p - first);
     }
@@ -478,13 +476,6 @@ static void give_back(bool all) {
 
 void store_release(void) { give_back(true); }
 
-static u64 st_kept, st_grown;
-u64 store_grown(void) {
-    u64 n = st_grown;
-    st_grown = 0;
-    return n;
-}
-
 void store_sweep(void) {
     SArena *a = with_waiting, *next;
     with_waiting = 0;
@@ -503,8 +494,6 @@ void store_sweep(void) {
             if (a->a.free_pages) free_large(a, HEAD_PAGES);
         } else drop_if_empty(a);
     }
-    if (st_waiting > st_kept) st_grown += st_waiting - st_kept;
-    st_kept = st_waiting;
     give_back(false);
 }
 

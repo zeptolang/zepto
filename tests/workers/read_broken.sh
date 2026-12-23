@@ -75,6 +75,7 @@ try "an answer that waits keeps the memory of its request" limited web.c '      
 try "main never asks the others for room" asked workers.c 'if (ask && !worker_me) ask_readers();' 'if (ask && !worker_me && asks < 0) ask_readers();'
 try "a route that found no room goes to a reader again and again" limited webwork.h 'return r->large && rt_held + rt_limit_one > rt_limit;' 'return r->large && false;'
 try "requests take more than they use when the tables are full" streams_hold gc.c 'return store_shared && rt_held > rt_limit_grow;' 'return false;'
+try "what full tables had is never given back" emptied view.c 'shared_shrink(rt_limit / 32), count();' 'count();'
 try "the pool keeps the address of a stack that is in use" limited web.c '        stack_pool[pool_n].base = 0; // when' '        // when'
 try "main hears signals only after the fork" first_ones web.c '    sigs(); // before the fork: clients can already connect, and who does may also stop the service
     workers_start(beside_main);' '    workers_start(beside_main);

@@ -445,7 +445,7 @@ const char *shared_check(void (*each)(void *arg, const void *p, u64 size), void 
         u64 what = pages[pg].what, c = CLASS(what), live = 0;
         n = PAGES(what);
         if (!n || pg + n > npages) return "a run has no length";
-        for (u64 i = pg; i < pg + n; i++) {
+        for (u64 i = pg; i < pg + n && i < head->top + 64; i++) { // to look at all that nobody ever had would take 128 MB for the table
             if (pages[i].gone && (KIND(what) != FREE || i >= head->top)) return "a page is in use, or never was, and counts as given back";
             gone += pages[i].gone;
         }

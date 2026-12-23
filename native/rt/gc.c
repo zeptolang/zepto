@@ -314,8 +314,7 @@ static u8 *take(u64 n, int state, int cls, int kind, Arena **out, u64 *page) {
             if (!fits(ARENA_BYTES)) { // look again after a collection, and after free pages have gone back to the system
                 if (tried == 0 && !worn()) {
                     collect(0);
-                    if (too_little() && rt_shrink) rt_shrink(); // before anything is refused, all give back what they do not need
-                    if (too_little() && rt_others) rt_others(true);
+                    if (too_little() && (rt_shrink || rt_others)) release(); // before anything is refused, all give back what they do not need
                     if (too_little()) oom(true);
                 } else if (tried <= 1) release(), tried = 1;
                 else oom(true);

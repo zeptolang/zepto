@@ -127,13 +127,13 @@ try "the limit: the file is read as a whole before it is shared" table.c 'if (sh
 try "the limit: routes pay for all that the tables have for a while" view.c 'now = held < 14 * part ? held : held < 16 * part ? 14 * part : held - 2 * part' 'now = held'
 try "the limit: a commit without memory does not wait for the disk" table.c 'if (view_on && !w && data_wait(&stored)) {' 'if (view_on && !w && !data_wait(&stored)) {'
 try "the limit: an index that finds no room is not tried again" view.c '    rt_make_room(); // what requests, or' '    // what requests, or'
-try "the limit: own copies of rows count as if the tables grew" store.c 'store_shared ? 0 : bytes' 'bytes'
 try "the limit: a line gets its end when the commit has begun" table.c '    if (line) journal_end(&l);
     Version *w = view_on ? view_commit(tx.first) : 0;' '    Version *w = view_on ? view_commit(tx.first) : 0;
     if (line) journal_end(&l);'
 try "the limit: whole pages that are free do not make up for anything" table.c 'rt_room_to_grow() || (view_on && view_may_grow());' 'rt_room_to_grow();'
 try "the limit: no few pages more while there are holes" view.c '(store_shared_free > rt_limit / 32 ? rt_limit / 32 : 0)' '0'
-try "the limit: the copies of a request that is over do not count as garbage" table.c 'view_reset(), rt_gc_owe(store_grown());' 'view_reset();'
+try "the limit: a request is refused before the copies of the last one have gone back" gc.c 'if (too_little() && (rt_shrink || rt_others)) release();' 'if (too_little() && rt_shrink) rt_shrink();'
+try "the limit: full tables give all free pages back, and new rows find none" view.c 'shared_shrink(rt_limit / 32)' 'shared_shrink(0)'
 try "the limit: the start does not say how full the tables are" journal.c '    say_full(path);
     journal.fd' '    (void)say_full, journal.fd'
 try "after serve() a change is no version" table.c 'if (!tx.first || (!line && !view_on)) {' 'if (!tx.first || !line) {'

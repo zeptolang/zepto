@@ -44,7 +44,6 @@ typedef struct Arena {
 extern Arena *store_arenas[MAX_ARENAS]; // sorted by address
 extern i64 store_narenas;
 bool store_mark(Arena *a, u64 off, u64 **from, u64 **to); // a word points there: true if a block that waits is seen for the first time
-u64 store_grown(void); // of what waits, so much was still in use at a collection for the first time, since this was asked last
 void store_release(void);                                 // gives the memory of all free pages back to the system
 extern void (*rt_shrink)(void);                           // or 0: the same for the shared memory (view.c), in the process that changes it
 void store_sweep(void);                                   // after marking: frees the blocks that wait and were not seen

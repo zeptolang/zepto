@@ -1214,6 +1214,27 @@ fn a37(ps: [A37]) -> int {
     return t + p.x + len(ps)
 }
 
+# refuse A38: a function copies the list, and is called in a loop. (Elements in blocks are there once, however many lists hold them.)
+struct A38 { x: int, y: int = 0 }
+fn a38_page(ps: [(int, A38, str, int)], k: int) -> [(int, A38, str, int)] { return ps[k * 3:(k + 1) * 3] }
+fn a38() {
+    let ps = [(i, A38(i), str(i), i * i) for i in range(30)]
+    let t = 0
+    for k in range(10) {
+        for p in a38_page(ps, k) { t = (t * 7 + p.0 + p.1.x + len(p.2) + p.3) % 1000003 }
+    }
+    let qs = [A38(1)]
+    for q in qs { t += q.x }
+    print("a38", t, len(qs[:]))
+}
+
+# refuse (int, int, int, float): one element at many places
+fn a39() {
+    let best = [(0, -1, 7, 0.0)] * 1000
+    for i in range(20) { best[i * 37] = (i, i, i, 0.5) }
+    print("a39", best[37].0, best[38].2, len(best))
+}
+
 fn main() {
     a1()
     a2()
@@ -1310,5 +1331,7 @@ fn main() {
     let k35 = len(ps35)
     print("a35", a35(ps35, x => x * k35))
     a36()
+    a38()
+    a39()
     print("a37", a37([A37(1), A37(2)]))
 }

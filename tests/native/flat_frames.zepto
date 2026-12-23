@@ -197,6 +197,58 @@ fn f12() {
     print("f12", t)
 }
 
+# flat (int, str, int): what min and max give lies in the list. Nobody needs the list afterwards, and print runs before the element is read
+fn f13() {
+    let ps = [(2, "b", 5), (1, "a", 6)]
+    let p = min(ps)
+    print("best")
+    print(p.0)
+    print(p.1)
+    let found: [(int, str, int)] = []
+    for i in range(5) { found.append((i * 7 % 5, f"name {i}", i)) }
+    let best = max(found)
+    print(f"the best is {best.1} with {best.0} points")
+}
+
+# flat (int, str): an element of the list, or the smaller one of a short list made for that
+fn f14_first(ps: [(int, str)]) -> (int, str) { return ps[0] }
+fn f14(n: int) -> int {
+    let t = 0
+    let ps = [(n % 3, str(n)), (n % 5, str(n * n))]
+    for i in range(4) {
+        t = t * 10 + (if i % 2 == 0 { f14_first(ps) } else { min(ps[0], ps[1]) }).0
+    }
+    return t + len(ps)
+}
+
+# flat (int, bool): one way takes it from the list, the other from min
+fn f15(n: int, c: bool) -> int {
+    let ps = [(n, true), (n + 1, false)]
+    let p = if c { ps[0] } else { min(ps[0], ps[1]) }
+    return p.0 + (if p.1 { 100 } else { 0 })
+}
+
+# flat (float, float): two pairs that are in no list of the program
+fn f16() {
+    let t = 0.0
+    for i in range(5) {
+        let p = min((float(i), float(i * 2)), (3.0, 7.0))
+        print("f16", i)
+        t = t * 10.0 + p.0 + p.1
+    }
+    print(t)
+}
+
+# either F17: with a key, and a value for the empty list
+struct F17 { a: int, name: str }
+fn f17(n: int) -> str {
+    let ps = [F17(i * 7 % 5, f"k{i}") for i in range(n)]
+    if n == 0 { return "-" }
+    let p = max(ps, key=x => x.a)
+    print("f17", n)
+    return p.name + str(p.a)
+}
+
 fn main() {
     f1()
     f2()
@@ -211,4 +263,9 @@ fn main() {
     f10()
     f11()
     f12()
+    f13()
+    for n in range(6) { print("f14", f14(n)) }
+    print("f15", f15(3, false), f15(4, true))
+    f16()
+    print(f17(0), f17(3), f17(6))
 }

@@ -98,6 +98,10 @@ struct FlatWork {
     alone: [bool] = []  # by function: does nobody else belong to its group?
     stored: {int: int} = {}  # how often the program stores into each global variable; flat_globals
     same: {int: bool} = {}  # flat_same, by function and class
+    inside: {int: int} = {}  # flat_inside
+    puts: {(int, int): int} = {}  # flat_stores, by function and class, and the place in the struct
+    made: {int: bool} = {}  # flat_fills, by function and register of the list
+    asked: {int} = set()  # and the classes that it has gone through
     gives: {int} = set()  # functions that give an element back
     work: int = 0  # places and blocks that flat_later looked at
 }
@@ -346,7 +350,10 @@ fn flat_list(z: FlatWork, k: int, tid: int, i: Ins, n: int, slot: int) -> str {
         if i.sym in z.pairs_only { z.copies.append((tid, k, n)) }
         if sign == "m" { f.sites.append(FlatSite(tid, if i.sym == "list_push" { "put" } else { "call" }, n, true)) }
         if sign == "m" and "c" in rule { z.sources.append((k, i.args[rule.find("c") - 1], tid, n)) }
-        if rule[0] == "E" { flat_give(z, k, i.dst, FLAT_ELEM, tid, n) }
+        if rule[0] == "E" {  # min and max; escape.zepto must know that the result lies in the list
+            f.sites.append(FlatSite(tid, "call", n))
+            flat_give(z, k, i.dst, FLAT_ELEM, tid, n)
+        }
         if rule[0] == "P" and i.dst != -1 { f.pops[n] = tid }
     }
     return ""
@@ -377,18 +384,22 @@ fn flat_fills(z: FlatWork, k: int, r: int) -> bool {
     let s = own_fn(z.o, k)
     let l = flat_from(s, r)
     if l == -1 { return false }
-    let made = false
-    let p = s.head[own_root(s, l)]
-    while p >= 0 {
-        let i = s.ins[s.at[p]]
-        if i.dst == l and s.slot[p] == OWN_DEF {
-            if i.op == "call" and (i.sym == "list_new" or i.sym == "list_for") { made = true } elif i.op != "add" { return false }
-        } elif i.op == "call" and i.sym == "list_new_at" and i.args[0] == l {
-            made = true
+    let x = k << 32 | own_root(s, l)
+    if x not in z.asked {  # for all registers of the class at once
+        z.asked.add(x)
+        let p = s.head[own_root(s, l)]
+        while p >= 0 {
+            let i = s.ins[s.at[p]]
+            if s.slot[p] == OWN_DEF {
+                let at = k << 32 | i.dst
+                if i.op == "call" and (i.sym == "list_new" or i.sym == "list_for") { z.made[at] = z.made.get(at) ?? true } elif i.op != "add" { z.made[at] = false }
+            } elif i.op == "call" and i.sym == "list_new_at" and s.slot[p] == OWN_ARG {
+                z.made[k << 32 | i.args[0]] = z.made.get(k << 32 | i.args[0]) ?? true
+            }
+            p = s.next[p]
         }
-        p = s.next[p]
     }
-    return made
+    return z.made.get(k << 32 | l) ?? false
 }
 
 # flat_from is the register of the list whose data register r holds, -1 if there may be several.
@@ -954,22 +965,55 @@ fn flat_way(z: FlatWork, k: int, x: int, tid: int, element: bool) -> (bool, [int
         if slot != OWN_DEF or i.op == "mov" { continue }
         if (i.op == "load" or i.op == "add") and i.a != -1 {
             from_.append(own_root(s, i.a))
-            if i.op == "load" and i.b == -1 and not again { again = flat_stores(s, own_root(s, i.a), i.imm) > 1 }
+            if i.op == "load" and i.b == -1 and not again { again = flat_stores(z, k, own_root(s, i.a), i.imm) > 1 }
         } elif i.op == "call" and (z.rules.get(i.sym) ?? "-")[0] in "=EG" {
             from_.append(own_root(s, i.args[0]))
         } elif i.op == "callr" or i.op == "call" and not element {
             made = true
         } elif i.op == "call" {
+            if len(z.inside) == 0 { flat_inside(z) }
             for r in i.args {
-                if flat_role(z, k, r, FLAT_LIST) == tid { from_.append(own_root(s, r)) }
+                if (z.inside.get(k << 32 | own_root(s, r)) ?? 0) >> tid & 1 == 1 { from_.append(own_root(s, r)) }
             }
         }
     }
     return (made, from_, again)
 }
 
-# flat_stores: how many instructions of function s store into the word at imm of the structs in class x?
-fn flat_stores(s: OwnFn, x: int, imm: int) -> int {
+# flat_inside: what leads to a list, by way of fields and elements, also in the functions that get it: by function and class one bit for each type.
+fn flat_inside(z: FlatWork) {
+    let todo: [(int, int)] = []
+    for x, tid in z.roles.items() {
+        if x & 3 == FLAT_LIST { todo.append((x >> 2, 1 << tid)) }
+    }
+    while len(todo) > 0 {
+        let x, bits = todo.pop()
+        let new = (z.inside.get(x) ?? 0) | bits
+        if new == z.inside.get(x) { continue }
+        z.inside[x] = new
+        let k = x >> 32
+        let s = own_fn(z.o, k)
+        let p = s.head[x & 0xffffffff]
+        while p >= 0 {
+            let i = s.ins[s.at[p]]
+            if s.slot[p] == OWN_DEF and (i.op == "load" or i.op == "add") and i.a != -1 { todo.append((k << 32 | own_root(s, i.a), new)) }
+            p = s.next[p]
+        }
+        for j, r in enumerate(s.f.params) {
+            if own_root(s, r) != x & 0xffffffff { continue }
+            for c in z.o.calls.get(k) ?? [] {
+                let q = own_fn(z.o, c.0)
+                todo.append((c.0 << 32 | own_root(q, q.ins[c.1].args[j]), new))
+            }
+        }
+    }
+}
+
+# flat_stores: how many instructions of function k store into the word at imm of the structs in class x?
+fn flat_stores(z: FlatWork, k: int, x: int, imm: int) -> int {
+    let s = own_fn(z.o, k)
+    let known = z.puts.get((k << 32 | x, imm))
+    if known != none { return known }
     let out = 0
     let p = s.head[x]
     while p >= 0 {
@@ -977,6 +1021,7 @@ fn flat_stores(s: OwnFn, x: int, imm: int) -> int {
         if s.slot[p] == OWN_A and i.op == "store" and i.b == -1 and i.imm == imm { out += 1 }
         p = s.next[p]
     }
+    z.puts[(k << 32 | x, imm)] = out
     return out
 }
 
@@ -1132,12 +1177,8 @@ fn flat_pays(z: FlatWork) {
             }
         }
     }
-    for x in z.copies {  # once is no matter: ps.sort(), and then ps[:10]
-        if z.live >> x.0 & 1 == 0 { continue }
-        let s = own_fn(z.o, x.1)
-        if flat_loops(s, own_block(s, x.2)) or not z.alone[x.1] or any([i.op == "call" and i.sym == s.f.name for i in s.ins]) {
-            flat_refuse(z, x.0, "does not pay: elements are copied from list to list", x.1, x.2)
-        }
+    for x in z.copies {
+        if z.live >> x.0 & 1 == 1 { flat_refuse(z, x.0, "does not pay: elements are copied from list to list", x.1, x.2) }
     }
     for x in z.sources {
         let t = z.fl.types[x.2]
@@ -1318,7 +1359,7 @@ fn flat_change(z: FlatWork, k: int) {
             if z.check and x.moves { flat_check(e, "flat_spoil", flat_from(s, i.a)) }
         } elif x.what == "put" or x.what == "call" {
             if x.what == "put" { flat_store(e, x, i) } else { flat_call(e, x, i) }
-            if z.check { flat_check(e, "flat_spoil", i.args[0]) }
+            if z.check and x.moves { flat_check(e, "flat_spoil", i.args[0]) }
         } else {
             continue
         }

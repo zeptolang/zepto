@@ -346,6 +346,30 @@ fn rec30(g: Set30, d: int) -> int {
     return (r * 3 + p.a + p.b) % 1000003
 }
 
+# refuse Piece: eight boards, one after the other, and of each the best move, which a method gives back
+struct Piece { from_: int, to: int, gain: int }
+struct Board31 {
+    pieces: [Piece]
+    fn best(self) -> Piece {
+        let b = self.pieces[0]
+        for m in self.pieces { if m.gain > b.gain { b = m } }
+        return b
+    }
+}
+fn board31(n: int, k: int) -> Board31 { return Board31([Piece(i, n, (i * 7919 + n) % 1009) for i in range(k)]) }
+fn boards(k: int) {
+    let a = board31(1, k).best()
+    let b = board31(2, k).best()
+    let c = board31(3, k).best()
+    let d = board31(4, k).best()
+    let e = board31(5, k).best()
+    let f = board31(6, k).best()
+    let g = board31(7, k).best()
+    let h = board31(8, k).best()
+    print("boards", a.gain, b.gain, c.gain, d.gain, e.gain, f.gain, g.gain, h.gain)
+    print(a.from_, b.from_, c.from_, d.from_, e.from_, f.from_, g.from_, h.from_)
+}
+
 fn main() {
     popped()
     popped_front()
@@ -369,5 +393,6 @@ fn main() {
     print("search", search(1500, moves28(0)), len(moves28(1)))
     seeking(1500)
     fields(300000)
+    boards(250000)
     print("kept", rec30(Set30(kept30(0), 1), 1500), len(kept30(1)))
 }

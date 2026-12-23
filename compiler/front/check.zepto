@@ -1583,7 +1583,7 @@ fn expr_key(e: Expr) -> str {
         Field(p, _, _, _) => "f" + pos_key(p)
         Index(p, _, _) => "x" + pos_key(p)
         Unwrap(p, _) => "u" + pos_key(p)
-        Call(p, callee, args, _) => "c" + call_key(p, len(args)) + "/" + expr_key(callee)  # f(x)(y) is two calls at one place
+        Call(p, callee, args, _) => f"c{pos_key(p)}/{len(args)}/{expr_key(callee)}"  # f(x)(y) is two calls at one place
         Coalesce(p, _, _) => "q" + pos_key(p)
         Slice(p, _, _, _, _) => "s" + pos_key(p)
         Binary(p, _, _, _) => "b" + pos_key(p)

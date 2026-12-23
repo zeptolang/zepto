@@ -457,7 +457,7 @@ struct MuFinder {
                     }
                     _ => {}
                 }
-                let info = self.c.calls.get(call_key(p, len(args)))
+                let info = self.c.calls.get(call_key(p, f, len(args)))
                 if info != none and info.method != none { return info.method }
             }
             _ => {}
@@ -534,8 +534,8 @@ struct MuFinder {
                         self.visit(s.decl!, route)
                     }
                 }
-                Call(p, _, args, _) => {
-                    let info = c.calls.get(call_key(p, len(args)))
+                Call(p, callee, args, _) => {
+                    let info = c.calls.get(call_key(p, callee, len(args)))
                     if info != none and info.method != none { self.visit(info.method!, route) }
                 }
                 _ => {}

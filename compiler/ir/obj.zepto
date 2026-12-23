@@ -241,7 +241,7 @@ fn variant_of(g: NG, e: Expr, t: Type) -> Variant? {
                 Field(_, x, fname, _) => {
                     match x {
                         Ident(xp, xname) => {
-                            let info = g.c.calls.get(call_key(p, len(args)))
+                            let info = g.c.calls.get(call_key(p, callee, len(args)))
                             if g.sym_at(xp, xname) == none and (info == none or info.method == none) {
                                 name = fname
                             }

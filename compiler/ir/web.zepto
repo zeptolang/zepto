@@ -311,8 +311,8 @@ struct ReadCheck {
                     if s != none and s.decl != none { self.visit_fn(s.decl!) }
                     if s == none and expr_key(e) in g.c.fn_values { self.ok = false }
                 }
-                Call(p, _, args, _) => {
-                    let info = g.c.calls.get(call_key(p, len(args)))
+                Call(p, callee, args, _) => {
+                    let info = g.c.calls.get(call_key(p, callee, len(args)))
                     if info != none and info.method != none { self.visit_fn(info.method!) }
                     if "C" in g.c.call_flags.get(expr_key(e), "") { self.ok = false }
                     if info != none {
@@ -412,8 +412,8 @@ fn reads_body(g: NG, start: FnDecl) -> bool {
                     let s = g.sym_at(p, name)
                     if s != none and s.decl != none { visit_f(s.decl!) }
                 }
-                Call(p, _, args, _) => {
-                    let info = g.c.calls.get(call_key(p, len(args)))
+                Call(p, callee, args, _) => {
+                    let info = g.c.calls.get(call_key(p, callee, len(args)))
                     if info != none and info.method != none { visit_f(info.method!) }
                 }
                 Field(_, x, name, _) => {

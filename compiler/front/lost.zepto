@@ -87,7 +87,7 @@ struct LostFinder {
                     }
                     _ => {}
                 }
-                return (self.c.calls.get(call_key(p, len(args))) ?? CallInfo()).method
+                return (self.c.calls.get(call_key(p, callee, len(args))) ?? CallInfo()).method
             }
             _ => return none
         }
@@ -95,7 +95,7 @@ struct LostFinder {
 
     fn info(self, e: Expr) -> CallInfo {
         return match e {
-            Call(p, _, args, _) => self.c.calls.get(call_key(p, len(args))) ?? CallInfo()
+            Call(p, callee, args, _) => self.c.calls.get(call_key(p, callee, len(args))) ?? CallInfo()
             _ => CallInfo()
         }
     }

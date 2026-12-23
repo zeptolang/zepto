@@ -46,7 +46,7 @@ fn plain_args(g: NG, e: Expr) -> [Expr] {
 fn argv_of(g: NG, e: Expr) -> [Expr] {
     match e {
         Call(p, callee, args, named) => {
-            let info = g.c.calls.get(call_key(p, len(args)))
+            let info = g.c.calls.get(call_key(p, callee, len(args)))
             let form = call_form(g, e)
             if form == "program" {
                 if info!.recv != none { return [info!.recv!] + info!.argv }
@@ -164,7 +164,7 @@ fn argv_of(g: NG, e: Expr) -> [Expr] {
 fn call_form(g: NG, e: Expr) -> str {
     match e {
         Call(p, callee, args, _) => {
-            let info = g.c.calls.get(call_key(p, len(args)))
+            let info = g.c.calls.get(call_key(p, callee, len(args)))
             if info != none and info.method != none { return "program" }
             match callee {
                 Ident(fp, name) => {
@@ -227,7 +227,7 @@ fn call_expr(g: NG, e: Expr, t: Type) -> NVal {
     match e {
         Call(p, callee, args, named) => {
             if expr_key(e) in g.c.in_row_calls { return in_row_call(g, e, t) }
-            let info = g.c.calls.get(call_key(p, len(args)))
+            let info = g.c.calls.get(call_key(p, callee, len(args)))
             let argv = g.argv(e)
             let regs = () => [v.r for v in g.operands(argv)]
             if info != none and info.method != none {

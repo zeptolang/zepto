@@ -261,7 +261,7 @@ fn changes_plainly(c: Checker, code: fn(Walk), s: Sym?) -> bool {
     }, (e: Expr) => {
         match e {
             Call(p, Field(_, x, name, _), args, _) => {
-                let info = c.calls.get(call_key(p, len(args))) ?? CallInfo()
+                let info = c.calls.get(named_call_key(p, len(args))) ?? CallInfo()
                 let t = c.types_at.get(expr_key(x))
                 if info.method == none and name in changing and same_sym(root_sym(c, x), s) and t != none {
                     yes = yes or prune(t).k in [KList, KMap, KSet]
@@ -314,7 +314,7 @@ fn rows(c: Checker) {
         }
         match e {
             Call(p, callee, args, _) => {
-                let info = c.calls.get(call_key(p, len(args)))
+                let info = c.calls.get(call_key(p, callee, len(args)))
                 if info == none { return true }
                 # a method of a part of a row works on the part itself: if it may change it, that is a change of the row
                 let recv = info.recv
@@ -338,7 +338,7 @@ fn rows(c: Checker) {
                 }
                 if f == none { return true }
                 for i, a in enumerate(info.argv) {
-                    if i < len(f.params) and (call_key(p, len(args)) in dropped or f.ret == none) and row_field(c, a) and clonable(c.types_at.get(expr_key(a))) {
+                    if i < len(f.params) and (call_key(p, callee, len(args)) in dropped or f.ret == none) and row_field(c, a) and clonable(c.types_at.get(expr_key(a))) {
                         let q = f.params[i]
                         if changes_plainly(c, (w: Walk) => w.block(f.body), q.sym) {
                             c.err(a.pos(), f"take it out, change it and put it back: `let x = row.part`, `{f.name}(x)`, `row.part = x`", f"`{f.name}` changes its `{q.name}`, but it gets a copy: a part of a row is changed through the row")
@@ -352,7 +352,7 @@ fn rows(c: Checker) {
     }
     let w = Walk((s: Stmt) => {
         match s {
-            ExprS(_, Call(p, _, args, _)) => { dropped.add(call_key(p, len(args))) }
+            ExprS(_, Call(p, callee, args, _)) => { dropped.add(call_key(p, callee, len(args))) }
             ForS(_, pat, source, body) => loop_looks(source, pat, (w: Walk) => w.block(body))
             _ => {}
         }
@@ -394,7 +394,7 @@ fn copy_of_row(c: Checker, e: Expr) -> str {
         Call(p, callee, args, named) => {
             let ct = c.types_at.get(expr_key(e))
             if ct == none { return "" }
-            let info = c.calls.get(call_key(p, len(args))) ?? CallInfo()
+            let info = c.calls.get(call_key(p, callee, len(args))) ?? CallInfo()
             match callee {
                 Field(_, x, name, _) => {
                     let xt = c.types_at.get(expr_key(x))
@@ -601,7 +601,7 @@ fn looks_only(c: Checker, code: fn(Walk), s: Sym, method: fn(FnDecl) -> bool, re
                 }
             }
             Call(p, callee, args, named) => {
-                let info = c.calls.get(call_key(p, len(args))) ?? CallInfo()
+                let info = c.calls.get(call_key(p, callee, len(args))) ?? CallInfo()
                 let given = info.argv + args + [n.x for n in named]
                 let plain = not changeable(ty(e)) and not any([fn_typed(c, a) for a in given])
                 match callee {

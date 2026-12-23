@@ -12,7 +12,17 @@ fn pos_key(p: Pos) -> str {
     return f"{p.file}:{p.line}:{p.col}"
 }
 
-fn call_key(p: Pos, n: int) -> str {
+# call_key names a call for what the checker notes in calls. Its place is that of its callee, so the two calls of `f(x)(y)`
+# stand at one place: a callee that is no plain name or `x.name` is part of the key.
+fn call_key(p: Pos, callee: Expr, n: int) -> str {
+    return match callee {
+        Ident(_, _) | Field(_, _, _, _) => named_call_key(p, n)
+        _ => named_call_key(p, n) + "/" + expr_key(callee)
+    }
+}
+
+# named_call_key is call_key for a call `f(...)` or `x.name(...)`.
+fn named_call_key(p: Pos, n: int) -> str {
     return f"{p.file}:{p.line}:{p.col}/{n}"
 }
 
@@ -66,7 +76,7 @@ struct Scan {
             }
             Ident(p, _) => self.ident(p, runs, now)
             Call(p, callee, args, named) => {
-                let info = self.c.calls.get(call_key(p, len(args))) ?? CallInfo()
+                let info = self.c.calls.get(call_key(p, callee, len(args))) ?? CallInfo()
                 if runs and info.method != none { self.r.fns.append(info.method) }
                 let b = info.builtin
                 match callee {

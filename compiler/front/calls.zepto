@@ -317,7 +317,7 @@ fn page_arg(e: CallX, a: Expr) -> Expr {
 }
 
 fn call_info(c: Checker, e: CallX) -> CallInfo {
-    return c.calls.setdefault(call_key(e.pos, len(e.args)), CallInfo())
+    return c.calls.setdefault(call_key(e.pos, e.callee, len(e.args)), CallInfo())
 }
 
 fn construct(c: Checker, e: CallX, v: Variant) -> Type {

@@ -333,7 +333,7 @@ fn n_table_call(g: NG, fname: str, named: [NamedArg], argv: [Expr], s: StructDec
 fn in_row_call(g: NG, e: Expr, t: Type) -> NVal {
     match e {
         Call(p, callee, args, _) => {
-            let info = g.c.calls.get(call_key(p, len(args)))
+            let info = g.c.calls.get(call_key(p, callee, len(args)))
             let argv = g.argv(e)
             let row_changes = g.c.in_row_calls[expr_key(e)]
             let held = if row_changes { row_of(g, argv[0], argv[1:], argv[0]) } else { none }
@@ -474,7 +474,7 @@ fn call_callee(g: NG, p: Pos, callee: Expr, args: [Expr]) -> FnDecl? {
         }
         _ => {}
     }
-    let info = g.c.calls.get(call_key(p, len(args)))
+    let info = g.c.calls.get(call_key(p, callee, len(args)))
     if info != none { return info.method }
     return none
 }
@@ -512,7 +512,7 @@ fn migrate_touches(g: NG, m: MigrateDecl) -> ([str], [str]) {
                     }
                 }
                 Call(p, callee, args, _) => {
-                    let info = g.c.calls.get(call_key(p, len(args)))
+                    let info = g.c.calls.get(call_key(p, callee, len(args)))
                     let ch = "C" in g.c.call_flags.get(expr_key(e), "")
                     match callee {
                         Field(_, fx, fname, _) => {

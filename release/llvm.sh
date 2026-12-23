@@ -61,9 +61,10 @@ fi
 
 # Something is wrong: one after the other, to say what.
 emit /dev/null || exit # a mistake in the program, most often
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/zepto-llvm-XXXXXX" 2> /dev/null) ||
+tmp=
+trap "$still"'; [ -z "$tmp" ] || rm -rf "$tmp"' EXIT
+tmp=$(trap "" HUP INT TERM; exec mktemp -d "${TMPDIR:-/tmp}/zepto-llvm-XXXXXX" 2> /dev/null) || # a signal waits, or nobody knows its name
     die "cannot make a folder for temporary files in ${TMPDIR:-/tmp}" "set TMPDIR to a folder that can be written"
-trap "$still"'; rm -rf "$tmp"' EXIT
 said=$(emit "$tmp/p.ll" 2>&1) ||
     die "cannot write temporary files in ${TMPDIR:-/tmp}: ${said##*: }" "set TMPDIR to a folder with room for them"
 full=$("$clang" --version 2> /dev/null | head -n 1)

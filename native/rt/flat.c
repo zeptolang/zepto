@@ -48,7 +48,7 @@ __attribute__((noinline)) void flat_room_grow(List *l) {
         u64 front = from - start;
         if (front >= full && front > 0) {
             memcpy(start, from, full);
-            if (l->kind) memset(from, 0, full); // so that the list keeps nothing alive
+            if (l->kind == SCAN) memset(from, 0, full); // so that the list keeps nothing alive
             l->data = start, l->cap += front / esz;
             return;
         }
@@ -145,7 +145,7 @@ static void sort_places(List *l, List *keys, Desc *d, i64 rev, u64 *a, u64 *b) {
     }
     if (!keys) sortList(&order, d, rev);
     else sortByKeys(&order, by.data ? &by : keys, d, rev);
-    if (esz == 8) return;
+    if (esz <= 8) return;
     while (i < n && a[i] == (u64)at(l, i)) i++;
     if (i == n) return;
     if (n <= FEW) {

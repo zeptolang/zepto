@@ -868,12 +868,11 @@ fn h1() {
     let ps = [(i % 4, i, i % 3 == 0) for i in range(12)]
     let m: {(int, int, bool): int} = {}
     for p in ps { m[p] = m.get(p, 0) + p.1 }
-    let first = ps[0]
-    let n = m.setdefault(ps[3], 70)
+    let n = m[(3, 3, true)]
     ps[3] = (8, 8, true)
     ps[0] = (9, 9, true)
     for i in range(40) { ps.append((i, i, false)) }
-    print("h1", n, (0, 0, true) in m, (3, 3, true) in m, first, len(m), len([i for i in range(40) if (i % 4, i, i % 3 == 0) in m]))
+    print("h1", n, (0, 0, true) in m, (3, 3, true) in m, len(m), len([i for i in range(40) if (i % 4, i, i % 3 == 0) in m]))
 }
 
 # refuse (int, bool, int): the element is put into a set with add
@@ -994,6 +993,96 @@ fn h9() {
     print("h9", t, ps[0].name, ps[200].name, ps[399].name)
 }
 
+# either (bool, str): the keys lie side by side (with ZEPTO_FLAT=all), and what they sort does not
+fn h10() {
+    let bs = [i % 3 == 0 for i in range(40)]
+    let ns = [i * 7 % 40 for i in range(40)]
+    bs.sort(key=b => (b, "k"))
+    ns.sort(key=n => (n % 2 == 0, f"{n}"))
+    let few = [true, false, true]
+    few.sort(key=b => (not b, "k"), reverse=true)
+    print("h10", bs, ns, few)
+}
+
+# refuse A23: a function value that was given to the function makes the list longer
+struct A23 { x: int, y: int = 0 }
+fn a23_run(ps: [A23], f: fn(int)) {
+    let a = ps[1]
+    f(30)
+    a.y = 3
+    print("a23", ps[1].x, ps[1].y, len(ps))
+}
+fn a23() {
+    let ps = [A23(1), A23(2)]
+    a23_run(ps, n => { for i in range(n) { ps.append(A23(i)) } })
+}
+
+# refuse A24: a function that calls a function value is called while an element is held
+struct A24 { x: int, y: int = 0 }
+fn a24_call(f: fn(int), n: int) { f(n) }
+fn a24_run(ps: [A24], f: fn(int)) {
+    let a = ps[1]
+    a24_call(f, 30)
+    a.y = 3
+    print("a24", ps[1].x, ps[1].y, len(ps))
+}
+fn a24() {
+    let ps = [A24(1), A24(2)]
+    a24_run(ps, n => { for i in range(n) { ps.append(A24(i)) } })
+}
+
+# flat A25: what a function gives at first, and then what was taken out
+struct A25 { x: int, y: int = 0 }
+fn a25_new(n: int) -> A25 { return A25(n, 10 * n) }
+fn a25() {
+    let ps = [A25(i, i * i) for i in range(6)]
+    let a = a25_new(7)
+    let t = 0
+    while len(ps) > 0 {
+        t = t * 7 + a.y - a.x
+        a = ps.pop()
+    }
+    print("a25", t, a.x, a.y)
+}
+
+# refuse A26: the variable holds another list while an element of the first one is needed
+struct A26 { x: int, y: int = 0 }
+fn a26_make(n: int) -> [A26] { return [A26(i, n) for i in range(20)] }
+fn work(n: int) -> int { return if n == 0 { 1 } else { work(n - 1) + n } }
+fn a26() {
+    let ms = a26_make(1)
+    let other = a26_make(2)
+    let b = ms[3]
+    ms = other
+    let r = work(5)
+    print("a26", b.x, b.y, len(ms), r)
+}
+
+# refuse A27: on every level an element of the row from the first round is needed, and the row of the second one
+struct A27 { x: int, y: int = 0 }
+fn a27_make(n: int) -> [A27] { return [A27(i, n) for i in range(20)] }
+fn a27(rows: [[A27]], depth: int) -> int {
+    if depth == 0 { return 1 }
+    let b = A27(0)
+    let t = 0
+    for i in range(2) {
+        let ms = rows[i]
+        if i == 0 { b = ms[3] }
+        t = (t * 7 + a27([a27_make(depth), a27_make(i)], depth - 1) + b.x + b.y + len(ms)) % 1000003
+    }
+    return t
+}
+
+# refuse (int, str, str): setdefault keeps its key, and then the list changes
+fn h11() {
+    let ps = [(i % 4, "a", f"{i}") for i in range(12)]
+    let m: {(int, str, str): int} = {}
+    let n = m.setdefault(ps[3], 70)
+    ps[3] = (8, "b", "c")
+    for i in range(40) { ps.append((i, "d", "e")) }
+    print("h11", n, (3, "a", "3") in m, len(m), ps[3].1)
+}
+
 fn main() {
     a1()
     a2()
@@ -1071,4 +1160,11 @@ fn main() {
     h7()
     h8()
     h9()
+    h10()
+    h11()
+    a23()
+    a24()
+    a25()
+    a26()
+    print("a27", a27([a27_make(1), a27_make(2)], 4))
 }

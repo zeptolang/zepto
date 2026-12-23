@@ -52,6 +52,28 @@ fn popped_front() {
     print("popped_front", a, b, c, d, e, f, g, h, i, j, k)
 }
 
+# The elements of a queue go back to the beginning of their block, and their old places are free.
+fn queued() {
+    let ps = pairs(8)
+    for i in range(5) { ps.pop(0) }
+    ps.append((7, Node(7)))
+    ps.pop(0)
+    ps.pop(0)
+    let l = Log(ps.pop(0).1)
+    let a = run(l, 1)  # many variables, so that no register holds the first node by chance
+    let b = run(l, 2)
+    let c = run(l, 3)
+    let d = run(l, 4)
+    let e = run(l, 5)
+    let f = run(l, 6)
+    let g = run(l, 7)
+    let h = run(l, 8)
+    let i = run(l, 9)
+    let j = run(l, 10)
+    let k = run(l, 3000000)
+    print("queued", a, b, c, d, e, f, g, h, i, j, k, len(ps))
+}
+
 # refuse (int, Node, bool): right, but it does not pay in the middle of a list; ZEPTO_FLAT=all does not ask
 fn waiting(n: int) -> [(int, Node, bool)] { return [(i, Node(i), true) for i in range(n)] }
 fn from_middle() {
@@ -269,6 +291,7 @@ fn phases(n: int) {
 fn main() {
     popped()
     popped_front()
+    queued()
     from_middle()
     into_middle()
     whole()

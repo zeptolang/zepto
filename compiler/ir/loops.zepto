@@ -28,6 +28,7 @@
 let lp_small = 1073741824  # 2^30: every atom that a test has seen is below
 let lp_most_ins = 300  # longer loops stay as they are
 let lp_most_fn = 8000  # and all loops of longer functions: what comes after this takes more than twice as long for twice as much
+let lp_most_share = 50  # instructions of a round for each check that goes: with more, the copy cannot win 1 in 25, and short loops lose more by the tests
 let lp_most_twice = 40  # instructions of a function that LLVM may still write into its caller twice
 let lp_most_calls = 64  # with calls: LLVM writes many of them into the loop, and that twice
 let lp_quiet = {"strEq", "strCmp"}  # calls that change nothing and take no memory
@@ -1299,6 +1300,16 @@ fn lp_may(f: Func, head: int, end: int, calls: bool, effects: {str: LpEffect}) -
     return index and not (some and count > lp_most_calls)
 }
 
+# lp_calls tells whether a loop has a call that comes back and is not in lp_quiet: only release builds copy it.
+fn lp_calls(f: Func, head: int, end: int) -> bool {
+    for b in f.blocks[head:end] {
+        for k, i in enumerate(b.ins) {
+            if i.op == "call" and i.sym not in lp_quiet and (k + 1 == len(b.ins) or b.ins[k + 1].op != "dead") { return true }
+        }
+    }
+    return false
+}
+
 # lp_loops are the innermost loops worth a look that are entered in one place, as (first block, block behind the last).
 fn lp_loops(f: Func, calls: bool, effects: {str: LpEffect}) -> [(int, int)] {
     let last: {int: int} = {}
@@ -1469,6 +1480,7 @@ fn loops_of(f: Func, known: LpFacts, keep: bool, calls: bool, effects: {str: LpE
         if not lp.survey() { continue }
         lp.counters()
         if len(lp.ivs) == 0 or not lp.walk() or len(lp.proofs) == 0 { continue }
+        if calls and lp_calls(f, h, end) and sum([len(b.ins) for b in f.blocks[h:end]]) > lp_most_share * len(lp.proofs) { continue }
         lp.iv_of = {v.r: k for k, v in enumerate(lp.ivs)}
         for p in lp.proofs {
             lp.need = lp.need | lp.rests_on(p.deps)

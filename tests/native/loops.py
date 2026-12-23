@@ -107,6 +107,11 @@ class G:
         if r.random() < .15: x = s.c(f't += touch(a, b, g, p, {w})', 'if len(a) > 2 { a.pop() }', f'p.xs = p.xs[1:] + [{v}]', f'less(a, {v})')
         if r.random() < .3: x += s.c('\n', ' ; ').replace(' ; ', '\n') + f'{p}    t += {s.val(vs)}'  # what it reads after the call
         if s.back and r.random() < .3: x = f'i -= touch(a, b, g, p, {v}) + {s.small()}'
+        if r.random() < .3:  # a length before the call and one after it
+            l = s.c('a', 'a', 'b', 'p.xs', 'gl'); s.z = getattr(s, 'z', 0) + 1; z = f'z{s.z}'
+            i = s.c(z, f'{z} - 1', f'len({l}) - {z}', f'len({l}) - 1', f'{z} - len({l})', f'len({l}) - 1 - {v}', f'{z} - 1 - {v}')
+            f = [f'{p}if {c} {{'] + ['    ' + y for y in (p + x).split('\n')] + [p + '}'] if r.random() < .5 else [p + x]
+            return [f'{p}let {z} = len({l})'] + f + [f'{p}t += {l}[{i}]']
         if r.random() < .3: return [p + x]  # in every round
         return [f'{p}if {c} {{ {x} }}'] if '\n' not in x and r.random() < .7 else [f'{p}if {c} {{', f'{p}    {x}'] + s.stmts(vs, 2, ind + 1, 2) + [p + '}']
     def pair(s, ind, outer):  # two counters that meet, or one that runs to 0: a few statements, all about them
@@ -424,7 +429,7 @@ def planted(zepto, tmp):
         z = os.path.join(copy, "bin", f"zepto{k}")
         shutil.copy2(os.path.join(copy, "bin", "zepto"), z)
         tests.append((z, "check"))
-    fixed = [os.path.join(root, "tests", f) for f in ("fast_loops.zepto", "fast_loop_sizes.zepto", "fast_loop_calls.zepto")]
+    fixed = [os.path.join(root, "tests", f) for f in ("fast_loops.zepto", "fast_loop_sizes.zepto", "fast_loop_calls.zepto", "fast_loop_grow.zepto")]
     found = fuzz(tmp, tests, 1, float(os.environ.get("SECONDS_PLANTED", "300")), fixed)
     missed = [k for k in range(len(PLANTED)) if tests[k + 1] not in found]
     for k in missed: print(f"not found: {PLANTED[k]}")

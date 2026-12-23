@@ -47,7 +47,6 @@ static i64 test_connect(i64 fd, NetAddr *a, i64 port) {
 
 #ifdef __APPLE__
 i64 rt_os = 1;
-char **rt_envp; // none: wait.c reads the clock with a system call
 #else
 i64 rt_os = 0;
 #endif

@@ -231,7 +231,7 @@ route POST "/owners" (n: int) -> int {
 }
 
 route POST "/parts" (n: int) -> int { # every part is the next one of two others
-    let users = len(Owner)
+    let users = 1000 # and not the ones of /owner_comes
     let at = len(Part)
     for i in range(at, at + n) {
         Part.add(owner_id=1 + i * 7919 % users, maker_id=1 + i * 104729 % (users // 2), next_id=if i < 2 { none } else { 1 + i // 2 }, n=i)
@@ -244,8 +244,13 @@ route POST "/parts_go" (from: int, n: int) -> int {
     return len(Part)
 }
 
+route POST "/owner_comes" (n: int) -> int { # with n parts
+    let o = Owner.add(name=f"with the parts from {len(Part) + 1} on")
+    for i in range(n) { Part.add(owner_id=o.id, n=i) }
+    return o.id
+}
+
 route POST "/owner_goes" (id: int) -> int {
-    for p in Part.all(owner_id=id) { p.next_id = none }
     Owner.get(id)!.delete()
     return len(Part)
 }

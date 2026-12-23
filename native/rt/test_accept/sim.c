@@ -166,9 +166,9 @@ bool rt_room_to_grow(void) {
 }
 static enum { ALWAYS, NEVER, AT_TIMES } index_room;
 bool rt_in_route = true;
-bool rt_room(u64 bytes) { // table.c asks this for each index that it makes, and for each row that it puts into one
+bool rt_room(u64 bytes) { // table.c asks this for each index that it makes, for a part of the limit; and for a Named, which is small
     static u32 turn = 1;
-    (void)bytes;
+    if (index_room == NEVER) return bytes && bytes < 1 << 20;
     if (index_room == AT_TIMES) turn = turn * 1664525 + 1013904223;
     return index_room == ALWAYS || (index_room == AT_TIMES && turn >> 28 != 0);
 }
@@ -890,7 +890,19 @@ static void reg_nan_search(void) {
         }
         tx_undo(), request_over();
     }
-    index_room = ALWAYS;
+    // 9. A script or a migrate that finds no room for an index gets an error, and the next search does not have to pay for it.
+    tables_serving(false), tables_init(&p);
+    for (int k = 0; k < 2; k++) {
+        u64 *e = rt_alloc(16, SCAN);
+        e[0] = 0, e[1] = float_bits(1.5);
+        if (k == 0) table_add(td, (u64[]){0, 1, (u64)e});
+        index_room = k ? ALWAYS : NEVER;
+        i64 got = -1;
+        TryFrame f;
+        if (!rt_try_enter(&f)) got = table_count(td, 1, (u64[]){1, 1}), rt_try_leave(&f);
+        if (got != (k ? 1 : -1)) printf("FOUND: regress a search before the service runs, %s: %lld\n", k ? "with room" : "without room", (long long)got), bad++;
+    }
+    tables_serving(true), tx_undo(), request_over();
 }
 
 static void regress_all(void) {
@@ -1208,7 +1220,7 @@ static void regress_all(void) {
     }
     reg_take_backs();
     reg_nan_search();
-    if (!bad) printf("regress: all 8 checks ok\n");
+    if (!bad) printf("regress: all 9 checks ok\n");
 }
 
 int main(int argc, char **argv) {
@@ -1219,7 +1231,7 @@ int main(int argc, char **argv) {
     for (int i = 3; i < argc; i++) {
         if (!strcmp(argv[i], "arena")) acc_arena = true;
         if (!strcmp(argv[i], "none")) index_room = NEVER;
-        if (!strcmp(argv[i], "some")) index_room = AT_TIMES, rt_limit = 1; // half of the memory is in use from the first row on
+        if (!strcmp(argv[i], "some")) index_room = AT_TIMES;
     }
     if (!strcmp(argv[1], "script")) {
         acc_declare();

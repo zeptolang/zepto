@@ -906,7 +906,7 @@ void data_open(Str *dir) {
     u64 ignore[4] = {1, 0, 0, 0}; // SIGXFSZ: a file that may not grow (ulimit -f) fails the write, and does not end the program
     if (rt_os == 0) sys_linux(134, 25, (i64)ignore, 0, 8, 0, 0);
     else sys_darwin(46, 25, (i64)ignore, 0, 0, 0, 0);
-    tables_opened();
+    tables_opened(), tables_serving(false);
     make_dirs(dir, 0700);
     for (i64 i = 0; i < program->ntables; i++)
         if (table_size(program->tables[i]) > 0) failf("rows were added to `%s` before serve() opened the data", program->tables[i]->name);
@@ -939,6 +939,7 @@ void data_open(Str *dir) {
     }
     journal.size = journal.done_size = size;
     journal.open = true;
+    tables_serving(true);
     rt_try_leave(&f);
     rt_arena_on = arena;
 }

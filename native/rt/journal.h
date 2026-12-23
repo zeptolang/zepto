@@ -41,6 +41,7 @@ bool table_read(TableDecl *t, Parser *p, bool put); // the same for the text of 
 void table_drop(TableDecl *t, i64 id);      // deletes the row if it is there; the id is never used again
 void tables_empty(void);                    // no row is left, and what the program has changed belongs to no folder: the next one can be read
 void tables_opened(void);                   // from here on programs may use tables
+void tables_serving(bool yes);              // the data has been read, migrates and checks are done: from here on requests are answered
 extern bool tables_migrating;               // rules are not checked while migrates run
 
 // Two rows with the same value in a unique column, or with the same values in the columns of unique(a, b).

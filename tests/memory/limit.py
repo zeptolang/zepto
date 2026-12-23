@@ -289,6 +289,7 @@ def refs(d):
     """Full tables: whatever makes no row larger goes on. A delete looks for the rows that refer to its row, and a change for others with the same values, and
     there may be no room for the indexes of these columns. Then the same after a start with the least limit that the service accepts."""
     s = Service(d, ZEPTO_MEMORY="64M"); s.ask("/owners", n=1000); n, step = 0, 5000
+    owners = [s.ask("/owner_comes", n=k)[1] for k in (500, 500, 1000)][:2] # the first thousand parts are the next ones of nobody
     while step:
         if (x := s.ask("/parts", n=step))[0] == 200: n = x[1]
         else: step //= 10
@@ -300,6 +301,7 @@ def refs(d):
         def gone(name, k, *q, **kw): nonlocal n; n -= k; x = ok(name, *q, **kw); check(x == n, f"{what}: {name}: rows", x, "not", n)
         for i in range(100): gone("a row goes", 1, "/parts_go", **{"from": last - i}, n=1)
         gone("a thousand rows go", 1000, "/parts_go", **{"from": last - 1100}, n=1000, most=20)
+        gone("an owner goes with 500 parts", 500, "/owner_goes", id=owners.pop(), most=1) # who refers to one of them is one question, not 500
         for i in range(50): ok("a value of a unique group", "/renumber", id=last - 2000 - i, n=10 ** 9 + last + i)
         x = s.ask("/renumber", id=last - 2100, n=last - 3101); check(x[0] == 409, f"{what}: a value that is taken in the group", x) # the part 1000 before it has the same owner
         for i in range(60): ok("a change", "/mark", id=last - 3000 - i, mark=last)

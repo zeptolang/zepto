@@ -471,7 +471,7 @@ def limited(exe, test, w):
         def look():
             while LINUX and time.time() < end: most[0] = max(most[0], memory_of(s)); time.sleep(.02)
         t = threading.Thread(target=look); t.start(); a = at_once(8, one); t.join(); check(a == [None] * 8, f"{n}: clients", a); check(most[0] < 64 * 20 / 16 + 8, f"{n}: more memory than the limit allows: {most[0]:.0f} MB")
-        check(not n or (len(other) - 9) * (200 if n > 1 else 50) < sum(good), f"{n}: {len(other)} of {sum(good)} refused", other[:2]); s.stop(); held = re.findall(r"held (\d+) KB", s.said()); left = sum(int(x) for x in re.findall(r"process [1-9]\d*: .*?left (\d+)", s.said())); check(left < 40, f"{n}: a route that has found no room in readers {left} times is still tried there"); out.append(f"{n}: {good[0]} changes, {good[1]} reads, {len(other)} refused, {left} left, {most[0]:.0f} MB, KB of each at most: {held}, {''.join(re.findall('the tables: .*', s.said()))}")
+        check(not n or (len(other) - 9) * (200 if n > 1 else 50) < sum(good), f"{n}: {len(other)} of {sum(good)} refused", other[:2]); s.stop(); held = re.findall(r"held (\d+) KB", s.said()); left = sum(int(x) for x in re.findall(r"process [1-9]\d*: .*?left (\d+)", s.said())); check(left < 10 or left * 8 < good[1], f"{n}: a route that has found no room in readers {left} times is still tried there"); out.append(f"{n}: {good[0]} changes, {good[1]} reads, {len(other)} refused, {left} left, {most[0]:.0f} MB, KB of each at most: {held}, {''.join(re.findall('the tables: .*', s.said()))}")
     return "; ".join(out)
 
 def starved(exe, test, w):
@@ -489,15 +489,17 @@ def starved(exe, test, w):
 def asked(exe, test, w):
     """Readers that keep what their routes have left behind, until main asks for it: main asks before it refuses a row, or a route of its own."""
     if not w: return ""
-    out = []
+    out = []; slowest = []
     for i in range(3):
         s = Server(test, folder("asked"), MANY, ZEPTO_MEMORY="64M", ZEPTO_TEST_KEEP=1, ZEPTO_TEST_COUNTS=1); s.add("one"); cs = [s.conn() for _ in range(4 * MANY)]
         a = [s.add(f"k{k}", text="t" * 500000) for k in range(28 + i)]; check(all_ok(a), "the rows", a[:1])
         a = at_once(len(cs), lambda k: s.ask("GET", "/heap/1?mb=6", None, cs[k])[0]); check(set(a) <= {200}, f"{i}: the reads", a)
-        a = s.ask("POST", "/parts/1?n=150", {}); check(a == (200, "150"), f"{i}: a route of main was refused", a)
-        a = [s.add(f"l{k}", text="t" * 1000000) for k in range(20)]; check(all_ok(a), f"{i}: 20 more rows of 1 MB", sum(x[0] != 201 for x in a), a[:1]); s.stop()
+        c = cs[0]; long = []; a = [] # on one connection: no reader hears of anything because a client comes
+        for go in [("POST", "/parts/1?n=150", {})] + [("POST", "/items", {"key": f"l{k}", "text": "t" * 1000000}) for k in range(20)]: t = time.time(); a.append(s.ask(*go, c)); long.append(time.time() - t)
+        check(a[0] == (200, "150"), f"{i}: a route of main was refused", a[0]); check(all_ok(a[1:]), f"{i}: 20 more rows of 1 MB", sum(x[0] != 201 for x in a[1:]), a[1:2]); slowest.append(max(long)); s.stop()
         held = [int(x) >> 10 for x in re.findall(r"held (\d+) KB", s.said())]; check(sum(held) > 64, "the readers held too little for this test", held); out.append(sum(held))
-    return f"{out} MB held at most"
+    check(min(slowest) < .8, "readers that have nothing to do give back at once, and not after a second", slowest)
+    return f"{out} MB held at most, the slowest change took {', '.join(f'{x:.2f}' for x in slowest)} s"
 
 def main_gives(exe, test, w):
     """What a route of main has left behind is there for the routes of readers: none of them has to be left to main."""

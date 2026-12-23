@@ -1,0 +1,120 @@
+// The part of web.c for a service with several processes (workers.h): which requests a reader answers itself, and how a connection moves
+// from one process to another. Included by web.c before web_serve.
+
+static i64 turn_events; // how much there was to do in this turn of the loop
+
+// Watches the socket to another process.
+static void poll_peer(i64 i, bool add) {
+    static bool writes[WORKERS_MOST];
+    bool w = peer_waits(i);
+    if (peer_fd(i) < 0 || (!add && w == writes[i])) return;
+    writes[i] = w;
+    u64 tag = TAG_PEER | (u64)i << 8;
+    if (L) {
+        EpollEvent ev = {w ? 5 : 1, tag};
+        sc(21, 0, poll_fd, add ? 1 : 3, peer_fd(i), (i64)&ev, 0, 0);
+    } else {
+        i64 e[8];
+        kev_u(e, peer_fd(i), -1, 1, tag), kev_u(e + 4, peer_fd(i), -2, w ? 1 | 4 : 1 | 8, tag); // EVFILT_READ, EVFILT_WRITE; EV_ADD, EV_ENABLE, EV_DISABLE
+        sc(0, 363, poll_fd, (i64)e, 2, 0, 0, 0);
+    }
+}
+
+// The run goes on in main, from its start. Nobody has seen anything of this one, because a reader's routes change nothing.
+static _Noreturn void web_not_here(void) {
+    coro_cur->left = coro_cur->not_here = true;
+    leave_route();
+}
+
+// Of a request whose head has come: does another process answer it? Then c->pass says which one (from 1 on).
+static bool elsewhere(Conn *c, Route *r, bool body) {
+    if (!r && !body) return false;
+    bool reads = r && (r->d->reads & ROUTE_READS) && !body;
+    if (worker_me) {
+        // A route that has been left three times in a row goes to main at once, but for one try in 64
+        if (reads && (r->left < 3 || !(++r->skipped & 63))) return false;
+        c->pass = 1, c->must = reads;
+        return true;
+    }
+    if (c->must) { // a reader could not
+        c->must = false;
+        if (r) r->here = 64;
+        return false;
+    }
+    // main answers itself what is there when it has nothing else to do: that is cheaper than giving it away
+    if (!reads || shutting || c->qhead || c->out.n || turn_events < 2) return false;
+    if (r->here) return r->here--, false;
+    i64 to = workers_reader();
+    if (to) c->pass = 1 + to;
+    return to != 0;
+}
+
+// Its answers are written: the connection goes to the other process, with what has been read of the next request.
+static void pass_on(Conn *c) {
+    Msg m = {.kind = MSG_CONN, .n = c->in.n - c->at, .served = c->served, .t0 = c->t0,
+             .flags = (c->last_post ? CONN_POSTED : 0) | (c->must ? CONN_MUST : 0)};
+    if (L) sc(21, 0, poll_fd, 2, c->fd, 0, 0, 0); // EPOLL_CTL_DEL
+    else {
+        i64 e[8];
+        kev(e, c->fd, -1, 2), kev(e + 4, c->fd, -2, 2); // EV_DELETE
+        sc(0, 363, poll_fd, (i64)e, 2, 0, 0, 0);
+    }
+    i64 fd = c->fd, to = c->pass - 1;
+    c->fd = -1; // it belongs to the message
+    peer_send(to, &m, fd, c->in.p + c->at);
+    poll_peer(to, false);
+    conn_close_ptr(c);
+}
+
+typedef struct Taken {
+    const Msg *m;
+    const u8 *p;
+} Taken;
+static Taken taken_now;
+
+static void conn_filled(void *p) {
+    Conn *c = p;
+    const Msg *m = taken_now.m;
+    c->served = m->served, c->t0 = m->t0;
+    c->last_post = m->flags & CONN_POSTED, c->must = m->flags & CONN_MUST;
+    buf_add(&c->in, taken_now.p, m->n);
+}
+
+static void conn_taken(const Msg *m, i64 fd, const u8 *p) {
+    i64 before = nconns;
+    if (fd < 0) return;
+    conn_new(fd);
+    if (nconns == before) return; // there was no memory for it
+    Conn *c = conns[nconns - 1];
+    taken_now = (Taken){m, p};
+    guarded(c, conn_filled);
+    taken_now = (Taken){0}; // or the collector would keep what it points to
+    if (!c->closed) go_on(c);
+}
+
+static void stop_serving(void);
+
+static void on_peer(i64 i, bool writes) {
+    if (peer_fd(i) < 0) return;
+    if (writes) peer_flush(i);
+    bool there = peer_read(i);
+    Msg m;
+    i64 fd;
+    for (const u8 *p; peer_next(i, &m, &fd, &p);) {
+        if (m.kind == MSG_CONN) conn_taken(&m, fd, p);
+        else if (m.kind == MSG_STOP) stop_serving();
+        else if (m.kind == MSG_READER) peer_new(m.who, fd), poll_peer(m.who, true);
+    }
+    if (there) return poll_peer(i, false);
+    if (worker_me) sys_exit(0); // main has ended
+    if (i == 0) rt_write_all(2, (const u8 *)"the process that starts readers has ended: none of them is replaced from here on\n", 82);
+    peer_gone(i); // a reader: the template starts another one
+}
+
+// In each process that serves beside main, first of all.
+static void beside_main(void) {
+    if (rt_data_not_mine) rt_data_not_mine();
+    rt_data_sync = 0, rt_data_lost = 0, rt_data_in_doubt = 0, rt_data_losses = 0, rt_data_fd = 0;
+    rt_data_rest = 0, rt_data_news = 0, rt_data_settle = 0, rt_data_close = 0;
+    neverys = 0;
+}

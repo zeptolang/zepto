@@ -350,6 +350,10 @@ bool shared_open(u64 bytes) {
     return true;
 }
 
+void shared_only_read(void) {
+    if (head) sys_munmap((u8 *)head + HEAD, shared_bytes - HEAD);
+}
+
 void shared_close(void) {
     if (!head) return;
     sys_munmap(shared_base, shared_bytes), sys_munmap(shared_base + shared_shift, shared_bytes);

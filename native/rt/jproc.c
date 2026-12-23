@@ -154,7 +154,7 @@ static _Noreturn void process(void) {
 
 // --- the server ---
 
-static bool two_sockets(i32 *s) { // socketpair(AF_UNIX, SOCK_STREAM)
+bool two_sockets(i32 *s) { // socketpair(AF_UNIX, SOCK_STREAM)
     if (sys_call(199, 135, 1, rt_os == 0 ? 1 | L_CLOEXEC : 1, 0, (i64)s, 0, 0) < 0) return false;
     for (i64 i = 0, one = 1; i < 2 && rt_os != 0; i++) {
         sys_darwin(92, s[i], 2, 1, 0, 0, 0);                         // FD_CLOEXEC
@@ -163,7 +163,7 @@ static bool two_sockets(i32 *s) { // socketpair(AF_UNIX, SOCK_STREAM)
     return true;
 }
 
-static void ignore_signal(i64 sig) {
+void ignore_signal(i64 sig) {
     u64 act[4] = {1, 0, 0, 0}; // SIG_IGN
     if (rt_os == 0) sys_linux(134, sig, (i64)act, 0, 8, 0, 0);
     else sys_darwin(46, sig, (i64)act, 0, 0, 0, 0);
@@ -196,6 +196,12 @@ bool jproc_wanted(void) {
     return n > 0;
 }
 
+i64 rt_fork(void) {
+    if (rt_os == 0) return sys_linux(220, 17, 0, 0, 0, 0, 0); // clone(SIGCHLD)
+    i64 child = 0, pid = sys_darwin_pair(2, 0, 0, 0, &child);
+    return child ? 0 : pid;
+}
+
 bool jproc_start(void) {
     P.pid = 0, P.file = 0; // it has no file until jproc_open: without that the server writes itself
     if (!jproc_wanted()) return false;
@@ -204,11 +210,9 @@ bool jproc_start(void) {
     J = (Shared *)m;
     i32 s[2]; // of the server, of the process
     if (!two_sockets(s)) return false;
-    i64 pid, child = 0;
-    if (rt_os == 0) child = (pid = sys_linux(220, 17, 0, 0, 0, 0, 0)) == 0; // clone(SIGCHLD): fork
-    else pid = sys_darwin_pair(2, 0, 0, 0, &child);
+    i64 pid = rt_fork();
     if (pid < 0) return sys_close(s[0]), sys_close(s[1]), false;
-    if (child) {
+    if (!pid) {
         for (i64 fd = 0; fd < 3; fd++) sys_close(fd); // who reads the output of the server must see its end
         sys_close(s[0]);
         // It ends with the server and not before: what stops the server (also Ctrl-C in a terminal) is not for the process.
@@ -414,6 +418,11 @@ void jproc_leave(void) {
 void jproc_forget(void) {
     while (P.nturns) turn_over();
     P.at = P.last_end, P.dead_error = 0;
+}
+
+void jproc_not_mine(void) {
+    if (P.pid) sys_close(P.bell), sys_munmap(J, sizeof *J);
+    P.pid = 0, J = 0;
 }
 
 void jproc_stop(void) {

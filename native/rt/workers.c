@@ -1,0 +1,392 @@
+// The processes of a service with several workers, and the messages between them (workers.h).
+#include "workers.h"
+#include "files.h"
+#include "gc.h"
+#include "jproc.h"
+#include "record.h"
+#include "strings.h"
+#include "view.h"
+#include <stdatomic.h>
+
+i64 worker_me, workers_n;
+void (*rt_not_here)(void);
+
+typedef struct Words { // of one process, to be read by all
+    _Alignas(128) _Atomic i64 conns;
+} Words;
+static Words *words;
+static i64 template_pid; // for main; 0: there is none (any more)
+
+void rt_err_str(Str *s);
+Str *env_(Str *name);
+void hash_seed(void); // map.c
+
+i64 workers_wanted(void) {
+    if (!jproc_wanted()) return 0;
+    Str *v = env_(S("ZEPTO_WORKERS"));
+    i64 n = 0;
+    for (i64 i = 0; i < v->len; i++) n = n * 10 + v->p[i] - '0';
+    return n < WORKERS_MOST ? n : WORKERS_MOST;
+}
+
+static i64 weight(i64 who) { return atomic_load_explicit(&words[who].conns, memory_order_relaxed); }
+
+void workers_count(i64 conns) { atomic_store_explicit(&words[worker_me].conns, worker_me ? conns : 2 * conns + 1, memory_order_relaxed); }
+
+bool workers_least(void) {
+    i64 mine = weight(worker_me);
+    for (i64 i = 0; i < workers_n; i++)
+        if (weight(i) < mine) return false;
+    return true;
+}
+
+// --- a message with a descriptor ---
+
+typedef struct MsgHdr { // of both systems: what is shorter on macOS has zeros behind it
+    void *name;
+    u64 namelen;
+    void *iov;
+    u64 iovlen;
+    void *control;
+    u64 controllen;
+    i64 flags;
+} MsgHdr;
+typedef struct Rights { // one descriptor
+    u64 w[3];
+} Rights;
+
+static u64 rights(Rights *r, i64 fd) { // gives how long it is
+    i32 *w = (i32 *)r;
+    *r = (Rights){{0, 0, 0}};
+    if (rt_os == 0) return w[0] = 20, w[2] = 1, w[3] = 1, w[4] = (i32)fd, 24; // the length has 8 bytes; SOL_SOCKET, SCM_RIGHTS
+    return w[0] = 16, w[1] = 0xffff, w[2] = 1, w[3] = (i32)fd, 16;
+}
+
+static i64 send_some(i64 s, const u8 *a, i64 an, const u8 *b, i64 bn, i64 fd) {
+    u64 iov[4] = {(u64)a, (u64)an, (u64)b, (u64)bn};
+    Rights r;
+    MsgHdr m = {0, 0, iov, bn ? 2 : 1, 0, 0, 0};
+    if (fd >= 0) m.control = &r, m.controllen = rights(&r, fd);
+    i64 n;
+    do n = sys_call(211, 28, s, (i64)&m, rt_os == 0 ? 0x4000 : 0, 0, 0, 0); // sendmsg, MSG_NOSIGNAL
+    while (n == -E_INTR);
+    return n;
+}
+
+static i64 receive_some(i64 s, u8 *p, i64 n, i64 *fd) { // at most one descriptor comes: the system gives no more than that of one message
+    u64 iov[2] = {(u64)p, (u64)n};
+    Rights r[2] = {0};
+    MsgHdr m = {0, 0, iov, 1, r, sizeof r, 0};
+    *fd = -1;
+    i64 got;
+    do got = sys_call(212, 27, s, (i64)&m, rt_os == 0 ? 0x40000000 : 0, 0, 0, 0); // recvmsg, MSG_CMSG_CLOEXEC
+    while (got == -E_INTR);
+    i32 *w = (i32 *)r;
+    if (got > 0 && (rt_os == 0 ? m.controllen >= 20 && w[3] == 1 : (u32)m.controllen >= 16 && w[2] == 1)) *fd = w[rt_os == 0 ? 4 : 3];
+    if (*fd >= 0 && rt_os != 0) sys_darwin(92, *fd, 2, 1, 0, 0, 0); // FD_CLOEXEC
+    return got;
+}
+
+static bool would_wait(i64 e) { return e == (rt_os == 0 ? -11 : -35); } // EAGAIN
+
+static void never_wait(i64 fd) {
+    i64 fl = sys_call(25, 92, fd, 3, 0, 0, 0, 0);                            // fcntl(F_GETFL)
+    sys_call(25, 92, fd, 4, fl | (rt_os == 0 ? 0x800 : 4), 0, 0, 0); // F_SETFL, O_NONBLOCK
+}
+
+// --- the other side of a socket ---
+
+typedef struct Out { // a message that has not gone out whole
+    struct Out *next;
+    i64 fd, at;
+    Buf b;
+} Out;
+
+typedef struct Fds { // first in, first out
+    i64 *p, n, cap;
+} Fds;
+
+typedef struct Peer {
+    i64 fd;
+    Out *first, *last;
+    Fds sent;    // macOS loses a descriptor on its way when the sender closes it, so it stays open until the other side has it
+    Fds arrived; // their messages have not been taken yet
+    Buf in;
+    i64 at;
+} Peer;
+
+static Peer *peers;
+static u8 *read_here;
+enum { READ_ONCE = 1 << 16 };
+
+static void fds_add(Fds *f, i64 fd) {
+    if (f->n == f->cap) {
+        i64 *p = rt_alloc(8 * (u64)(f->cap ? 2 * f->cap : 16), ATOMIC);
+        if (f->n) memcpy(p, f->p, 8 * (u64)f->n);
+        f->p = p, f->cap = f->cap ? 2 * f->cap : 16;
+    }
+    f->p[f->n++] = fd;
+}
+static i64 fds_take(Fds *f) {
+    if (!f->n) return -1;
+    i64 fd = f->p[0];
+    memmove(f->p, f->p + 1, 8 * (u64)--f->n);
+    return fd;
+}
+static void fds_close(Fds *f) {
+    for (i64 i = 0; i < f->n; i++) sys_close(f->p[i]);
+    f->n = 0;
+}
+
+static void peers_make(i64 n) {
+    peers = rt_alloc(sizeof(Peer) * (u64)n, SCAN);
+    for (i64 i = 0; i < n; i++) peers[i].fd = -1;
+}
+
+i64 peer_fd(i64 i) { return peers[i].fd; }
+
+void peer_new(i64 i, i64 fd) {
+    peer_gone(i);
+    never_wait(fd);
+    peers[i].fd = fd;
+}
+
+void peer_gone(i64 i) {
+    Peer *q = &peers[i];
+    if (q->fd >= 0) sys_close(q->fd);
+    for (Out *o = q->first; o; o = o->next)
+        if (o->fd >= 0) sys_close(o->fd);
+    fds_close(&q->sent), fds_close(&q->arrived);
+    *q = (Peer){.fd = -1};
+}
+
+static void has_gone(Peer *q, i64 fd) { // the message that it came with
+    if (fd < 0) return;
+    if (rt_os == 0) sys_close(fd);
+    else fds_add(&q->sent, fd);
+}
+
+void peer_send(i64 i, const Msg *m, i64 fd, const u8 *p) {
+    Peer *q = &peers[i];
+    i64 all = (i64)sizeof *m + m->n, n = 0;
+    if (q->fd >= 0 && !q->first) n = send_some(q->fd, (const u8 *)m, sizeof *m, p, m->n, fd);
+    if (n == all) return has_gone(q, fd);
+    if (q->fd < 0 || (n < 0 && !would_wait(n))) { // nobody is there: peer_read will say so
+        if (fd >= 0) sys_close(fd);
+        return;
+    }
+    if (n < 0) n = 0;
+    Out *o = rt_alloc(sizeof(Out), SCAN);
+    o->fd = fd, o->at = n;
+    buf_add(&o->b, (const u8 *)m, sizeof *m), buf_add(&o->b, p, m->n);
+    if (q->last) q->last->next = o;
+    else q->first = o;
+    q->last = o;
+}
+
+bool peer_waits(i64 i) { return peers[i].first != 0; }
+
+void peer_flush(i64 i) {
+    Peer *q = &peers[i];
+    for (Out *o; (o = q->first);) {
+        i64 n = send_some(q->fd, o->b.p + o->at, o->b.n - o->at, 0, 0, o->at ? -1 : o->fd);
+        if (n < 0) {
+            if (!would_wait(n)) { // peer_read will say so
+                if (o->fd >= 0) sys_close(o->fd);
+                q->first = o->next;
+                if (!q->first) q->last = 0;
+                continue;
+            }
+            return;
+        }
+        if ((o->at += n) < o->b.n) continue;
+        has_gone(q, o->fd);
+        if (!(q->first = o->next)) q->last = 0;
+    }
+}
+
+bool peer_read(i64 i) {
+    Peer *q = &peers[i];
+    if (!read_here && !(read_here = sys_mmap(READ_ONCE))) failc("out of memory");
+    i64 got, fd, took = 0;
+    while ((got = receive_some(q->fd, read_here, READ_ONCE, &fd)) > 0) {
+        if (fd >= 0) fds_add(&q->arrived, fd), took++;
+        if (q->at == q->in.n) q->at = q->in.n = 0;
+        buf_add(&q->in, read_here, got);
+        if (q->in.n - q->at >= 1 << 20) break; // the rest in the next turn
+    }
+    if (took && rt_os != 0) peer_send(i, &(Msg){.kind = MSG_TOOK, .who = took}, -1, 0);
+    return got > 0 || would_wait(got);
+}
+
+bool peer_next(i64 i, Msg *m, i64 *fd, const u8 **p) {
+    Peer *q = &peers[i];
+    while (q->in.n - q->at >= (i64)sizeof *m) {
+        memcpy(m, q->in.p + q->at, sizeof *m);
+        if (q->in.n - q->at < (i64)sizeof *m + m->n) return false;
+        *p = q->in.p + q->at + sizeof *m;
+        q->at += (i64)sizeof *m + m->n;
+        if (m->kind == MSG_TOOK) {
+            for (i64 k = 0; k < m->who; k++) {
+                i64 done = fds_take(&q->sent);
+                if (done >= 0) sys_close(done);
+            }
+            continue;
+        }
+        *fd = m->kind == MSG_CONN || m->kind == MSG_READER ? fds_take(&q->arrived) : -1;
+        return true;
+    }
+    return false;
+}
+
+i64 workers_reader(void) {
+    i64 best = 0;
+    for (i64 i = 1; i < workers_n; i++)
+        if (peers[i].fd >= 0 && !peers[i].first && (!best || weight(i) < weight(best))) best = i;
+    return best;
+}
+
+// --- the template ---
+
+typedef struct Slot {
+    i64 pid;
+    i64 life; // a socket whose other end the reader has: it closes when the reader ends, however that happens
+    i64 next; // not to be forked again before this time
+} Slot;
+static Slot slots[WORKERS_MOST];
+static Fds ends; // main's ends of the sockets to the readers, until main has them (macOS)
+
+static void close_(i64 *fd) {
+    if (*fd >= 0) sys_close(*fd);
+    *fd = -1;
+}
+
+static bool fork_reader(i64 i, i64 main_fd) { // true in the reader
+    i32 pair[2], life[2];
+    Slot *s = &slots[i];
+    s->next = rt_now() + 100000000; // if something fails here
+    if (!two_sockets(pair)) return false;
+    if (!two_sockets(life)) return sys_close(pair[0]), sys_close(pair[1]), false;
+    i64 pid = rt_fork();
+    if (pid == 0) {
+        for (i64 k = 0; k < workers_n; k++) close_(&slots[k].life);
+        fds_close(&ends), sys_close(main_fd), sys_close(pair[0]), sys_close(life[0]);
+        worker_me = i;
+        peers_make(1), peer_new(0, pair[1]);
+        return true;
+    }
+    sys_close(pair[1]), sys_close(life[1]);
+    if (pid < 0) return sys_close(pair[0]), sys_close(life[0]), false;
+    s->pid = pid, s->life = life[0];
+    Msg m = {.kind = MSG_READER, .who = i};
+    send_some(main_fd, (const u8 *)&m, sizeof m, 0, 0, pair[0]); // a small one into an empty socket: it goes as a whole
+    if (rt_os == 0) sys_close(pair[0]);
+    else fds_add(&ends, pair[0]);
+    return false;
+}
+
+static void reader_ended(i64 i, bool stops) {
+    static i64 last, quick;
+    i64 st = 0, now = rt_now();
+    Slot *s = &slots[i];
+    while (sys_call(260, 7, s->pid, (i64)&st, 0, 0, 0, 0) == -E_INTR) {} // wait4
+    close_(&s->life);
+    s->pid = 0;
+    view_reader_gone(i);
+    atomic_store_explicit(&words[i].conns, 0, memory_order_relaxed);
+    if (stops) return;
+    quick = now - last < 10000000000 ? quick + 1 : 0, last = now;
+    i64 wait = quick < 3 ? 0 : 100000000LL << (quick - 3 < 7 ? quick - 3 : 7); // up to 10 s, or a fault at the start would keep a core busy
+    s->next = now + (wait < 10000000000 ? wait : 10000000000);
+    st &= 0xffff;
+    if (st & 127) rt_err_str(rt_sprintf("a reader process was ended by signal %d: its connections are broken, and another one takes its place\n", st & 127));
+    else rt_err_str(rt_sprintf("a reader process ended with exit code %d: its connections are broken, and another one takes its place\n", st >> 8));
+}
+
+static void template_runs(i64 main_fd) { // returns in the readers
+    bool stops = false;
+    i64 kill_at = 0;
+    for (i64 i = 0; i < workers_n; i++) slots[i] = (Slot){.life = -1};
+    for (;;) {
+        i64 now = rt_now(), until = 0, alive = 0;
+        for (i64 i = 1; i < workers_n; i++) {
+            if (!slots[i].pid && !stops && now >= slots[i].next && fork_reader(i, main_fd)) return;
+            if (slots[i].pid) alive++;
+            else if (!stops && (!until || slots[i].next < until)) until = slots[i].next;
+        }
+        if (stops && !alive) sys_exit(0);
+        if (stops) until = kill_at;
+        if (stops && now >= kill_at) {
+            for (i64 i = 1; i < workers_n; i++)
+                if (slots[i].pid) sys_call(129, 37, slots[i].pid, 9, 0, 0, 0, 0);
+            until = 0;
+        }
+        struct Poll {
+            i32 fd;
+            u16 events, revents;
+        } f[WORKERS_MOST];
+        f[0] = (struct Poll){(i32)main_fd, 1, 0};
+        for (i64 i = 1; i < workers_n; i++) f[i] = (struct Poll){(i32)slots[i].life, 1, 0}; // -1 is skipped
+        i64 ns = until ? (until > now ? until - now : 0) : -1, n;
+        if (rt_os == 0) {
+            i64 ts[2] = {ns / 1000000000, ns % 1000000000};
+            n = sys_linux(73, (i64)f, workers_n, ns < 0 ? 0 : (i64)ts, 0, 8, 0); // ppoll
+        } else n = sys_darwin(230, (i64)f, workers_n, ns < 0 ? -1 : (ns + 999999) / 1000000, 0, 0, 0);
+        if (n <= 0) continue;
+        for (i64 i = 1; i < workers_n; i++)
+            if (f[i].revents && slots[i].pid) reader_ended(i, stops);
+        if (!f[0].revents) continue;
+        Msg m;
+        i64 none, got = receive_some(main_fd, (u8 *)&m, sizeof m, &none);
+        if (got <= 0) sys_exit(0); // main has ended, and the readers see that themselves
+        if (m.kind == MSG_STOP) stops = true, kill_at = rt_now() + 3000000000;
+        for (i64 k = 0; m.kind == MSG_TOOK && k < m.who; k++) sys_close(fds_take(&ends));
+    }
+}
+
+// --- main ---
+
+void workers_start(void (*child)(void)) {
+    workers_n = worker_me = template_pid = 0;
+    i64 n = workers_wanted();
+    i32 s[2];
+    if (n < 2) return;
+    i64 m = rt_os == 0 ? sys_linux(222, 0, (i64)sizeof(Words) * n, 3, 0x21, -1, 0) : sys_darwin(197, 0, (i64)sizeof(Words) * n, 3, 0x1001, -1, 0);
+    if ((m < 0 && m > -4096) || !two_sockets(s)) fail(S("the system refuses the memory or the descriptors for several workers"));
+    words = (Words *)m;
+    hash_seed(); // all must find the same places in the shared trees
+    workers_n = n;
+    i64 pid = rt_fork();
+    if (pid < 0) fail(rt_sprintf("the system refuses another process: %s", rt_errno_text(-pid)));
+    if (pid == 0) {
+        sys_close(s[0]);
+        // They end with main and not before: what stops main (also Ctrl-C in a terminal) is not for them.
+        ignore_signal(1), ignore_signal(2), ignore_signal(3), ignore_signal(15);
+        child();
+        template_runs(s[1]);
+        return;
+    }
+    sys_close(s[1]);
+    template_pid = pid;
+    peers_make(n), peer_new(0, s[0]);
+}
+
+void rest_a_moment(void) {
+    i64 t[2] = {0, rt_os == 0 ? 20000000 : 20000};
+    if (rt_os == 0) sys_linux(101, (i64)t, 0, 0, 0, 0, 0); // nanosleep
+    else sys_darwin(93, 0, 0, 0, 0, (i64)t, 0);            // select
+}
+
+void workers_stop(void) {
+    for (i64 i = 0; i < workers_n; i++)
+        if (peers[i].fd >= 0) peer_send(i, &(Msg){.kind = MSG_STOP}, -1, 0);
+}
+
+void workers_end(void) {
+    i64 st;
+    if (template_pid)
+        while (sys_call(260, 7, template_pid, (i64)&st, 0, 0, 0, 0) == -E_INTR) {} // it ends after the readers
+    for (i64 i = 0; i < workers_n; i++) peer_gone(i);
+    sys_munmap(words, sizeof(Words) * (u64)workers_n);
+    words = 0, workers_n = template_pid = 0;
+}

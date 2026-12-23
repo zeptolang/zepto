@@ -129,6 +129,10 @@ static u64 hash_value(Desc *d, u64 v) {
     return hash_word(v);
 }
 
+void hash_seed(void) { // before other processes are forked that look at the same tables
+    if (!seed[1]) make_seed();
+}
+
 u64 rt_hash(Desc *d, u64 v) {
     if (!seed[1]) make_seed();
     return hash_value(d, v);

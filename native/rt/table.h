@@ -198,6 +198,7 @@ i64 data_fd(void);
 bool data_rest(void);
 void data_news(void);
 void data_settle(void);
+void data_not_mine(void); // in another process of the service (workers.h), first of all
 void data_close(void); // at the end of serve, after the last data_sync; tables live only in memory from here on
 
 // For `zepto test`: all tables empty, ids from 1.

@@ -842,6 +842,7 @@ static bool server_runs(Str *path) {
 // This program is the only one that works on the folder: a second one would not see the changes of the first and would
 // write over them. The lock ends with the program, however it ends. After kill -9 of a server its journal process still
 // writes what it has, and holds the folder until then: that is worth waiting for, a server that runs is not.
+static i64 *folders, nfolders; // that are locked
 static void lock_folder(Str *dir, Str *path) {
     i64 fd = open_file(dir, oflags(L_CLOEXEC, D_CLOEXEC));
     if (fd < 0) failf("%s: %s", dir, rt_errno_text(-fd));
@@ -851,7 +852,10 @@ static void lock_folder(Str *dir, Str *path) {
             journal_refuse(rt_sprintf("%s: another program is running on this data folder.\n    stop it first, or give this one a folder of its own\n", dir));
         sleep_ms(10);
     }
-} // fd stays open
+    i64 *all = rt_alloc(8 * (u64)(nfolders + 1), ATOMIC); // it stays open
+    if (nfolders) memcpy(all, folders, 8 * (u64)nfolders);
+    folders = all, folders[nfolders++] = fd;
+}
 
 typedef struct Loading {
     i64 lines;
@@ -1203,6 +1207,16 @@ i64 data_fd(void) { return journal.open ? jproc_fd() : -1; }
 bool data_rest(void) { return jproc_rest(); }
 void data_news(void) { jproc_news(); }
 void data_settle(void) { jproc_settle(); }
+
+// In a process that is forked while the folder is open: the lock ends when the last one that has the file closes it, and the journal
+// process ends when nobody has its socket any more.
+void data_not_mine(void) {
+    if (!journal.open) return;
+    jproc_not_mine();
+    sys_close(journal.fd);
+    while (nfolders) sys_close(folders[--nfolders]);
+    journal.open = false;
+}
 
 void data_close(void) {
     if (!journal.open) return;

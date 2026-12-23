@@ -39,4 +39,10 @@ bool jproc_rest(void);
 void jproc_news(void); // the descriptor was readable
 
 i64 journal_sync_fd(i64 fd); // journal.c: fsync, 0 or a negative errno
+
+// For the other processes of a service (workers.c):
+i64 rt_fork(void);             // 0 in the new process, or a negative errno
+bool two_sockets(i32 *s);      // two ends of one stream; no other program gets them
+void ignore_signal(i64 sig);
+void jproc_not_mine(void);     // in a process that is forked while there is one: lets go of it
 #endif

@@ -47,6 +47,12 @@ Version *view_commit(Rec *changes);
 void view_close(void); // the shared memory goes back to the system
 void view_reset(void); // the view is the newest version, and nothing of a transaction is left
 
+// Other processes that read (workers.h). Each looks at the last version that is on the disk, and holds it only while a route runs.
+void view_reader(i64 who); // this process is one of them, from 1 on
+bool view_look(void);      // before a route. False: no memory
+void view_leave(void);     // when nothing points into the shared memory any more
+void view_reader_gone(i64 who); // it has died: takes back what it held. No other one may have its number yet
+
 void view_synced(i64 no); // the lines of the journal are on the disk up to this one
 bool view_back(void);     // an fsync has failed: the tables are again as they are on the disk. False: no memory
 #endif

@@ -3,6 +3,7 @@
 #include "view.h"
 #include "gc.h"
 #include "store.h"
+#include "workers.h"
 
 typedef struct Part { // a table in a version
     u64 made;
@@ -15,12 +16,13 @@ typedef struct Part { // a table in a version
 } Part;
 
 enum { ROW_AT = 2 }; // words before the columns of a shared row: the version that made it; 0, where an own row has its Rec
-enum { RUNS, SYNCS, HOLDERS };
+enum { RUNS, SYNCS, READERS }; // who holds versions: this process, who syncs, and then the other processes that read
 
 bool view_on, view_lame, view_direct;
 static Table **tables;
 static i64 ntables;
 static const Version *at; // the version under the view
+static i64 reader;        // this process only reads: its number
 
 static Desc *type_of(Table *t, i64 c) { return t->d->row->args[2 + 2 * c]; }
 static u64 part_size(Table *t) { return sizeof(Part) + (u64)t->d->ncols * sizeof ((Part *)0)->by[0]; }
@@ -153,6 +155,7 @@ static void show(Table *t, i64 c) { // the index as it is in the version
 }
 
 void view_reset(void) {
+    if (reader) return; // it goes on in view_look
     Space *s = space_view();
     for (i64 i = 0; i < ntables; i++) { // while the version before is still held
         Table *t = tables[i];
@@ -266,6 +269,7 @@ Version *view_commit(Rec *changes) {
 
 static bool build(Table *t, i64 c) { // an index, by a commit of its own
     Space s;
+    only_in_main();
     count();
     Version *w = commit_begin(&s);
     if (!w) return false;
@@ -341,6 +345,38 @@ bool view_back(void) {
     view_reset();
     return true;
 }
+
+// --- a process that only reads ---
+
+static u64 seen; // the number of the version that the tables show
+
+void view_reader(i64 who) {
+    reader = READERS + who - 1, seen = 0;
+    shared_only_read();
+}
+
+bool view_look(void) {
+    at = version_hold(reader, false);
+    if (at->no == seen) return true; // numbers never come again, addresses do
+    seen = 0;
+    forget_all(); // copies of rows of the version before
+    for (i64 i = 0; i < ntables; i++) {
+        Table *t = tables[i];
+        const Part *p = part_of(t);
+        t->v.touched = false, t->v.part = p;
+        t->rows = p->rows, t->n = p->n, t->last = p->last;
+        for (i64 c = 0; c < t->d->ncols; c++) {
+            if (t->index[c] && !p->by[c].there) store_free(t->index[c]), t->index[c] = 0;
+            show(t, c);
+        }
+    }
+    seen = at->no;
+    return true;
+}
+
+void view_leave(void) { version_leave(reader); }
+
+void view_reader_gone(i64 who) { version_leave(READERS + who - 1); }
 
 // --- the start ---
 
@@ -446,7 +482,7 @@ void view_tables(Table **all, i64 n) {
 }
 
 bool view_open(i64 stored) {
-    if (!shared_open((u64)16 << 30) || !versions_open(HOLDERS, ntables)) return false;
+    if (!shared_open((u64)16 << 30) || !versions_open(READERS + workers_wanted(), ntables)) return false;
     versions_synced(SYNCS, (u64)(told = stored)); // always: these versions are new, also if another folder was open before
     while (rt_limit_look()) {}
     look();

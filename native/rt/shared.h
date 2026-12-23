@@ -15,6 +15,7 @@ extern u64 shared_bytes; // 0: there is none
 extern i64 shared_shift; // from there to where it is written
 
 bool shared_open(u64 bytes); // before the workers are forked: they all have it at the same addresses. False: the system refuses
+void shared_only_read(void); // in a process that never commits: from here on it can write to nothing but shared_area()
 void shared_close(void);     // gives all of it back to the system: nobody may point into it any more
 static inline bool is_shared(const void *p) { return (u64)((const u8 *)p - shared_base) < shared_bytes; }
 static inline void *to_write(const void *p) { return (u8 *)p + shared_shift; }

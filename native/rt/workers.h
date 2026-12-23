@@ -1,0 +1,56 @@
+// Several processes that serve one program (ZEPTO_WORKERS=N, N from 2 on):
+//
+//   main      the program itself. It alone changes data, runs `every`, streams and whatever waits, and goes on after serve()
+//   readers   N - 1 of them. Each runs the loop of web.c too, but only routes that change nothing, on the last version that is on
+//             the disk (view_look). A connection whose next request is for another route goes to main: its descriptor and what has been read
+//   template  forked in serve() when the data is there and nobody has been served yet. It forks the readers, and another one for each
+//             that dies: main itself has other globals, connections and suspended routes by then
+//
+// A reader cannot write to the tables, so its death breaks its own connections and nothing else. When main ends, all others do.
+#ifndef ZEPTO_WORKERS_H
+#define ZEPTO_WORKERS_H
+#include "rt.h"
+
+enum { WORKERS_MOST = 64 };
+extern i64 worker_me; // 0: main, or nobody else serves. From 1 on: a reader
+extern i64 workers_n; // how many serve; 0: this process alone, without all that is here
+
+i64 workers_wanted(void); // ZEPTO_WORKERS, at most WORKERS_MOST
+
+// Returns in main and in every reader. child: in each new process, first of all: it lets go of what is main's alone.
+void workers_start(void (*child)(void));
+void workers_stop(void); // main: the service stops. Readers end what they have begun, and nobody forks a new one
+void rest_a_moment(void); // 20 ms
+void workers_end(void);  // main: waits until all are gone, so that the port is free
+
+// In a reader, while a route runs: throws the run away, and main runs the route. For what only one process can do right. Otherwise 0.
+extern void (*rt_not_here)(void);
+static inline void only_in_main(void) {
+    if (rt_not_here) rt_not_here();
+}
+
+// How many connections each has, so that the next one goes to who has few. main counts double: it has more to do.
+void workers_count(i64 conns);
+bool workers_least(void); // nobody has less than this process
+i64 workers_reader(void); // main: the reader with the fewest, or 0 if there is none
+
+// Messages. For main, 0 is the template and 1 to workers_n - 1 are the readers; for a reader, 0 is main.
+enum { MSG_CONN = 1, MSG_STOP, MSG_READER, MSG_TOOK };
+enum { CONN_POSTED = 1, CONN_MUST = 2 };
+typedef struct Msg {
+    i64 kind, n; // n bytes come with it
+    i64 who;     // MSG_READER: the socket to this reader comes with it. MSG_TOOK: so many descriptors have arrived
+    i64 served, t0, flags; // MSG_CONN: what web.c knows of the connection that comes with it. CONN_POSTED: the last request was a POST;
+                           // CONN_MUST: main runs the next route itself
+} Msg;
+
+i64 peer_fd(i64 i);          // -1: there is none
+void peer_new(i64 i, i64 fd); // the socket of a MSG_READER
+// Never waits: what the socket does not take is kept. fd: a descriptor (or -1); from here on it belongs to the message.
+void peer_send(i64 i, const Msg *m, i64 fd, const u8 *p);
+bool peer_waits(i64 i);      // there is something left to send
+void peer_flush(i64 i);
+bool peer_read(i64 i);       // what there is. False: the other side has ended; what has come before can still be taken
+bool peer_next(i64 i, Msg *m, i64 *fd, const u8 **p); // the next whole message. p is good until the next call for a peer
+void peer_gone(i64 i);       // closes the socket and what was on its way
+#endif

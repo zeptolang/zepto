@@ -7,6 +7,7 @@
 #include "rt.h"
 #include "strings.h"
 #include "sys.h"
+#include "workers.h"
 
 List *list_new(i64 len, i64 esz, int kind);
 void list_push(List *l, u64 word);
@@ -31,6 +32,7 @@ static void wall(i64 *sec, i64 *nsec) {
 
 i64 now_(void) {
     i64 s, ns;
+    only_in_main();
     wall(&s, &ns);
     if (rec_run) rec_time(&s, &ns);
     return s;
@@ -38,6 +40,7 @@ i64 now_(void) {
 
 i64 now_ms_(void) {
     i64 s, ns;
+    only_in_main();
     wall(&s, &ns);
     if (rec_run) rec_time(&s, &ns);
     return s * 1000 + ns / 1000000;

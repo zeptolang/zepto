@@ -739,26 +739,40 @@ fn alter(g: NG, t: Type, op: str, to: int, x: int) {
         g.rt("list_extend", none, [to, x])
     } elif op == "|" {
         g.rt("map_update", none, [to, x])
-    } elif op == "*" {
-        let v = g.rt("listRepeat", t, [to, x])
-        g.rt("list_clear", none, [to])
-        g.rt("list_extend", none, [to, v])
-    } elif op == "-" {
-        let all = g.new_block()
+    } elif op == "&" {
+        let gone = g.rt("set_difference", t, [to, x])
+        map_loop(g, gone, (held: int, j: int) => { g.rt("set_discard", none, [to, map_word(g, held, j)]) }, () => {})
+    } else {
         let some = g.new_block()
+        let nothing = g.new_block()
         let done = g.new_block()
-        g.brc(0, to, x, 0, all, some)
-        g.enter(all)  # s -= s
-        g.rt("map_clear", none, [to])
+        if op == "*" { g.brc(5, x, no_reg, 1, some, nothing) } else { g.brc(0, to, x, 0, nothing, some) }  # s -= s, s ^= s
+        g.enter(nothing)
+        g.rt(if op == "*" { "list_clear" } else { "map_clear" }, none, [to])
         g.jmp(done)
         g.enter(some)
-        map_loop(g, x, (held: int, j: int) => { g.rt("set_discard", none, [to, g.word(map_key(g, held, j, t))]) }, () => {})
+        if op == "*" {
+            g.rt("list_extend", none, [to, g.rt("listRepeat", t, [to, g.opi("add", x, -1)])])
+        } elif op == "-" {
+            map_loop(g, x, (held: int, j: int) => { g.rt("set_discard", none, [to, map_word(g, held, j)]) }, () => {})
+        } else {
+            map_loop(g, x, (held: int, j: int) => {
+                let k = map_word(g, held, j)
+                let out = g.new_block()
+                let into = g.new_block()
+                let next = g.new_block()
+                g.br(g.rt("map_has", ty_bool, [to, k]), out, into)
+                g.enter(out)
+                g.rt("set_discard", none, [to, k])
+                g.jmp(next)
+                g.enter(into)
+                g.rt("set_add", none, [to, k])
+                g.jmp(next)
+                g.enter(next)
+            }, () => {})
+        }
         g.jmp(done)
         g.enter(done)
-    } else {
-        let v = g.rt(if op == "&" { "set_intersection" } else { "set_symmetric" }, t, [to, x])
-        g.rt("map_clear", none, [to])
-        g.rt("map_update", none, [to, v])
     }
 }
 

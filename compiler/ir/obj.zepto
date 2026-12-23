@@ -739,8 +739,11 @@ fn map_loop(g: NG, m: int, bind: fn(int, int), body: fn()) {
     g.enter(after)
 }
 
+# map_word is key j as the word that the functions of the runtime take.
+fn map_word(g: NG, m: int, j: int) -> int { return g.rt("map_key", ty_int, [m, j]) }
+
 fn map_key(g: NG, m: int, j: int, t: Type) -> NVal {
-    return g.unword(g.rt("map_key", ty_int, [m, j]), prune(t.args[0]))
+    return g.unword(map_word(g, m, j), prune(t.args[0]))
 }
 
 fn map_val(g: NG, m: int, j: int, t: Type) -> NVal {

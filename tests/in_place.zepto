@@ -88,6 +88,31 @@ fn main() {
     t.ss &= {2, 5}
     t.ss ^= {7}
     print("fields", tx, ts)
+    let q = {5, 1, 4, 2}
+    let q2 = q
+    q ^= {2, 9, 5, 7}
+    print("xor", sorted(q), q2 == q)
+    q &= {4, 7, 100}
+    print("and", sorted(q), q2 == q)
+    q &= q
+    q ^= {8}
+    q |= q
+    print("itself", sorted(q), q2 == q)
+    q ^= q
+    print("nothing", len(q), len(q2))
+    let words = {"a", "bb", "ccc"}
+    let w2 = words
+    words ^= {"bb", "dddd"}
+    words -= {"a", "zz"}
+    print("words", sorted(words), sorted(w2))
+    let l = ["x", "y"]
+    let l2 = l
+    l *= 3
+    print("three", l2)
+    l *= 1
+    print("one", l2)
+    l *= -2
+    print("minus two", l2)
     let r = T.add(xs=[1, 2], ss={1, 2, 3}, parts=[S([1])])
     let rx = r.xs
     r.xs *= 2

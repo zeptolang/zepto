@@ -26,9 +26,9 @@ PLACES = {
     'catch': 'fn main() { try { fail("x") } catch place_e_ {\n%s\n} }',
 }
 # Known: a program whose only parse_json stands in the default value of a parameter has no rules and no defaults of fields
-# (KNOWN-ISSUES.md). To be taken out with that fault.
+# (KNOWN-ISSUES.md, Compiler). To be taken out with that fault.
 KNOWN = lambda place, body, rest: place.startswith('parameter') and 'parse_json' in body and 'parse_json' not in rest
-HELP = '\nfn place_yes_() -> bool { return len(args()) == 0 }\nfn place_id_(x: int) -> int { return x }\n'
+HELP = '\nfn place_yes_() -> bool { return args() == [] }\nfn place_id_(x: int) -> int { return x }\n'
 
 def split(text):
     """what stands around the body of main, and the body; none if it is not known what a `return` in it leaves"""

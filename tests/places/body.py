@@ -5,8 +5,8 @@ and does not look at the compiler. A variable is an id; two ids may have the sam
 Expression: (kind, type, parts...). Statement: (kind, parts...). A block is a list of statements, everything else is a tuple."""
 import math, random
 
-INT, STR, BOOL, FLOAT, LI, LS, MAP, SET, OPT, TUP, PAIR, KIND = TYPES = (
-    "int", "str", "bool", "float", "[int]", "[str]", "{str: int}", "{int}", "int?", "(int, str)", "Pair", "Kind")
+INT, STR, BOOL, FLOAT, LI, LS, MAP, SET, OPT, TUP, PAIR, KIND, BIG, LL = TYPES = (
+    "int", "str", "bool", "float", "[int]", "[str]", "{str: int}", "{int}", "int?", "(int, str)", "Pair", "Kind", "big", "[[int]]")
 # `noted` is the global list of texts that helpers and bodies write to, `total` a number beside it
 OVER = "integer overflow (use big for larger values)"
 ZERO = "division by zero"
@@ -52,6 +52,20 @@ fn safe(x: int) -> int {
     }
     return r
 }
+fn twice(f: fn(int) -> int, x: int) -> int {
+    let r = f(x)
+    return f(r) - r
+}
+fn attempt(f: fn(int) -> int, x: int) -> int {
+    let r = x
+    try {
+        r += 1
+        r = f(x) + r
+    } catch e {
+        r -= len(e)
+    }
+    return r
+}
 fn word(x: int) -> str {
     if x < 0 { fail("no word") }
     return "wxyz"[x % 4] * (x % 3)
@@ -87,6 +101,8 @@ def show(v, top=True):
     if isinstance(v, Obj): return f"Pair(a={v.a}, s={v.s!r}, xs={show(v.xs, False)})"
     if isinstance(v, Val): return v.name + ("(" + ", ".join(show(x, False) for x in v.args) + ")" if v.args else "")
     return repr(v)
+
+HUGE = 2 ** 400  # a big beyond this is of no use as a test
 
 def whole(n):
     if not -2 ** 63 <= n < 2 ** 63: raise Fail(OVER)
@@ -140,6 +156,13 @@ class Run:
         try: r = self.f_risky(x); r = whole(r + 100)
         except Fail: r = whole(r + 10)
         return r
+    def f_twice(self, f, x): r = f(x); return whole(f(r) - r)
+    def f_attempt(self, f, x):
+        r = x
+        try: r = whole(r + 1); r = whole(f(x) + r)
+        except Fail as e: r = whole(r - len(e.args[0].encode()))
+        return r
+    def f_big(self, x): return x
     def f_word(self, x):
         if x < 0: raise Fail("no word")
         return "wxyz"[x % 4] * (x % 3)
@@ -157,7 +180,10 @@ class Run:
     def f_min(self, a, b): return b if b < a else a
     def f_max(self, a, b): return b if b > a else a
     def f_str(self, v): return show(v)
-    def f_int(self, s): return number(s)
+    def f_int(self, s):
+        if isinstance(s, str): return number(s)
+        if not -2 ** 63 <= s < 2 ** 63: raise Fail("the value does not fit in an int")
+        return s
     def f_parse_int(self, s):
         try: return number(s)
         except Fail: return None
@@ -201,8 +227,14 @@ class Run:
         if len(v) > 300: raise Discard("size")
         return v
 
-    def bin(self, op, a, b):
+    def bin(self, op, a, b, big=False):
         self.tick()
+        if big:
+            if op in "+-*": n = a + b if op == "+" else a - b if op == "-" else a * b
+            elif b == 0: raise Fail(ZERO)
+            else: n = a // b if op == "//" else a % b
+            if abs(n) > HUGE: raise Discard("size")
+            return n
         if op == "+": return self.small(a + b) if isinstance(a, (str, list)) else self.num(a + b)
         if op == "-": return self.num(a - b)
         if op == "*":
@@ -241,8 +273,8 @@ class Run:
         if k == "lit": return x[2]
         if k == "var": return env.find(x[2])[x[2]]
         if k == "some": return self.ev(x[2], env)
-        if k == "bin": a = self.ev(x[3], env); return self.bin(x[2], a, self.ev(x[4], env))
-        if k == "neg": return self.num(-self.ev(x[2], env))
+        if k == "bin": a = self.ev(x[3], env); return self.bin(x[2], a, self.ev(x[4], env), x[1] == BIG)
+        if k == "neg": v = -self.ev(x[2], env); return v if x[1] == BIG else self.num(v)
         if k == "not": return not self.ev(x[2], env)
         if k == "and": return self.ev(x[2], env) and self.ev(x[3], env)
         if k == "or": return self.ev(x[2], env) or self.ev(x[3], env)
@@ -277,7 +309,7 @@ class Run:
             v = self.ev(x[2], env)
             if v is None: raise Fail("the value is none")
             return v
-        if k == "fstr": return self.small("".join(y if isinstance(y, str) else show(self.ev(y, env)) for y in x[2:]))
+        if k == "fstr": return self.small("".join(y if isinstance(y, str) else show(self.ev(y, env)) if y[0] != "fmt" else format(self.ev(y[2], env), y[3]) for y in x[2:]))
         if k == "ifx": return self.value(x[3] if self.ev(x[2], env) else x[4], env)
         if k == "matchx":
             v = self.ev(x[2], env)
@@ -293,10 +325,11 @@ class Run:
             return dict(out) if x[2] == "map" else [y for y, in out] if x[2] == "list" else Set([y for y, in out])
         if k == "sortk":
             keys = []
-            source = self.ev(x[2], env)
+            source = list(self.ev(x[2], env))
             f = self.closure([x[3]], x[4], env)
             for v in source: keys.append(f(v))
             return [source[i] for i in sorted(range(len(source)), key=lambda i: keys[i])]
+        if k == "pass": return getattr(self, "f_" + x[2])(self.closure([x[3]], x[4], env), self.ev(x[5], env))
         if k == "range": return range(self.ev(x[2], env), self.ev(x[3], env))
         raise AssertionError(k)
 
@@ -316,6 +349,9 @@ class Run:
             return
         i = 0
         while i < len(v): self.tick(); yield v[i]; i += 1
+
+    def pairs(self, v):
+        for i, x in enumerate(self.items(v)): yield i, x
 
     def value(self, body, env):
         e = Env(env); self.block(body[0], e)
@@ -376,7 +412,7 @@ class Run:
         elif k == "aug":
             read, write = self.store(s[1], env); old = read(); v = self.ev(s[3], env)
             if isinstance(old, list): old.extend(v); self.small(old)  # in place, as in Python
-            else: write(self.bin(s[2], old, v))
+            else: write(self.bin(s[2], old, v, s[1][1] == BIG))
         elif k == "swap":
             vs = [self.ev(y, env) for y in s[2]]
             for t, v in zip(s[1], vs): self.store(t, env)[1](v)
@@ -396,6 +432,15 @@ class Run:
                 try: self.block(s[3], Env(e))
                 except Break: break
                 except Continue: pass
+        elif k == "for2":  # ids, source, way, block
+            v = self.ev(s[2], env)
+            pairs = self.pairs(v) if s[3] == "enumerate" else iter(list(v.items())) if s[3] == "items" else iter(list(zip(v, self.ev(s[5], env))))
+            for a, b in pairs:
+                self.tick(); e = Env(env); e.vars[s[1][0]] = a; e.vars[s[1][1]] = b
+                try: self.block(s[4], Env(e))
+                except Break: break
+                except Continue: pass
+        elif k == "let2": env.vars[s[1][0]], env.vars[s[1][1]] = self.ev(s[2], env)
         elif k == "try":
             try: self.inner(s[1], env)
             except Fail as f:
@@ -439,6 +484,7 @@ class Text:
             if v is None: return "none"
             if isinstance(v, bool): return "true" if v else "false"
             if isinstance(v, str): return '"' + v + '"'
+            if x[1] == BIG and -2 ** 63 <= v < 2 ** 63: return f"big({v})"
             return f"({v!r})" if v < 0 else repr(v)
         if k == "var": return self.v(x[2])
         if k == "some": return X(x[2])
@@ -463,7 +509,7 @@ class Text:
         if k == "tix": return f"{X(x[2])}[{x[3]}]"
         if k == "else": return f"({X(x[2])} ?? {X(x[3])})"
         if k == "bang": return f"{X(x[2])}!"
-        if k == "fstr": return 'f"' + "".join(y if isinstance(y, str) else "{" + self.safe(X(y)) + "}" for y in x[2:]) + '"'
+        if k == "fstr": return 'f"' + "".join(y if isinstance(y, str) else "{" + (self.safe(X(y)) if y[0] != "fmt" else X(y[2]) + ":" + y[3]) + "}" for y in x[2:]) + '"'
         if k == "ifx": return f"(if {X(x[2])} {self.value(x[3])} else {self.value(x[4])})"
         if k == "matchx": return f"(match {X(x[2])} {{\n" + "\n".join(f"{self.pat(p, g)} => {self.value(b)}" for p, g, b in x[3:]) + "\n})"
         if k == "comp":
@@ -471,6 +517,7 @@ class Text:
             a, z = "[]" if x[2] == "list" else "{}"
             return f"{a}{what} for {self.v(x[3])} in {X(x[4])}{cond}{z}"
         if k == "sortk": return f"sorted({X(x[2])}, key={self.v(x[3])} => {self.fbody(x[4])})"
+        if k == "pass": return f"{x[2]}({self.v(x[3])} => {self.fbody(x[4])}, {X(x[5])})"
         if k == "range": return f"range({X(x[2])}, {X(x[3])})"
         raise AssertionError(k)
 
@@ -505,6 +552,10 @@ class Text:
         if k == "if": return " elif ".join(f"{X(c)} {self.braces(b)}" for c, b in s[1]).join(["if ", ""]) + (f" else {self.braces(s[2])}" if s[2] is not None else "")
         if k == "while": return f"while {X(s[1])} {self.braces(s[2])}"
         if k == "for": return f"for {self.v(s[1])} in {X(s[2])} {self.braces(s[3])}"
+        if k == "for2":
+            src = f"enumerate({X(s[2])})" if s[3] == "enumerate" else f"{X(s[2])}.items()" if s[3] == "items" else f"zip({X(s[2])}, {X(s[5])})"
+            return f"for {self.v(s[1][0])}, {self.v(s[1][1])} in {src} {self.braces(s[4])}"
+        if k == "let2": return f"let {self.v(s[1][0])}, {self.v(s[1][1])} = {X(s[2])}"
         if k == "try": return f"try {self.braces(s[1])} catch {self.v(s[2]) if s[2] else '_'} {self.braces(s[3])}"
         if k in ("break", "continue"): return k
         if k == "ret": return "return " + X(s[1])
@@ -530,7 +581,7 @@ SMALL = {INT: 0, STR: "", BOOL: False, FLOAT: 0.0}
 def plain(T):
     """the least value of a type"""
     if T in SMALL: return ("lit", T, SMALL[T])
-    return {LI: ("list", LI), LS: ("list", LS), MAP: ("map", MAP), SET: ("set", SET), OPT: ("lit", OPT, None), TUP: ("tup", TUP, ("lit", INT, 0), ("lit", STR, "")),
+    return {BIG: ("lit", BIG, 0), LL: ("list", LL), LI: ("list", LI), LS: ("list", LS), MAP: ("map", MAP), SET: ("set", SET), OPT: ("lit", OPT, None), TUP: ("tup", TUP, ("lit", INT, 0), ("lit", STR, "")),
             PAIR: ("pair", PAIR, ("lit", INT, 0), ("lit", STR, ""), ("list", LI)), KIND: ("kind", KIND, "Nil")}[T]
 
 class Make:
@@ -567,6 +618,8 @@ class Make:
         if T == STR: return ("lit", STR, r.choice(["", "a", "b", "ab", "xyz", "7", "12", "a b", "-3"]))
         if T == BOOL: return ("lit", BOOL, r.random() < 0.5)
         if T == FLOAT: return ("lit", FLOAT, r.choice([0.0, 0.5, 1.25, 2.0, -3.5, 10.0]))
+        if T == BIG: return ("lit", BIG, r.choice([0, 1, 3, 7, -2, 10 ** 6, 2 ** 63, -2 ** 63, 2 ** 64 + 5, 10 ** 25, -(10 ** 30)]))
+        if T == LL: return ("list", LL, *[self.lit(LI) for _ in range(r.randint(0, 3))])
         if T == LI: return ("list", LI, *[self.lit(INT) for _ in range(r.randint(0, 4))])
         if T == LS: return ("list", LS, *[self.lit(STR) for _ in range(r.randint(0, 3))])
         if T == MAP: return ("map", MAP, *[(("lit", STR, k), self.lit(INT)) for k in r.sample(["a", "b", "ab", "7", "q"], r.randint(0, 3))])
@@ -583,6 +636,9 @@ class Make:
         r = self.r
         if d <= 0 or r.random() < 0.3: return self.atom(T)
         if self.size > 0 and r.random() < 0.14: return self.fork(T, d)
+        again = [(i, t) for i, t, k in self.visible().values() if k == "self" and t[1] == T]
+        if again and r.random() < 0.3: i, t = again[-1]; return ("callv", T, i, ("bin", INT, "-", ("var", INT, t[2]), ("lit", INT, 1)), *[self.e(u, d - 1) for u in t[0][1:]])
+        if T == INT and self.size > 2 and r.random() < 0.05: return self.passed(d)
         E = lambda t: self.e(t, d - 1); own = [f for f, t, k in self.visible().values() if k == "fn" and t[1] == T]
         if own and r.random() < 0.35:
             f = r.choice(own); T2 = next(t for i, t, k in self.visible().values() if i == f)
@@ -601,21 +657,23 @@ class Make:
                 lambda: has(LI, lambda v: ("ix", INT, v, E(INT))), lambda: has(LI, lambda v: ("meth", INT, v, "pop")), lambda: has(MAP, lambda v: ("ix", INT, v, E(STR))),
                 lambda: has(MAP, lambda v: ("meth", INT, v, "get", E(STR), E(INT))), lambda: has(MAP, lambda v: ("meth", INT, v, "setdefault", E(STR), E(INT))),
                 lambda: ("else", INT, self.maybe(d - 1), E(INT)), lambda: has(OPT, lambda v: ("bang", INT, v)), lambda: has(PAIR, lambda v: ("fld", INT, v, "a")), lambda: has(TUP, lambda v: ("tix", INT, v, 0)),
-                lambda: ("call", INT, r.choice(["min", "max"]), E(INT), E(INT)), lambda: ("call", INT, "int", E(STR)), lambda: ("meth", INT, E(STR), "find", self.atom(STR)))
+                lambda: ("call", INT, r.choice(["min", "max"]), E(INT), E(INT)), lambda: ("call", INT, "int", E(STR)), lambda: ("call", INT, "int", E(BIG)), lambda: ("call", INT, "len", self.atom(LL)), lambda: ("meth", INT, E(STR), "find", self.atom(STR)))
         if T == STR:
-            return one(lambda: ("bin", STR, "+", E(STR), E(STR)), lambda: ("bin", STR, "+", E(STR), E(STR)), lambda: ("fstr", STR, "<", E(r.choice(TYPES)), ",", self.atom(INT), ">"), lambda: ("call", STR, "str", E(r.choice([INT, BOOL, LI, OPT]))),
+            return one(lambda: ("bin", STR, "+", E(STR), E(STR)), lambda: ("bin", STR, "+", E(STR), E(STR)), lambda: ("fstr", STR, "<", E(r.choice(TYPES)), ",", self.atom(INT), ">"), lambda: ("call", STR, "str", E(r.choice([INT, BOOL, LI, OPT, BIG]))), lambda: ("fstr", STR, ("fmt", INT, E(INT), r.choice([">6", "<5", "04d", "+d", "x"])), "|", ("fmt", FLOAT, E(FLOAT), r.choice([".2f", "8.1f"]))),
                 lambda: ("slice", STR, self.atom(STR), r.choice([None, 0, 1, 2]), r.choice([None, 1, 2, 3])), lambda: ("call", STR, "word", E(INT)), lambda: ("meth", STR, self.atom(STR), "upper"), lambda: ("ix", STR, self.atom(STR), E(INT)),
                 lambda: ("meth", STR, ("lit", STR, "-"), "join", E(LS)), lambda: ("bin", STR, "*", E(STR), ("lit", INT, r.randint(0, 3))), lambda: (V(PAIR) and ("fld", STR, V(PAIR), "s")), lambda: (V(TUP) and ("tix", STR, V(TUP), 1)),
                 lambda: (V(LS) and ("ix", STR, V(LS), E(INT))))
         if T == BOOL:
             def pair():
-                t = r.choice([INT, INT, INT, STR, LI, FLOAT]); return ("cmp", BOOL, (r.choice(["<", "<=", ">", ">=", "==", "!="]),), E(t), E(t))
+                t = r.choice([INT, INT, INT, STR, LI, FLOAT, BIG]); return ("cmp", BOOL, (r.choice(["<", "<=", ">", ">=", "==", "!="]),), E(t), E(t))
             return one(pair, pair, pair, lambda: ("cmp", BOOL, (r.choice(["<", "<="]), r.choice(["<", "<="])), E(INT), E(INT), E(INT)), lambda: (r.choice(["and", "or"]), BOOL, E(BOOL), E(BOOL)), lambda: (r.choice(["and", "or"]), BOOL, E(BOOL), E(BOOL)),
                 lambda: ("not", BOOL, E(BOOL)), lambda: ("in", BOOL, r.random() < 0.3, E(INT), E(LI)), lambda: ("in", BOOL, r.random() < 0.3, E(STR), self.atom(MAP)), lambda: ("in", BOOL, False, E(INT), self.atom(SET)),
                 lambda: ("cmp", BOOL, (r.choice(["==", "!="]),), self.maybe(d - 1), ("lit", OPT, None)))
         if T == FLOAT: return one(lambda: ("bin", FLOAT, r.choice("+-*"), E(FLOAT), E(FLOAT)), lambda: ("bin", FLOAT, "/", E(INT), E(INT)), lambda: ("call", FLOAT, "float", E(INT)))
+        if T == BIG: return one(lambda: ("bin", BIG, r.choice("+-*"), E(BIG), E(BIG)), lambda: ("bin", BIG, r.choice(["//", "%"]), E(BIG), E(BIG)), lambda: ("neg", BIG, E(BIG)), lambda: ("call", BIG, "big", E(INT)))
+        if T == LL: return one(lambda: ("list", LL, *[E(LI) for _ in range(r.randint(1, 3))]), lambda: ("bin", LL, "+", E(LL), E(LL)), lambda: ("meth", LL, self.atom(LL), "copy"))
         if T == LI:
-            return one(lambda: ("list", LI, *[E(INT) for _ in range(r.randint(1, 3))]), lambda: ("bin", LI, "+", E(LI), E(LI)), lambda: ("slice", LI, self.atom(LI), r.choice([None, 0, 1]), r.choice([None, 1, 2])), lambda: ("call", LI, "sorted", E(LI)),
+            return one(lambda: (V(LL) and ("ix", LI, V(LL), E(INT))), lambda: ("list", LI, *[E(INT) for _ in range(r.randint(1, 3))]), lambda: ("bin", LI, "+", E(LI), E(LI)), lambda: ("slice", LI, self.atom(LI), r.choice([None, 0, 1]), r.choice([None, 1, 2])), lambda: ("call", LI, "sorted", E(LI)),
                 lambda: ("meth", LI, self.atom(LI), "copy"), lambda: self.comp(LI, d), lambda: self.comp(LI, d), lambda: ("bin", LI, "*", E(LI), ("lit", INT, r.randint(0, 3))), lambda: (V(PAIR) and ("fld", LI, V(PAIR), "xs")), lambda: ("meth", LI, self.atom(MAP), "values"), lambda: self.sortk(d))
         if T == LS: return one(lambda: ("list", LS, *[E(STR) for _ in range(r.randint(1, 3))]), lambda: self.comp(LS, d), lambda: ("meth", LS, E(STR), "split", ("lit", STR, r.choice(["a", " ", "b"]))), lambda: ("meth", LS, self.atom(MAP), "keys"))
         if T == MAP: return one(lambda: ("map", MAP, *[(E(STR), E(INT)) for _ in range(r.randint(1, 2))]), lambda: self.comp(MAP, d), lambda: ("meth", MAP, self.atom(MAP), "copy"))
@@ -682,6 +740,12 @@ class Make:
         src = self.e(LI, d - 1)
         return ("sortk", LI, src, i, self.inside(f, loop=0, ret=INT))
 
+    def passed(self, d):
+        """a function value given to a helper that calls it"""
+        self.size -= 2; i = self.new(INT)
+        def f(): self.declare(i, INT); return self.inside(lambda: self.valued(INT, d, self.r.randint(1, 2)))
+        return ("pass", INT, self.r.choice(["twice", "attempt", "attempt"]), i, self.inside(f, loop=0, ret=INT), self.e(INT, d - 1))
+
     # statements
     def stmts(self, n, d):
         out = []
@@ -709,8 +773,10 @@ class Make:
         if T == STR: return ("aug", v, "+", E(STR))
         if T == FLOAT: return ("aug", v, r.choice("+-*"), E(FLOAT))
         if T == LI:
-            return r.choice([lambda: ("do", ("meth", None, v, "append", E(INT))), lambda: ("do", ("meth", None, v, "append", E(INT))), lambda: ("set", ("ix", INT, v, E(INT)), E(INT)), lambda: ("aug", ("ix", INT, v, E(INT)), "+", E(INT)), lambda: ("aug", v, "+", E(LI)),
+            return r.choice([lambda: ("do", ("meth", None, v, "append", E(INT))), lambda: ("do", ("meth", None, v, "append", E(INT))), lambda: ("set", ("ix", INT, v, E(INT)), E(INT)), lambda: ("aug", ("ix", INT, v, E(INT)), "+", E(INT)), lambda: ("aug", v, "+", self.atom(LI)),
                 lambda: ("do", ("meth", None, v, "extend", E(LI))), lambda: ("do", ("meth", None, v, r.choice(["sort", "reverse", "clear"]))), lambda: ("do", ("meth", None, v, "remove", E(INT))), lambda: ("do", ("meth", INT, v, "pop"))])()
+        if T == BIG: return ("aug", v, r.choice(["+", "-", "*", "//", "%"]), E(BIG))
+        if T == LL: return r.choice([lambda: ("do", ("meth", None, v, "append", E(LI))), lambda: ("do", ("meth", None, ("ix", LI, v, E(INT)), "append", E(INT))), lambda: ("aug", ("ix", LI, v, self.atom(INT)), "+", self.lit(LI)), lambda: ("set", ("ix", LI, v, E(INT)), E(LI)), lambda: ("aug", ("ix", INT, ("ix", LI, v, E(INT)), E(INT)), "+", E(INT))])()
         if T == LS: return ("do", ("meth", None, v, "append", E(STR)))
         if T == MAP: return ("set", ("ix", INT, v, E(STR)), E(INT)) if way < 0.7 else ("aug", ("ix", INT, v, E(STR)), "+", E(INT))
         if T == SET: return ("do", ("meth", None, v, r.choice(["add", "add", "discard"]), E(INT)))
@@ -746,23 +812,39 @@ class Make:
             return self.block(d, r.choice([0, 1, 1, 2]))
         return ("try", body, i, self.inside(f))
 
+    def both(self, d):
+        """a loop with two names, or a tuple taken apart"""
+        r = self.r; way = r.choice(["enumerate", "items", "zip", "let", "let"]); more = ()
+        if way == "let": x = self.e(TUP, d - 1); i, j = self.new(INT), self.new(STR); T = STR
+        elif way == "items": x = self.atom(MAP); i, j = self.new(STR), self.new(INT); T = INT
+        elif way == "zip": x, more = self.e(LI, d - 1), (self.e(LS, d - 1),); i, j = self.new(INT), self.new(STR); T = STR
+        else: T = r.choice([INT, STR]); x = self.e(LI if T == INT else STR, d - 1); i, j = self.new(INT), self.new(T)
+        if self.names[i] == self.names[j]: return self.change(d)
+        if way == "let": self.declare(i, INT); self.declare(j, STR); return ("let2", (i, j), x)
+        def f(): self.declare(i, STR if way == "items" else INT); self.declare(j, T); return self.block(d)
+        return ("for2", (i, j), x, way, self.inside(f, loop=1), *more)
+
     def each(self, d):
-        r = self.r; T, src = r.choice([lambda: (INT, ("range", LI, ("lit", INT, 0), ("lit", INT, r.randint(1, 4)))), lambda: (INT, self.e(LI, 1)), lambda: (INT, self.atom(LI)), lambda: (STR, self.atom(STR)), lambda: (STR, self.atom(MAP)), lambda: (INT, self.atom(SET))])()
+        r = self.r;
+        if r.random() < 0.35: return self.both(d)
+        T, src = r.choice([lambda: (INT, ("range", LI, ("lit", INT, 0), ("lit", INT, r.randint(1, 4)))), lambda: (INT, self.e(LI, 1)), lambda: (INT, self.atom(LI)), lambda: (STR, self.atom(STR)), lambda: (STR, self.atom(MAP)), lambda: (INT, self.atom(SET))])()
         i = self.new(T)
         def f(): self.declare(i, T); return self.block(d)
         return ("for", i, src, self.inside(f, loop=1))
 
     def function(self, d):
-        r = self.r; self.size -= 2; T = r.choice([INT, INT, STR, BOOL, LI, OPT]); i = self.new(T, hide=False); ps = []
+        r = self.r; self.size -= 2; T = r.choice([INT, INT, STR, BOOL, LI, OPT]); i = self.new(T, hide=False); ps = []; again = r.random() < 0.3
         def f():
-            for t in r.choices([INT, INT, STR, LI], k=r.randint(0, 2)): p = self.new(t); self.declare(p, t); ps.append((p, t))
-            return self.inside(lambda: self.valued(T, d, r.randint(1, 3)))
+            for t in ([INT] if again else []) + r.choices([INT, INT, STR, LI], k=r.randint(0, 2)): p = self.new(t); self.declare(p, t, "read" if again and not ps else "var"); ps.append((p, t))
+            if again: self.scopes[-2][self.names[i]] = (i, (tuple(t for _, t in ps), T, ps[0][0]), "self")
+            b = self.inside(lambda: self.valued(T, d, r.randint(1, 3)))
+            return ([("if", ((("cmp", BOOL, ("<=",), ("var", INT, ps[0][0]), ("lit", INT, 0)), [("ret", self.e(T, 0))]),), None)] + b[0], b[1]) if again else b
         body = self.inside(f, loop=0, ret=T); self.declare(i, (tuple(t for _, t in ps), T), "fn")
-        return ("fn", i, tuple(ps), T, body, r.random() < 0.5)
+        return ("fn", i, tuple(ps), T, body, again or r.random() < 0.5)
 
     def body(self):
         r = self.r; few = r.random() < 0.3; decls = []
-        T = r.choice([STR, STR, STR, INT, INT, LI, LS, MAP, OPT, TUP, PAIR, KIND, BOOL, FLOAT, SET]); self.ret = T if r.random() < 0.3 else None
+        T = r.choice([STR, STR, STR, INT, INT, LI, LS, MAP, OPT, TUP, PAIR, KIND, BOOL, FLOAT, SET, BIG, LL]); self.ret = T if r.random() < 0.3 else None
         may_ret = self.ret is not None
         for t in [INT, STR if few else LI] + [r.choice([INT, STR, BOOL, FLOAT] if few else TYPES) for _ in range(r.randint(1, 4))] + [INT]:
             i = self.new(t, hide=False); decls.append(("let", i, t, self.lit(t), True))

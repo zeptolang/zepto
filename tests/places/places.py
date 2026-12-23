@@ -27,6 +27,7 @@ class Body:
         for n in needs:
             if n == "calm" and self.mask and has(self.b["stmts"], "try") | has(self.b["x"], "try"): return False
             if n == "calm" and (self.failed or self.leaves()): return False  # nothing leaves the body but its value
+            if n == "stays" and self.top_ret: return False
             if n == "sure" and self.failed: return False
             if n == "scalar" and not self.scalar: return False
             if n == "plain" and self.T == OPT: return False
@@ -136,6 +137,15 @@ value("in a condition", "let w_r = $D\nif (if yes() {\nw_r = $IF\ntrue\n} else {
 value("in the condition of a loop", "let w_r = $D\nlet w_n = 0\nwhile (if w_n == 0 {\nw_r = $IF\ntrue\n} else { false }) { w_n += 1 }")
 value("after a loop that was left", "let w_r = $D\nfor w_i in range(9) {\nif w_i < 2 { continue }\ntry {\nw_r = $IF\nbreak\n} catch w_e { fail(w_e) }\n}")
 
+value("in the guard of an arm", "let w_r = $D\nlet w_s = match 1 { 1 if (if yes() {\nw_r = $IF\ntrue\n} else { false }) => 5\n_ => 6 }\nif w_s != 5 { fail(\"LOST\") }")
+value("in a sort key", "let w_r = $D\nlet w_s = sorted([1], key=w_x => {\nw_r = $IF\nreturn w_x\n})\nif w_s != [1] { fail(\"LOST\") }", "return w_r", "run", "stays")
+value("in the condition of a comprehension", "let w_r = [$D]\nlet w_s = [w_x for w_x in [4] if (if yes() {\nw_r.append($IF)\ntrue\n} else { false })]\nif w_s != [4] { fail(\"LOST\") }", "return w_r[1]")
+value("in an f-string", "let w_r = f\"<{$IF}>\"[1:-1]", "return w_r", "run", "str")
+value("text of an error", "let w_r = \"\"\ntry { fail($IF) } catch w_e { w_r = w_e }", "return w_r", "run", "str", "calm")
+value("function value kept in a list", "let w_r = $D\nlet w_fs = [w_x => {\nw_r = $IF\nreturn w_x + 1\n}]\nif w_fs[0](2) != 3 { fail(\"LOST\") }", "return w_r", "run", "stays")
+value("in a loop over a map", "let w_r = $D\nlet w_m = {\"a\": 1, \"b\": 2}\nlet w_t = 0\nfor w_k, w_v in w_m.items() {\nw_t += w_v\nif w_k == \"b\" { w_r = $IF }\n}\nif w_t != 3 { fail(\"LOST\") }")
+value("part of a value", "let w_r = $D\nlet w_o = One(3)\nmatch w_o { One(w_n) if w_n == 3 => {\nw_r = $IF\nif w_n != 3 { fail(\"LOST\") }\n}\n_ => {} }")
+
 # --- values before main and defaults
 def top(name, text, call, mode="run", *needs):
     @place(name, mode, "calm", *needs)
@@ -158,6 +168,9 @@ top("default of a field", "struct S$K { w_n: int, w_v: $T = $IF }\n", "S$K(1).w_
 top("default of a field, from JSON", "struct S$K { w_n: int, w_v: $T = $IF }\nfn j$K() -> $T {\nlet w_s: S$K = parse_json(\"{\\\"w_n\\\": 1}\")\nreturn w_s.w_v }\n", "j$K()", "run", "column")
 top("default of a value", "enum E$K { A$K(w_n: int, w_v: $T = $IF), B$K }\nfn q$K() -> $T { return match A$K(1) { A$K(_, w_v) => w_v\nB$K => $D } }\n", "q$K()")
 top("default of a column", "table R$K { w_n: int, w_v: $T = $IF }\n", "R$K.add(w_n=1).w_v", "run", "column")
+top("default parameter, in a function value", "fn d$K(w_n: int, w_v: $T = $IF) -> $T { return w_v }\nfn u$K() -> $T {\nlet w_f = () => d$K(1)\nreturn w_f()\n}\n", "u$K()")
+top("default parameter of a default", "fn d$K(w_v: $T = $IF) -> $T { return w_v }\nfn u$K(w_v: $T = d$K()) -> $T { return w_v }\n", "u$K()")
+top("default parameter, after a failure", "fn d$K(w_n: int, w_v: $T = $IF) -> $T { return w_v }\nfn u$K() -> $T {\nlet w_r = $D\nlet w_a = 4\ntry {\nw_a = 5\nw_r = d$K(1)\nfail(\"x\")\n} catch _ { w_a += 1 }\nif w_a != 6 { fail(\"LOST\") }\nreturn w_r\n}\n", "u$K()")
 @place("default of a function in a function", "run", "calm")
 def _(k, b): return fn(k, b, f"fn w_f(w_n: int, w_v: {b.T} = {b.ifx()}) -> {b.T} {{ return w_v }}\nreturn w_f(1)")
 
@@ -172,11 +185,24 @@ def _(k, b): return f'route POST "/p{k}/{{w_id}}" (w_id: int, w_q: str = "") -> 
 def _(k, b): return f'fn a{k}(req: Request) -> str {{\n{b.fn()}\n}}\nroute GET "/p{k}" (w_v: str = a{k}) -> str {{ return w_v }}\n', f'print("@{k}", call("GET", "/p{k}").body, take())\n'
 @place("default of a query parameter", "test", "str", "calm")
 def _(k, b): return f'route GET "/p{k}" (w_v: str = {b.ifx()}) -> str {{ return w_v }}\n', f'print("@{k}", call("GET", "/p{k}").body, take())\n'
+@place("default of a field in a body", "test", "calm", "column")
+def _(k, b): return f'struct S{k} {{ w_n: int, w_v: {b.T} = {b.ifx()} }}\nlet kept{k}: [{b.T}] = []\nroute POST "/p{k}" (body: S{k}) -> str {{\nkept{k}.append(body.w_v)\nreturn "ok"\n}}\n', f'if call("POST", "/p{k}", body={{"w_n": 1}}).status == 200 {{ print("@{k}", kept{k}[0], take()) }}\n'
+def paused(k, b, pause):
+    d, s, t = b.parts(); return f'let kept{k}: [{b.T}] = []\nroute GET "/p{k}" () -> Events {{\n{d}{pause}{s}kept{k}.append({t.x(b.b["x"])})\nsend("ok")\n}}\n', f'if call("GET", "/p{k}").status == 200 {{ print("@{k}", kept{k}[0], take()) }}\n'
+@place("events, after a pause", "test", "calm")
+def _(k, b): return paused(k, b, "sleep(0.001)\n")
+@place("events, in try after a pause", "test", "calm")
+def _(k, b): return f'let kept{k}: [{b.T}] = []\nroute GET "/p{k}" () -> Events {{\nlet w_a = 1\ntry {{\nw_a = 2\nsleep(0.001)\nkept{k}.append({b.ifx()})\nw_a += 1\nsleep(0.001)\nfail("x")\n}} catch _ {{ w_a += 10 }}\nif w_a == 13 {{ send("ok") }}\nif w_a != 13 {{ kept{k}.clear() }}\n}}\n', f'if call("GET", "/p{k}").status == 200 {{ print("@{k}", kept{k}[0], take()) }}\n'
+@place("route, after fetch", "test", "calm")
+def _(k, b): d, s, t = b.parts(); return f'let kept{k}: [{b.T}] = []\nroute GET "/p{k}" () -> str {{\n{d}let w_a = fetch("http://x/{k}")\n{s}kept{k}.append({t.x(b.b["x"])})\nreturn w_a.body\n}}\n', f'fake_fetch("http://x/{k}", Response("four"))\nif call("GET", "/p{k}").body == "four" {{ print("@{k}", kept{k}[0], take()) }}\n'
 # --- only in a service that runs
 @place("every", "serve", "calm")
 def _(k, b): d, s, t = b.parts(); return f'let ran{k} = false\nevery 0.01 {{\nif not ran{k} {{\nran{k} = true\n{d}{s}print("@{k}", {t.x(b.b["x"])}, take())\n}}\n}}\n', ""
 @place("migrate", "serve", "calm")
 def _(k, b): d, s, t = b.parts(); return f'migrate "m{k}" {{\n{d}{s}print("@{k}", {t.x(b.b["x"])}, take())\n}}\n', ""
+
+@place("migrate a row", "serve", "calm")
+def _(k, b): d, s, t = b.parts(); return f'migrate "m{k}" (w_row: Base) {{\n{d}{s}print("@{k}", {t.x(b.b["x"])}, take())\n}}\n', ""
 
 # ---------------------------------------------------------------- run
 
@@ -184,13 +210,13 @@ BASE = "table Base { n: int }\n"  # a migrate runs only on a data folder that wa
 FIRST = BASE + "let turns = 0\nevery 0.01 {\n    turns += 1\n    if turns == 1 { Base.add(n=1) } else { exit(0) }\n}\nfn main() { serve(port=int(args()[0]), data=args()[1]) }\n"
 
 # what the language does not have yet; the program is refused with a message, so nobody gets a wrong result
-KNOWN = [("default", "in a function value is not supported yet"), ("function value", "the returned value should be"), ("function value", "the types of these values are not known yet")]
+KNOWN = [("f-string", "is not closed"), ("default", "in a function value is not supported yet"), ("function value", "the returned value should be"), ("function value", "the types of these values are not known yet")]
 def known(p, r): return isinstance(r, tuple) and r[0] == "refused" and any(w in p and m in r[1] for w, m in KNOWN)
 
 class Runner:
     def __init__(self, a):
         self.a, self.work = a, os.path.abspath(a.work); os.makedirs(self.work, exist_ok=True); self.zepto = os.path.join(a.package, "bin/zepto")
-        self.count = collections.Counter(); self.refused = collections.Counter(); self.example = {}; self.n = 0
+        self.flip = False; self.count = collections.Counter(); self.refused = collections.Counter(); self.example = {}; self.n = 0
 
     def sh(self, cmd, limit):
         self.count["processes"] += 1
@@ -257,8 +283,10 @@ class Runner:
     def test(self, items):
         """[(body, place, right, got)] of all items whose line is not the right one"""
         bad = []
+        native = self.a.release or self.a.target
         for mode in ("run", "test", "serve"):
             part = [(b, p) for b, p in items if PLACES[p][1] == mode]
+            if mode == "run" and self.flip and not native: mode = "test"  # the same, called from a test
             if mode == "test" and (self.a.release or self.a.target): continue
             for (b, p), r in zip(part, self.results(part, mode)):
                 self.count["compared"] += 1
@@ -355,7 +383,7 @@ def main():
     chosen = [p for p in PLACES if (not a.only or p in a.only.split(";")) and (not a.without or p not in a.without.split(";"))]
     kinds = {}; bodies = trouble = 0; per = collections.Counter()
     while time.time() < end:
-        batch = []
+        batch = []; run.flip = rand.random() < 0.2
         while len(batch) < a.bodies:
             tree = B.Make(rand, rand.choice([6, 10, 16, 24])).body()
             try: b = Body(tree)

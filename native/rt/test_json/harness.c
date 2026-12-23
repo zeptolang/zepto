@@ -159,6 +159,7 @@ _Noreturn void failStatus(i64 status, Str *msg) {
 }
 
 _Noreturn void overflow(void) { failc("overflow"); }
+_Noreturn void rt_bad_bound(i64 x) { failf("negative slice bound %d", x); }
 _Noreturn void badIndex(i64 i, i64 n) { failf("index %d/%d", i, n); }
 _Noreturn void rt_bad_bound(i64 x) { failf("negative slice bound %d", x); }
 
@@ -322,6 +323,20 @@ static void test_floats(void) {
     }
     reset_allocs();
 
+    // Decimals with up to five digits behind the point (up to four have a way of their own), and the doubles beside them
+    for (int i = 0; i < 200000; i++) {
+        static const f64 tens[] = {10, 100, 1000, 10000, 100000};
+        u64 r = next_u64();
+        f64 v = (f64)(i64)((r >> 8) >> (10 + r % 50)) / tens[(r >> 3) % 5];
+        if (i < 2000) v = (f64)(i + 1) / 10000;                     // from 0.0001 on
+        else if (i < 4000) v = 1e11 + (f64)(i - 3000) / 10000;      // where that way ends
+        check_float_one(r >> 63 ? -v : v);
+        check_float_one(nextafter(v, 0.0));
+        check_float_one(nextafter(v, INFINITY));
+        if ((i & 1023) == 1023) reset_allocs();
+    }
+    reset_allocs();
+
     // Tricky decimal text parsing cases vs rt_parse_float
     const char *texts[] = {
         "0", "-0", "0.0", "-0.0", "0.000", "-0.000", "0.005", "-0.005",
@@ -342,7 +357,27 @@ static void test_floats(void) {
         free_exact(ex);
         reset_allocs();
     }
-    printf("floats OK (300k+ bit-exact)\n");
+    // Lists of them: the buffer grows at every place of a number.
+    for (int r = 0; r < 20000; r++) {
+        static f64 v[120];
+        struct { i64 kind, n; Desc *args[1]; } d = {K_LIST, 0, {&d_float}};
+        i64 n = 1 + (i64)(next_u64() % 120);
+        Buf want = {0};
+        buf_c(&want, "[");
+        for (i64 i = 0; i < n; i++) {
+            u64 q = next_u64();
+            v[i] = (f64)(i64)(q % (1ull << (1 + q / 7 % 49))) / (q >> 60 > 12 ? 1e7 : 1e4) * (q >> 63 ? -1 : 1);
+            if (i) buf_c(&want, ", ");
+            buf_str(&want, showFloat(v[i]));
+        }
+        buf_c(&want, "]");
+        List l = {n, n, v, 8, ATOMIC};
+        Str *got = json_write((Desc *)&d, (u64)&l, 0);
+        CHECK(got->len == want.n && memcmp(got->p, want.p, (size_t)want.n) == 0, "a list of %lld floats", (long long)n);
+        reset_allocs();
+    }
+
+    printf("floats OK (900k+ bit-exact)\n");
 }
 
 static bool try_parse_fail(Str *ex, Desc *d) {

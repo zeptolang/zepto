@@ -1,6 +1,6 @@
 """The same requests to the same program (same.zepto) with the tables of one process and with the shared ones (ZEPTO_WORKERS=1): every answer,
 what it prints, the exit code and the data file must be the same. On macOS and Linux.
-     same.py ZC RT_TEST [--seeds 1-6] [--only NAME] [--jobs 2]
+     same.py ZC RT_TEST [--seeds 1-6] [--only NAME] [--but NAME] [--jobs 2] [--first: ends at the first difference]
 RT_TEST is the runtime built with HOOKS=RT_TEST sh native/rt/build.sh, or that of view.sh. The random requests start the program again and
 again, so that the first search in a column, which makes its index, often comes in the middle of a transaction."""
 import http.client, json, os, random, re, resource, shutil, signal, socket, subprocess, sys, tempfile, threading, time
@@ -10,7 +10,8 @@ HERE = os.path.dirname(os.path.abspath(__file__)); ARGS = sys.argv[1:]
 def option(name, default):
     if name not in ARGS: return default
     i = ARGS.index(name); v = ARGS[i + 1]; del ARGS[i:i + 2]; return v
-SEEDS, ONLY, JOBS = option("--seeds", "1-6"), option("--only", ""), int(option("--jobs", 2))
+SEEDS, ONLY, BUT, JOBS, FIRST = option("--seeds", "1-6"), option("--only", ""), option("--but", "?"), int(option("--jobs", 2)), "--first" in ARGS
+ARGS = [a for a in ARGS if a != "--first"]
 ZC, RT = (os.path.abspath(a) for a in ARGS)
 BOX = tempfile.mkdtemp(prefix="same-"); running = set(); resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
@@ -382,8 +383,9 @@ def main():
     def build(name, t): os.mkdir(f"{BOX}/{name}.src"); open(f"{BOX}/{name}.src/main.zepto", "w").write(t); subprocess.run([ZC, "build", f"{BOX}/{name}.src", "-o", f"{BOX}/{name}", "--rt", RT, "--tls", TLS], check=True)
     for name, t in (("new", text), ("old", old)): build(name, t)
     lo, hi = map(int, SEEDS.split("-")); cases = [(f.__name__, f) for f in (first_search, migrated, far_apart, after_serve, second_folder, unwritable, half_stored, far_back, let_go, waits, full_at_once, full_beside, full_lines, refused, tried, moving, anew)] + [(f"full {a}", lambda a=a: full(*a)) for a in ((20, "log", 48), (3000, "log", 48), (10000, "wide", 48), (30, "key", 32))] + [(f"seed {s}", lambda s=s: play(s)) for s in range(lo, hi + 1)]
-    cases = [c for c in cases if ONLY in c[0]]; bad = []
+    cases = [c for c in cases if ONLY in c[0] and BUT not in c[0]]; bad = []
     def one(c):
+        if FIRST and bad: return
         t = time.time()
         try: n = c[1](); print(f"{c[0]}: ok" + f", {n} answers" * bool(n) + f" ({time.time() - t:.0f} s)", flush=True)
         except Different as e: bad.append(c[0]); print(f"DIFFERENT: {e}", flush=True)

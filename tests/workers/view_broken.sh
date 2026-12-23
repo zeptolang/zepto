@@ -6,11 +6,11 @@ zc=$(realpath "$1"); only=$2; cd "$(dirname "$0")/../.." || exit 1
 here=$(pwd); export ZEPTO_WORKERS=1; ulimit -c 0
 limits() { # FOLDER PORT: the memory limit, with the runtime as it is: the other one collects so often that this shows little
     "$zc" build tests/memory/limit -o "$1/limit" --rt "$1/plain.elf" --tls native/rt/tls_arm64.elf || exit 1
-    timeout 400 python3 tests/workers/same.py "$zc" "$1/plain.elf" --only full > "$1/out" 2>&1 || return $?
+    timeout 400 python3 tests/workers/same.py "$zc" "$1/plain.elf" --only full --first > "$1/out" 2>&1 || return $?
     for a in fill holes; do timeout 400 python3 tests/memory/limit.py "$1/limit" --port "$2" --dir "$1" --only $a > "$1/out" 2>&1 || return $?; done
 }
 runs() { # RUNTIME FOLDER PORT: 0: nothing is found; 1: something is; 124: the time was up
-    timeout 300 python3 tests/workers/same.py "$zc" "$1" --seeds 1-4 --jobs 1 > "$2/out" 2>&1 || return $?
+    timeout 300 python3 tests/workers/same.py "$zc" "$1" --seeds 1-4 --but full --first --jobs 1 > "$2/out" 2>&1 || return $?
     for a in moving waits; do timeout 300 python3 tests/workers/same.py "$zc" "$2/plain.elf" --only $a --jobs 1 > "$2/out" 2>&1 || return $?; done # the other runtime collects so often that these show nothing
     "$zc" build tests/memory/model -o "$2/model" --rt "$1" --tls native/rt/tls_arm64.elf || exit 1
     for a in "0 1-2" "25 3-4"; do STRESS=${a% *} timeout 300 python3 tests/memory/model.py "$2/model" --seeds "${a#* }" --steps 400 --wait 30 --port "$3" --dir "$2" > "$2/out" 2>&1 || return $?; done

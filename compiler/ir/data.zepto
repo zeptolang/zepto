@@ -535,7 +535,8 @@ fn loop_data(g: NG, e: Expr, pat: LetPat, body: fn()) {
     } elif "i" in fl and split {
         let m_arg = g.argv(e)[0]
         let m = g.expr(m_arg)
-        if expr_key(e) in g.c.items_copied { m = NVal(g.rt("map_copy", m.t, [m.r]), m.t) }
+        let changed = g.c.items_copied.get(expr_key(e))
+        if changed != none { m = copied_if_one_of(g, m, changed) }
         let mt = prune(m.t)
         map_loop(g, m.r, (held: int, j: int) => {
             g.assign_pat(pat.subs[0], map_key(g, held, j, mt), true)
@@ -723,7 +724,7 @@ fn assign_place(g: NG, p: Pos, target: Expr, op: str, x: Expr) {
         Index(_, of, _) | Field(_, of, _, _) => if inside { target } else { of }
         _ => target
     }
-    let held = row_of(g, target, [x], part)
+    let held = row_of(g, target, if open_key(target, op) in g.c.row_open { [] } else { [x] }, part)
     assign_op(g, p, target, op, x, held)
     row_done(g, held)
 }
@@ -787,6 +788,26 @@ fn is_inside(g: NG, target: Expr) -> bool {
     }
 }
 
+# copied_if_one_of gives a copy of the map m if it is one of the maps xs, or if there are none.
+fn copied_if_one_of(g: NG, m: NVal, xs: [Expr]) -> NVal {
+    let out = g.reg(m.t)
+    g.mov(out, m.r)
+    let copy = g.new_block()
+    let done = g.new_block()
+    for x in xs {
+        let r = g.expr(x).r
+        let next = g.new_block()
+        g.brc(0, out, r, 0, copy, next)
+        g.enter(next)
+    }
+    g.jmp(if len(xs) == 0 { copy } else { done })
+    g.enter(copy)
+    g.mov(out, g.rt("map_copy", m.t, [out]))
+    g.jmp(done)
+    g.enter(done)
+    return NVal(out, m.t)
+}
+
 # assign_op is target op= x. held is the row that target is a part of, if it is one.
 fn assign_op(g: NG, p: Pos, target: Expr, op: str, x: Expr, held: RowHeld?) {
     let lt = g.raw_type(target, p)
@@ -800,6 +821,14 @@ fn assign_op(g: NG, p: Pos, target: Expr, op: str, x: Expr, held: RowHeld?) {
             let to = pl.get()
             alter(g, lt, op, if ot.k == KOpt { g.unwrap(to).r } else { to.r }, g.expr(x).r)
             if runs_code(g, [x]) and not is_inside(g, target) { pl.set(to) }
+            return
+        }
+        if open_key(target, op) in g.c.row_open {  # the same, while the change is open: the row keeps its lists where they are
+            g.rt("table_before", none, [table_addr(g, held.table), held.row])
+            let to = pl.get()
+            alter(g, lt, op, if ot.k == KOpt { g.unwrap(to).r } else { to.r }, g.expr(x).r)
+            pl.set(to)
+            g.rt("table_after", none, [table_addr(g, held.table), held.row])
             return
         }
         let rhs = g.expr(x).r

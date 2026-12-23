@@ -1,5 +1,13 @@
 # `m.items()` is a list of what is in the map when it is called, also as the source of a loop that changes the map.
-struct Bag { m: {str: int} = {} }
+struct Bag {
+    m: {str: int} = {}
+
+    fn take(self, o: Bag) {
+        for k, v in o.m.items() {
+            self.m[k + k] = v
+        }
+    }
+}
 
 fn main() {
     let m = {"a": 1, "b": 2}
@@ -79,6 +87,104 @@ fn main() {
         print(k, v, end=" ")
     }
     print(bag)
+    recursive({"a": 1, "b": 2}, false)
+    a = {"a": 1, "b": 2}
+    for k, v in a.items() {
+        recursive(a, true)
+        print("call", k, v)
+    }
+    a = {"a": 1, "b": 2}
+    let fs: [fn()] = []
+    for k, v in a.items() {
+        let f = () => { a[k] = 100 }
+        fs.append(f)
+    }
+    for k, v in a.items() {
+        for f in fs {
+            f()
+        }
+        print("function value", k, v)
+    }
+    names({"a": 1, "b": 2}, {"c": 3})
+    let two = {"a": 1, "b": 2}
+    names(two, two)
+    let own = Bag({"x": 1, "y": 2})
+    own.take(own)
+    own.take(Bag({"x": 3}))
+    print(own)
+    leaving({"a": 1, "b": 2, "c": 3})
+    for k, v in shared.items() {
+        G()
+        print("default", k, v)
+    }
+}
+
+let shared = {"a": 1, "b": 2}
+
+struct G {
+    n: int = shared.setdefault("c", 5) + if len(shared) > 0 {
+        shared["b"] = 100
+        1
+    } else { 0 }
+}
+
+fn recursive(m: {str: int}, deep: bool) {
+    for k, v in m.items() {
+        if not deep {
+            recursive(m, true)
+            print("recursion", k, v)
+        }
+        m[k] = 100
+    }
+}
+
+# to is the same map or another one: that is seen when the loop begins
+fn names(from: {str: int}, to: {str: int}) {
+    let fresh = 0
+    for k, v in from.items() {
+        to[k + "'"] = v
+        let m = {"b": 0}
+        m["b"] = v
+        fresh += m["b"]
+    }
+    print(from, to, fresh)
+    let other = {"q": 1}
+    for k, v in from.items() {
+        other[k] = v
+        other = to  # not the same map to the end of the loop
+    }
+    print(from, other)
+}
+
+# what is changed right before the end of the loop, nobody in the loop sees
+fn leaving(m: {str: int}) {
+    for k, v in m.items() {
+        if k == "b" {
+            m.pop("c")
+            m["d"] = v
+            break
+        }
+        print(k, v)
+    }
+    for k, v in m.items() {
+        try {
+            m["b"] = 7
+            m[k + "?"] = v
+            fail("goes on")
+            break
+        } catch e {
+            print(k, v, e)
+        }
+    }
+    print(m, first(m))
+}
+
+fn first(m: {str: int}) -> str {
+    for k, v in m.items() {
+        m.pop(k)
+        return k
+    }
+    return ""
 }
 
 fn fill(b: Bag) {

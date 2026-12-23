@@ -336,12 +336,14 @@ fn in_row_call(g: NG, e: Expr, t: Type) -> NVal {
             let info = g.c.calls.get(call_key(p, callee, len(args)))
             let argv = g.argv(e)
             let row_changes = g.c.in_row_calls[expr_key(e)]
-            let held = if row_changes { row_of(g, argv[0], argv[1:], argv[0]) } else { none }
+            let first = open_key(e, "") in g.c.row_open  # a method that only looks at its part, and arguments that change the row
+            let held = if row_changes { row_of(g, argv[0], if first { [] } else { argv[1:] }, argv[0]) } else { none }
+            if first and held != none { g.rt("table_before", none, [table_addr(g, held.table), held.row]) }
             let a = g.operands(argv)
             if held != none and part_again(g, held) { a[0] = g.expr(argv[0]) }
             row_done(g, held)
             let is_method = info != none and info.method != none
-            if held != none {
+            if held != none and not first {
                 g.rt("table_before", none, [table_addr(g, held.table), held.row])
                 if is_method or callee_name(callee) not in ["append", "extend", "setdefault"] {
                     note_move(g, held.row, held.table, held.col, argv[0], g.vty(argv[0]))

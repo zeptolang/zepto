@@ -33,8 +33,9 @@ fn fn_key(f: FnDecl) -> str {
 struct Use { name: str, pos: Pos }
 
 # Refs is what code uses while it runs: globals (by their number in prog.lets) and functions.
-# strs: methods `str` that decide how a value is printed; value: it calls a function value.
-struct Refs { lets: {int: Use} = {}, fns: [FnDecl] = [], strs: [FnDecl] = [], value: bool = false }
+# strs: methods `str` that decide how a value is printed; value: it calls a function value, and values are the numbers of
+# parameters of those, -1 if not known.
+struct Refs { lets: {int: Use} = {}, fns: [FnDecl] = [], strs: [FnDecl] = [], value: bool = false, values: {int} = set() }
 
 # Scan lists the globals and functions a piece of code uses. A function that is only named and the body of
 # a function value run later or never, so they do not count, unless they are handed to a built-in function
@@ -62,6 +63,11 @@ struct Scan {
         for m in methods_of(prune(t)) {
             if m.name == "str" and m.has_self and len(m.params) == 0 { self.r.strs.append(m) }
         }
+    }
+
+    fn calls_value(self, t: Type?) {
+        self.r.value = true
+        self.r.values.add(if t != none and prune(t).k == KFn { len(prune(t).args) } else { -1 })
     }
 
     fn expr(self, x: Expr?, runs: bool, now: bool) {
@@ -93,7 +99,7 @@ struct Scan {
                     }
                     _ => {}
                 }
-                if runs and expr_key(x) in self.c.value_calls { self.r.value = true }
+                if runs and expr_key(x) in self.c.value_calls { self.calls_value(self.c.types_at.get(expr_key(callee))) }
                 let goes = match callee {  # a method of a list, map, set or str, or of a struct field that is a function
                     Field(_, _, _, _) => info.method == none
                     _ => false
@@ -109,7 +115,7 @@ struct Scan {
                             }
                             _ => false
                         }
-                        if not (b and given) { self.r.value = true }
+                        if not (b and given) { self.calls_value(at) }
                     }
                 }
                 match callee {

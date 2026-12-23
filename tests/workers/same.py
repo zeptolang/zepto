@@ -5,7 +5,7 @@ what it prints, the exit code and the data file must be the same. On macOS and L
 RT_TEST is the runtime built with HOOKS=RT_TEST sh native/rt/build.sh, or that of view.sh. The random requests start the program again and
 again, so that the first search in a column, which makes its index, often comes in the middle of a transaction."""
 import http.client, json, os, random, re, resource, shutil, signal, socket, subprocess, sys, tempfile, threading, time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__)); ARGS = sys.argv[1:]
 def option(name, default):
@@ -145,9 +145,15 @@ def long_values(): # they have blocks of their own, which stay when a row change
         first = [o("node", s=f"again {stress}")]
     both("long values, and a new start", d, Server.rows)
 
-def like_addresses(): # numbers that would be addresses in the shared memory, wherever the system has put it
-    ns = [k << 33 | 64 for k in range(256)] + [(1 << top) - (k << 33) | 64 for top in (47, 48) for k in range(1, 128)] # it has 16 GB of addresses
-    both("numbers like addresses", two("numbers"), lambda s: [s.run(*FIVE), s.run(*[o("leaf", 1, n, 3, s="data") for n in ns]), *[s.run(*[o("data", i + 1, s=t) for i in range(len(ns))]) for t in "abc"], s.run(*[o("leaf gone", i + 1) for i in range(0, len(ns), 2)])] + s.rows())
+def like_addresses(): # numbers that would be addresses in the shared memory (16 GB)
+    ns = Future()
+    def numbers(s): # both get the same. Linux says where it lies; macOS puts it at the bottom
+        if not s.workers: return ns.result(30)
+        at = [k << 33 for k in range(256)]
+        if sys.platform == "linux": maps = [[int(x, 16) for x in l.split()[0].split("-")] for l in open(f"/proc/{s.p.pid}/maps")]; at = [a for lo, hi in maps if hi - lo > 1 << 33 for a in range(lo, hi, 1 << 26)][:600]
+        ns.set_result([a | 64 for a in at]); return ns.result()
+    def f(s): n = numbers(s); return [s.run(*FIVE), s.run(*[o("leaf", 1, x, 3, s="data") for x in n]), *[s.run(*[o("data", i + 1, s=t) for i in range(len(n))]) for t in "abc"], s.run(*[o("leaf gone", i + 1) for i in range(0, len(n), 2)])] + s.rows()
+    both("numbers like addresses", two("numbers"), f)
 
 def after_serve(): # what the program changes when serve() has returned lives on in the memory
     d = two("after"); both("after serve()", d, lambda s: [s.run(*FIVE)]); both("after serve(), rows that were read", d, lambda s: s.rows())

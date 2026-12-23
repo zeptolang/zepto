@@ -1,0 +1,104 @@
+# What a map gives for a key, or a default, and then a piece of it made again and again while the first value is still needed.
+# The map lies in the frame of main. The compiler of 23 December 2026 stopped here with an internal error.
+struct Page { title: str, path: str }
+
+let log: [str] = []
+
+fn trim(m: {str: str}) -> str {
+    let path = m.get("path") ?? "/"
+    let full = path
+    while path.endswith("/") and len(path) > 1 { path = path[:-1] }
+    return full + " " + path
+}
+
+fn count(m: {str: str}) -> int {
+    let x = m.get("k") ?? "zz"
+    let n = 0
+    let start = x
+    while x != "" {
+        n += len(start)
+        x = x[1:]
+    }
+    return n
+}
+
+fn field(m: {str: Page}) -> str {
+    let x = (m.get("home") ?? Page("none", "//none")).path
+    let y = x
+    while x.startswith("/") { x = x[1:] }
+    return x + " " + y
+}
+
+fn rest(m: {str: [int]}) -> [int] {
+    let x = m.get("k") ?? [7, 8]
+    let y = x
+    while len(x) > 1 { x = x[1:] }
+    return x + y
+}
+
+fn sums(m: {str: big}, d: big, out: [big]) -> big {
+    let x = m.get("k") ?? d
+    let y = x
+    for i in range(30) {
+        x = x + y
+        if i == 28 { out.append(x) }
+    }
+    return x - y
+}
+
+# Now and then a piece is kept: in the map itself, in a list, by a function, in what is returned.
+fn note(x: str, i: int) {
+    if i == 9 { log.append(x) }
+}
+
+fn kept(m: {str: str}, d: str, out: [str]) -> str {
+    let x = m.get("k") ?? d
+    let y = x
+    for i in range(20) {
+        x = x[1:] + "!"
+        if i == 5 { out.append(x) }
+        if i == 7 { m["new"] = x }
+        note(x, i)
+        if i == 11 { x = m.get("new") ?? y }
+    }
+    return x + y
+}
+
+# The same, but the value is looked up by the caller and the pieces are made here.
+fn pieces(s: str) -> str {
+    let x = s
+    let y = x
+    while len(x) > 1 { x = x[1:] }
+    return x + y
+}
+
+fn grown(s: big) -> big {
+    let x = s
+    for i in range(3) {
+        let y = x
+        for j in range(2) { x = x * 3 + j }
+        if x < y { return y }
+    }
+    return x
+}
+
+fn hand_on(m: {str: str}, k: str) -> str { return pieces(m.get(k) ?? "none") }
+
+fn main() {
+    let m = {"k": "abcdefgh", "b": "xyz"}
+    let n = {"k": big(10) ** 20}
+    print(pieces(m["k"]), pieces(m.get("q") ?? "none"), hand_on(m, "b"), hand_on(m, "c"))
+    print(grown(n["k"]), grown(n.get("q") ?? big(7)))
+    fn inner(x: str) -> str { return pieces(x) + (m.get("b") ?? "") }
+    print(inner(m["k"]), inner(m.get("q") ?? "none"))
+    print(trim({"path": "/a/b//"}), trim({"a": "b"}))
+    print(count({"k": "abc"}), count({"a": "b"}))
+    print(field({"home": Page("start", "///index")}), field({"a": Page("b", "/c")}))
+    print(rest({"k": [1, 2, 3]}), rest({"a": [1]}))
+    let far: [big] = []
+    print(sums({"k": big(10)}, big(3), far), sums({"l": big(10)}, big(3) * big(10) ** 40, far), far)
+    let word = str(12345) + "abc"
+    let out: [str] = []
+    print(kept({"k": word}, word + "d", out), kept({"j": word}, word + "d", out))
+    print(out, log)
+}

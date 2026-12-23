@@ -59,6 +59,7 @@ let ESC_TEXT = 1
 let ESC_BIG = 2
 let ESC_LIST = 4   # and more than that: it can change, so it has no copies. If it is kept anywhere, it has no place at all
 let ESC_MAP = 8
+let ESC_ANY = 15
 let ESC_WORDS = [0, 8, 6, 0, 12, 0, 0, 0, 20]  # of a place
 let ESC_FRAME_MAX = 256    # words for places in one frame
 let ESC_DEEP_MAX = 16      # in one that can call itself, and one more for 32 instructions: recursion must not get much shallower
@@ -162,6 +163,7 @@ fn escape(m: Module, rts: {str: int}) {
     for r in m.data_rel { taken.add(r.sym) }
     let fns: [EscFn] = []
     for f in m.funcs { fns.append(esc_calls(f, known, taken)) }
+    let frames = [f.frame_words for f in m.funcs]
     for s in fns { s.known = not (s.f.name in taken) and not s.f.noregs }
     let order = esc_order(fns)
     # Callees first: what each function does with its parameters, and whether it returns a value it made.
@@ -206,6 +208,14 @@ fn escape(m: Module, rts: {str: int}) {
         }
     }
     esc_frames(fns)
+    for s in fns {
+        let wrong = esc_wrong(s, fns)
+        if wrong == "" { continue }
+        # A fault of this step, not of the program: it is translated without places. The tests want to hear of it.
+        if mode == "check" { fail(wrong) }
+        for k, x in enumerate(fns) { x.f.frame_words = frames[k] }
+        return
+    }
     for s in fns { esc_rewrite(s, fns, mode == "check") }
 }
 
@@ -436,7 +446,7 @@ fn esc_order(fns: [EscFn]) -> [int] {
 fn esc_type(t: Type) -> int {
     let p = prune(t)
     if p.k == KOpt { p = prune(p.elem()) }
-    return if p.k == KStr or p.k == KHtml { ESC_TEXT } elif p.k == KBig { ESC_BIG } elif p.k == KList { ESC_LIST } elif p.k == KMap or p.k == KSet { ESC_MAP } elif p.k == KVar { ESC_TEXT | ESC_BIG | ESC_LIST | ESC_MAP } else { 0 }
+    return if p.k == KStr or p.k == KHtml { ESC_TEXT } elif p.k == KBig { ESC_BIG } elif p.k == KList { ESC_LIST } elif p.k == KMap or p.k == KSet { ESC_MAP } elif p.k == KVar { ESC_ANY } else { 0 }
 }
 
 # Whether parameter j can be a text, a big, a list or a map. (What is given for another one counts as kept.)
@@ -1004,6 +1014,15 @@ fn esc_meets(s: EscFn, regs: [int], set: [int]) -> bool {
     return false
 }
 
+# Whether r may also point to something that is not of this kind. The register of `m.get(k) ?? d` does: it held what map_find gave, an address in m.
+fn esc_other(s: EscFn, r: int, kind: int) -> bool {
+    for o in range(1, len(s.at)) {
+        let k = if o > s.np { s.kinds[o] } elif s.typed { s.f.texts[o - 1] } else { ESC_ANY }
+        if k & ~kind != 0 and esc_has(s, r, o) { return true }
+    }
+    return false
+}
+
 fn esc_split(s: EscFn, o: int, old: [int], most: float) -> bool {
     for r in old {
         if esc_array(s, r) or esc_word(s, r, o // ESC_PER) >> o % ESC_PER * 2 & 2 != 0 { return false }
@@ -1017,6 +1036,7 @@ fn esc_split(s: EscFn, o: int, old: [int], most: float) -> bool {
             continue
         }
         if not esc_has(s, i.a, o) { continue }
+        if esc_other(s, i.a, s.kinds[o]) { return false }  # what moves here could not be told from a map that lies in a frame
         movs.append(k)
         often += s.freq[s.blk[k]]
     }
@@ -1262,7 +1282,7 @@ fn esc_frames(fns: [EscFn]) {
                 if g < 0 { continue }
                 for j, r in enumerate(s.ins[k].args) {
                     if not esc_takes(fns[g], j) { continue }
-                    let v = fns[g].may[j] | esc_framed(s, r)
+                    let v = fns[g].may[j] | esc_framed(s, r) & (if fns[g].typed { fns[g].f.texts[j] } else { ESC_ANY })
                     if v != fns[g].may[j] {
                         fns[g].may[j] = v
                         esc_masks(fns[g])
@@ -1274,11 +1294,30 @@ fn esc_frames(fns: [EscFn]) {
     }
 }
 
+fn esc_same(s: EscFn, fns: [EscFn]) -> bool {  # nothing changes in it
+    return not s.used or not any([x != 0 for x in s.place]) and not s.to and not any([x != 0 for x in s.may]) and not any([g >= 0 and fns[g].to for g in s.callee])
+}
+
+# esc_wrong says what esc_rewrite could not do in s, "" if there is nothing: a value moves to the heap and could be of two kinds,
+# or one that cannot move is kept. The steps before leave no such place, as far as we know.
+fn esc_wrong(s: EscFn, fns: [EscFn]) -> str {
+    if esc_same(s, fns) { return "" }
+    let moves = [EscLeak(k, -1, s.ins[k].a, ESC_KEPT, 0.0) for k, x in enumerate(s.split) if x]
+    for l in s.leaks + moves {
+        if l.what == ESC_BELOW or l.what == ESC_BACK { continue }
+        let kinds = esc_framed(s, l.reg)
+        if kinds == 0 { continue }
+        let where = f"escape: {s.f.name}, line {s.ins[l.at].line}"
+        if l.what == ESC_INSIDE { return f"{where}: a value in the frame is kept" }
+        if kinds != ESC_TEXT and kinds != ESC_BIG { return f"{where}: values of two kinds in one register, or a list that is kept" }
+    }
+    return ""
+}
+
 fn esc_rewrite(s: EscFn, fns: [EscFn], check: bool) {
-    if not s.used { return }
+    if esc_same(s, fns) { return }
     let f = s.f
     let sites = [o for o in range(s.np + 1, len(s.at)) if s.place[o] != 0]
-    if len(sites) == 0 and not s.to and not any([x != 0 for x in s.may]) and not any([g >= 0 and fns[g].to for g in s.callee]) { return }
     let to = -1
     if s.to {
         to = new_reg(f, 0)
@@ -1297,7 +1336,6 @@ fn esc_rewrite(s: EscFn, fns: [EscFn], check: bool) {
     let own = (like: Ins, r: int) => {
         let kinds = esc_framed(s, r)
         if kinds == 0 { return r }
-        if kinds != ESC_TEXT and kinds != ESC_BIG { fail(f"escape: {f.name}, line {like.line}: values of two kinds in one register, or a list that is kept") }
         return put(like, "call", true, 0, if kinds == ESC_TEXT { "text_own" } else { "big_own" }, [r])
     }
     let spoil = (like: Ins, from: int, n: int) => {
@@ -1355,11 +1393,7 @@ fn esc_rewrite(s: EscFn, fns: [EscFn], check: bool) {
             while next < len(s.leaks) and s.leaks[next].at == k {
                 let l = s.leaks[next]
                 next += 1
-                if l.what == ESC_BELOW { continue }
-                if l.what == ESC_INSIDE {
-                    if esc_framed(s, l.reg) != 0 { fail(f"escape: {f.name}, line {i.line}: a value in the frame is kept") }
-                    continue
-                }
+                if l.what == ESC_BELOW or l.what == ESC_INSIDE { continue }
                 if l.what == ESC_BACK {
                     let mine = 0
                     for o in sites {

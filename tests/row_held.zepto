@@ -187,19 +187,19 @@ fn loops() {
 
 fn values() {
     let b = fresh()
-    same("index", str(b.xs[poke(b)]), "1")
+    same("index", str(b.xs[poke(b)]), "50")
     b = fresh()
-    same("index of a list in a list", str(b.grid[0][poke(b, "grid")]), "1")
+    same("index of a list in a list", str(b.grid[0][poke(b, "grid")]), "50")
     b = fresh()
-    same("field of an element", str(b.parts[poke(b, "parts") + 1].qty), "2")
+    same("field of an element", str(b.parts[poke(b, "parts") + 1].qty), "22")
     b = fresh()
     same("slice", str(b.xs[poke(b):]), "[1, 2, 3]")
     b = fresh()
-    same("get", str(b.m.get("b", poke(b, "m"))), "2")
+    same("get", str(b.m.get("b", poke(b, "m"))), "22")
     b = fresh()
-    same("index of", str(b.xs.index(2 + poke(b))), "1")
+    same("index of", str(b.xs.index(2 + poke(b))), "3")
     b = fresh()
-    same("count", str(b.xs.count(50 + poke(b))), "0")
+    same("count", str(b.xs.count(50 + poke(b))), "2")
     b = fresh()
     same("zip", str(list(zip(b.xs, [poke(b), 1, 2]))), "[(1, 0), (2, 1), (3, 2)]")
     b = fresh()
@@ -216,7 +216,7 @@ fn values() {
     let f = (x: int) => x + poke(b)
     same("function value", str(map(f, b.xs)), "[1, 2, 3]")
     b = fresh()
-    same("index after a method", str(b.xs[b.parts[0].deep() + poke(b) - 303]), "1")
+    same("index after a method", str(b.xs[b.parts[0].deep() + poke(b) - 303]), "50")
 }
 
 fn methods() {

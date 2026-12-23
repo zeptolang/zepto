@@ -120,6 +120,7 @@ fn closure(g: NG, params: [(str, Type)], body: Block, ret: Type, decl_params: [P
     let cell = g.cell
     let loops = g.loops
     let tries = g.tries
+    let holds = g.holds
     let r = g.ret
     let pos = g.pos
     let quiet = g.quiet
@@ -147,6 +148,7 @@ fn closure(g: NG, params: [(str, Type)], body: Block, ret: Type, decl_params: [P
     g.cell = cell
     g.loops = loops
     g.tries = tries
+    g.holds = holds
     g.ret = r
     g.pos = pos
     g.quiet = quiet
@@ -732,7 +734,7 @@ fn map_loop(g: NG, m: int, bind: fn(int, int), body: fn()) {
     g.enter(bd)
     g.emit(Ins("add", i, j, imm=1))
     bind(hold, j)
-    g.loops.append(NLoop(after, head, len(g.tries)))
+    g.loops.append(NLoop(after, head, len(g.tries), len(g.holds)))
     body()
     g.loops.pop()
     g.jmp(head)

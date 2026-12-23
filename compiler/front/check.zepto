@@ -193,7 +193,7 @@ struct Checker {
     partial_fields: {str: bool} = {}  # fields of a partial value
     borrowed: {str: bool} = {}  # parts of a row that are only looked at in place, so need no copy
     items_copied: {str: [Expr]} = {}  # loops over m.items() that may change m, by expr_key of m.items(): if m is one of these maps, or always if there is none
-    row_open: {str} = set()  # calls and assignments that open the change of a row before their arguments (held.zepto), by open_key
+    row_holds: {str} = set()  # calls, assignments and indexes that hold a row while the rest of them runs (held.zepto), by hold_key
     looks: {str: bool} = {}  # loop variables over the elements of a row's list that are only looked at, by place
     call_flags: {str: str} = {}  # calls: what the generator needs to know about them (see typed.zepto)
     html_urls: {str: [str]} = {}  # html"...": where addresses with values begin and end

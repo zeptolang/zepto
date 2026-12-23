@@ -82,7 +82,8 @@ i64 (*rt_data_sync)(void);
 bool (*rt_data_lost)(i64 no);
 bool (*rt_data_in_doubt)(void);
 i64 (*rt_data_losses)(void);
-i64 (*rt_tables_changing)(void);
+i64 (*rt_tables_wait)(void);
+void (*rt_tables_go_on)(i64 held);
 
 // --- system calls ---
 
@@ -1551,6 +1552,7 @@ static i64 web_fetch_changed(void) { return coro_cur != 0 && rt_tx_changed && rt
 // Another service must not hear of a change that is not on the disk yet, like the client of a route (fetch.h).
 static bool web_fetch_stored(void) {
     Coro *co = coro_cur;
+    i64 held = co && rt_tables_wait ? rt_tables_wait() : 0;
     i64 seq = co && rt_data_sync && rt_tx_commit ? rt_tx_commit() : 0; // it has changed nothing itself: the last line of all
     if (seq > last_synced) {
         if (co->cancel_now) return rt_wait_why = co->cancel_why ? co->cancel_why : S("the service stops"), false;
@@ -1559,6 +1561,7 @@ static bool web_fetch_stored(void) {
         co->wait_sync = co->sync_fetch = false;
         if (co->cancel_now) return false; // the loop has said why
     }
+    if (rt_tables_go_on) rt_tables_go_on(held);
     if (!co || !data_gone(co)) return true;
     rt_wait_why = S(DATA_GONE);
     return false;
@@ -1609,7 +1612,9 @@ static i64 web_wait(FdWait *w, i64 n, i64 ms) {
     co->until_ns = rt_now() + ms * 1000000LL;
     co->waiting = true;
     co->wake_now = false;
+    i64 held = rt_tables_wait ? rt_tables_wait() : 0;
     coro_yield(co);
+    if (rt_tables_go_on) rt_tables_go_on(held);
     co->waiting = false;
     for (i64 i = 0; i < nu; i++) wait_unreg(&co->slots[i]);
     co->wait_w = 0;
@@ -1753,19 +1758,14 @@ static bool stream_write_chunk(Coro *co, const u8 *p, i64 n) {
     return stream_flush(co);
 }
 
-static void stream_step(Coro *co, const char *what, Str *payload, i64 sleep_ns) {
-    rt_seen = true;
+static void one_step(Coro *co, Str *payload, i64 sleep_ns) {
     if (co->in_call) {
-        if (rt_tables_changing && rt_tables_changing() > 0)
-            failf("`%c` cannot run in the middle of a change to a row: compute the value first", what);
         if (rt_tx_commit) rt_tx_commit();
         co->stream_begun = true;
         if (++co->call_steps > 100) stream_end(co);
         if (payload) buf_str(&co->call_stream, payload);
         return;
     }
-    if (rt_tables_changing && rt_tables_changing() > 0)
-        failf("`%c` cannot run in the middle of a change to a row: compute the value first", what);
     if (data_gone(co)) { // before it stores or sends anything
         if (!co->stream_begun) co->stream_500 = true;
         if (rec_run && rec_on == REC_PLAY) play_step(0); // that it ended here is in the recording
@@ -1827,6 +1827,14 @@ static void stream_step(Coro *co, const char *what, Str *payload, i64 sleep_ns) 
     }
     if (data_gone(co)) stream_end(co);
     if (rec_run) rec_step(co->stream_begun << 1);
+}
+
+static void stream_step(Coro *co, const char *what, Str *payload, i64 sleep_ns) {
+    rt_seen = true;
+    i64 held = rt_tables_wait ? rt_tables_wait() : 0;
+    if (held < 0) failf("`%c` cannot run in the middle of a change to a row: compute the value first", what);
+    one_step(co, payload, sleep_ns);
+    if (rt_tables_go_on) rt_tables_go_on(held);
 }
 
 void send_(Str *data, Str *event) {
@@ -4482,6 +4490,7 @@ Answer *web_call(Str *method, Str *path, Str *body, Str *kind, Str *token_s, voi
         q->body = body ? body : S("");
     }
     q->no_query = !parse_query(q);
+    i64 held = rt_tables_wait ? rt_tables_wait() : 0;
     if (rt_tx_commit) rt_tx_commit();
     rt_last_call = rt_sprintf("%s %s (no answer yet)", method, path);
 
@@ -4515,6 +4524,7 @@ Answer *web_call(Str *method, Str *path, Str *body, Str *kind, Str *token_s, voi
         rt_gc_for(RT_PROGRAM);
         coro_cur = saved_coro;
     }
+    if (rt_tables_go_on) rt_tables_go_on(held);
     if (!a || a->status < 200 || a->status > 599) a = json_error(500, S("internal error"));
     if (!a->kind) a->kind = S("");
     if (!a->body) a->body = S("");

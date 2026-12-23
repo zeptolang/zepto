@@ -118,6 +118,22 @@ void table_delete(TableDecl *t, Row r);
 void table_before(TableDecl *t, Row r);
 void table_after(TableDecl *t, Row r);
 
+// The address of a part of a row is good until the row changes: a change works on the lists, maps and structs that the row has,
+// and its end gives the row new ones. Who has the address while other code runs that may change the row holds the row: from
+// table_hold to table_let_go the parts stay what and where they are, however often the row changes. That costs next to nothing
+// until something does change it; then a change begins that lasts until table_let_go, which can fail like table_after.
+// table_before_held stands in the place of table_let_go and table_before: the change for which the row was held begins.
+// Holds and changes end in the opposite order in which they began. If the program leaves the code between, it lets go first.
+void table_hold(TableDecl *t, Row r);
+void table_let_go(TableDecl *t, Row r);
+void table_before_held(TableDecl *t, Row r);
+
+// While a route waits, others may change every row: before it does, tables_wait ends all holds. Who holds a row keeps the
+// parts as they are then, and the row gets others. The result is for tables_go_on, when the route goes on; or it is -1, and
+// nothing has happened, if a row is in the middle of a change.
+i64 tables_wait(void);
+void tables_go_on(i64 held);
+
 // A `try` takes tables_changing() before its body and gives it to table_give_up when it catches a failure: changes that
 // were stopped half-way are over then. (Without it `send` of an `-> Events` route would refuse to run.)
 i64 tables_changing(void);
@@ -182,7 +198,7 @@ bool data_lost(i64 no); // among the lines that the last -1 was about
 bool data_in_doubt(void); // after a -1: those lines may come back after a power loss, so nobody may be told that they did not happen
 
 // A route that pauses (send and sleep of `-> Events`, and any later pause in which other routes run) does as Go's
-// eventStream.step: it may not pause in the middle of a change of a row (tables_changing() > 0: it fails, "`send` cannot
+// eventStream.step: it may not pause in the middle of a change of a row (tables_wait() < 0: it fails, "`send` cannot
 // run in the middle of a change to a row: compute the value first"); it calls tx_commit and keeps the number, and also
 // data_losses(). What it sends at the pause waits for data_sync like an answer; if data_lost(the number), it is not sent
 // and the route ends there (Go: the stream ends). When the route goes on after the pause and data_losses() is not what it

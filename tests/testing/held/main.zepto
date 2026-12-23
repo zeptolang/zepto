@@ -1,0 +1,174 @@
+# While a method runs that only reads a part of a row, a route may wait, and nothing of the row is written.
+
+struct Item {
+    price: int
+    n: int = 1
+
+    fn total(self, rate: fn(int) -> int) -> int {
+        return rate(self.price * self.n)
+    }
+
+    fn plus(self, k: int) -> int {
+        return self.price + k
+    }
+}
+
+table Cart { items: [Item] = [], names: [str] = [] }
+
+# the arguments may change the column, but do not
+fn first(c: Cart) -> int {
+    if len(c.items) == 0 { c.items.append(Item(1)) }
+    return c.items[0].price
+}
+
+route POST "/pay/{id}" (id: int) -> str {
+    let c = Cart.get(id)!
+    let sum = c.items[0].plus(first(c))
+    return fetch(f"https://bank.test/pay/{sum}").body
+}
+
+# a function value fetches, and another one with as many parameters changes the column
+fn online(x: int) -> int {
+    return int(fetch(f"https://bank.test/rate/{x}").body)
+}
+
+fn total_of(c: Cart, rate: fn(int) -> int) -> int {
+    return c.items[0].total(rate)
+}
+
+route POST "/rate/{id}" (id: int) -> int {
+    return total_of(Cart.get(id)!, online)
+}
+
+route POST "/other/{id}" (id: int) {
+    let c = Cart.get(id)!
+    let drop = (k: int) => {
+        c.items.pop(k)
+        return 0
+    }
+    drop(0)
+}
+
+# the same, the row never changes, but a lambda with one parameter changes the column somewhere: a fetch after it
+route POST "/after/{id}" (id: int) -> str {
+    let c = Cart.get(id)!
+    let sum = c.items[0].total(p => p * 2)
+    return fetch(f"https://bank.test/pay/{sum}").body
+}
+
+test "fetch after arguments that might change the row" {
+    fake_fetch("https://bank.test/pay/10", Response("thanks"))
+    let c = Cart.add(items=[Item(5)])
+    let r = call("POST", f"/pay/{c.id}")
+    assert r.status == 200, r.body
+}
+
+test "fetch in a method that only reads" {
+    fake_fetch("https://bank.test/rate/5", Response("7"))
+    let c = Cart.add(items=[Item(5)])
+    let r = call("POST", f"/rate/{c.id}")
+    assert r.status == 200, r.body
+}
+
+test "fetch after a method that gets a function" {
+    fake_fetch("https://bank.test/pay/10", Response("thanks"))
+    let c = Cart.add(items=[Item(5)])
+    let r = call("POST", f"/after/{c.id}")
+    assert r.status == 200, r.body
+}
+
+struct Cell {
+    n: int = 1
+    t: [int] = [1, 2]
+
+    fn see(self, k: int) -> int {
+        return self.n * 100 + k
+    }
+
+    fn with(self, f: fn(int) -> int) -> int {
+        return self.n + f(1) + len(self.t)
+    }
+}
+
+table Cells { a: Cell, u: int unique = 0 }
+
+fn cut(b: Cells, stop: bool) -> int {
+    b.a.t.pop()
+    if stop { fail(400, "stop") }
+    return 1
+}
+
+fn nap(k: int) -> int {
+    sleep(0.01)
+    return k
+}
+
+fn go_with(b: Cells, f: fn(int) -> int) -> int {
+    return b.a.with(f)
+}
+
+route POST "/undo" () -> int {
+    return Cells.all()[0].a.see(cut(Cells.all()[0], true))
+}
+
+route POST "/ok" () -> int {
+    return Cells.all()[0].a.see(cut(Cells.all()[0], false))
+}
+
+route POST "/drop" () -> int {
+    let b = Cells.all()[0]
+    let f = (k: int) => {
+        b.a.t = []
+        return 0
+    }
+    return go_with(b, f)
+}
+
+route GET "/nap" () -> Events {
+    let b = Cells.all()[0]
+    send(go_with(b, nap))
+    sleep(0.01)
+    send(go_with(b, nap))
+}
+
+test "undo" {
+    let b = Cells.add(a=Cell())
+    assert call("POST", "/undo").status == 400
+    assert b.a.t == [1, 2]
+    assert call("POST", "/ok").body == "101"
+    assert b.a.t == [1]
+    assert call("POST", "/drop").body == "1", call("POST", "/drop").body
+}
+
+test "nap" {
+    let b = Cells.add(a=Cell())
+    let r = call("GET", "/nap")
+    assert r.status == 200 and "4" in r.body, r.body
+}
+
+test "plain sleep" {
+    let b = Cells.add(a=Cell())
+    assert go_with(b, nap) == 4
+}
+
+# a built-in function as a value: the call changes the row in the middle of the loop
+table Box { xs: [int] = [1, 2, 3] }
+
+route POST "/cut" () {
+    Box.all()[0].xs.pop()
+}
+
+let ask: fn(str, str) -> Response = call
+
+test "call as a value in a loop over a list of a row" {
+    let b = Box.add()
+    let out: [int] = []
+    for x in b.xs {
+        ask("POST", "/cut")
+        out.append(x)
+    }
+    assert out == [1, 2, 3]
+    assert b.xs == []
+}
+
+fn main() {}

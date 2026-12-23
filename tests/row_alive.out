@@ -15,7 +15,7 @@ jump 2 [1, 2]
 invalid number for int: 'x' [1]
 after it [1, 5]
 tags ['a', 'b', 'a!', 'b!']
-index a ['new', 'a', 'b', 'a!', 'b!']
+index new ['new', 'a', 'b', 'a!', 'b!']
 part 1
 part 50
 comprehension [21, 50] 23

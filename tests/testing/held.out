@@ -1,0 +1,9 @@
+ok    main.zepto:59   fetch after arguments that might change the row
+ok    main.zepto:66   fetch in a method that only reads
+ok    main.zepto:73   fetch after a method that gets a function
+ok    main.zepto:134  undo
+ok    main.zepto:143  nap
+ok    main.zepto:149  plain sleep
+ok    main.zepto:163  call as a value in a loop over a list of a row
+7 tests, 0 failed
+exit 0

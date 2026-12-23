@@ -427,10 +427,13 @@ static struct {
     i64 no; // the number of this transaction
     Rec *first, *last;
     struct Change {
-        Rec *k;      // 0: the row was deleted meanwhile
+        Rec *k;      // 0: the row was deleted meanwhile, or it is held (table_hold) and nothing has changed it yet
         Parts *held; // for one that began inside of another one of its row: the parts that the row had then (parts.c)
+        Row hold;    // not 0: this row is held, and the change, if there is one, is there for that
+        Table *t;    // of hold
     } *open;       // the changes that go on, the one that began last at the end
     i64 nopen, capopen, nloose;
+    i64 past; // so many rows were held when the route waited: those holds are over, but the program has yet to let go of them
 } tx;
 
 static Rec *rec_new(Table *t, Row r) {
@@ -498,6 +501,7 @@ static void table_roots(void) {
 
 static void clear_tx(void) {
     no_changes();
+    tx.past = 0;
     tx.first = tx.last = 0, tx.nloose = 0;
     tx.no++;
 }
@@ -565,7 +569,7 @@ void tx_undo(void) {
     clear_tx();
 }
 
-i64 tables_changing(void) { return tx.nopen; }
+i64 tables_changing(void) { return tx.past + tx.nopen; }
 
 // A change that began inside of another one of the same row is over, and that one goes on: the indexes have the row under
 // its new values now, k->spare has them packed, and they are what a change inside would go back to. The program keeps the
@@ -1031,36 +1035,38 @@ static Wrong settle(Table *t, Rec *k) {
 
 // A method of a part of a row changes the row. What it did to its part until now is checked first: if the end of the method
 // is refused, the row goes back to here, or to the end of this change.
-static void begin_inside(Table *t, Rec *k) {
+// fresh: nothing has been done to it yet.
+static void begin_inside(Table *t, Rec *k, bool fresh) {
     i64 ncols = t->d->ncols;
     Parts *held = change_room() ? parts_share(parts_of(t->d->row, ncols, k->r), k->parts) : 0;
-    if (!held || !pack_row(t, k->r, k->was, k->gave, k->spare)) {
+    if (!held || (!fresh && !pack_row(t, k->r, k->was, k->gave, k->spare))) {
         parts_drop(held);
         rt_no_memory();
     }
-    Wrong w = settle(t, k);
+    Wrong w = {0};
+    if (!fresh) w = settle(t, k);
     if (w.what) {
         for (i64 c = 1; c < ncols; c++)
             if (t->how[c] != WORD) put_away(field_desc(t->d->row, c), k->spare[c], k->was[c]);
         parts_drop(held);
         refuse_wrong(t, w);
     }
-    tx.open[tx.nopen++] = (struct Change){k, held};
+    tx.open[tx.nopen++] = (struct Change){.k = k, .held = held};
     k->open++;
     parts_drop(k->parts), k->parts = parts_keep(held);
 }
 
-void table_before(TableDecl *d, Row r) {
-    Table *t = alive(d, r);
-    rt_gc_poll(); // every change retires blocks, and a loop of changes may allocate nothing in the heap
+// The change of a row that nobody is changing begins, as tx.open[at].
+static void begin(Table *t, Row r, i64 at) {
+    TableDecl *d = t->d;
     Rec *k = REC(r), *fresh = 0;
-    if (k && k->open) return begin_inside(t, k);
     if (!change_room() || (!k && !(k = fresh = rec_new(t, r))) || !clone_row(t, r, k->spare)) {
         if (fresh) store_free(fresh);
         rt_no_memory();
     }
     if (fresh) rec_link(fresh);
-    tx.open[tx.nopen++] = (struct Change){k, 0};
+    if (at == tx.nopen) tx.open[tx.nopen++] = (struct Change){0};
+    tx.open[at].k = k;
     k->open = 1;
     memcpy(k->gave, r, 8 * d->ncols);
     // What can change is from here on the program's: it waits in the store until nobody points to it any more.
@@ -1073,6 +1079,82 @@ void table_before(TableDecl *d, Row r) {
     u64 *was = k->spare;
     k->spare = k->was, k->was = k->filed = was;
     if (!k->saved) k->saved = true, memcpy(k->old, was, 8 * d->ncols);
+}
+
+void table_before(TableDecl *d, Row r) {
+    Table *t = alive(d, r);
+    rt_gc_poll(); // every change retires blocks, and a loop of changes may allocate nothing in the heap
+    if (REC(r) && REC(r)->open) return begin_inside(t, REC(r), false);
+    for (i64 i = 0; i < tx.nopen; i++) {
+        if (tx.open[i].hold != r) continue;
+        begin(t, r, i); // it lasts as long as the row is held, and keeps the parts where they are
+        return begin_inside(t, REC(r), true);
+    }
+    begin(t, r, tx.nopen);
+}
+
+// --- a row that is held (table.h) ---
+
+void table_hold(TableDecl *d, Row r) {
+    if (!change_room()) rt_no_memory();
+    tx.open[tx.nopen++] = (struct Change){.hold = r, .t = d->table};
+}
+
+void table_let_go(TableDecl *d, Row r) {
+    if (tx.nopen == 0) tx.past -= tx.past > 0;
+    else if (tx.open[tx.nopen - 1].k) table_after(d, r);
+    else change_over();
+}
+
+void table_before_held(TableDecl *d, Row r) {
+    alive(d, r);
+    if (tx.nopen > 0 && tx.open[tx.nopen - 1].k) return; // what has changed the row meanwhile has begun it
+    table_let_go(d, r);
+    table_before(d, r);
+}
+
+// Gives a row that is held blocks of its own. Who held it keeps those that it had: a copy from here on.
+static void leave_parts(Table *t, Row r) {
+    u64 *own = store_alloc(8 * (u64)t->d->ncols);
+    if (!own || !clone_row(t, r, own)) {
+        if (own) store_free(own);
+        rt_no_memory();
+    }
+    Rec *k = REC(r);
+    for (i64 c = 1; c < t->d->ncols; c++) {
+        if (t->how[c] != OWN) continue;
+        void *b = store_block(field_desc(t->d->row, c), r[c]);
+        if (b) store_retire(b);
+        if (k && k->saved && k->old[c] == r[c]) k->old[c] = own[c];
+        r[c] = own[c];
+    }
+    store_free(own);
+}
+
+i64 tables_wait(void) {
+    i64 n = tables_changing();
+    for (i64 i = 0; i < tx.nopen; i++)
+        if (tx.open[i].k && !tx.open[i].hold) return -1;
+    while (tx.nopen > 0) {
+        struct Change *x = &tx.open[tx.nopen - 1];
+        Row r = x->hold;
+        Table *t = x->t;
+        if (x->k) {
+            table_after(t->d, r);
+            continue;
+        }
+        bool there = r && by_id(t, (i64)r[0]) == r && !(REC(r) && REC(r)->open);
+        change_over();
+        for (i64 i = 0; there && i < tx.nopen; i++) // one time is enough
+            if (tx.open[i].hold == r) there = false;
+        if (there) leave_parts(t, r);
+    }
+    tx.past = 0;
+    return n;
+}
+
+void tables_go_on(i64 held) {
+    if (held > 0) tx.past = held;
 }
 
 // The change inside of another one is refused: the row is as it was before it, or after the last one that ended inside of it.
@@ -1110,7 +1192,7 @@ static void take_back(Table *t, Rec *k) {
 }
 
 void table_give_up(i64 changing) {
-    while (tx.nopen > changing) {
+    while (tx.nopen > 0 && tx.past + tx.nopen > changing) {
         Rec *k = tx.open[tx.nopen - 1].k;
         if (k && k->open > 1) {
             rt_reserve(true);
@@ -1132,6 +1214,7 @@ void table_give_up(i64 changing) {
         }
         change_over();
     }
+    tx.past = changing - tx.nopen; // also what a wait that has failed did not put back
 }
 
 void table_after(TableDecl *d, Row r) {
@@ -1251,6 +1334,8 @@ void table_delete(TableDecl *d, Row r) {
             k->open = 0, k->loose = true, tx.nloose++;
             parts_drop(k->parts), k->parts = 0;
         }
+        for (i64 i = 0; i < tx.nopen; i++)
+            if (tx.open[i].hold == r) tx.open[i].hold = 0;
         k->deleted = true;
     }
 }
@@ -1488,7 +1573,8 @@ extern i64 (*rt_data_sync)(void);
 extern bool (*rt_data_lost)(i64 no);
 extern bool (*rt_data_in_doubt)(void);
 extern i64 (*rt_data_losses)(void);
-extern i64 (*rt_tables_changing)(void);
+extern i64 (*rt_tables_wait)(void);
+extern void (*rt_tables_go_on)(i64 held);
 
 // The server, tests and the log call the tables only through these, so that a release program without them does without
 // their code: it takes from the runtime what it can reach (compiler/native/shrink.zepto).
@@ -1502,7 +1588,8 @@ static void be_called(void) {
     rt_data_lost = data_lost;
     rt_data_in_doubt = data_in_doubt;
     rt_data_losses = data_losses;
-    rt_tables_changing = tables_changing;
+    rt_tables_wait = tables_wait;
+    rt_tables_go_on = tables_go_on;
     rt_tables_reset = tables_reset;
     rt_journal_compact = journal_compact;
 }

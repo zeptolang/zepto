@@ -318,7 +318,7 @@ fn changes_plainly(c: Checker, code: fn(Walk), s: Sym?) -> bool {
 
 fn rows(c: Checker) {
     if not any([s.table for s in c.prog.structs]) {
-        copy_items(c, Rows(c, (m: FnDecl) => true))  # nobody can hold a part of a row
+        copy_items(c, Rows(c, (m: FnDecl) => true, Names(c)))  # nobody can hold a part of a row
         return
     }
     let looks: {str: bool} = {}  # methods that surely only look at self, by fn_key
@@ -338,8 +338,9 @@ fn rows(c: Checker) {
             c.looks[pos_key(pat.pos)] = looks_only(c, body, pat.sym, method_looks, set())
         }
     }
-    let changes = Rows(c, method_looks)
-    changes.find_parts()
+    let names = Names(c)
+    names.find()
+    let changes = Rows(c, method_looks, names)
     let refuse = true
     let seen: {str} = set()
     # a function gets a copy: if it plainly changes it and gives nothing back, the change would be lost
@@ -373,14 +374,8 @@ fn rows(c: Checker) {
                     seen.add(k)
                     c.borrow(recv)
                     let ch = not method_looks(info.method!)
-                    if not ch {
-                        let how = changes.looking(info.method!, info.argv, column_of(c, recv))
-                        if how == "copy" {
-                            c.borrowed.pop(expr_key(recv))
-                        } elif how == "open" {
-                            ch = true
-                            if not jumps(info.argv) { c.row_open.add(open_key(e, "")) }
-                        }
+                    if changes.holds(info.method!, info.argv, column_of(c, recv), not ch) {
+                        c.row_holds.add(hold_key(e, ""))
                     }
                     c.in_row_calls[k] = ch
                     if ch {

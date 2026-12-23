@@ -47,6 +47,9 @@ __asm__(".text\n.globl _rt_try_enter\n.p2align 2\n_rt_try_enter:\n"
         "  ldp d12, d13, [x0, #144]\n  ldp d14, d15, [x0, #160]\n  ldr x10, [x0, #8]\n  mov sp, x10\n  mov x0, x1\n  ret\n");
 _Noreturn void rt_unwind(TryFrame *f, Str *msg);
 void rt_try_leave(TryFrame *f) { rt_try_top = f->prev; }
+// misc.c takes the time from wait.c, which is not part of this program: the tables never ask for it.
+i64 rt_now(void) { fprintf(stderr, "sim: the clock was read\n"); abort(); }
+void rt_clock_linux(i64 id, i64 *ts) { (void)id, (void)ts, rt_now(); }
 static char errs[1 << 16];
 static i64 nerrs;
 void rt_err_str(Str *s) { if (nerrs + s->len < (i64)sizeof errs) memcpy(errs + nerrs, s->p, s->len), nerrs += s->len; }

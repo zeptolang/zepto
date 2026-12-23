@@ -1,0 +1,46 @@
+// Two services in one program, one after the other, the second one with other data.   PROGRAM PORT FOLDER FOLDER
+table Item {
+    key: str unique
+    n: int = 0
+}
+
+let first = true
+let seen: [int] = []
+
+route GET "/health" () -> str { return "ok" }
+
+// what a reading route sees of a global is what it was at the last serve()
+route GET "/which" () -> [int] { return [if first { 1 } else { 2 }, len(Item), len(seen)] }
+
+route GET "/n/{id}" (id: int) -> int { return (Item.get(id) ?? fail(404, "no such item")).n }
+
+let marks: [int] = []
+let count = 0
+
+route POST "/mark" () -> int {
+    marks.append(1)
+    count += 1
+    return count
+}
+
+route GET "/marks" () -> [int] { return [len(marks), count] }
+
+route POST "/items" (key: str) -> 201 int { return Item.add(key=key).id }
+
+route POST "/bump/{id}" (id: int) -> int {
+    let i = Item.get(id) ?? fail(404, "no such item")
+    i.n += 1
+    return i.n
+}
+
+fn main() {
+    let a = args()
+    serve(port=int(a[0]), data=a[1])
+    print(f"between {len(Item)}")
+    seen = [len(Item)]
+    // another folder can only be opened when the tables are empty
+    for i in Item.all() { i.delete() }
+    first = false
+    serve(port=int(a[0]), data=a[2])
+    print(f"after {len(Item)}")
+}

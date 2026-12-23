@@ -28,19 +28,22 @@ route GET "/items" () -> {str: int} {
 
 route GET "/n/{id}" (id: int) -> int { return (Item.get(id) ?? fail(404, "no such item")).n }
 
-// reads for a while, about 0.1 s for each million, and then says what it has seen at the start and at the end
+// reads for a while, some milliseconds for each million: what it has seen at the start and at the end, and if the text is still what it was
 route GET "/slow/{id}" (id: int, millions: int = 10) -> [int] {
     let i = Item.get(id) ?? fail(404, "no such item")
     let n = i.n
     let x = 0
     for k in range(millions * 1000000) { x = (x * 31 + k) % 1000003 }
-    return [n, i.n, len(i.text), x * 0]
+    let size = len(i.text)
+    return [n, i.n, size, if i.text == letter(size) * size { x * 0 } else { 1 }]
 }
 
 route GET "/token" () -> str { return random_token() }
 
+fn letter(size: int) -> str { return "abcdefghij"[size % 10] }
+
 route POST "/text/{id}" (id: int, size: int) -> int {
-    (Item.get(id) ?? fail(404, "no such item")).text = "y" * size
+    (Item.get(id) ?? fail(404, "no such item")).text = letter(size) * size
     return size
 }
 

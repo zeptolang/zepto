@@ -1,0 +1,61 @@
+#!/bin/sh
+# read_broken.sh ZC [NAME]    in the container: can the tests of several processes (native/rt/workers.c, webwork.h) fail at all? Builds the runtime with
+# one mistake at a time, JOBS=3 side by side, and runs the test that must see it, with four processes. NAME: only the mistakes with these words.
+zc=$(realpath "$1"); only=$2; cd "$(dirname "$0")/../.." || exit 1; ulimit -c 0
+if [ "$2" = one ]; then
+    d="$3/$4"; name=$(cat "$d/name"); test=$(cat "$d/test")
+    sh "$d/rt/build.sh" > "$d/build" 2>&1 && HOOKS="$d/test.elf" sh "$d/rt/build.sh" > "$d/build" 2>&1 || { echo "DOES NOT BUILD: $name: $(grep -m1 error "$d/build" | cut -c1-150)"; exit 0; }
+    case $test in
+        same*) timeout 300 python3 tests/workers/same.py "$zc" "$d/test.elf" --workers 4 --first --jobs 1 --seeds 1-4 --only "${test#same }" > "$d/out" 2>&1; r=$? ;;
+        *) timeout 200 python3 tests/workers/server.py "$zc" "$d/rt/rt_arm64.elf" "$d/test.elf" --workers 4 --rounds 3 --only "$test" > "$d/out" 2>&1; r=$? ;;
+    esac
+    case $r in 0) echo "NOT CAUGHT: $name" ;; 124) echo "TIME IS UP: $name" ;; *) echo "caught: $name: $(grep -a -m1 "FAILED:\|DIFFERENT:" "$d/out" | cut -c1-170)" ;; esac
+    rm -rf "$d/rt" "$d/test.elf"; exit 0
+fi
+t=$(mktemp -d); trap 'rm -rf "$t"' EXIT; n=0; bad=0
+try() { # NAME TEST FILE OLD NEW
+    case $1 in *"$only"*) ;; *) return 0 ;; esac
+    n=$((n + 1)); mkdir -p "$t/$n/rt"; printf %s "$1" > "$t/$n/name"; printf %s "$2" > "$t/$n/test"; cp native/rt/*.c native/rt/*.h native/rt/build.sh native/rt/tls_arm64.elf "$t/$n/rt" || exit 1
+    python3 - "$t/$n/rt/$3" "$4" "$5" <<'PY' || { echo "NO SUCH PLACE: $1"; bad=1; }
+import sys
+p, a, b = sys.argv[1:]; s = open(p).read(); assert s.count(a) == 1, (a, s.count(a)); open(p, "w").write(s.replace(a, b))
+PY
+}
+try "a reader shows what is not on the disk yet" order view.c 'at = version_hold(reader, false);' 'at = version_hold(reader, true);'
+try "a reader goes on with the version of its first request" in_turn view.c '    at = version_hold(reader, false);
+' '    if (seen) return true;
+    at = version_hold(reader, false);
+'
+try "a reader holds its version between the requests" slow_holds web.c 'if (worker_me) view_leave();' ''
+try "a reader does not hold what it reads" slow_holds view.c '    at = version_hold(reader, false);
+' '    at = version_hold(reader, false), version_leave(reader);
+'
+try "what a dead reader held is not taken back" readers_killed workers.c '    view_reader_gone(i);
+' ''
+try "without the template nobody takes it back" template_killed webwork.h 'if (peer_fd(k) < 0) view_reader_gone(k);' ';'
+try "copies of rows stay when the version changes" same view.c '    forget_all(); // copies of rows of the version before' '    // copies of rows of the version before'
+try "a column has no index in the newer version" same view.c 'if (t->index[c] && !p->by[c].there) store_free(t->index[c]), t->index[c] = 0;' ''
+try "each process has its own hashes" same workers.c '    hash_seed(); // all' '    // all'
+try "what has been read of the next request is lost" in_turn webwork.h '.n = c->in.n - c->at' '.n = 0'
+try "a connection leaves before its answers are written" in_turn web.c 'if (open && c->pass && !c->out.n)' 'if (open && c->pass)'
+try "a request that a reader has left is not read again" same web.c '        c->at = before.at, c->served' '        c->served'
+try "a reader goes on with a route that only main can do" same webwork.h '    coro_cur->left = coro_cur->not_here = true;
+    leave_route();' '    coro_cur->left = true;
+    leave_route();'
+try "main gives back what a reader could not do" same webwork.h '    if (c->must) { // a reader' '    if (0) { // a reader'
+try "a request that changes something runs in a reader" in_turn webwork.h 'bool reads = r && (r->d->reads & ROUTE_READS) && !body;' 'bool reads = r != 0;'
+try "readers go on without main" main_killed workers.c 'if (slots[i].pid) sys_call(129, 37, slots[i].pid, 9, 0, 0, 0, 0);' ';'
+try "readers keep the lock and the journal process" main_killed webwork.h '    if (rt_data_not_mine) rt_data_not_mine();
+' ''
+try "no reader takes the place of a dead one" readers_killed workers.c 'if (!slots[i].pid && !stops && now >= slots[i].next' 'if (!slots[i].pid && !stops && !slots[i].born && now >= slots[i].next'
+try "main does not hear of the new reader" readers_killed workers.c '    send_some(main_fd, (const u8 *)&m, sizeof m, 0, 0, pair[0]); //' '    if (!s->quick) send_some(main_fd, (const u8 *)&m, sizeof m, 0, 0, pair[0]); //'
+try "a stop does not wait for readers" stop_slow web.c 'if (workers_n && !worker_me && workers_left()) busy = true;' ''
+try "a stop waits for a reader as long as it takes" stop_slow workers.c '    for (i64 i = 0; i < workers_n; i++) peer_gone(i); // whoever' '    // whoever'
+try "readers do not hear of a stop" stop_slow webwork.h '        else if (m.kind == MSG_STOP) stop_serving();
+' ''
+try "descriptors stay open after they were sent" in_turn workers.c '    if (rt_os == 0) sys_close(fd);
+    else fds_add(&q->sent, fd);' '    if (rt_os != 0) fds_add(&q->sent, fd);'
+try "the second service has the readers of the first" serve_twice web.c '    if (workers_n) workers_end();
+' ''
+seq "$n" | xargs -P "${JOBS:-3}" -n 1 sh tests/workers/read_broken.sh "$zc" one "$t" > "$t/found"
+sort "$t/found"; [ $bad = 0 ] && [ "$(grep -c "^caught: " "$t/found")" = "$n" ] && echo "ALL $n CAUGHT" || { echo "SOME NOT CAUGHT"; exit 1; }

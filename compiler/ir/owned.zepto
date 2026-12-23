@@ -90,7 +90,7 @@ struct Owning {
     counted: bool = false
     work: int = 0
     looked: int = 0
-    let_go: {(int, int): bool} = {}  # own_let_go
+    let_go: {(int, int): [(int, int)]} = {}  # own_let_go
 }
 
 fn own_root(s: OwnFn, r: int) -> int {
@@ -457,26 +457,23 @@ fn own_fresh(o: Owning, f: OwnFact, by: int) -> bool {
     return true
 }
 
-# own_let_go says whether a function that calls function k gives it as argument j a struct that comes from a call, and does not
-# need it any more.
-fn own_let_go(o: Owning, k: int, j: int) -> bool {
+# own_let_go finds the functions that call function k and give it as argument j a struct that comes from a call, and do not need it
+# any more: the function, and the class of the struct there.
+fn own_let_go(o: Owning, k: int, j: int) -> [(int, int)] {
     let known = o.let_go.get((k, j))
     if known != none { return known }
     own_calls(o)
-    let yes = false
+    let found: [(int, int)] = []
     let work = o.work  # what is looked at here does not count for the others
     for c in o.calls.get(k) ?? [] {
         let s = own_fn(o, c.0)
         let x = own_root(s, s.ins[c.1].args[j])
-        if own_made(o, s, x) and own_unread(o, s, [x], [c.1], -1) == 0 {
-            yes = true
-            own_apart(s, x)
-        }
+        if own_made(o, s, x) and own_unread(o, s, [x], [c.1], -1) == 0 { found.append((c.0, x)) }
     }
     o.looked += (o.work - work) * 8
     o.work = work
-    o.let_go[(k, j)] = yes
-    return yes
+    o.let_go[(k, j)] = found
+    return found
 }
 
 # own_apart marks the calls that a class comes from: LLVM must not write these functions into the caller, whose frame would
@@ -509,7 +506,11 @@ fn own_outlives(o: Owning, s: OwnFn, i: Ins) -> bool {
     if o.looked > OWN_LOOKED { return false }
     let field = own_root(s, i.dst)
     let whole = own_root(s, i.a)
-    if not own_made(o, s, whole) and not any([own_root(s, r) == whole and own_let_go(o, o.known[s.f.name], j) for j, r in enumerate(s.f.params)]) { return false }
+    let makers = [(o.known[s.f.name], whole)]  # where the struct comes from a call
+    if not own_made(o, s, whole) {
+        makers = [m for j, r in enumerate(s.f.params) if own_root(s, r) == whole for m in own_let_go(o, o.known[s.f.name], j)]
+        if len(makers) == 0 { return false }
+    }
     let reads: {int: int} = {}  # of an instruction: 1 the field, 2 the struct
     let writes: {int: int} = {}
     for k, c in enumerate([field, whole]) {
@@ -536,7 +537,10 @@ fn own_outlives(o: Owning, s: OwnFn, i: Ins) -> bool {
             for n in range(s.ends[k] - 1, (if k == 0 { 0 } else { s.ends[k - 1] }) - 1, -1) {
                 let j = s.ins[n]
                 x = x & ~(writes.get(n) ?? 0) | (reads.get(n) ?? 0)
-                if x == 1 and (j.op == "callr" or j.op == "call" and (j.sym in o.known or j.sym in own_grows or (o.rules.get(j.sym) ?? "").startswith("N"))) { return true }
+                if x == 1 and (j.op == "callr" or j.op == "call" and (j.sym in o.known or j.sym in own_grows or (o.rules.get(j.sym) ?? "").startswith("N"))) {
+                    for m in makers { own_apart(own_fn(o, m.0), m.1) }
+                    return true
+                }
             }
             if x != live[k] {
                 live[k] = x
@@ -576,10 +580,7 @@ fn settle(g: NG) {
         let k = o.known.get(u.f.name)
         if k != none and u.key in heavy {
             asked.append((u.key, own_number(o, OWN_QUIET, k, own_root(own_fn(o, k), u.i.dst))))
-            if u.key in maps and own_outlives(o, own_fn(o, k), u.i) {
-                outlived.add(u.key)
-                own_apart(own_fn(o, k), own_root(own_fn(o, k), u.i.a))
-            }
+            if u.key in maps and own_outlives(o, own_fn(o, k), u.i) { outlived.add(u.key) }
         }
     }
     own_solve(o)

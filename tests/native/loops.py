@@ -370,6 +370,7 @@ PLANTED = [
     ("        self.emit(Ins(\"jmp\", t=self.head))\n", "        self.emit(Ins(\"jmp\", t=self.end))\n"),
     ("c.args = [name.get(x, x) for x in c.args]", ""),
     ("or x in again or x + 1 in self.heads { continue }", "or x in again { continue }"),
+    ("i.sym not in lp_quiet and not (sums and i.sym in lp_sums))", "false)"),
     ("for r, n in here.items() if n == everywhere[r]}", "for r in here}"),
     ("if here.get(r, 0) == everywhere[r] { new_reg(self.f, self.f.cls[r]) } else { r }", "new_reg(self.f, self.f.cls[r])"),
 ]

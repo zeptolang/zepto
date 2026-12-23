@@ -30,7 +30,8 @@ let lp_most_fn = 8000  # and all loops of longer functions: what comes after thi
 let lp_quiet = {"strEq", "strCmp"}  # calls that change nothing and take no memory
 let lp_sums = {"idiv", "imod", "ishl", "ishr", "ipow", "fdiv", "fmod", "ffloorDiv", "fpow", "fsqrt", "floatToInt"}  # also, for LLVM: most are no calls there
 let lp_no_effect = {"bound", "br", "fbr", "jmp"}  # without a result; what else has none is there for what it does
-let lp_again = 3  # rounds, and one more for each list: a copy that has done as many has earned its tests
+let lp_cost = 7  # instructions that the tests need for each list, about; and lp_gain are saved by an access that is proven
+let lp_gain = 2
 let lp_least = 8  # rounds: with fewer left the tests of a loop with calls and more than two lists cannot pay
 let lp_never = 1 << 62
 let lp_most_calls = 64  # instructions of a loop with calls: in longer ones the checks are a small part, and LLVM needs time for each copy
@@ -1272,7 +1273,7 @@ struct LpLoop {
     #
     #     tests:  as before; a failed one goes to slow
     #     copy:   goes to back where it would come to a block of leave
-    #     back:   wait = 0 if the copy has done enough rounds since the tests (lp_again), else about twice what it was the last time
+    #     back:   wait = 0 if the copy has done enough rounds since the tests (worth), else about twice what it was the last time
     #     slow:   wait = never
     #     the loop as it is; where a round comes out of the blocks of leave, it counts wait down, and when it is below 0,
     #     the rest of the round is a copy that ends at the tests (see rest)
@@ -1304,7 +1305,7 @@ struct LpLoop {
         self.cur = IrBlock(self.back)
         self.blocks.append(self.cur)
         let far = self.op("sub", v.r, first)
-        let many = self.emit(Ins("set", self.fresh(), far, self.steps(v, lp_again + self.lists()), cond=if v.up { 5 } else { 3 }))
+        let many = self.emit(Ins("set", self.fresh(), far, self.steps(v, self.worth()), cond=if v.up { 5 } else { 3 }))
         let twice = self.op("add", pause, pause)
         let but_one = self.op("sub", twice, self.konst(1))
         self.emit(Ins("mov", pause, self.op("sub", twice, self.op("mul", many, but_one))))
@@ -1317,6 +1318,23 @@ struct LpLoop {
     # lists is how many lengths the tests compare with.
     fn lists(self) -> int {
         return len({lp_key(p.limit) for p in self.proofs})
+    }
+
+    # worth is how many rounds a copy has to do to earn its tests: what they cost by what a round saves, if every branch in it
+    # goes each way equally often.
+    fn worth(self) -> int {
+        let often = {self.head: 1024}  # block -> in how many of 1024 rounds it runs
+        for bi in range(self.head, self.end) {
+            if bi not in self.fast or bi not in often { continue }
+            let ways = [to for to in self.inner(self.f.blocks[bi].ins[-1]) if to in self.fast]
+            for to in ways { often[to] = often.get(to, 0) + often[bi] // len(ways) }
+        }
+        let reads: {str: int} = {}  # the same access in two blocks counts once a round
+        for p in self.proofs {
+            let k = " | ".join([lp_key(x) for x in [p.limit] + p.high])
+            reads[k] = min(1024, reads.get(k, 0) + often.get(p.block, 0))
+        }
+        return max(3, min(100, 1 + lp_cost * self.lists() * 1024 // (lp_gain * max(32, sum(list(reads.values()))))))
     }
 
     # clock is the counter that tells how many rounds the copy has done: one with a step that is a number, or else has been tested.

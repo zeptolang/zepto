@@ -412,7 +412,11 @@ fn many_lists(g: [[int]], xs: [int], from: int, to: int) -> int {  # few rounds,
     let t = 0
     for i in range(from, to) {
         let x = xs[i]
-        if x > 3 { t += g[0][i] + g[1][i] * 3 } else { other_row(g, xs, i) }
+        if x > 3 {
+            t += g[0][i] + g[1][i] * 3
+        } else {
+            other_row(g, xs, i)
+        }
         t += x
     }
     return t
@@ -424,6 +428,31 @@ fn other_row(g: [[int]], xs: [int], i: int) {
 
 fn some(n: int, a: int, m: int) -> [int] {
     return [(i * a + 1) % m for i in range(n)]
+}
+
+fn arithmetic(xs: [int], ys: [int], d: int) -> int {  # what it had stored before an error stays
+    let f = 0.0
+    for i in range(len(xs)) {
+        let x = xs[i]
+        ys[i] = x // (d - i) + x % (i + 1)
+        if x % 3 == 0 { f += sqrt(float(x)) / float(i + 1) }
+        ys[i] += (x << (i % 5)) + (x >> (d + 9 - i)) + x ** 2 + int(f)
+        if x % 11 == 0 { say("a", i) }
+    }
+    return int(f * 1000.0) + int(f // 3.0 + f % 3.0)
+}
+
+fn walk(rows: [[int]], from: int) -> int {  # the loop inside has no calls and starts right behind the call
+    let t = 0
+    for i in range(from, len(rows)) {
+        let row = rows[i]
+        if i % 4 == 1 { say("w", i) }
+        for j in range(len(row)) {
+            t = t ^ (row[j] + t * 3 & 65535)
+        }
+        t += i
+    }
+    return t
 }
 
 fn show(name: str, r: str, xs: [int]) {
@@ -493,6 +522,11 @@ fn main() {
                 let hs = [some(n + k % 2, k, 13), some(n, k + 1, 13), some(n, k + 2, 13), some(n, k + 3, 13)]
                 attempt("many lists", us, () => str(many_lists(hs, us, 2, k)) + str(hs))
             }
+            for d in [n + 5, 20] {
+                let qs = some(n, a, m)
+                attempt("arithmetic", qs, () => str(arithmetic(us, qs, d)))
+            }
+            attempt("walk", us, () => str(walk(rs, 0) + walk(rs, 3)))
             let zs = some(n + 5, a + 1, m)
             attempt("both", zs, () => str(both(ys, zs)))
         }

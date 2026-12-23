@@ -614,39 +614,7 @@ fn tables_data(g: NG) -> str {
             rows_start(g)
             g.finish()
         }
-        let sets: [str] = []
-        let sw = Walk((st: Stmt) => {
-            match st {
-                AssignS(_, targets, _, _) => {
-                    for t in targets {
-                        match t {
-                            Field(_, fx, fname, _) => {
-                                let col = ""
-                                if m.row != none {
-                                    match fx {
-                                        Ident(ip, iname) => {
-                                            let isym = g.sym_at(ip, iname)
-                                            if isym != none and same_sym(isym, m.row!.sym) {
-                                                col = fname
-                                            }
-                                        }
-                                        _ => {}
-                                    }
-                                } else {
-                                    let ftb = expr_table(g, fx)
-                                    if ftb != none { col = ftb!.name + "." + fname }
-                                }
-                                if col != "" and col not in sets { sets.append(col) }
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                _ => {}
-            }
-            return true
-        }, (e: Expr) => true)
-        sw.block(m.body)
+        let sets = migrate_fills(g, m)
         let names, changes = migrate_touches(g, m)
         let old_desc_sym = ""
         let old_cols_sym = ""

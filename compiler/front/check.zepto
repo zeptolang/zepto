@@ -208,6 +208,7 @@ struct Checker {
     value_calls: {str} = set()  # calls of a function value, by expr_key
     best_calls: {str} = set()  # min and max of several values that the checker made a list of (the type was not known yet)
     route_fns: {str: FnDecl} = {}  # routes, by place: the function of the body, as checked (for the generator)
+    open_matches: {str} = set()  # by place: a value that fits no arm goes past them (only a `match` on an enum has to cover all)
     migrate_fns: {str: FnDecl} = {}  # migrates, by place: the function of the body, as checked (for the generator)
     test_fns: {str: FnDecl} = {}  # tests, by place: the function of the body, as checked (for the generator)
     in_row_calls: {str: bool} = {}  # calls of methods on parts of a row, by expr_key: true if it may change the row

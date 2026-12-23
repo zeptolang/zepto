@@ -63,7 +63,7 @@ def main():
         b1 = build("self", '''enum E { N(E), Z }
 table T { a: int, b: str, v: E }
 migrate "m" (row: T) {
-    if row.id == 1 { row.v = N(Z) }
+    if row.id == 1 { row.v = N(Z) } else { row.v = row.v }
 }
 ''')
         rows, out = serves(b1)
@@ -74,7 +74,7 @@ migrate "m" (row: T) {
         b2 = build("multi", '''enum Expr { Add(Expr, Expr), Neg(Expr), Num(int), Zero }
 table T { a: int, b: str, v: Expr }
 migrate "m" (row: T) {
-    if row.id == 1 { row.v = Zero }
+    if row.id == 1 { row.v = Zero } else { row.v = row.v }
 }
 ''')
         rows, out = serves(b2)
@@ -86,7 +86,7 @@ migrate "m" (row: T) {
 enum B { WrapA(A), EndB }
 table T { a: int, b: str, va: A, vb: B }
 migrate "m" (row: T) {
-    if row.id == 1 { row.va = EndA; row.vb = EndB }
+    if row.id == 1 { row.va = EndA; row.vb = EndB } else { row.va = row.va; row.vb = row.vb }
 }
 ''')
         rows, out = serves(b3)
@@ -98,7 +98,7 @@ migrate "m" (row: T) {
 enum B { WrapA(A) }
 table T { a: int, b: str, va: A, vb: B }
 migrate "m" (row: T) {
-    if row.id == 1 { row.va = EndA; row.vb = WrapA(EndA) }
+    if row.id == 1 { row.va = EndA; row.vb = WrapA(EndA) } else { row.va = row.va; row.vb = row.vb }
 }
 ''')
         rows, out = serves(b4)
@@ -120,6 +120,11 @@ migrate "m" (row: T) {
         row.node = Node(1, Stop)
         row.rec = Done
         row.tree = TLeaf(1)
+    } else { # the others keep the empty value, which this test looks at
+        row.pair = row.pair
+        row.node = row.node
+        row.rec = row.rec
+        row.tree = row.tree
     }
 }
 ''')

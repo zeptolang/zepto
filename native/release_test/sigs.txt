@@ -673,9 +673,11 @@ table_after	void	ptr,ptr	nounwind
 table_all	ptr	ptr,i64,ptr	nounwind
 table_before	void	ptr,ptr	nounwind
 table_broken	i1	ptr,ptr,ptr,ptr	nounwind
-table_collisions	i64	ptr,ptr	nounwind
+table_collisions	i64	ptr,ptr,i1	nounwind
 table_count	i64	ptr,i64,ptr	nounwind
 table_delete	void	ptr,ptr	nounwind
+table_doubles	void	ptr,i1	nounwind
+table_doubles_done	void	ptr	nounwind
 table_drop	void	ptr,i64	nounwind
 table_find	ptr	ptr,i64,ptr	nounwind
 table_get	ptr	ptr,i64	nounwind
@@ -683,6 +685,7 @@ table_give_up	void	i64	nounwind
 table_last	i64	ptr	nofree norecurse nosync nounwind willreturn memory(read, inaccessiblemem: none)
 table_list	ptr	ptr	nounwind
 table_load	void	ptr,ptr	nounwind
+table_may_double	void	ptr,i64,i1	nofree nosync nounwind memory(readwrite, inaccessiblemem: none)
 table_next	ptr	ptr,ptr	nounwind
 table_read	i1	ptr,ptr,i1	nounwind
 table_row	ptr	ptr,i64	nounwind

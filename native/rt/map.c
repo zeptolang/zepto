@@ -528,12 +528,57 @@ static void reindex(Map *m) { // with room for at least one more
     use_index(m, index_for(m, size), size);
 }
 
+// A map that does not leave its function: its head and its first four entries lie in the frame (selfgen/escape.zepto).
+typedef struct MapPlace { Map m; u64 words[12]; } MapPlace;
+_Static_assert(sizeof(MapPlace) == 20 * 8, "ESC_WORDS of selfgen/escape.zepto");
+NOINLINE void map_drop_blocks(Map *m) {
+    if (m->isize) rt_free(m->idx, m->isize * 4ull);
+    if (m->cap > 4) rt_free(coded(m) ? m->es - m->cap : m->es, room_bytes(m, m->cap));
+}
+// The first four entries lie in the place, and they move away or go: the collector reads the stack, which must keep nothing of them alive.
+static void room_left(Map *m) {
+    u64 *w = ((MapPlace *)m)->words;
+    if (m->es != (coded(m) ? w + 4 : w) || !in_frame(m)) return;
+    for (i64 i = 0, n = room_bytes(m, 4) / 8; i < n; i += 4) w[i] = w[i + 1] = w[i + 2] = w[i + 3] = 0; // (nor more: map_copy makes such blocks)
+}
+// Gives back what a map in the frame holds (cap is 0 if there is none), and the stack keeps nothing of it alive.
+void map_drop(Map *m) {
+    if (!m->cap) return;
+    if (UNLIKELY(m->cap > 4)) map_drop_blocks(m);
+    if (m->cap == 4 && !(m->kkind & m->vkind & ATOMIC)) room_left(m);
+    m->cap = 0, m->es = 0, m->idx = 0, m->dead = 0;
+}
+static const u8 HOW[16] = {[K_INT] = WORD + 1, [K_BOOL] = WORD + 1, [K_ENUM] = WORD + 1, [K_STR] = STR + 1}; // 0: how_of says it
+NOINLINE Map *map_new_rare(MapPlace *to, Desc *kd, i64 kkind, i64 vkind) {
+    if (!seed[1]) make_seed();
+    Map *m = &to->m;
+    memset(m, 0, sizeof *m);
+    m->es = to->words, m->kd = kd, m->how = (u8)how_of(kd), m->kkind = (u8)kkind, m->vkind = (u8)vkind;
+    return m;
+}
+Map *map_new_at(MapPlace *to, Desc *kd, i64 kkind, i64 vkind) { // often one for every attempt, and most stay empty: as few stores as can be
+    int how = (u64)kd->kind < sizeof HOW ? HOW[kd->kind] : 0;
+    if (UNLIKELY(!seed[1] || !how)) return map_new_rare(to, kd, kkind, vkind);
+    Map *m = &to->m;
+    m->count = 0, m->n = m->cap = 0, m->es = to->words, m->idx = 0, m->dead = 0, m->kd = kd, m->tags = 0; // memset would be a call
+    ((u64 *)m)[6] = (u64)(how - 1) << 32 | (u64)kkind << 48 | (u64)vkind << 56; // isize, how, pair, kkind, vkind
+    return m;
+}
+_Static_assert(offsetof(Map, isize) == 48 && offsetof(Map, how) == 52 && offsetof(Map, pair) == 53 && offsetof(Map, kkind) == 54 && offsetof(Map, vkind) == 55, "map_new_at");
+
 static void grow(Map *m) {
+    if (m->cap == 0 && m->es) { // only map_new_at makes that (in_frame may say yes for a block of the heap)
+        u64 *w = ((MapPlace *)m)->words;
+        for (int i = 0; i < 12; i += 4) w[i] = w[i + 1] = w[i + 2] = w[i + 3] = 0;
+        m->es = coded(m) ? w + 4 : w, m->cap = 4;
+        return;
+    }
     i64 cap = m->cap ? (i64)m->cap * 2 : 4;
     u64 *es = new_entries(m, cap), *dead = 0;
     if (m->dead) dead = rt_alloc((cap + 63) / 64 * 8, ATOMIC);
     if (m->n) copy_entries(m, es, m->es, m->n);
     if (m->dead) memcpy(dead, m->dead, ((i64)m->n + 63) / 64 * 8);
+    if (m->cap == 4) room_left(m);
     if (m->cap) rt_free(coded(m) ? m->es - m->cap : m->es, room_bytes(m, m->cap));
     m->es = es, m->cap = (u32)cap, m->dead = dead;
 }
@@ -697,6 +742,7 @@ u64 map_popOr(Map *m, u64 k, u64 d) {
 }
 
 void map_clear(Map *m) {
+    if (m->cap == 4) room_left(m);
     m->count = m->n = m->cap = m->isize = 0, m->tags = 0;
     m->es = 0, m->idx = 0, m->dead = 0;
 }

@@ -2,10 +2,11 @@
 #ifndef ZEPTO_ESCAPE_H
 #define ZEPTO_ESCAPE_H
 #include "rt.h"
-enum { PLACE_TEXT = 48 }; // bytes
+enum { PLACE_TEXT = 48, PLACE_LIST = 8 }; // bytes, words
 typedef struct TextPlace { Str s; u8 bytes[PLACE_TEXT]; } TextPlace;
 typedef struct BigPlace { i64 n, neg; u64 d[4]; } BigPlace;
-// Whether p points into a frame of a caller. A yes for a block of the heap close above the stack does no harm: it is copied.
+// Whether p points into a frame of a caller. A yes for a block of the heap close above the stack does no harm:
+// a text or a big is copied then, and room_left (map.c) has compared the address before.
 static inline bool in_frame(const void *p) {
     u64 sp;
 #if defined(__aarch64__)
@@ -14,6 +15,19 @@ static inline bool in_frame(const void *p) {
     __asm__ volatile("mov %%rsp, %0" : "=r"(sp));
 #endif
     return (u64)p - sp < (u64)1 << 30;
+}
+// The elements of a list move away or go. If they lie in a place, behind the head, their words are cleared: the collector reads the stack as
+// long as the function runs, and would keep alive what they point to. (list_popFront moves data on, and clears what it passes. Where the
+// data of a list in the heap happens to lie there, clearing it does no harm: nobody reads it any more.)
+static inline bool in_place(const List *l) { return (u64)l->data - (u64)(l + 1) < PLACE_LIST * 8; }
+static inline void place_left(List *l) {
+    if (l->kind != SCAN) return;
+    u64 *w = l->data;
+    if (l->cap == PLACE_LIST) w[0] = w[1] = w[2] = w[3] = w[4] = w[5] = w[6] = w[7] = 0;
+    else for (i64 i = 0; i < l->cap && i < PLACE_LIST; i++) {
+        w[i] = 0;
+        __asm__(""); // else it becomes a call of memset
+    }
 }
 Str *text_own(Str *s); // s, or a copy in the heap if it may lie in a frame: for who keeps it
 Big *big_own(Big *b);

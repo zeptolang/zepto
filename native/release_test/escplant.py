@@ -1,17 +1,28 @@
 #!/usr/bin/env python3
 """Do the tests notice a value that escapes in a way selfgen/escape.zepto did not see? Plants mistakes in a copy of the
-compiler, one at a time, and expects that tests/native/escape.zepto prints something else with each, and says whether
+compiler, one at a time, and expects that tests/native/escape.zepto or escape_lists.zepto prints something else with each, and says whether
 RANDOM (default 0) random programs of escrand.py would have noticed too.
-usage: escplant.py ZC [NAME...]      ZC builds the compilers (its runtime: ZEPTO_RT). Exit status 1 if a mistake is not found."""
+usage: escplant.py ZC [NAME...]      ZC builds the compilers (its runtime: ZEPTO_RT). Exit status 1 if a mistake is not found.
+STRESS_RT=RT.elf (made by stress.py): the programs also run with it, and a collection at every 7th allocation."""
 import os, re, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 here = os.path.dirname(os.path.abspath(__file__)); root = os.path.dirname(os.path.dirname(here))
 RANDOM = os.environ.get('RANDOM', '')
 RULE = 'ord -. |'
 PLANTS = {
-    'a list keeps nothing': [(RULE, RULE + ' list_push -.. |')],
+    'a list keeps nothing': [('list_push -.k', 'list_push -..')],
+    'list_insert keeps nothing': [('list_insert -..k', 'list_insert -...')],
+    'a list or a map that is kept has a place': [('or l.what == ESC_INSIDE or s.kinds[o] >= ESC_LIST {', 'or l.what == ESC_INSIDE {')],
+    'a function that is called keeps no list': [('} elif fns[g].kept[j] {', '} elif false {')],
+    'a list that is kept before an error may have a place': [('} elif fns[g].kept[j] {', '} elif fns[g].keeps[j] > 0.0 {')],
+    'closures and boxes keep nothing': [('elif sign == "k" or sign == "]" {', 'elif false {')],
+    'a list is given back at once': [('if not was[x] and (count[p] > 0', 'if (count[p] > 0')],
+    'a list is given back on one way only': [('if x and filled[b][p] and not first[y][p] and', 'if x and filled[b][p] and')],
+    'a place holds something before the first list': [('if ends.blank[p] {', 'if false {')],
+    'a list on one way is a list on every way': [('if sure[y][p] and not x and', 'if false and not x and')],
     'a map keeps no value': [('map_set -..k', 'map_set -...')],
     'pieces of a text are copies': [(RULE, RULE + ' str_split -. | str_split_ -.. |')],
+    'a list that moves into a struct is not kept': [(RULE, RULE + ' list_put -.. |')],
     'str_upper never gives its argument': [('str_upper ->', 'str_upper -.')],
     'a field or an element keeps nothing': [('if not only { leak(', 'if false { leak(')],
     'a global keeps nothing': [('leak(k, -1, i.a, if esc_array(s, i.a) { ESC_INSIDE } else { ESC_KEPT }, q)', 'continue')],
@@ -33,14 +44,17 @@ def one(j):
     # The compiler itself is built without the step, so that only the programs suffer.
     q = subprocess.run([zc, 'build', d, '-o', d + '/zc'], capture_output=True, text=True, env={**os.environ, 'ZEPTO_ESCAPE': '0'})
     if q.returncode: return name, 'not built: ' + (q.stdout + q.stderr)[-300:]
-    got = []
-    for mode in ('0', '1', 'check'):
-        env = {**os.environ, 'ZEPTO_ESCAPE': mode}; q = subprocess.run([d + '/zc', 'build', root + '/tests/native/escape.zepto', '-o', d + '/esc'], capture_output=True, env=env)
-        try: got.append((q.returncode, q.returncode or subprocess.run([d + '/esc'], capture_output=True, timeout=20, env=env).__dict__))
-        except subprocess.TimeoutExpired: got.append('slow')
-    for g in got:
-        if isinstance(g, tuple) and g[1]: g[1].pop('args', 0) if isinstance(g[1], dict) else 0
-    what = 'found' + (' (checked only)' if got[0] == got[1] else '') if got[0] != got[1] or got[0] != got[2] else 'NOT FOUND'
+    what = 'NOT FOUND'
+    rts = [({}, '')] + ([({'ZEPTO_RT': os.environ['STRESS_RT'], 'STRESS': '7'}, ' under stress')] if os.environ.get('STRESS_RT') else [])
+    for more, how, program in [(m, h, p) for m, h in rts for p in ('escape', 'escape_lists')]:
+        got = []
+        for mode in ('0', '1', 'check'):
+            env = {**os.environ, 'ZEPTO_ESCAPE': mode, **more}; q = subprocess.run([d + '/zc', 'build', f'{root}/tests/native/{program}.zepto', '-o', d + '/esc'], capture_output=True, env=env)
+            try:
+                if q.returncode == 0: q = subprocess.run([d + '/esc'], capture_output=True, timeout=60, env=env); got.append((q.returncode, q.stdout, q.stderr))
+                else: got.append('not built')
+            except subprocess.TimeoutExpired: got.append('slow')
+        if got[0] != got[1] or got[0] != got[2]: what = 'found' + (' (checked only)' if got[0] == got[1] else '') + ('' if program == 'escape' else ' by the lists') + how; break
     if RANDOM:
         q = subprocess.run([sys.executable, f'{here}/escrand.py', d + '/zc', RANDOM, 'plant'], capture_output=True, text=True, env={**os.environ, 'JOBS': '1', 'STOP': '1'})
         what += ', random: ' + ('found' if 'DIFFERS' in q.stdout else 'not found, ' + q.stdout.strip()[-60:])
@@ -49,7 +63,7 @@ def one(j):
 if __name__ == '__main__':
     if len(sys.argv) < 2: sys.exit(__doc__)
     names = sys.argv[2:] or list(PLANTS)
-    with tempfile.TemporaryDirectory() as dir, ThreadPoolExecutor(3) as ex:
+    with tempfile.TemporaryDirectory() as dir, ThreadPoolExecutor(int(os.environ.get('JOBS', '3'))) as ex:
         subprocess.run(['sh', 'selfgen/build.sh', 'build/escplant-src'], cwd=root, check=True, env={**os.environ, 'ZEPTO': ''}); shutil.move(root + '/build/escplant-src', dir + '/src'); bad = 0
         for name, what in ex.map(one, [(n, PLANTS[n], dir, os.path.abspath(sys.argv[1])) for n in names]): print(f'{name}: {what}', flush=True); bad += not what.startswith('found')
     print('all found' if not bad else f'{bad} NOT FOUND'); sys.exit(bad > 0)

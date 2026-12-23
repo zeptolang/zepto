@@ -193,13 +193,15 @@ listIndex	i64	ptr,i64,ptr	nounwind
 listRemove	void	ptr,i64,ptr	nounwind
 listRepeat	ptr	ptr,i64	nounwind
 listSlice	ptr	ptr,i64,i64,i64,i64,i64	nounwind
-list_clear	void	ptr	nofree norecurse nosync nounwind willreturn memory(argmem: write)
+list_clear	void	ptr	nounwind
 list_copy	ptr	ptr	nounwind
 list_dir	ptr	ptr	nounwind
+list_drop	void	ptr	nounwind
 list_extend	void	ptr,ptr	nounwind
 list_insert	void	ptr,i64,i64	nounwind
 list_new	ptr	i64,i64,i32	nounwind
 list_new_at	void	ptr,i64,i64,i32	nounwind
+list_new_in	ptr	ptr,i64,i64,i32	nounwind
 list_pop	i64	ptr	nounwind
 list_popAt	i64	ptr,i64	nounwind
 list_popFront	i64	ptr	nounwind
@@ -214,8 +216,9 @@ make_seed	void		nounwind
 mapItems	ptr	ptr	nounwind
 map_at	i64	ptr,i64	nounwind
 map_at_fail	void	ptr,i64	noreturn nounwind
-map_clear	void	ptr	nofree norecurse nosync nounwind willreturn memory(argmem: write)
+map_clear	void	ptr	nounwind
 map_copy	ptr	ptr	nounwind
+map_drop	void	ptr	nounwind
 map_find	ptr	ptr,i64	nounwind
 map_find_other	ptr	ptr,i64	nounwind
 map_find_str	ptr	ptr,i64	nounwind
@@ -225,6 +228,7 @@ map_has	i64	ptr,i64	nounwind
 map_key	i64	ptr,i64	nofree norecurse nosync nounwind willreturn memory(read, inaccessiblemem: none)
 map_keys	ptr	ptr	nounwind
 map_new	ptr	ptr,i64,i64	nounwind
+map_new_at	ptr	ptr,ptr,i64,i64	nounwind
 map_next	i64	ptr,i64,i64	nounwind
 map_next_live	i64	ptr,i64	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 map_pack	void	ptr,ptr	nounwind

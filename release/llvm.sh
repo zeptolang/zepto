@@ -38,10 +38,12 @@ linux/arm64) set -- -target aarch64-linux-gnu ;;
 linux/amd64) set -- -target x86_64-linux-gnu ;;
 esac
 set -- "$@" -O2 -ffp-contract=off -fno-pic -Wno-override-module -x ir -c
-# Two switches of LLVM's own. Apple's clang would move the failing parts of a function into one of their own
+# Three switches of LLVM's own. Apple's clang would move the failing parts of a function into one of their own
 # (HotColdSplitting), and an error would name that one too: it is told that this never pays. And a small loop that LLVM
-# cannot vectorize is not done four rounds at once: what that needs before the loop costs more than it gains.
-inner="-mllvm -hotcoldsplit-threshold=1000000 -mllvm -force-target-max-scalar-interleave=1"
+# cannot vectorize is not done four rounds at once: what that needs before the loop costs more than it gains. And the pass
+# that leaves out comparisons whose answer is known does not run: that of Apple's clang 21 makes x of min(x, 9) where x is at
+# least 10, in C as well (tests/loop_counters.zepto). Without it no program that we measure is slower in the mean.
+inner="-mllvm -hotcoldsplit-threshold=1000000 -mllvm -force-target-max-scalar-interleave=1 -mllvm -enable-constraint-elimination=0"
 
 # zc knows two systems here, not processors: the IR for linux/amd64 is that of linux/arm64.
 emit() { "$lib/zc" "$cmd" --release --inline "$lib/rt_inline.ll" "$path" -o "$1" --target "$os/arm64" --rt "$lib/rt_arm64.elf"; }

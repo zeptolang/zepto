@@ -29,6 +29,8 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 - **Do not name a type of your own `int`, `float`, `big`, `bool` or `str` if tables store it.** The file notes it like the built-in type of that name. So if you change its fields later, the program starts without asking for a `migrate`, and the next change of a row drops what the new version does not have.
 - `none` counts as a value for `unique`.
 - A rule, also a named one, is checked when a request or JSON is read and for the rows of tables, not for variables or structs that the program makes itself.
+- **A `migrate` without parameters does not run on a new, empty data folder, and counts as run there.** So one that makes the first rows makes none, now or later. On a folder with data it runs. Make the first rows in a route that looks whether the table is empty.
+- **A `migrate` that assigns a new column only in some branches passes as if it always did.** The other rows get `0` or `""`, without a message. Assign the column first, before any `if`.
 - A `migrate` that has run can stop the program from compiling after a later change of the table. It can then be deleted, but the message does not say so.
 - An edit of a `migrate` that has run is refused if it assigns a column that is renamed or converted in the same start and no new `migrate` assigns it: the edit may only follow the new name, but it may also be a conversion that would never run.
 - `zepto test` can't start from old data, so migrations can't be tested in the language.
@@ -55,6 +57,8 @@ Here a program does something else than SPEC.md says, or than Python where SPEC.
 - **`for k, v in m.items()` walks the map itself, not a list.** The loop sees a value that it changes further on in the map, and stops with a message if it adds a key. Take the list first: `let l = m.items()`, then `for k, v in l`.
 - `xs += f()`, `xs[i] += f()` and `s.items += f()` on lists read the list after `f` has run, Python before it. That only shows if `f` puts another list in the same place, or fails. Compute the right side first, into a variable.
 - **A line that begins with `-` is a statement of its own, and its value is lost**: `let total = price`, below it `+ tax`, below it `- discount` gives `price + tax`. A line that begins with `+` is joined to the one above, although SPEC.md says that the statement has ended, and one that begins with `//` is a comment, also between brackets. Put the operator at the end of the line above; `+` and `-` can also stand in front between brackets.
+- **A change of a table row is lost if a method makes it inside the default value of a struct field or of a part of an enum**: with `struct A { x: int = Row.all()[0].box.up() }`, where `up` changes `box`, `A()` gets the new number and the row keeps the old one. Call the method in a function, and the function in the default value. In the default value of a parameter it is right.
+- The rules of a type are not checked if the only `parse_json` of a program stand in default values of parameters, as in `fn f(s: S = parse_json(...))`, and the program has no table and no route. Call `parse_json` in a function, and the function in the default value.
 - `days_between` never gives more than 106,751 days (292 years) in either direction.
 - `float(b)` gives `inf` for a `big` that is too large, in place of an error.
 - `center`, `ljust` and `rjust` take a fill of several letters or of none, and the text gets another width. Python refuses it.

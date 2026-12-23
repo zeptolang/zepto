@@ -745,6 +745,41 @@ static void frame_keys(i64 most) {
     }
 }
 
+// A key that is a short piece of a longer text gets its own bytes, so that the map does not keep the long text; one that has
+// its bytes behind its head is kept as it is, and a long piece shares the bytes.
+static void piece_keys(void) {
+    what = "keys that are pieces";
+    static const i64 lens[] = {0, 1, 2, 8, 9, 47, 48, 49, 200};
+    for (int how = 0; how < 3; how++) {
+        for (int l = 0; l < 9; l++) {
+            i64 n = lens[l];
+            Map *m = how == 2 ? map_new(&D_str, SCAN, ATOMIC) : map_new(&D_str, SCAN, SCAN);
+            for (i64 i = 0; i < 40; i++) {
+                step = i;
+                u8 *b;
+                Str *whole = str_buf(400, &b), *own = str_buf(n, &b), *piece = rt_alloc(sizeof(Str), SCAN);
+                memset((u8 *)whole->p, 'w', 400), memset(b, 'w', (u64)n);
+                if (n) ((u8 *)whole->p)[100] = b[0] = (u8)(i + 1);
+                *piece = (Str){n, whole->p + 100};
+                Str *k = i & 1 ? own : piece;
+                i64 before = map_len(m);
+                if (how == 0) map_set(m, (u64)k, (u64)i);
+                else if (how == 1) map_setdefault(m, (u64)k, (u64)i);
+                else set_add(m, (u64)k);
+                if (map_len(m) == before) { // only the empty text comes again
+                    CHECK(n == 0 && i > 0);
+                    continue;
+                }
+                Str *is = (Str *)map_key(m, before);
+                CHECK(is->len == n && !memcmp(is->p, own->p, (u64)n) && map_has(m, (u64)own) && map_has(m, (u64)piece));
+                if (i & 1) CHECK(is == own);
+                else if (n <= PLACE_TEXT) CHECK(n == 0 || (u64)(is->p - whole->p) >= 400);
+                else CHECK(is == piece);
+            }
+        }
+    }
+}
+
 static void corners(void) {
     what = "corners";
     Map *m = map_new(&D_float, ATOMIC, ATOMIC);
@@ -972,7 +1007,7 @@ int main(int argc, char **argv) {
     D_if.kind = D_iii.kind = K_TUPLE, D_if.n = 2, D_iii.n = 3, D_if.a[0] = D_iii.a[0] = D_iii.a[1] = D_iii.a[2] = &D_int, D_if.a[1] = &D_float;
     D_ss.kind = D_7.kind = D_8.kind = K_TUPLE, D_ss.n = 2, D_7.n = 7, D_8.n = 8, D_ss.a[0] = D_ss.a[1] = &D_str;
     for (int i = 0; i < 8; i++) D_7.a[i] = D_8.a[i] = mixed[i] == 's' ? &D_str : mixed[i] == 'i' ? &D_int : &D_bool;
-    hashes(), slots(), short_texts(), packs(), frame_keys(300);
+    hashes(), slots(), short_texts(), packs(), frame_keys(300), piece_keys();
     if (argc > 3) map_weak(), weak = true; // a third argument
     corners();
 #ifdef PLAIN_ALLOC

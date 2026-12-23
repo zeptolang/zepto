@@ -593,8 +593,14 @@ INLINE bool full(Map *m) { // whether there is no room for one more, or none in 
     i64 n = m->n;
     return n == m->cap || (m->isize == 0 ? n >= SMALL : ((m->used > n ? m->used : n) + 1) * 2 > m->isize);
 }
+// A map keeps its keys for long. A short piece of a longer text gets its own bytes: `seen.add(line.split(" ")[0])` would
+// keep the whole input alive. So does a text in a frame (escape.h).
+NOINLINE Str *own_text(Str *s) { return s->len <= PLACE_TEXT ? str_new(s->p, s->len) : text_own(s); }
 INLINE void append(Map *m, u64 k, u64 v, u64 c, u64 h) {
-    if (m->how == STR) k = (u64)text_own((Str *)k); // it may lie in a frame: escape.h
+    if (m->how == STR) { // literals and the texts of str_new and of JSON have their bytes behind the head: nothing to do
+        Str *s = (Str *)k;
+        if (s->p != (u8 *)(s + 1) || in_frame(s)) k = (u64)own_text(s);
+    }
     i64 i = m->n;
     u64 *es = m->es;
     if (m->isize) put_slot(m->idx, m->isize - 1, h, i, &m->used);

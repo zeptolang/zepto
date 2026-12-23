@@ -34,7 +34,7 @@
 let esc_rules_text = """
 strCat T.. | rt_cat T.. | strCatN T]. | strConcatN T]. | showInt T. | fmtInt T..... | fmtStr T..... | strSlice T...... | strSub T...
 strRepeat T.. | str_strip T. | str_next_line T.. | str_ljust T.. | str_rjust T..
-list_new L...
+list_new L... | list_for L.... | list_more -... | list_cut -..
 map_new M... | map_next -... | map_next_live -.. | map_key -.. | map_val -.. | map_keys -. | map_values -.. | mapItems -. | map_update -.. | map_copy -. | eqMap -... | eqSet -.. | map_clear -.
 set_union -.. | set_intersection -.. | set_difference -.. | set_symmetric -.. | set_update -.. | set_copy -. | set_pop -. | set_issubset -.. | set_issuperset -..
 list_push -.k | list_pop -. | list_popAt -.. | list_popFront -. | list_insert -..k | list_extend -.. | list_clear -. | list_copy -. | list_reverse -. | reversed -.

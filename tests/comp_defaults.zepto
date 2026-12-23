@@ -1,0 +1,30 @@
+# `break`, `continue` and `try` in default values, which are put in where the function is called: here in the value of a
+# comprehension (comp_sized in selfgen/data.zepto). They are not in comp_room.zepto, because one such default is enough for
+# the whole program to make its lists in the other way.
+struct Slot {
+    n: int = if true {
+        let y = 1
+        try { y = 10 // (y - 1) } catch e { y = -1 }
+        y
+    } else { 0 }
+
+    fn plus(self, m: int = if true {
+        let y = 2
+        try { y = 10 // y } catch e { y = -1 }
+        y
+    } else { 0 }) -> int { return self.n + m }
+}
+
+fn defaults() {
+    for q in range(3) {
+        fn g(x: int, a: int = if q == 0 { break } elif q == 1 { continue } else { 5 }) -> int { return a + x }
+        print("start", q)
+        let ys = [g(x) for x in [1, 2, 3]]
+        print("list", ys, [Slot().n for x in range(2)], [Slot(x).plus() for x in ys])
+    }
+}
+
+fn main() {
+    defaults()
+    print("end")
+}

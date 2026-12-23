@@ -38,6 +38,49 @@ static __attribute__((noinline)) void grow(List *l, i64 need) {
     l->data = d, l->cap = cap;
 }
 
+// The room that a list of n elements would have after n times append, if that is at most a third more than n; else n. A list
+// made with exactly 30 elements would have room for 60 after the first append, and one of 4,000,000 for twice as many.
+// (grow() must double, not go to the next power of two: pop(0) makes the room smaller, too, and a queue of 65,535 elements would
+// be copied at every append.)
+static inline u64 room_for(u64 n) {
+    u64 p = (u64)2 << (63 - __builtin_clzll((n - 1) | 7)); // the power of two from n on, at least 8; 0 for 0
+    return n < p - p / 4 ? n : p;
+}
+
+// A comprehension that knows how many elements it makes, n: its list has room for them, and its length, from the start,
+// since nobody sees it before it is full. If there are more than `first`, that is its first room, and it grows to so many
+// times its size when the elements have come so far (list_more). list_cut: fewer came than expected.
+List *list_for(u64 n, i64 esz, int kind, u64 first) {
+    List *l = rt_alloc(sizeof(List), SCAN);
+    l->esz = esz, l->kind = kind;
+    list_first_room(l, n, first);
+    return l;
+}
+
+void list_first_room(List *l, u64 n, u64 first) {
+    u64 cap = n < first ? room_for(n) : first;
+    if (n > 0) l->data = rt_alloc(cap * l->esz, l->kind);
+    l->len = n < first ? n : first, l->cap = cap;
+}
+
+// The source of the elements may have become longer, by one element each time: then only the length changes, until the room is full.
+void list_more(List *l, u64 n, u64 times) {
+    u64 old = l->len, len = old * times;
+    if (len == 0 || len > n) len = n;
+    if (len > (u64)l->cap) {
+        u64 cap = len < n ? len : room_for(n);
+        if (cap < old + old / 2) cap = old + old / 2;
+        void *d = rt_alloc(cap * l->esz, l->kind);
+        if (old > 0) memcpy(d, l->data, old * l->esz);
+        if (in_place(l)) place_left(l);
+        else if (l->cap) rt_free(l->data, l->cap * l->esz);
+        l->data = d, l->cap = cap;
+    }
+    l->len = len;
+}
+
+void list_cut(List *l, i64 n) { l->len = n; }
+
 // not static: list_push is inlined into programs too (release/rt_inline.sh)
 __attribute__((noinline)) void list_push_grow(List *l, u64 w) {
     grow(l, l->len + 1);
@@ -111,7 +154,7 @@ void list_insert(List *l, i64 i, u64 x) {
     list_set(l, i, x);
 }
 
-u64 list_pop(List *l) {
+u64 list_pop(List *l) { // short enough to be put into programs (release/rt_inline.py)
     i64 n = l->len - 1;
     if (__builtin_expect(n < 0, 0)) failc("pop from an empty list");
     u64 x;
@@ -330,7 +373,6 @@ static inline i64 cmp_f64(f64 a, f64 b) { // NaN < everything, NaN == NaN, -0.0 
     return a != a ? (b != b ? 0 : -1) : 1;
 }
 
-// cmp_f64(a, b) < 0 without making the -1, 0 or 1 first, which LLVM does not see through
 static inline bool less_f64(f64 a, f64 b) { return a < b || (a != a && b == b); }
 
 static inline bool lt_f64(u64 a, u64 b, i64 rev) {
@@ -387,43 +429,44 @@ static void msort_i64(i64 *dst, i64 *src, i64 n, i64 rev) {
     else if (j < n) memcpy(dst + k, src + j, (size_t)(n - j) * 8);
 }
 
-static void sort_int_list(i64 *a, i64 n, i64 rev) {
+// room: null, or INT_ROOM(n) bytes; it is taken only if the list is not sorted yet.
+#define INT_ROOM(n) ((n) <= 24 ? 0 : (u64)(n) * ((n) < 256 || (n) > 0x7fffffff ? 8 : 16))
+static void sort_int_list(i64 *a, i64 n, i64 rev, void *room) {
     i64 mn = a[0], mx = a[0];
-    bool ok = true;
+    i64 down = 0;
     if (!rev) {
         for (i64 i = 1; i < n; i++) {
             i64 v = a[i];
-            if (v < a[i - 1]) ok = false;
+            down += v < a[i - 1];
             if (v < mn) mn = v;
             if (v > mx) mx = v;
         }
     } else {
         for (i64 i = 1; i < n; i++) {
             i64 v = a[i];
-            if (v > a[i - 1]) ok = false;
+            down += v > a[i - 1];
             if (v < mn) mn = v;
             if (v > mx) mx = v;
         }
     }
-    if (ok || mn == mx) return;
+    if (down == 0) return;
     if (n <= 24) {
         msort_i64(a, a, n, rev);
         return;
     }
-    if (n < 256 || n > 0x7fffffff) {
-        SCRATCH(room, (u64)n * 8);
-        i64 *tmp = room.p;
-        memcpy(tmp, a, (size_t)n * 8);
-        msort_i64(a, tmp, n, rev);
+    Scratch own __attribute__((cleanup(scratch_end))) = {0, 0};
+    if (!room) own.size = INT_ROOM(n), room = own.p = rt_alloc(own.size, ATOMIC);
+    u64 range = (u64)mx - (u64)mn;
+    if (n < 256 || n > 0x7fffffff || few_runs(down, range)) {
+        memcpy(room, a, (size_t)n * 8);
+        msort_i64(a, room, n, rev);
         return;
     }
-    u64 range = (u64)mx - (u64)mn;
     int npass = 0;
     for (u64 r = range; r; r >>= 8) npass++;
     u32 cnt[8][256];
     memset(cnt, 0, (size_t)npass * 256 * sizeof(u32));
-    SCRATCH(room, (u64)n * 16);
-    u64 *cur = room.p;
+    u64 *cur = room;
     u64 *alt = cur + n;
     if (!rev) {
         for (i64 i = 0; i < n; i++) {
@@ -489,6 +532,28 @@ static void msort_f64(u64 *dst, u64 *src, i64 n, i64 rev) {
     else if (j < n) memcpy(dst + k, src + j, (size_t)(n - j) * 8);
 }
 
+// Floats are sorted as ints that keep their order. Every NaN and -0.0 has one such int, so with one of them the bits of the
+// elements would be lost: then they are sorted as they are. All memory is taken before the first element is changed.
+static void sort_float_list(u64 *a, i64 n, i64 rev) {
+    if (n <= 24) {
+        msort_f64(a, a, n, rev);
+        return;
+    }
+    bool odd = false, sorted = true;
+    for (i64 i = 0; i < n; i++) odd |= a[i] == (u64)1 << 63 || a[i] << 1 > (u64)0x7ff << 53;
+    for (i64 i = 1; i < n && sorted; i++) sorted = !lt_f64(a[i], a[i - 1], rev);
+    if (sorted) return;
+    SCRATCH(room, INT_ROOM(n));
+    if (odd) {
+        memcpy(room.p, a, (size_t)n * 8);
+        msort_f64(a, room.p, n, rev);
+        return;
+    }
+    for (i64 i = 0; i < n; i++) a[i] = (u64)float_order(a[i]);
+    sort_int_list((i64 *)a, n, rev, room.p);
+    for (i64 i = 0; i < n; i++) a[i] = (i64)a[i] < 0 ? (u64)1 << 63 | -a[i] : a[i];
+}
+
 static void msort_gen_u64(u64 *dst, u64 *src, i64 n, Desc *d, i64 rev) {
     if (n <= 24) {
         if (dst != src) memcpy(dst, src, (size_t)n * 8);
@@ -534,28 +599,20 @@ void sortList(List *l, Desc *d, i64 rev) {
         return;
     }
     if (d->kind == K_INT) {
-        sort_int_list((i64 *)l->data, n, rev);
+        sort_int_list((i64 *)l->data, n, rev, 0);
         return;
     }
     u64 *a = (u64 *)l->data;
     if (d->kind == K_FLOAT) {
-        if (n <= 24) {
-            msort_f64(a, a, n, rev);
-            return;
-        }
-        SCRATCH(room, (u64)n * 8);
-        u64 *tmp = room.p;
-        memcpy(tmp, a, (size_t)n * 8);
-        msort_f64(a, tmp, n, rev);
+        sort_float_list(a, n, rev);
         return;
     }
     if (n <= 24) {
         msort_gen_u64(a, a, n, d, rev);
         return;
     }
-    bool pair = d->kind == K_TUPLE && d->n == 2 && d->args[0]->kind == K_INT;
-    if (d->kind == K_STR || (pair && (d->args[1]->kind == K_INT || d->args[1]->kind == K_STR))) {
-        sortByKeys(l, l, d, rev); // these have sorts of their own there; the elements are their keys
+    if (d->kind == K_STR || d->kind == K_TUPLE) {
+        sortByKeys(l, l, d, rev); // the elements are their own keys
         return;
     }
     SCRATCH(room, (u64)n * 8);

@@ -1,0 +1,34 @@
+# The program of checkplant.py: lists and texts whose header is read before and after something changes them.
+fn other(xs: [int], cond: bool, n: int) -> int {
+    let ys = [x * 2 for x in range(n)]
+    let zs = xs
+    if cond { zs = ys }  # zs is ys on one way only, and never when the program runs
+    let a = ys[0]
+    zs.append(5)
+    let b = ys[1]
+    return a + b
+}
+
+fn longer(xs: [int]) { for i in range(100) { xs.append(i) } }
+
+fn beside(names: [str], n: int) -> int {
+    let t = 0
+    let ys = [len(names[i % 2] + "0123456789012345678901234567890123456789") for i in range(n)]
+    for y in ys { t += y }
+    return t
+}
+
+fn main() {
+    print(other([1, 2, 3], false, 8))
+    let a = [i * 2 for i in range(5)]
+    let b = a
+    print(a[0], len(a))
+    longer(b)
+    print(a[0], a[4], len(a))
+    print(beside(["a", "bc"], 6), beside(["a", "bc"], 0))
+    let s = "one two  three"
+    let k = 0
+    for ch in s { if ch == "o" { k += 1 } }
+    for w in s.split() { k += len(w) }
+    print(k)
+}

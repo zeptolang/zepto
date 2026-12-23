@@ -1374,14 +1374,69 @@ declare hidden ptr @listSlice(ptr readonly, i64, i64, i64, i64, i64) nounwind
 declare hidden void @list_clear(ptr) nounwind
 ;;@list_copy
 declare hidden ptr @list_copy(ptr readonly) nounwind
+;;@list_cut
+define available_externally hidden void @list_cut(ptr writeonly %0, i64 %1) nofree norecurse nosync  willreturn memory(argmem: write) #0 {
+  store i64 %1, ptr %0, align 8
+  ret void
+}
 ;;@list_dir
 declare hidden ptr @list_dir(ptr) nounwind
 ;;@list_drop
 declare hidden void @list_drop(ptr) nounwind
 ;;@list_extend
 declare hidden void @list_extend(ptr, ptr readonly) nounwind
+;;@list_first_room
+declare hidden void @list_first_room(ptr, i64, i64) nounwind
+;;@list_for @llvm.ctlz.i64 @llvm.umin.i64 @rt_alloc
+define available_externally hidden ptr @list_for(i64 %0, i64 %1, i32 %2, i64 %3) #0 {
+  %5 = call ptr @rt_alloc(i64 32, i32 0) nobuiltin nomerge nounwind
+  %6 = trunc i64 %1 to i32
+  %7 = getelementptr inbounds i8, ptr %5, i64 24
+  store i32 %6, ptr %7, align 8
+  %8 = getelementptr inbounds i8, ptr %5, i64 28
+  store i32 %2, ptr %8, align 4
+  %9 = icmp ult i64 %0, %3
+  br i1 %9, label %10, label %20
+
+10:                                               ; preds = %4
+  %11 = add i64 %0, -1
+  %12 = or i64 %11, 7
+  %13 = call i64 @llvm.ctlz.i64(i64 %12, i1 true)
+  %14 = xor i64 %13, 63
+  %15 = shl i64 2, %14
+  %16 = lshr i64 %15, 2
+  %17 = sub i64 %15, %16
+  %18 = icmp ult i64 %0, %17
+  %19 = select i1 %18, i64 %0, i64 %15
+  br label %20
+
+20:                                               ; preds = %10, %4
+  %21 = phi i64 [ %19, %10 ], [ %3, %4 ]
+  %22 = icmp eq i64 %0, 0
+  br i1 %22, label %29, label %23
+
+23:                                               ; preds = %20
+  %24 = shl i64 %1, 32
+  %25 = ashr exact i64 %24, 32
+  %26 = mul i64 %21, %25
+  %27 = call ptr @rt_alloc(i64 %26, i32 %2) nobuiltin nomerge nounwind
+  %28 = getelementptr inbounds i8, ptr %5, i64 16
+  store ptr %27, ptr %28, align 8
+  br label %29
+
+29:                                               ; preds = %23, %20
+  %30 = call i64 @llvm.umin.i64(i64 %0, i64 %3)
+  store i64 %30, ptr %5, align 8
+  %31 = getelementptr inbounds i8, ptr %5, i64 8
+  store i64 %21, ptr %31, align 8
+  ret ptr %5
+}
+;;@list_for_at
+declare hidden ptr @list_for_at(ptr returned, i64, i64, i32, i64) nounwind
 ;;@list_insert
 declare hidden void @list_insert(ptr, i64, i64) nounwind
+;;@list_more
+declare hidden void @list_more(ptr, i64, i64) nounwind
 ;;@list_new @rt_alloc
 define available_externally hidden ptr @list_new(i64 %0, i64 %1, i32 %2) #0 {
   %4 = call ptr @rt_alloc(i64 32, i32 0) nobuiltin nomerge nounwind
@@ -1525,6 +1580,8 @@ declare i64 @llvm.abs.i64(i64, i1 immarg)
 declare double @llvm.ceil.f64(double)
 ;;@llvm.copysign.f64
 declare double @llvm.copysign.f64(double, double)
+;;@llvm.ctlz.i64
+declare i64 @llvm.ctlz.i64(i64, i1 immarg)
 ;;@llvm.fabs.f64
 declare double @llvm.fabs.f64(double)
 ;;@llvm.floor.f64
@@ -2138,8 +2195,8 @@ declare hidden ptr @play_unbegun(i64) nounwind
 declare hidden i1 @play_unsynced(i64, i1 zeroext) nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 ;;@program
 @program = external hidden global [8 x i8], align 8
-;;@program.1060
-@program.1060 = external hidden global [8 x i8], align 8
+;;@program.1062
+@program.1062 = external hidden global [8 x i8], align 8
 ;;@pw_again
 define available_externally hidden void @pw_again(ptr writeonly %0) nofree norecurse nosync  willreturn memory(argmem: write) #0 {
   %2 = getelementptr inbounds i8, ptr %0, i64 8
@@ -3598,6 +3655,8 @@ declare hidden ptr @slice_step(ptr readonly, i64, i64, i64, i64, i64) nounwind
 declare hidden void @sortByKeys(ptr, ptr, ptr, i64) nounwind
 ;;@sortList
 declare hidden void @sortList(ptr, ptr, i64) nounwind
+;;@sort_by_cols
+declare hidden i1 @sort_by_cols(ptr readonly, ptr readonly, ptr, i64) nounwind
 ;;@sorted
 declare hidden ptr @sorted(ptr readonly, ptr, i64) nounwind
 ;;@splitCheck @failf @rt.ce6245b502b3
@@ -3650,8 +3709,8 @@ define available_externally hidden i1 @st_json(ptr readonly %0, ptr %1) #0 {
 }
 ;;@st_known
 declare hidden ptr @st_known(ptr readonly) nounwind
-;;@st_mapped.916
-@st_mapped.916 = external hidden global [8 x i8], align 8
+;;@st_mapped.918
+@st_mapped.918 = external hidden global [8 x i8], align 8
 ;;@st_named
 define available_externally hidden i1 @st_named(ptr readonly %0) nofree nosync  memory(read, inaccessiblemem: none) #0 {
   %2 = getelementptr inbounds i8, ptr %0, i64 16
@@ -3714,16 +3773,16 @@ declare hidden ptr @store_block(ptr readonly, i64) nofree norecurse nosync nounw
 declare hidden i1 @store_clone(ptr readonly, i64, ptr writeonly) nounwind
 ;;@store_free
 declare hidden void @store_free(ptr) nounwind
-;;@store_held @st_given @st_mapped.916
+;;@store_held @st_given @st_mapped.918
 define available_externally hidden i64 @store_held() nofree norecurse nosync  willreturn memory(read, argmem: none, inaccessiblemem: none) #0 {
-  %1 = load i64, ptr @st_mapped.916, align 8
+  %1 = load i64, ptr @st_mapped.918, align 8
   %2 = load i64, ptr @st_given, align 8
   %3 = sub i64 %1, %2
   ret i64 %3
 }
-;;@store_holes @st_given @st_mapped.916 @st_used
+;;@store_holes @st_given @st_mapped.918 @st_used
 define available_externally hidden i64 @store_holes() nofree norecurse nosync  willreturn memory(read, argmem: none, inaccessiblemem: none) #0 {
-  %1 = load i64, ptr @st_mapped.916, align 8
+  %1 = load i64, ptr @st_mapped.918, align 8
   %2 = load i64, ptr @st_given, align 8
   %3 = load i64, ptr @st_used, align 8
   %4 = add i64 %2, %3
@@ -4476,9 +4535,9 @@ define available_externally hidden void @tables_opened() nofree norecurse nosync
 }
 ;;@tables_reset
 declare hidden void @tables_reset() nounwind
-;;@tables_start @program.1060 @tables_init @tables_start.none
+;;@tables_start @program.1062 @tables_init @tables_start.none
 define available_externally hidden void @tables_start() #0 {
-  %1 = load ptr, ptr @program.1060, align 8
+  %1 = load ptr, ptr @program.1062, align 8
   %2 = icmp eq ptr %1, null
   br i1 %2, label %3, label %4
 

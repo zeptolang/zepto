@@ -210,10 +210,15 @@ listRepeat	ptr	ptr,i64	nounwind
 listSlice	ptr	ptr,i64,i64,i64,i64,i64	nounwind
 list_clear	void	ptr	nounwind
 list_copy	ptr	ptr	nounwind
+list_cut	void	ptr,i64	nofree norecurse nosync nounwind willreturn memory(argmem: write)
 list_dir	ptr	ptr	nounwind
 list_drop	void	ptr	nounwind
 list_extend	void	ptr,ptr	nounwind
+list_first_room	void	ptr,i64,i64	nounwind
+list_for	ptr	i64,i64,i32,i64	nounwind
+list_for_at	ptr	ptr,i64,i64,i32,i64	nounwind
 list_insert	void	ptr,i64,i64	nounwind
+list_more	void	ptr,i64,i64	nounwind
 list_new	ptr	i64,i64,i32	nounwind
 list_new_at	void	ptr,i64,i64,i32	nounwind
 list_new_in	ptr	ptr,i64,i64,i32	nounwind
@@ -536,6 +541,7 @@ slice_cut	ptr	ptr,i64,i64	nounwind
 slice_step	ptr	ptr,i64,i64,i64,i64,i64	nounwind
 sortByKeys	void	ptr,ptr,ptr,i64	nounwind
 sortList	void	ptr,ptr,i64	nounwind
+sort_by_cols	i1	ptr,ptr,ptr,i64	nounwind
 sorted	ptr	ptr,ptr,i64	nounwind
 splitCheck	void	i64,i64	nounwind
 st_carries	i1	ptr,ptr,ptr,ptr	nounwind

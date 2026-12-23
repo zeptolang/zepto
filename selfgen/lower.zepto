@@ -53,6 +53,7 @@ fn lower(c: Checker, files: [Source], rts: {str: int}, testing: bool = false) ->
     for f in files {
         g.m.files.append(f.name)
     }
+    fixed_globals(g, lets)
     g.start("init_globals", [], ty_void)
     g.f.where_name = "initGlobals"
     if has_schema and not testing {

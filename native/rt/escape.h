@@ -29,6 +29,7 @@ static inline void place_left(List *l) {
         __asm__(""); // else it becomes a call of memset
     }
 }
+void list_first_room(List *l, u64 n, u64 first); // list.c: what list_for does for an empty list
 Str *text_own(Str *s); // s, or a copy in the heap if it may lie in a frame: for who keeps it
 Big *big_own(Big *b);
 #endif

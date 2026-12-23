@@ -34,7 +34,7 @@ def places():
     # (embed.zepto: the fields of a new struct; the headers behind them are written by list_put and list_new_at)
     # escape.zepto: with ZEPTO_ESCAPE=check into a place in the frame that holds no value which is read again; and `cap`, not a length nor a
     # data pointer, of the places for lists and maps, where a function begins and no list is there yet
-    known = {"data.zepto": 7, "embed.zepto": 2, "escape.zepto": 2, "gen.zepto": 5, "ncalls.zepto": 2, "obj.zepto": 3, "tables.zepto": 5, "test.zepto": 4, "texts.zepto": 1, "web.zepto": 6}
+    known = {"data.zepto": 8, "embed.zepto": 2, "escape.zepto": 2, "gen.zepto": 5, "ncalls.zepto": 2, "obj.zepto": 3, "tables.zepto": 5, "test.zepto": 4, "texts.zepto": 1, "web.zepto": 6}
     for f in sorted(glob.glob(os.path.join(root, "selfgen/*.zepto"))):
         n, want = len(re.findall(r'Ins\("storeg?"|[.](?:elem_)?store\(', open(f).read())), known.get(os.path.basename(f), 0)
         if n != want: out.append(f"{f}: {n} places write memory, {want} were looked at: does one of them write a length or a data pointer of a list, a string or a map that a program holds?")

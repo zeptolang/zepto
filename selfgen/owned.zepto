@@ -24,9 +24,9 @@
 # How the runtime treats a list that it is given. First the result: N always a new list, - anything else. Then one sign
 # per argument: . read or changed, but not kept and not the result, k taken. (Tested: native/release_test/ownrules.py.)
 let own_rules_text = """
-list_new N... | list_copy N. | listConcat N.. | listRepeat N.. | listSlice N...... | rangeList N... | enumerate N.. | reversed N. | sorted N.k. | zip2 N.. | zip3 N...
+list_new N... | list_for N.... | list_copy N. | listConcat N.. | listRepeat N.. | listSlice N...... | rangeList N... | enumerate N.. | reversed N. | sorted N.k. | zip2 N.. | zip3 N...
 map_keys Nk | map_values Nk. | mapItems Nk | strChars Nk | str_split Nk | str_split_ Nkk | str_split__ Nkk. | str_splitlines Nk | str_bytes Nk | read_lines_ N
-list_put -.k | list_new_at -.... | list_push -.k | list_pop -. | list_popFront -. | list_popAt -.. | list_insert -..k | list_extend -.. | list_clear -. | list_reverse -.
+list_put -.k | list_new_at -.... | list_more -... | list_cut -.. | list_push -.k | list_pop -. | list_popFront -. | list_popAt -.. | list_insert -..k | list_extend -.. | list_clear -. | list_reverse -.
 listRemove -.kk | listHas -.kk | listFind -.kk | listIndex -.kk | listCount -.kk | sortList -.k. | sortByKeys -..k. | bestByKeys -..k | best -..k | bestOr -..kk
 heappush -.kk | heappop -.k | heapify -.k | sumInt -. | sumFloat -. | sumFloatFrom -.. | sumBig -. | anyOf -. | allOf -. | setFrom -.k. | str_join -k. | joinHtml -. | bytes_ -.
 rt_show -k. | rt_eq -k.. | rt_cmp -k.. | json_write -k..

@@ -1,0 +1,30 @@
+# a list from a comprehension that another variable, a list, a field and a function change; and a text that a loop over it replaces
+struct H { xs: [int] }
+
+fn longer(xs: [int]) { for i in range(100) { xs.append(i) } }
+fn empty(xs: [int]) { xs.clear() }
+
+fn main() {
+    let a = [i * 2 for i in range(5)]
+    let b = a
+    print(a[0], len(a))
+    longer(b)
+    print(a[0], a[4], len(a))
+    let c = [i * 3 for i in range(6)]
+    let h = H(c)
+    let n = len(c)
+    longer(h.xs)
+    print(c[5], n, len(c))
+    let d = [i for i in range(7)]
+    let all = [d]
+    let m = d[6]
+    empty(all[0])
+    let got = 0
+    try { got = d[6] } catch e { got = -1 }
+    print(got, m, len(d))
+    let s = "one two  three"
+    for ch in s { if ch == "o" { s = "x" } }
+    for w in s.split() { s = w + "y z"; print(w, s) }
+    for w in "".split() { print("never", w) }
+    for w in "a b".split() { print(w) }
+}

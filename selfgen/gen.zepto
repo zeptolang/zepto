@@ -59,6 +59,7 @@ struct NG {
     conv_over: {str: [(str, Type)]} = {}  # conversions that self/ does not keep: of the operands of pow(a, b)
     tops: {str} = set()  # functions and methods at the top, by fn_key
     gids: {str} = set()  # the ids of global variables
+    fixed: {str: int} = {}  # those that are one int or bool from start to end (fixed_globals)
     marks: bool = false  # the program says when it may change a global variable (marks_globals)
     reads: {str} = set()  # the places where it certainly does not (global_reads)
     fn_syms: {str: Sym} = {}  # the Sym of a function declared inside another, by fn_key
@@ -953,6 +954,8 @@ struct NG {
         let off = self.globals.get(sym.id)
         let r = self.vars.get(sym.id)
         if off != none {
+            let number = self.fixed.get(sym.id)
+            if number != none { return NVal(self.konst(number), vt) }
             self.has_value(sym.id, sym.name)
             if self.marks and not n_immutable(sym.t) and pos_key(p) not in self.reads { self.rt("rt_mark", none, []) }
             let i = Ins("loadg", self.reg(vt), sym="bss", imm=off)
@@ -1012,7 +1015,7 @@ struct NG {
             if op == "|" { return NVal(self.op("or", 0, l, r), t) }
             if op == "^" { return NVal(self.op("xor", 0, l, r), t) }
             if op == "//" or op == "%" {
-                let d = self.int_lit(re)
+                let d = self.int_lit(re) ?? self.fixed_int(re)
                 if d != none and d! > 0 and is_int64(d!) {
                     let c = int(d!)
                     let q = self.opi("sdiv", l, c)
@@ -1058,6 +1061,21 @@ struct NG {
         return match e {
             IntLit(_, v) => v
             _ => none
+        }
+    }
+
+    # fixed_int is the value of a global variable that is one int from start to end. It is no int_lit: xs[-1] counts from
+    # the end only where the -1 is written.
+    fn fixed_int(self, e: Expr) -> big? {
+        if not self.bare(e) { return none }
+        match e {
+            Ident(p, name) => {
+                let s = self.sym_at(p, name)
+                if s == none { return none }
+                let number = self.fixed.get(s.id)
+                return if number == none { none } else { big(number) }
+            }
+            _ => { return none }
         }
     }
 

@@ -59,6 +59,11 @@ fn ll_new_promise(f: Func) -> LLPromise {
 #   T a holds the first word of b
 #   V the first word of b, the block of a value of an enum, is n; I a holds the low 3 bits of b, where the same number may be
 #   N a is not 0; C a is n; L b has n elements
+#   U a is at most the length of b, as a signed number
+#   P a is a list that a function of ll_own_lists has made and that only registers hold, those of which E says that they hold
+#     the same: no other function can change it. n is the word of the frame where it lies, or -1
+#   M a list with P that has at least one element, if there is one at all (a is not 0)
+#   F a is the address of word n of the frame
 let llf_e = 69
 let llf_h = 72
 let llf_hl = 104
@@ -70,6 +75,31 @@ let llf_i = 73
 let llf_n = 78
 let llf_c = 67
 let llf_l = 76
+let llf_u = 85
+let llf_p = 80
+let llf_m = 77
+let llf_f = 70
+
+# The lists that comp_sized fills, and the parts of a text that a loop goes over: these are 0 or have elements.
+let ll_parts = {"str_split_part", "str_split_part_", "str_splitlines_part"}
+let ll_own_lists = {"list_for", "list_for_at"} | ll_parts
+let ll_or_none = {"str_next_line", "str_next_line_at"} | ll_parts  # 0 at the end: compared with it before it is read
+let ll_place_words = 12  # of a list in the frame (escape.c: ListPlace)
+
+# ll_written is how many words of the frame a function of the runtime may write that gets a place as its first argument.
+fn ll_written(sym: str) -> int {
+    if sym == "map_new_at" or sym == "map_drop" { return 20 }
+    if sym == "list_new_in" or sym == "list_for_at" or sym == "list_drop" { return ll_place_words }
+    return if sym.endswith("_at") { 8 } else { 1 }  # a text or a big; else an array of the program, which lies beside all places
+}
+
+# llf_keeps: after i still only registers hold the list r, which i uses: i copies it to one, reads its header, compares it
+# with none or is one of the two functions that comp_sized calls for it. Everything else gives the list away.
+fn llf_keeps(i: Ins, r: int) -> bool {
+    if i.op == "load" { return i.a == r and i.b != r }
+    if i.op == "mov" or i.op == "br" { return true }
+    return i.op == "call" and (i.sym == "list_more" or i.sym == "list_cut") and i.args[0] == r and r not in i.args[1:]
+}
 
 struct LLFacts {
     facts: {(int, int, int, int)}
@@ -83,12 +113,29 @@ struct LLFacts {
         return self.done[r]
     }
 
+    # give_away: from now on others may hold the list that r holds, and so do the other registers with it.
+    fn give_away(self, r: int) {
+        let same = self.same(r)
+        for f in [f for f in self.facts if (f.0 == llf_p or f.0 == llf_m) and f.1 in same] { self.facts.remove(f) }
+    }
+
     # meet keeps what holds in both, and reports whether self changed.
     fn meet(self, t: LLFacts) -> bool {
         let changed = false
+        # Two registers may hold one list on one way and two lists on the other. Then nothing says any more that who gives away one
+        # of them gives away the other, so it counts as given away now.
+        let apart = [f for f in self.facts if f.0 == llf_e and f not in t.facts] + [f for f in t.facts if f.0 == llf_e and f not in self.facts]
         for f in [f for f in self.facts if f not in t.facts] {
             self.facts.remove(f)
             changed = true
+        }
+        for f in apart {
+            for r in [f.1, f.2] {
+                if self.owned(r) {
+                    self.give_away(r)
+                    changed = true
+                }
+            }
         }
         for i in range(len(self.done)) {
             if self.done[i] and not t.done[i] {
@@ -125,12 +172,32 @@ struct LLFacts {
         }
     }
 
+    fn owned(self, r: int) -> bool { return any([f.0 == llf_p and f.1 == r for f in self.facts]) }
+
     # lists are the lists whose length r holds.
     fn lists(self, r: int) -> [int] {
         return [f.2 for f in self.facts if (f.0 == llf_h or f.0 == llf_hl) and f.1 == r and f.3 == 0]
     }
 
+    # most are the lists whose length r does not exceed.
+    fn most(self, r: int) -> [int] {
+        return self.lists(r) + [f.2 for f in self.facts if f.0 == llf_u and f.1 == r]
+    }
+
     fn step(self, i: Ins) {
+        if self.any_own() {
+            for r in ins_uses(i) {
+                if self.owned(r) and not llf_keeps(i, r) { self.give_away(r) }
+                # Something else comes to the place of a list in the frame, or the list is given back.
+                if i.op == "call" {
+                    let size = if r == i.args[0] { ll_written(i.sym) } else { 1 }
+                    for w in [f.3 for f in self.facts if f.0 == llf_f and f.1 == r] {
+                        for l in [f.1 for f in self.facts if f.0 == llf_p and f.3 >= 0 and w < f.3 + ll_place_words and w + size > f.3] { self.give_away(l) }
+                    }
+                }
+            }
+        }
+        let own = {f.1 for f in self.facts if f.0 == llf_p}
         if i.op == "mov" {
             if i.dst == i.a { return }
             self.assign(i.dst)
@@ -144,6 +211,7 @@ struct LLFacts {
             for f in more {
                 if f.1 != f.2 { self.facts.add(f) }
             }
+            self.first_index(i.dst)
             return
         }
         if i.op == "call" or i.op == "callr" {
@@ -155,16 +223,21 @@ struct LLFacts {
                         }
                     }
                 }
-                # A call can change every list, but neither registers nor the variant of an enum. rt_try_enter comes
-                # back a second time, with everything assigned since.
-                let gone = [f for f in self.facts if f.0 == llf_h or f.0 == llf_hl or f.0 == llf_b or f.0 == llf_s or (f.0 == llf_l and i.sym != "splitCheck") or i.sym == "rt_try_enter"]
+                # A call can change every list that it can find, but neither registers nor the variant of an enum.
+                # rt_try_enter comes back a second time, with everything assigned since.
+                if i.sym == "list_more" or i.sym == "list_cut" {
+                    for r in self.same(i.args[0]) { own.discard(r) }
+                }
+                own = own | self.texts()
+                let gone = [f for f in self.facts if ((f.0 == llf_h or f.0 == llf_hl or f.0 == llf_b or f.0 == llf_s or f.0 == llf_u or (f.0 == llf_l and i.sym != "splitCheck")) and f.2 not in own) or i.sym == "rt_try_enter"]
                 for f in gone {
                     self.facts.remove(f)
                 }
             }
         } elif i.op == "store" {  # of a field, perhaps of the object of the fact; the header of a list is only written by calls
             if i.b == -1 {
-                for f in [f for f in self.facts if (f.0 == llf_hl and f.3 == i.imm) or ((f.0 == llf_v or f.0 == llf_t) and i.imm == 0)] {
+                let texts = self.texts()
+                for f in [f for f in self.facts if (f.0 == llf_hl and f.3 == i.imm and f.2 not in texts) or ((f.0 == llf_v or f.0 == llf_t) and i.imm == 0)] {
                     self.facts.remove(f)
                 }
             }
@@ -177,10 +250,21 @@ struct LLFacts {
         }
         if i.dst == -1 { return }
         let a = i.a
+        let most = if i.op == "min" { self.most(a) + (if i.b != -1 { self.most(i.b) } else { [] }) } else { [] }
         self.assign(i.dst)
+        for l in most {
+            if l != i.dst { self.add(llf_u, i.dst, l, 0) }
+        }
+        if i.op == "call" and i.sym in ll_own_lists {
+            let place = if i.sym == "list_for_at" { ([f.3 for f in self.facts if f.0 == llf_f and f.1 == i.args[0]] + [-2])[0] } else { -1 }
+            if place != -2 { self.facts.add((llf_p, i.dst, -1, place)) }
+            if i.sym in ll_parts { self.facts.add((llf_m, i.dst, -1, 0)) }
+        }
+        if i.op == "frame" { self.facts.add((llf_f, i.dst, -1, i.imm)) }
         if i.op == "const" {
             self.add(llf_c, i.dst, -1, i.imm)
             if i.imm != 0 { self.add(llf_n, i.dst, -1, 0) }
+            self.first_index(i.dst)
         }
         if i.op == "and" and i.b == -1 and i.imm == 7 and i.dst != a {
             self.add(llf_i, i.dst, a, 0)
@@ -192,6 +276,21 @@ struct LLFacts {
             self.add(llf_hl, i.dst, a, i.imm)
         }
         if i.b == -1 and i.imm == 0 and i.size == 8 and not i.hdr { self.add(llf_t, i.dst, a, 0) }
+    }
+
+    # texts are the texts whose data pointer a register holds: they never change. Only a text has it in the second word of its header.
+    # What this does not see: a text in the frame is gone when the next one is written to its place. That it is not needed any more
+    # is the promise of selfgen/escape.zepto alone (ZEPTO_ESCAPE=check, escplant.py).
+    fn texts(self) -> {int} { return {f.2 for f in self.facts if f.0 == llf_h and f.3 == 8} }
+
+    fn any_own(self) -> bool { return any([f.0 == llf_p for f in self.facts]) }
+
+    # first_index: if r is 0, it is below the length of every list that has elements.
+    fn first_index(self, r: int) {
+        if (llf_c, r, -1, 0) not in self.facts { return }
+        for f in [f for f in self.facts if f.0 == llf_m] {
+            if (llf_n, f.1, -1, 0) in self.facts { self.facts.add((llf_s, r, f.1, 0)) }
+        }
     }
 
     # edge adds what a branch tells on the way to T (or to E).
@@ -206,16 +305,19 @@ struct LLFacts {
                     }
                 }
             }
-            if (c == 1 and i.imm == 0) or (c == 4 and i.imm >= 0) or (c == 2 and i.imm <= 0) { self.add(llf_n, i.a, -1, 0) }
+            if (c == 1 and i.imm == 0) or (c == 4 and i.imm >= 0) or (c == 2 and i.imm <= 0) {
+                self.add(llf_n, i.a, -1, 0)
+                for r in [f.1 for f in self.facts if f.0 == llf_c and f.3 == 0] { self.first_index(r) }
+            }
             return
         }
         if c == 6 or c == 2 {  # ult, lt
             let kind = if c == 6 { llf_b } else { llf_s }
-            for l in self.lists(i.b) {
+            for l in if c == 6 { self.lists(i.b) } else { self.most(i.b) } {
                 self.add(kind, i.a, l, 0)
             }
         } elif c == 4 {  # gt
-            for l in self.lists(i.a) {
+            for l in self.most(i.a) {
                 self.add(llf_s, i.b, l, 0)
             }
         }
@@ -366,11 +468,16 @@ struct LLCheck {
     fn after(self, g: LLGen, i: Ins, b: IrBlock, k: int) {
         if is_term(i.op) { return }
         self.now.step(i)
+        if (i.op == "call" or i.op == "callr") and g.limit != "" {  # the hint inv; volatile, so that it is read again
+            let now = g.tmp("load volatile i64, ptr @rt_stack_limit, align 8")
+            self.need(g, g.tmp(f"icmp eq i64 {now}, {g.limit}"), f"{g.f.name} b{b.id} i{k} ({i.op})", "the limit of the stack is another one after a call", now)
+        }
         if i.dst != -1 and i.dst in self.flags { g.p(f"  store volatile i1 true, ptr %set{i.dst}, align 1\n") }
         if i.op == "call" and i.sym == "rt_alloc" {
             let low = g.tmp(f"and i64 {g.get(i.dst)}, 7")
             self.need(g, g.tmp(f"icmp eq i64 {low}, 0"), f"{g.f.name} b{b.id} i{k} ({i.op})", "a new block does not lie on 8 bytes", low)
         }
+        if i.op == "call" and i.sym in ll_or_none { return }
         if i.dst != -1 and i.dst in self.valid { self.base(g, i.dst, f"{g.f.name} b{b.id} i{k} ({i.op})") }
     }
 

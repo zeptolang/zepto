@@ -344,3 +344,17 @@ List *list_new_in(ListPlace *to, i64 len, i64 esz, int kind) {
     for (int i = 0; i < PLACE_LIST; i += 4) to->words[i] = to->words[i + 1] = to->words[i + 2] = to->words[i + 3] = 0;
     return l;
 }
+// list_for: up to PLACE_LIST words lie in the place, and the first of a longer list, too, if its first room is no larger.
+List *list_for_at(ListPlace *to, u64 n, i64 esz, int kind, u64 first) {
+    List *l = &to->l;
+    u64 most = esz == 8 ? PLACE_LIST : PLACE_LIST * 8, len = n < first ? n : first;
+    l->esz = esz, l->kind = kind, l->data = to->words;
+    if (__builtin_expect(len > most, 0)) {
+        l->len = l->cap = 0; // rt_alloc can fail or collect
+        list_first_room(l, n, first);
+        return l;
+    }
+    l->len = (i64)len, l->cap = (i64)most;
+    for (int i = 0; i < PLACE_LIST; i += 4) to->words[i] = to->words[i + 1] = to->words[i + 2] = to->words[i + 3] = 0;
+    return l;
+}

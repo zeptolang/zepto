@@ -1,5 +1,5 @@
 """The whole server with its journal process (ZEPTO_WORKERS=1) and without it, on macOS and Linux.
-     server.py ZC RT RT_TEST [--rounds N] [--only NAME]
+     server.py ZC RT RT_TEST [--rounds N] [--only NAME] [--workers N]    N: one process that changes data and N - 1 that only read
 RT_TEST is the runtime built with HOOKS=RT_TEST sh native/rt/build.sh: there the disk can be made slow or fail."""
 import http.client, http.server, json, os, platform, random, re, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
 
@@ -8,7 +8,7 @@ ARGS = sys.argv[1:]
 def option(name, default):
     if name not in ARGS: return default
     i = ARGS.index(name); v = ARGS[i + 1]; del ARGS[i:i + 2]; return v
-ROUNDS, ONLY = int(option("--rounds", 4)), option("--only", "")
+ROUNDS, ONLY, MANY = int(option("--rounds", 4)), option("--only", ""), int(option("--workers", 1))
 ZC, RT, RT_TEST = (os.path.abspath(a) for a in ARGS)
 BOX = tempfile.mkdtemp(prefix="workers-"); servers = []; bad = []; checks = [0]
 
@@ -55,8 +55,14 @@ class Server:
             except (OSError, http.client.HTTPException):
                 if time.time() > end: raise
                 time.sleep(.01)
-        self.kids = children(self.p.pid)
-        check(len(self.kids) == (1 if workers else 0), f"{workers}: number of processes", self.kids)
+        self.kids = self.family(workers); check(len(self.kids) == (0 if not workers else 1 if workers == 1 else workers + 1), f"{workers}: number of processes", self.kids)
+
+    def family(self, workers): # the journal process, then the one that starts readers, then the readers
+        end = time.time() + 5
+        while True:
+            kids = children(self.p.pid); more = {k: children(k) for k in kids}
+            if workers < 2 or len(kids) == 2 and sum(map(len, more.values())) == workers - 1 or time.time() > end: return sorted(kids, key=lambda k: bool(more[k])) + sum(more.values(), [])
+            time.sleep(.02)
 
     def said(self): self.log.flush(); self.log.seek(self.log_from); return self.log.read().decode("utf-8", "replace")
     def conn(self): return http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
@@ -164,7 +170,7 @@ def once(exe, test, w):
         os.rename(flag + "-", flag); a = at_once(16, lambda k: s.add(f"z{i}{k}") if k % 4 else s.ask("POST", "/bump/1")); have |= {f"z{i}{k}" for k in range(16) if k % 4 and a[k][0] == 201}; check(kinds(a) <= {500, 200, 201} and 500 in kinds(a), f"{w}: the disk fails while a row changes", a)
         n += sum(x[0] == 200 for x in a if isinstance(x, tuple)); check(s.items()["one"] == n and s.items().keys() == have, f"{w}: as many changes as were answered", s.items()["one"], n, a)
         a = s.add(f"y{i}"); have.add(f"y{i}"); check(a[0] == 201, f"{w}: the next one is stored", a)
-    check("the journal process has ended" not in s.said() and len(children(s.p.pid)) == (1 if w else 0), f"{w}: the journal process is still there", s.said())
+    check("the journal process has ended" not in s.said() and len(children(s.p.pid)) == min(w, 2), f"{w}: the journal process is still there", s.said())
     s.kill(); s = Server(test, d, w); check(s.items().keys() == have and s.items()["one"] == n, f"{w}: the same after a restart", s.items(), have, n); s.stop()
 
 def piles(exe, test, w):
@@ -198,7 +204,7 @@ def server_killed(exe, test, w):
     d = folder("sk"); s = Server(exe, d, w); s.add("one"); total = 0; slow = 0; done = []
     for i in range(ROUNDS * 2):
         l = Load(s, big=i % 2); time.sleep(.05 + random.random() * .4); s.kill(); l.end(); t = time.time()
-        old = s; s = Server(exe if i % 3 else test, d, w if i % 4 else 1 - w); slow = max(slow, time.time() - t); old.gone(); done += l.done; l.done = done; total = holds(s, l, "server killed")
+        old = s; s = Server(exe if i % 3 else test, d, w if i % 4 else MANY - w); slow = max(slow, time.time() - t); old.gone(); done += l.done; l.done = done; total = holds(s, l, "server killed")
     s.stop(); return f"{total} answers, start after a kill at most {slow:.2f} s"
 
 def big_lines(exe, test, w):
@@ -300,7 +306,7 @@ def closed(exe, test, w):
     """Started without stdin, stdout and stderr (`<&- >&-`): the lock of the folder must not be one of them, or the journal process gives it up."""
     if not w: return
     d = folder("closed"); s = Server(test, d, w, pre=("sh", "-c", 'exec "$@" <&- >&-', "x"), ZEPTO_TEST_SYNC_MS=20); s.add("one"); os.kill(s.kids[0], signal.SIGSTOP); t = threading.Thread(target=lambda: at_once(1, lambda i: s.add("old"))); t.start(); time.sleep(.2); s.kill()
-    try: r = subprocess.run([exe, str(s.port + 1), d], env={**os.environ, "ZEPTO_WORKERS": "1"}, capture_output=True, text=True, timeout=30); check("another program is running" in r.stderr, "a second server while the old journal process writes", r)
+    try: r = subprocess.run([exe, str(s.port + 1), d], env={**os.environ, "ZEPTO_WORKERS": str(w)}, capture_output=True, text=True, timeout=30); check("another program is running" in r.stderr, "a second server while the old journal process writes", r)
     except subprocess.TimeoutExpired: check(False, "a second server starts while the old journal process still writes")
     finally: os.kill(s.kids[0], signal.SIGCONT)
     t.join(); s.gone(); s = Server(exe, d, w); check({"one"} <= s.items().keys() <= {"one", "old"}, "what is there", s.items()); s.stop()
@@ -329,7 +335,7 @@ try:
         exes.append(f"{BOX}/{name}"); subprocess.run([ZC, "build", HERE + "/service.zepto", "-o", exes[-1], "--target", f"{'linux' if LINUX else 'darwin'}/{cpu}", "--rt", rt, "--tls", os.path.dirname(RT) + "/tls_arm64.elf"], check=True)
     for f in (order, failing, once, twice, big_lines, piles, bell, gone, full, closed, mixed, rewritten, stopped, journal_killed, server_killed):
         if ONLY and f.__name__ != ONLY: continue
-        for w in (1, 0):
+        for w in (MANY, 0):
             t = time.time(); n = len(bad)
             try: r = f(*exes, w)
             except Exception as e: check(False, f"{f.__name__}, workers {w}", type(e).__name__, e); r = ""

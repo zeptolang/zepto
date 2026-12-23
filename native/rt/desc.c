@@ -111,6 +111,11 @@ i64 rt_eq(Desc *d, u64 a, u64 b) {
         if (x->len != y->len) return 0;
         if (x->len == 0) return 1;
         Desc *ed = d->args[0];
+        if (x->esz > 8) {
+            for (i64 i = 0; i < x->len; i++)
+                if (!rt_eq(ed, list_get(x, i), list_get(y, i))) return 0;
+            return 1;
+        }
         if (x == y && (ed->kind == K_INT || ed->kind == K_STRUCT || ed->kind == K_BOOL || ed->kind == K_STR || ed->kind == K_BIG)) return 1;
         if (ed->kind == K_INT || ed->kind == K_STRUCT) return memcmp(x->data, y->data, (size_t)x->len * 8) == 0;
         if (ed->kind == K_BOOL) return memcmp(x->data, y->data, (size_t)x->len) == 0;
@@ -1291,6 +1296,10 @@ void sortByKeys(List *l, List *keys, Desc *kd, i64 rev) {
     i64 n = l->len;
     if (n != keys->len) failc("the list was changed while the keys to sort it were calculated");
     if (n < 2) return;
+    if (l->esz > 8 || keys->esz > 8) {
+        flat_sort(l, keys, kd, rev);
+        return;
+    }
     if (kd->kind == K_INT || kd->kind == K_FLOAT) {
         u64 *k = (u64 *)keys->data; // never the list itself: sortList has its own way for these
         for (i64 i = 0; kd->kind == K_FLOAT && i < n; i++) k[i] = (u64)float_order(k[i]);

@@ -121,6 +121,7 @@ fn find_embedded(g: NG) -> Embedded {
 # made_by_rt is the description of a type for a call that makes values of it: the runtime knows nothing of headers in structs
 # and of numbers in addresses.
 fn made_by_rt(g: NG, t: Type) -> int {
+    flat_not(g, t)
     let seen: {str} = set()
     structs_in(t, seen)
     for s in seen {
@@ -202,6 +203,7 @@ fn make_struct(g: NG, t: Type, argv: [Expr]) -> NVal {
             continue
         }
         let l = g.opi("add", p, 0)
+        if g.flats.on { flat_mark(g, l, s.fields[i].t!) }
         let at = last_ins(g)
         let call = at
         if items[i] != none {

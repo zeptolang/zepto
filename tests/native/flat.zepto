@@ -1,0 +1,788 @@
+# Lists whose elements lie side by side (selfgen/flat.zepto): every way in which a program could notice it. Each case has an element type of
+# its own. The line `# refuse T: why` says that the elements of [T] must stay blocks of their own (a pair may also be copied); `# flat T` that
+# they should lie side by side. native/release_test/flatcases.py reads these lines, compares them with what the compiler decided
+# (ZEPTO_FLAT=say) and runs the program with ZEPTO_FLAT=0, 1 and check: it must print the same.
+
+# --- an element is held while the list moves ---
+
+# refuse A1: the element is `self` while its list grows
+struct A1 {
+    x: int
+    y: int = 0
+    fn go(self, ps: [A1]) {
+        for i in range(100) { ps.append(A1(i)) }
+        self.x = 7
+    }
+}
+fn a1() {
+    let ps = [A1(1)]
+    ps[0].go(ps)
+    print("a1", ps[0].x, len(ps))
+}
+
+# refuse A2: the element is overwritten in its list while a variable holds it
+struct A2 { x: int, y: int = 0 }
+fn a2() {
+    let ps = [A2(1), A2(2)]
+    let a = ps[0]
+    ps[0] = A2(9)
+    print("a2", a.x, ps[0].x)
+}
+
+# refuse A3: the element waits as an argument while the next argument makes the list longer
+struct A3 { x: int, y: int = 0 }
+fn a3_grow(ps: [A3]) -> int {
+    for i in range(100) { ps.append(A3(i)) }
+    return 1
+}
+fn a3_add(a: A3, n: int) -> int {
+    a.x += n
+    return a.x
+}
+fn a3() {
+    let ps = [A3(1)]
+    print("a3", a3_add(ps[0], a3_grow(ps)), ps[0].x)
+}
+
+# refuse A4: a function gives the element back, then a function value makes the list longer
+struct A4 { x: int, y: int = 0 }
+fn a4_first(ps: [A4]) -> A4 { return ps[0] }
+fn a4() {
+    let ps = [A4(1)]
+    ps.append(A4(a4_first(ps).x + ps.pop().x))
+    let k = a4_first(ps)
+    let g = (n: int) => { for i in range(n) { ps.append(A4(i)) } }
+    g(50)
+    k.x = 77
+    print("a4", ps[0].x)
+}
+
+# refuse A5: the variable of the loop is changed after the body made the list longer
+struct A5 { x: int, y: int = 0 }
+fn a5() {
+    let ps = [A5(1), A5(2)]
+    for p in ps {
+        while len(ps) < 40 { ps.append(A5(len(ps))) }
+        p.x += 100
+    }
+    print("a5", ps[0].x, ps[1].x, ps[39].x)
+}
+
+# refuse A6: the nodes of a tree in a list: a node is held while the calls for its children add nodes
+struct A6 { left: int, right: int, n: int }
+let a6_nodes: [A6] = []
+fn a6_build(depth: int) -> int {
+    let at = len(a6_nodes)
+    a6_nodes.append(A6(-1, -1, depth))
+    let node = a6_nodes[at]
+    if depth > 0 {
+        node.left = a6_build(depth - 1)
+        node.right = a6_build(depth - 1)
+    }
+    return at
+}
+fn a6_sum(i: int) -> int {
+    if i < 0 { return 0 }
+    let a = a6_nodes[i]
+    return a.n + a6_sum(a.left) + a6_sum(a.right)
+}
+fn a6() {
+    let root = a6_build(6)
+    print("a6", root, len(a6_nodes), a6_sum(root))
+}
+
+# refuse A7: read again after an error came out of the middle of a call that had made the list longer
+struct A7 { x: int, y: int = 0 }
+fn a7_grow(ps: [A7]) {
+    for i in range(100) { ps.append(A7(i)) }
+    fail("grown")
+}
+fn a7() {
+    let ps = [A7(1), A7(2)]
+    let a = ps[1]
+    try {
+        a7_grow(ps)
+        a = ps[0]
+    } catch e {
+        a.x = 50
+        print("a7", e, ps[1].x, len(ps))
+    }
+}
+
+# refuse A8: held over a sort; and A8b over a sort by a key, A8c over reverse
+struct A8 { x: int, y: int = 0 }
+# refuse A8b: see A8
+struct A8b { x: int, y: int = 0 }
+# refuse A8c: see A8
+struct A8c { x: int, y: int = 0 }
+fn a8() {
+    let ps = [A8(3), A8(2), A8(1)]
+    let a = ps[0]
+    ps.sort(key=p => p.x)
+    a.y = 5
+    print("a8", a.x, ps[2].y, ps[0].y)
+    let qs = [A8b(3), A8b(2), A8b(1)]
+    let b = qs[0]
+    qs.sort(key=p => p.x, reverse=false)
+    b.y = 6
+    print("a8b", b.x, [q.y for q in qs])
+    let rs = [A8c(3), A8c(2), A8c(1)]
+    let c = rs[0]
+    rs.reverse()
+    c.y = 7
+    print("a8c", c.x, [r.y for r in rs])
+}
+
+# refuse A9: held over pop(0), insert and remove at another place
+struct A9 { x: int, y: int = 0 }
+fn a9() {
+    let ps = [A9(i) for i in range(6)]
+    let a = ps[3]
+    ps.pop(0)
+    a.y = 1
+    ps.insert(0, A9(20))
+    a.y += 1
+    ps.pop(1)
+    a.y += 1
+    print("a9", a.x, a.y, [p.x * 100 + p.y for p in ps])
+}
+
+# refuse A10: taken out of the list and held while something new comes to its place
+struct A10 { x: int, y: int = 0 }
+fn a10() {
+    let ps = [A10(1), A10(2)]
+    let a = ps.pop()
+    ps.append(A10(3))
+    a.y = 9
+    print("a10", a.x, ps[1].x, ps[1].y)
+}
+
+# refuse A11: held over clear, and the list is filled again
+struct A11 { x: int, y: int = 0 }
+fn a11() {
+    let ps = [A11(1), A11(2)]
+    let a = ps[1]
+    ps.clear()
+    for i in range(3) { ps.append(A11(10 + i)) }
+    a.y = 4
+    print("a11", a.x, a.y, [p.y for p in ps])
+}
+
+# refuse A12: the text of an element is made by a method that makes the list longer
+struct A12 {
+    x: int
+    y: int = 0
+    fn str(self) -> str {
+        for i in range(30) { a12_log.append(A12(i)) }
+        self.y += 1
+        return f"<{self.x} {self.y}>"
+    }
+}
+let a12_log: [A12] = []
+fn a12() {
+    a12_log.append(A12(5))
+    let a = a12_log[0]
+    print("a12", f"{a} {a.y}", a12_log[0].y)
+}
+
+# refuse A13: the key of the sort makes another list of these longer while it holds an element
+struct A13 { x: int, y: int = 0 }
+let a13_seen: [A13] = []
+fn a13_key(p: A13) -> int {
+    for i in range(9) { a13_seen.append(A13(i)) }
+    p.y += 1
+    return -p.x
+}
+fn a13() {
+    for i in range(5) { a13_seen.append(A13(i)) }
+    let first = a13_seen[0]
+    let total = sum([a13_key(p) for p in a13_seen[:3]])
+    print("a13", total, first.y, a13_seen[1].y, len(a13_seen))
+}
+
+# refuse A14: `for i, p in enumerate(ps)`, and the list grows before p is read again
+struct A14 { x: int, y: int = 0 }
+fn a14_more(ps: [A14], n: int) { if len(ps) < 60 { for i in range(n) { ps.append(A14(i)) } } }
+fn a14() {
+    let ps = [A14(1), A14(2)]
+    let t = 0
+    for i, p in enumerate(ps) {
+        a14_more(ps, 20)
+        p.x += i
+        t += p.x
+    }
+    print("a14", t, ps[1].x, len(ps))
+}
+
+# refuse A15: only one way through the loop still needs the old element, from the round before
+struct A15 { x: int, y: int = 0 }
+fn a15() {
+    let ps = [A15(0)]
+    let last = ps[0]
+    for i in range(50) {
+        ps.append(A15(i))
+        if i % 7 == 6 { last.y += i }
+        if i % 5 == 0 { last = ps[len(ps) // 2] }
+    }
+    print("a15", [p.y for p in ps if p.y > 0])
+}
+
+# refuse A16: an element or a new one, decided at run time
+struct A16 { x: int, y: int = 0 }
+fn a16(n: int) {
+    let ps = [A16(1)]
+    let a = if n > 0 { ps[0] } else { A16(3) }
+    for i in range(20) { ps.append(A16(i)) }
+    a.y = 8
+    print("a16", ps[0].y)
+}
+
+# --- an element is kept somewhere ---
+
+# refuse B1: in a field
+struct B1 { x: int, y: int = 0 }
+struct B1Box { cur: B1 }
+fn b1() {
+    let ps = [B1(1)]
+    let box = B1Box(ps[0])
+    for i in range(20) { ps.append(B1(i)) }
+    box.cur.y = 8
+    print("b1", ps[0].y)
+}
+
+# refuse B2: in a function value
+struct B2 { x: int, y: int = 0 }
+fn b2() {
+    let ps = [B2(1)]
+    let a = ps[0]
+    let f = () => { a.y += 1 }
+    for i in range(20) { ps.append(B2(i)) }
+    f()
+    print("b2", ps[0].y)
+}
+
+# refuse B3: in a map
+struct B3 { x: int, y: int = 0 }
+fn b3() {
+    let ps = [B3(1), B3(2)]
+    let by: {int: B3} = {}
+    for p in ps { by[p.x] = p }
+    for i in range(20) { ps.append(B3(i)) }
+    by[2].y = 8
+    print("b3", ps[1].y)
+}
+
+# refuse B4: in a global variable
+struct B4 { x: int, y: int = 0 }
+let b4_now: B4? = none
+fn b4() {
+    let ps = [B4(1), B4(2)]
+    b4_now = ps[1]
+    for i in range(20) { ps.append(B4(i)) }
+    let a = b4_now
+    if a != none { a.y = 8 }
+    print("b4", ps[1].y)
+}
+
+# refuse B5: in a value of an enum, and in a pair
+struct B5 { x: int, y: int = 0 }
+enum B5Found { B5None, B5Some(p: B5) }
+fn b5() {
+    let ps = [B5(1), B5(2)]
+    let found = B5Some(ps[0])
+    let pair = (1, ps[1])
+    for i in range(20) { ps.append(B5(i)) }
+    match found {
+        B5Some(p) => { p.y = 3 }
+        B5None => {}
+    }
+    let q = pair.1
+    q.y = 4
+    print("b5", ps[0].y, ps[1].y)
+}
+
+# refuse B6: in another list, by a comprehension, a slice, copy, +, sorted, reversed, filter, and `in`
+struct B6 { x: int, y: int = 0 }
+fn b6() {
+    let ps = [B6(i) for i in range(9)]
+    let lists = [[p for p in ps if p.x % 2 == 0], ps[2:4], ps.copy(), ps + [B6(9)], sorted(ps, key=p => -p.x), reversed(ps), filter(p => p.x > 6, ps)]
+    for i, l in enumerate(lists) { l[1].y += i + 1 }
+    print("b6", [p.y for p in ps], lists[0][1] in ps, B6(2) in ps)
+}
+
+# refuse B7: the same list twice, by += with itself and extend
+struct B7 { x: int, y: int = 0 }
+fn b7() {
+    let ps = [B7(1), B7(2)]
+    ps += ps
+    ps.extend(ps[:1])
+    ps[0].y = 5
+    print("b7", [p.y for p in ps])
+}
+
+# refuse B8: one element at two places of the same list
+struct B8 { x: int, y: int = 0 }
+fn b8() {
+    let ps = [B8(1), B8(2)]
+    ps[0] = ps[1]
+    ps[0].y = 5
+    print("b8", [p.y for p in ps])
+}
+
+# refuse B9: an element changes its place with another one while a third name holds it
+struct B9 { x: int, y: int = 0 }
+fn b9() {
+    let ps = [B9(1), B9(2), B9(3)]
+    let a = ps[0]
+    ps[0], ps[2] = ps[2], ps[0]
+    a.y = 5
+    print("b9", [p.x * 10 + p.y for p in ps])
+}
+
+# --- what is put into the list is still known by another name ---
+
+# refuse C1: changed after append
+struct C1 { x: int, y: int = 0 }
+fn c1() {
+    let ps: [C1] = []
+    let e = C1(1)
+    ps.append(e)
+    e.y = 5
+    print("c1", ps[0].y, e == ps[0], e in ps)
+}
+
+# refuse C2: only compared after append: the element and the new value are the same one
+struct C2 { x: int, y: int = 0 }
+fn c2() {
+    let ps: [C2] = []
+    let e = C2(1)
+    ps.append(e)
+    ps.append(C2(1))
+    print("c2", e == ps[0], e == ps[1])
+}
+
+# refuse C3: the same one twice in a list that is written out
+struct C3 { x: int, y: int = 0 }
+fn c3() {
+    let e = C3(1)
+    let ps = [e, e]
+    ps[0].y = 5
+    print("c3", ps[1].y, e.y)
+}
+
+# refuse C4: a comprehension that gives the same one each time
+struct C4 { x: int, y: int = 0 }
+fn c4() {
+    let e = C4(1)
+    let ps = [e for _ in range(3)]
+    ps[0].y = 5
+    print("c4", ps[1].y, ps[2].y)
+}
+
+# refuse C5: made before the loop, put into the list in every round
+struct C5 { x: int, y: int = 0 }
+fn c5() {
+    let ps: [C5] = []
+    let e = C5(7)
+    for i in range(3) { ps.append(e) }
+    ps[1].y = 50
+    print("c5", ps[2].y)
+}
+
+# refuse C6: the caller of the function that puts it into the list keeps it
+struct C6 { x: int, y: int = 0 }
+fn c6_add(ps: [C6], e: C6) { ps.append(e) }
+fn c6() {
+    let ps: [C6] = []
+    c6_add(ps, C6(1))
+    let e = C6(2)
+    c6_add(ps, e)
+    e.y = 5
+    print("c6", [p.y for p in ps])
+}
+
+# refuse C7: in two lists
+struct C7 { x: int, y: int = 0 }
+fn c7() {
+    let ps: [C7] = []
+    let qs: [C7] = []
+    for i in range(3) {
+        let e = C7(i)
+        ps.append(e)
+        if i % 2 == 0 { qs.append(e) }
+    }
+    qs[1].y = 5
+    print("c7", [p.y for p in ps])
+}
+
+# refuse C8: a function makes it, keeps it and gives it back
+struct C8 { x: int, y: int = 0 }
+let c8_all: {int: C8} = {}
+fn c8_make(i: int) -> C8 {
+    let e = C8(i)
+    c8_all[i] = e
+    return e
+}
+fn c8() {
+    let ps: [C8] = []
+    for i in range(3) { ps.append(c8_make(i)) }
+    c8_all[1].y = 5
+    print("c8", [p.y for p in ps])
+}
+
+# refuse C9: a function gives back the one that it got, and it goes into the list twice
+struct C9 { x: int, y: int = 0 }
+fn c9_same(e: C9) -> C9 { return e }
+fn c9() {
+    let e = C9(1)
+    let ps = [c9_same(e), c9_same(e)]
+    ps[0].y = 5
+    print("c9", ps[1].y)
+}
+
+# refuse C10: the new one leads to itself
+struct C10 { x: int, next: C10? = none }
+fn c10() {
+    let ps: [C10] = []
+    let e = C10(1)
+    e.next = e
+    ps.append(e)
+    ps[0].x = 5
+    let n = ps[0].next
+    if n != none { print("c10", n.x) }
+}
+
+# refuse C11: put into the list, and the list of its field is held from before
+struct C11 { x: int, ts: [int] }
+fn c11() {
+    let ps: [C11] = []
+    let ts = [1]
+    for i in range(20) {
+        let e = C11(i, [i])
+        ts = e.ts
+        ps.append(e)
+        ts.append(100 + i)
+    }
+    print("c11", ps[0].ts, ps[19].ts, ts)
+}
+
+# --- lists in lists ---
+
+# refuse [D1]: the inner list is held while the outer one grows, then it grows itself
+struct D1 { x: int, y: int = 0 }
+fn d1() {
+    let ls = [[D1(1)], [D1(2)]]
+    let a = ls[0]
+    for i in range(20) { ls.append([D1(i)]) }
+    a.append(D1(5))
+    print("d1", len(ls[0]), len(a))
+}
+
+# refuse [D2]: overwritten while it is held, and in a function value
+struct D2 { x: int, y: int = 0 }
+fn d2() {
+    let ls: [[D2]] = []
+    for i in range(3) { ls.append([D2(i)]) }
+    let a = ls[0]
+    ls[0] = [D2(9), D2(9)]
+    a.append(D2(4))
+    let f = () => a[0].x
+    ls.append([])
+    print("d2", len(a), len(ls[0]), f())
+}
+
+# refuse [D3]: the rows of this table are one list
+struct D3 { x: int, y: int = 0 }
+fn d3() {
+    let row = [D3(0), D3(1)]
+    let ls = [row for _ in range(3)]
+    ls[0].append(D3(1))
+    print("d3", [len(l) for l in ls])
+}
+
+# refuse [D4]: put into the outer list and then made longer
+struct D4 { x: int, y: int = 0 }
+fn d4() {
+    let ls: [[D4]] = []
+    let row: [D4] = []
+    for i in range(10) {
+        if i % 4 == 0 {
+            row = []
+            ls.append(row)
+        }
+        row.append(D4(i))
+    }
+    print("d4", [len(l) for l in ls])
+}
+
+# refuse [D5]: the inner list is given to the function that makes the outer one longer
+struct D5 { x: int, y: int = 0 }
+fn d5_go(ls: [[D5]], l: [D5]) {
+    for i in range(20) { ls.append([D5(i)]) }
+    l.append(D5(3))
+}
+fn d5() {
+    let ls = [[D5(1)]]
+    d5_go(ls, ls[0])
+    print("d5", len(ls[0]), len(ls))
+}
+
+# refuse [D6]: a loop over the inner list, and its body makes the outer one longer
+struct D6 { x: int, y: int = 0 }
+fn d6() {
+    let ls = [[D6(1), D6(2)]]
+    let t = 0
+    for e in ls[0] {
+        ls.append([D6(e.x + 10)])
+        if len(ls[0]) < 12 { ls[0].append(D6(len(ls))) }
+        t += e.x
+    }
+    print("d6", t, len(ls), len(ls[0]))
+}
+
+# refuse D7: a tree: the list of a node is made longer while an element of another list of these is held
+struct D7 { x: int, kids: [D7] = [] }
+fn d7_add(t: D7, depth: int) -> int {
+    let n = 1
+    if depth > 0 {
+        for i in range(3) {
+            t.kids.append(D7(depth * 10 + i))
+            n += d7_add(t.kids[-1], depth - 1)
+        }
+    }
+    let first = if len(t.kids) > 0 { t.kids[0] } else { t }
+    t.kids.append(D7(-1))
+    first.x += 1
+    return n
+}
+fn d7_sum(t: D7) -> int { return t.x + sum([d7_sum(k) for k in t.kids]) }
+fn d7() {
+    let root = D7(0)
+    print("d7", d7_add(root, 4), d7_sum(root))
+}
+
+# --- pairs ---
+
+# refuse (int, int, int): held while its place is overwritten, and exchanged with another one
+fn e1() {
+    let ps = [(1, 2, 3), (4, 5, 6), (7, 8, 9)]
+    let a = ps[0]
+    ps[0] = (0, 0, 0)
+    ps[1], ps[2] = ps[2], ps[1]
+    print("e1", a, ps)
+}
+
+# refuse (int, str): a heap; what was taken out is read after something new came in
+fn e2() {
+    let h: [(int, str)] = []
+    for i in range(20) { heappush(h, (i * 7 % 20, "n" + str(i))) }
+    let t = 0
+    for i in range(30) {
+        let top = heappop(h)
+        heappush(h, (top.0 + 5, top.1 + "x"))
+        t += top.0
+        if len(top.1) > 5 { print("e2", top) }
+    }
+    print("e2", t, h[0])
+}
+
+# refuse (float, int): in a set, as a key, in a field that outlives the list
+fn e3() {
+    let ps = [(0.5, 1), (0.5, 1), (1.5, 2)]
+    let s = set(ps)
+    let m: {(float, int): str} = {}
+    for p in ps { m[p] = str(p.1) }
+    ps[0] = (9.0, 9)
+    ps.clear()
+    for i in range(20) { ps.append((0.0, i)) }
+    print("e3", len(s), (0.5, 1) in s, m)
+}
+
+# refuse (str, float): the best one so far, and the list goes on growing
+fn e4() {
+    let ps = [("a", 1.0)]
+    let best = ps[0]
+    for i in range(40) {
+        ps.append((f"w{i}", float(i * 7 % 40)))
+        if ps[-1].1 > best.1 { best = ps[-1] }
+    }
+    print("e4", best, max(ps), min(ps, key=p => p.1))
+}
+
+# refuse (int, bool): lists that the runtime makes
+fn e5() {
+    let m = {3: true, 4: false}
+    let items = m.items()
+    items.append((5, true))
+    let z = zip([1, 2], [true, false])
+    z.append((3, true))
+    print("e5", items, z, enumerate([true, false]) + z)
+}
+
+# refuse (str, str): from JSON
+fn e6() {
+    let ps: [(str, str)] = parse_json("[[\"a\", \"b\"], [\"c\", \"d\"]]")
+    ps.append(("e", "f"))
+    print("e6", ps, to_json(ps))
+}
+
+# refuse E7: from JSON, too
+struct E7 { x: int, y: int = 0 }
+fn e7() {
+    let ps: [E7] = parse_json("[{\"x\": 1}, {\"x\": 2, \"y\": 3}]")
+    ps.append(E7(4))
+    print("e7", ps, to_json(ps))
+}
+
+# refuse E8: an element that may be missing
+struct E8 { x: int, y: int = 0 }
+fn e8() {
+    let ps: [E8?] = [none, E8(1)]
+    ps.append(none)
+    let qs = [E8(1), E8(2)]
+    ps.append(qs[1])
+    for i in range(20) { qs.append(E8(i)) }
+    let a = ps[3]
+    if a != none { a.y = 5 }
+    print("e8", ps, qs[1].y)
+}
+
+# refuse E9: a local function makes it longer
+struct E9 { x: int, y: int = 0 }
+fn e9() {
+    let ps = [E9(1)]
+    fn more(n: int) { for i in range(n) { ps.append(E9(i)) } }
+    let a = ps[0]
+    more(20)
+    a.y = 5
+    print("e9", ps[0].y)
+}
+
+# refuse E10: taken apart by `let a, b = ps`
+struct E10 { x: int, y: int = 0 }
+fn e10() {
+    let ps = [E10(1), E10(2)]
+    let a, b = ps
+    for i in range(20) { ps.append(E10(i)) }
+    a.y = 5
+    b.y = 6
+    print("e10", ps[0].y, ps[1].y)
+}
+
+# --- these may lie side by side ---
+
+# flat G1
+struct G1 { x: int, y: int = 0, name: str = "" }
+fn g1_total(ps: [G1]) -> int {
+    let t = 0
+    for p in ps { t += p.x * p.y }
+    return t
+}
+fn g1() {
+    let ps: [G1] = []
+    for i in range(100) { ps.append(G1(i, i % 7, "g" + str(i))) }
+    for i in range(100) { ps[i].y += 1 }
+    let p = ps[50]
+    p.x = 1000
+    print("g1", g1_total(ps), ps[50], ps[-1].name, len(ps))
+}
+
+# flat (int, int)
+fn g2() {
+    let h: [(int, int)] = []
+    for i in range(200) { heappush(h, (i * 7919 % 211, i)) }
+    let check = 0
+    while len(h) > 0 {
+        let at, i = heappop(h)
+        check = (check * 31 + at * 1000 + i) % 1000000007
+        if i % 3 == 0 { heappush(h, (at + 10, i + 1)) }
+    }
+    print("g2", check)
+}
+
+# flat [str]
+fn g3() {
+    let by: [[str]] = [[] for _ in range(10)]
+    for i in range(100) { by[i * i % 10].append("s" + str(i)) }
+    let t = 0
+    for l in by {
+        for s in l { t += len(s) }
+    }
+    by[2] = ["new"]
+    print("g3", t, [len(l) for l in by], by[2], by[4][:3])
+}
+
+# flat G4
+struct G4 { next: int, x: float }
+fn g4() {
+    let ps = [G4((i * 5 + 1) % 64, float(i) / 2.0) for i in range(64)]
+    let at = 0
+    let t = 0.0
+    for _ in range(64) {
+        let p = ps[at]
+        t += p.x
+        at = p.next
+    }
+    ps[3] = G4(0, 7.5)
+    print("g4", t, at, ps[3], ps[:0])
+}
+
+fn main() {
+    a1()
+    a2()
+    a3()
+    a4()
+    a5()
+    a6()
+    a7()
+    a8()
+    a9()
+    a10()
+    a11()
+    a12()
+    a13()
+    a14()
+    a15()
+    a16(1)
+    b1()
+    b2()
+    b3()
+    b4()
+    b5()
+    b6()
+    b7()
+    b8()
+    b9()
+    c1()
+    c2()
+    c3()
+    c4()
+    c5()
+    c6()
+    c7()
+    c8()
+    c9()
+    c10()
+    c11()
+    d1()
+    d2()
+    d3()
+    d4()
+    d5()
+    d6()
+    d7()
+    e1()
+    e2()
+    e3()
+    e4()
+    e5()
+    e6()
+    e7()
+    e8()
+    e9()
+    e10()
+    g1()
+    g2()
+    g3()
+    g4()
+}

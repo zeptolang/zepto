@@ -2352,21 +2352,19 @@ static void wvalue_flat(Buf *b, Desc *d, u64 v, i64 level, bool stored) {
             break;
         }
         case K_STRUCT: {
-            u64 *data = (u64 *)l->data;
             bool keys_safe = struct_keys_safe(ed);
-            wstruct_flat(b, ed, (u64 *)data[0], next_level, stored, keys_safe);
+            wstruct_flat(b, ed, (u64 *)list_get(l, 0), next_level, stored, keys_safe);
             for (i64 i = 1; i < n; i++) {
                 jbuf_2(b, ',', ' ');
-                wstruct_flat(b, ed, (u64 *)data[i], next_level, stored, keys_safe);
+                wstruct_flat(b, ed, (u64 *)list_get(l, i), next_level, stored, keys_safe);
             }
             break;
         }
         default: {
-            u64 *data = (u64 *)l->data;
-            wvalue_flat(b, ed, data[0], next_level, stored);
+            wvalue_flat(b, ed, list_get(l, 0), next_level, stored);
             for (i64 i = 1; i < n; i++) {
                 jbuf_2(b, ',', ' ');
-                wvalue_flat(b, ed, data[i], next_level, stored);
+                wvalue_flat(b, ed, list_get(l, i), next_level, stored);
             }
             break;
         }

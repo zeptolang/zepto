@@ -67,6 +67,7 @@ struct NG {
     schema_seen: {str} = set()  # named types already recorded in schema_types
     schema_types: [(str, str)] = []  # TypeDecl entries for ProgramDecl
     embedded: Embedded = Embedded()  # the lists that lie in their structs (embed.zepto)
+    flats: Flats = Flats()  # the lists whose elements could lie side by side (flat.zepto)
 
     # --- nodes ---
 
@@ -168,7 +169,9 @@ struct NG {
     }
 
     fn reg(self, t: Type) -> int {
-        return new_reg(self.f, cls_of(t))
+        let r = new_reg(self.f, cls_of(t))
+        if self.flats.on { flat_mark(self, r, t) }
+        return r
     }
 
     fn op(self, op: str, c: int, a: int, b: int) -> int {
@@ -721,8 +724,9 @@ struct NG {
     fn expr(self, e: Expr) -> NVal {
         if len(self.once) > 0 and expr_key(e) in self.once { return self.once[expr_key(e)] }
         let cs = self.convs_of(e)
-        if cs == none or len(cs) == 0 { return self.expr0(e) }
-        return self.conv_at(e, cs, len(cs))
+        let v = if cs == none or len(cs) == 0 { self.expr0(e) } else { self.conv_at(e, cs, len(cs)) }
+        if self.flats.on and v.r >= 0 { flat_mark(self, v.r, v.t) }
+        return v
     }
 
     fn conv_at(self, e: Expr, cs: [(str, Type)], n: int) -> NVal {
@@ -1307,6 +1311,7 @@ struct NG {
 
     fn unword(self, r: int, t: Type) -> NVal {
         if cls_of(t) == 1 { return NVal(self.op("bitsf", 1, r, no_reg), t) }
+        if self.flats.on { flat_mark(self, r, t) }
         return NVal(r, t)
     }
 

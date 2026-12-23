@@ -350,6 +350,9 @@ class Run:
         i = 0
         while i < len(v): self.tick(); yield v[i]; i += 1
 
+    def both(self, m):
+        for k in self.items(m): yield k, m[k]
+
     def pairs(self, v):
         for i, x in enumerate(self.items(v)): yield i, x
 
@@ -434,7 +437,7 @@ class Run:
                 except Continue: pass
         elif k == "for2":  # ids, source, way, block
             v = self.ev(s[2], env)
-            pairs = self.pairs(v) if s[3] == "enumerate" else iter(list(v.items())) if s[3] == "items" else iter(list(zip(v, self.ev(s[5], env))))
+            pairs = self.pairs(v) if s[3] == "enumerate" else self.both(v) if s[3] == "items" else iter(list(zip(v, self.ev(s[5], env))))
             for a, b in pairs:
                 self.tick(); e = Env(env); e.vars[s[1][0]] = a; e.vars[s[1][1]] = b
                 try: self.block(s[4], Env(e))

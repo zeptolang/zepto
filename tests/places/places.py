@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """The same random body of code in every place where code can stand, against a reckoning in Python.
 
-    places.py PACKAGE WORK [--minutes M] [--seed S] [--bodies N] [--only PLACE,...] [--release] [--target T] [--known FILE] [--show N]
+    places.py PACKAGE WORK [--minutes M | --batches N] [--seed S] [--bodies N] [--only PLACE;...] [--without PLACE;...]
+              [--release] [--target T [--run "COMMAND THAT RUNS A PROGRAM OF T"]] [--old PACKAGE] [--mask] [--show N]
 
 PACKAGE holds bin/zepto and lib/zepto/; WORK is a folder for the programs. Comparing two builds with each other shows no fault that
 both have; here the right output comes from body.py. A find is shortened and printed as a whole program with what is right.
 Last line: PLACES OK or PLACES WRONG, exit 0 or 1; exit 2 if nothing could be tested."""
-import argparse, collections, http.client, os, random, re, resource, shutil, subprocess, sys, time
+import argparse, collections, http.client, json, os, random, re, resource, shlex, shutil, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import body as B
 from body import INT, STR, BOOL, FLOAT, LI, LS, MAP, SET, OPT, TUP, PAIR, KIND
@@ -208,10 +209,14 @@ def _(k, b): d, s, t = b.parts(); return f'migrate "m{k}" {{\n{d}{s}print("@{k}"
 @place("migrate a row", "serve", "calm")
 def _(k, b): d, s, t = b.parts(); return f'migrate "m{k}" (w_row: Base) {{\n{d}{s}print("@{k}", {t.x(b.b["x"])}, take())\n}}\n', ""
 
+@place("new column on stored rows", "serve", "calm", "column")
+def _(k, b): return f'table Old{k} {{ n: int, w_s: str = take(), w_v: {b.T} = {b.ifx()}, w_t: str = take() }}\nlet ran{k} = false\nevery 0.01 {{\nif not ran{k} {{\nran{k} = true\nlet w_o = Old{k}.get(1)!\nif w_o.n == {k} {{ print("@{k}", w_o.w_v, w_o.w_t) }}\n}}\n}}\n', ""
+
 # ---------------------------------------------------------------- run
 
 BASE = "table Base { n: int }\n"  # a migrate runs only on a data folder that was there before
-FIRST = BASE + "let turns = 0\nevery 0.01 {\n    turns += 1\n    if turns == 1 { Base.add(n=1) } else { exit(0) }\n}\nfn main() { serve(port=int(args()[0]), data=args()[1]) }\n"
+OLD = 160  # tables with one row each, which get a new column with a default
+FIRST = BASE + "".join(f"table Old{k} {{ n: int }}\n" for k in range(OLD)) + "let turns = 0\nevery 0.01 {\n    turns += 1\n    if turns == 1 {\n        Base.add(n=1)\n" + "".join(f"        Old{k}.add(n={k})\n" for k in range(OLD)) + "    } else { exit(0) }\n}\nfn main() { serve(port=int(args()[0]), data=args()[1]) }\n"
 
 # what the language does not have yet; the program is refused with a message, so nobody gets a wrong result
 KNOWN = [("f-string", "is not closed"), ("default", "in a function value is not supported yet"), ("function value", "the returned value should be"), ("function value", "the types of these values are not known yet")]
@@ -224,9 +229,31 @@ def asked(k, how, top, mode):
     call = f'call("{method}", "{path}"' + (f", body={body}" if body else "") + ")"
     return top, f'if {call}.status == 200 {{ print("@{k}", kept{k}[0], take()) }}\n' if kept else f'print("@{k}", {call}.body, take())\n'
 
+def serve_and_ask(exe, port, data, what):
+    """starts the service, asks every route once and then what it left"""
+    os.makedirs(data, exist_ok=True); lines = []
+    for f in os.listdir(data): os.unlink(os.path.join(data, f))
+    p = subprocess.Popen([exe, str(port), data], cwd=os.path.dirname(data), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    def get(method, path, body=None):
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=20); c.request(method, path, body, {"Content-Type": "application/json"} if body else {}); r = c.getresponse(); t = r.read().decode(); c.close(); return r.status, t
+    try:
+        for _ in range(400):
+            try: get("GET", "/four"); break
+            except OSError: time.sleep(0.02)
+            if p.poll() is not None: break
+        for k, (method, path, body, kept) in enumerate(what):
+            status, text = get(method, path, body); shown, rest = get("GET", f"/show{k}")
+            if status == shown == 200: lines.append(f"@{k} " + (rest if kept else text + rest))
+    except (OSError, http.client.HTTPException): pass
+    rc = p.poll()
+    if rc is None: p.terminate()
+    err = p.communicate(timeout=30)[1].decode("utf-8", "replace")
+    return (0 if rc is None else rc), "\n".join(lines), err or f"exit {rc}"
+
 class Runner:
-    def __init__(self, a):
-        self.a, self.work = a, os.path.abspath(a.work); os.makedirs(self.work, exist_ok=True); self.port = 20000 + os.getpid() % 20000; self.zepto = os.path.join(a.package, "bin/zepto")
+    def __init__(self, a, package=None):
+        self.prefix = shlex.split(getattr(a, "run", None) or "")
+        self.a, self.work = a, os.path.abspath(a.work); os.makedirs(self.work, exist_ok=True); self.port = 20000 + os.getpid() % 20000; self.zepto = os.path.join(package or a.package, "bin/zepto")
         self.flip = False; self.count = collections.Counter(); self.refused = collections.Counter(); self.example = {}; self.n = 0
 
     def sh(self, cmd, limit):
@@ -239,43 +266,29 @@ class Runner:
         old = os.path.join(self.work, "first")
         if not os.path.isdir(old):
             open(os.path.join(self.work, "first.zepto"), "w").write(FIRST); self.sh([self.zepto, "build", *(["--target", self.a.target] if self.a.target else []), "first.zepto", "-o", "first.exe"], 300)
-            self.sh([os.path.join(self.work, "first.exe"), str(self.port), old], 60)
+            self.sh([*self.prefix, os.path.join(self.work, "first.exe"), str(self.port), old], 60)
         os.makedirs(data, exist_ok=True)
         for f in os.listdir(data): os.unlink(os.path.join(data, f))
         for f in os.listdir(old): shutil.copy(os.path.join(old, f), data)
 
     def web(self, exe, items):
-        """starts the service, asks every route once and then what it left"""
-        data = os.path.join(self.work, "data"); os.makedirs(data, exist_ok=True); lines = []
-        for f in os.listdir(data): os.unlink(os.path.join(data, f))
-        self.count["processes"] += 1; p = subprocess.Popen([exe, str(self.port), data], cwd=self.work, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        def get(method, path, body=None):
-            c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20); c.request(method, path, body, {"Content-Type": "application/json"} if body else {}); r = c.getresponse(); t = r.read().decode(); c.close(); return r.status, t
-        try:
-            for _ in range(400):
-                try: get("GET", "/four"); break
-                except OSError: time.sleep(0.02)
-                if p.poll() is not None: break
-            for k, (b, place) in enumerate(items):
-                method, path, body, kept = PLACES[place][0](k, b)[1]
-                status, text = get(method, path, body); shown, rest = get("GET", f"/show{k}")
-                if status == shown == 200: lines.append(f"@{k} " + (rest if kept else text + rest))
-        except (OSError, http.client.HTTPException): pass
-        rc = p.poll()
-        if rc is None: p.terminate()
-        err = p.communicate(timeout=30)[1].decode("utf-8", "replace")
-        return (0 if rc is None else rc), "\n".join(lines), err or f"exit {rc}"
+        what = [PLACES[p][0](k, b)[1] for k, (b, p) in enumerate(items)]
+        if not self.prefix: return serve_and_ask(exe, self.port, os.path.join(self.work, "data"), what)
+        with open(os.path.join(self.work, "ask.json"), "w") as f: json.dump([exe, self.port, os.path.join(self.work, "data"), what], f)
+        rc, out, err = self.sh([*self.prefix, "python3", os.path.abspath(__file__), "--ask", os.path.join(self.work, "ask.json")], 120)
+        return json.loads(out) if rc == 0 else (rc, out, err)
 
     def text(self, items, mode):
         """the program, and for each line the item it belongs to"""
         tops, mains, owner = [], [], []
+        gone = "".join(f"drop Old{k}\n" for k in range(OLD) if not (k < len(items) and items[k][1] == "new column on stored rows")) if mode == "serve" else ""
         for k, (b, p) in enumerate(items):
             t, m = PLACES[p][0](k, b)
             if isinstance(m, tuple): t, m = asked(k, m, t, mode)
             tops.append(B.indent(t).replace("PORT", str(self.port))); mains.append(B.indent(m))
         out = [B.PRELUDE]; owner += [None] * B.PRELUDE.count("\n")
         for k, t in enumerate(tops): out.append(t); owner += [k] * t.count("\n")
-        head = {"run": "fn main() {\n", "test": 'route GET "/four" () -> str { return "four" }\nfn main() {}\ntest "all" {\nfake_fetch("http://", Response("four"))\n', "web": 'route GET "/four" () -> str { return "four" }\nfn main() {\n    serve(port=int(args()[0]), data=args()[1])\n', "serve": BASE + 'let turns = 0\nevery 0.01 {\n    turns += 1\n    if turns > 2 { exit(0) }\n}\nfn main() {\n    serve(port=int(args()[0]), data=args()[1])\n'}[mode]
+        head = {"run": "fn main() {\n", "test": 'route GET "/four" () -> str { return "four" }\nfn main() {}\ntest "all" {\nfake_fetch("http://", Response("four"))\n', "web": 'route GET "/four" () -> str { return "four" }\nfn main() {\n    serve(port=int(args()[0]), data=args()[1])\n', "serve": BASE + gone + 'let turns = 0\nevery 0.01 {\n    turns += 1\n    if turns > 2 { exit(0) }\n}\nfn main() {\n    serve(port=int(args()[0]), data=args()[1])\n'}[mode]
         out.append(head); owner += [None] * head.count("\n")
         for k, m in enumerate(mains): out.append(m); owner += [k] * m.count("\n")
         out.append("}\n"); return "".join(out), owner
@@ -294,7 +307,7 @@ class Runner:
                 data = os.path.join(self.work, "data")
                 for again in range(3):  # under emulation about one start in 200 falls over: only what comes three times counts
                     if mode == "serve": self.fresh(data)
-                    rc, out, err = self.sh([exe] + ([str(self.port), data] if mode == "serve" else []), 60); err = err or f"exit {rc}"
+                    rc, out, err = self.sh([*self.prefix, exe] + ([str(self.port), data] if mode == "serve" else []), 60); err = err or f"exit {rc}"
                     if rc == 0 or not self.a.target: break
                     self.count["started again"] += 1
         errors = {}
@@ -417,15 +430,25 @@ def shorten(run, b, p, seconds=60):
     last = {q: r for _, q, _, r in run.test([(best, p)])}
     return best, last.get(p)
 
+def older(run, old, bad):
+    """of the items that are not right now, those that were right in an older version"""
+    if not bad: return []
+    wrong = {(id(b), p) for b, p, _, _ in old.test([(b, p) for b, p, _, _ in bad])}
+    return [(b, p, r) for b, p, _, r in bad if (id(b), p) not in wrong]
+
 def main():
+    if sys.argv[1:2] == ["--ask"]: resource.setrlimit(resource.RLIMIT_CORE, (0, 0)); print(json.dumps(serve_and_ask(*json.load(open(sys.argv[2]))))); return
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # a program that dies under emulation would leave a gigabyte behind, each time
     ap = argparse.ArgumentParser(); ap.add_argument("package"); ap.add_argument("work"); ap.add_argument("--minutes", type=float, default=1); ap.add_argument("--seed", type=int, default=1); ap.add_argument("--bodies", type=int, default=12)
-    ap.add_argument("--only"); ap.add_argument("--without"); ap.add_argument("--release", action="store_true"); ap.add_argument("--target"); ap.add_argument("--mask", action="store_true"); ap.add_argument("--show", type=int, default=6); ap.add_argument("--seconds", type=float, default=40)
+    ap.add_argument("--batches", type=int, help="so many times BODIES, whatever the time"); ap.add_argument("--only"); ap.add_argument("--without"); ap.add_argument("--release", action="store_true"); ap.add_argument("--target"); ap.add_argument("--run", help="what stands before a program to run it on its own system"); ap.add_argument("--old", help="an older package: lists what it did right and this one does not"); ap.add_argument("--mask", action="store_true"); ap.add_argument("--show", type=int, default=6); ap.add_argument("--seconds", type=float, default=40)
     a = ap.parse_args(); a.package = os.path.abspath(a.package); Body.mask = a.mask; run = Runner(a); rand = random.Random(a.seed); end = time.time() + a.minutes * 60
     chosen = [p for p in PLACES if (not a.only or p in a.only.split(";")) and (not a.without or p not in a.without.split(";"))]
+    old = None; lost = collections.Counter(); lost_one = {}
+    if a.old: b = argparse.Namespace(**{**vars(a), "work": a.work + "-old"}); old = Runner(b, os.path.abspath(a.old))
     kinds = {}; bodies = trouble = 0; per = collections.Counter()
-    while time.time() < end:
-        batch = []; run.flip = rand.random() < 0.2
+    turns = 0
+    while turns < a.batches if a.batches else time.time() < end:
+        turns += 1; batch = []; run.flip = rand.random() < 0.2
         while len(batch) < a.bodies:
             tree = B.Make(rand, rand.choice([6, 10, 16, 24])).body()
             try: b = Body(tree)
@@ -433,17 +456,23 @@ def main():
             if b.failed and rand.random() < 0.75: continue
             batch.append(b)
         # a body the compiler refuses in a plain function says something about this generator, not about a place
-        plain = {id(b): r for b, _, _, r in run.test([(b, "function") for b in batch])}; items = []
+        bad = run.test([(b, "function") for b in batch]); plain = {id(b): r for b, _, _, r in bad}; items = []
         for b in batch:
             r = plain.get(id(b)); inner = any(has(b.b[q], w) for q in ("stmts", "x") for w in ("fn", "pass", "sortk")) and rand.random() < 0.97
             if isinstance(r, tuple) and r[0] == "refused": trouble += 1; continue
             bodies += 1; items += [(b, p) for p in chosen if p != "function" and b.fits(PLACES[p][2]) and not (inner and "default" in p and p != "variables as default parameters")]  # refused, and dear to find out
             if r is not None: kinds.setdefault(("function", r[0] if isinstance(r, tuple) else "wrong"), []).append((b, r))
         for _, p in items: per[p] += 1
-        for b, p, _, r in run.test(items):
+        found = run.test(items)
+        if old:
+            old.flip = run.flip
+            for b, p, r in older(run, old, bad + found): lost[p, r[0] if isinstance(r, tuple) else "wrong"] += 1; lost_one.setdefault((p, r[0] if isinstance(r, tuple) else "wrong"), (b, r))
+        for b, p, _, r in found:
             if not known(p, r): kinds.setdefault((p, r[0] if isinstance(r, tuple) else "wrong"), []).append((b, r))
     print(f"{bodies} bodies in {len(chosen)} places, {run.count['compared']} outputs compared with Python, {run.count['programs']} programs, {trouble} bodies refused everywhere" + (f", {run.count['started again']} started again" if run.count['started again'] else ""))
     for (p, m), n in run.refused.most_common(14): print(f"  refused {n:4} {p}: {m}")
+    for (p, kind), n in lost.items(): print(f"LOST {kind}: {p}: {n} right in the older version: {str(lost_one[p, kind][1])[:150]}")
+    if old: print(f"{sum(lost.values())} outputs that the older version had right and this one has not")
     shown = 0
     for (p, kind), l in sorted(kinds.items(), key=lambda x: (x[0][1] == "refused", -len(x[1]))):
         print(f"FIND {kind}: {p}: {len(l)} of {per[p] or bodies} bodies")

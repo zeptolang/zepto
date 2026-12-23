@@ -59,7 +59,8 @@ void workers_did(i64 what);
 // How many connections each has, so that the next one goes to who has few. main counts double: it has more to do.
 void workers_count(i64 conns);
 bool workers_least(void); // nobody has less than this process
-i64 workers_reader(void); // main: the reader with the fewest, or 0 if there is none
+void workers_came(i64 conns); // a reader: one that main has given it is counted now
+i64 workers_reader(void); // main: a reader without a route, if there is one, and the one with the fewest. 0: there is none
 
 // Messages. For main, 0 is the template and 1 to workers_n - 1 are the readers; for a reader, 0 is main.
 enum { MSG_CONN = 1, MSG_STOP, MSG_READER, MSG_HELLO, MSG_ROOM, MSG_TOOK };

@@ -104,8 +104,8 @@ static void conn_filled(void *p) {
 
 static void conn_taken(const Msg *m, i64 fd, const u8 *p) {
     i64 before = nconns;
-    if (fd < 0) return; // this process may not have another open file: the client finds its connection closed
-    conn_new(fd);
+    if (fd >= 0) conn_new(fd); // or this process may not have another open file: the client finds its connection closed
+    if (worker_me) workers_came(nconns);
     if (nconns == before) return; // there was no memory for it
     Conn *c = conns[nconns - 1];
     taken_now = (Taken){m, p};

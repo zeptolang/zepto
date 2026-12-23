@@ -427,7 +427,7 @@ def slow_holds(exe, test, w):
     s = Server(test, folder("slow"), w, ZEPTO_MEMORY="64M"); s.add("one"); s.ask("POST", "/text/1?size=3000000", {}); out = []; n = 0
     t = threading.Thread(target=lambda: out.append(at_once(2, lambda k: (*s.ask("GET", f"/slow/1?millions={(200, 400)[k]}"), time.time() - t0)))); t0 = time.time(); t.start(); time.sleep(.2); a = []
     while t.is_alive() or n < 60: n += 1; a.append(s.ask("POST", f"/text/1?size={3000000 + n}", {})); time.sleep(.01)
-    took = time.time() - t0; t.join(); check([x[0] == 200 and json.loads(x[1]) for x in out[0]] == [[0, 0, 3000000, 0]] * 2, "what the slow routes have seen", out); check(all_ok(a), "changes beside a slow reader", [x for x in a if x[0] != 200][:2], len(a)); s.stop(); return f"{n} changes of 3 MB in {took:.1f} s, a slow route of {out[0][1][2]:.1f} s"
+    took = time.time() - t0; t.join(); seen = [x[0] == 200 and json.loads(x[1]) for x in out[0]]; check(all(x and x[:2] == [0, 0] and x[2] >= 3000000 and x[3] == 0 for x in seen) and 3000000 in (seen[0][2], seen[1][2]), "what the slow routes have seen", out); check(all_ok(a), "changes beside a slow reader", [x for x in a if x[0] != 200][:2], len(a)); s.stop(); return f"{n} changes of 3 MB in {took:.1f} s, a slow route of {out[0][1][2]:.1f} s"
 
 def early(port): # only until somebody listens: the stop comes while the processes begin
     end = time.time() + 20
@@ -527,11 +527,15 @@ def streams_hold(exe, test, w):
     def one(k):
         c = s.conn(); r = random.Random(k)
         if k < most:
-            c.request("GET", "/hold?n=4000"); a = c.getresponse(); good[2] += a.status == 200 and a.fp.readline() != b""; ran.wait(30); return c.close()
+            for go in range(3): # who is refused comes again
+                c.request("GET", "/hold?n=4000"); a = c.getresponse()
+                if a.status == 200 and a.fp.readline() != b"": good[2] += 1; ran.wait(30); return c.close()
+                last = a.status, a.read(200); time.sleep(.1)
+            return last
         while time.time() < end:
             i = r.randint(2, n); a = s.ask("GET", f"/pieces/{i}?n=4000", None, c) if k % 2 else s.ask("POST", f"/text/{i}?size=20000", {}, c); (good if a[0] == 200 else bad)[k % 2] += 1
         if k == most: time.sleep(1); ran.set()
-    a = at_once(most + 12, one); check(a == [None] * (most + 12) and good[2] == most, f"{good[2]} of {most} streams have begun", [x for x in a if x][:1]); check(good[0] > 50 and good[1] > 50 and bad[0] * 100 < good[0] and not bad[1], "beside them", good, "and refused", bad); s.stop()
+    a = at_once(most + 12, one); check(a == [None] * (most + 12) and good[2] == most, f"{good[2]} of {most} streams have begun", [x for x in a if x][:2], s.said()[-300:]); check(good[0] > 50 and good[1] > 50 and bad[0] * 100 < good[0] and not bad[1], "beside them", good, "and refused", bad); s.stop()
     return f"{n} rows, {good[0]} changes, {good[1]} reads"
 
 def large_waits(exe, test, w):

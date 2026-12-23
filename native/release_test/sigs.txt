@@ -785,6 +785,7 @@ web_request	i64	ptr,ptr	nounwind
 web_serve	void	i64,ptr,i64,ptr,ptr,ptr	nounwind
 web_upload	i64	ptr,ptr,i64	nounwind
 weekday_	i64	ptr	nounwind
+workers_came	void	i64	nofree norecurse nounwind willreturn memory(readwrite, inaccessiblemem: none)
 workers_count	void	i64	nofree norecurse nounwind willreturn memory(readwrite, inaccessiblemem: none)
 workers_did	void	i64	nofree norecurse nosync nounwind willreturn memory(readwrite, inaccessiblemem: none)
 workers_end	void		nounwind

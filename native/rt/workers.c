@@ -14,6 +14,7 @@ i64 worker_me, workers_n;
 
 typedef struct Words { // of one process, to be read by all
     _Alignas(128) _Atomic i64 conns;
+    _Atomic i64 came; // connections that main has given it
     _Atomic u64 held; // what counts in the limit
     _Atomic i64 gave; // the last time that somebody has asked, and this process has given back what it did not need
     _Atomic i64 runs;  // odd: a route runs, and until it ends or waits this process hears nothing. Each time has a number of its own
@@ -323,8 +324,16 @@ static void peer_at(i64 i, i64 fd) {
     peers[i].fd = fd;
 }
 
+static i64 given[WORKERS_MOST]; // how many connections main has given to each: what has not come yet is in no other number
+
+void workers_came(i64 conns) {
+    workers_count(conns); // before it
+    atomic_store_explicit(&words[worker_me].came, atomic_load_explicit(&words[worker_me].came, memory_order_relaxed) + 1, memory_order_release);
+}
+
 void peer_new(i64 i, i64 fd) {
     peer_gone(i), peer_at(i, fd);
+    given[i] = atomic_load_explicit(&words[i].came, memory_order_relaxed); // the one before may have died before it had all
     peer_send(i, &(Msg){.kind = MSG_HELLO}, -1, 0);
 }
 
@@ -346,6 +355,7 @@ static void has_gone(Peer *q, i64 fd) { // the message that it came with
 void peer_send(i64 i, const Msg *m, i64 fd, const u8 *p) {
     Peer *q = &peers[i];
     i64 all = (i64)sizeof *m + m->n, n = 0;
+    if (m->kind == MSG_CONN) given[i]++;
     if (q->fd >= 0 && !q->first) n = send_some(q->fd, (const u8 *)m, sizeof *m, p, m->n, fd);
     if (n == all) return has_gone(q, fd);
     if (q->fd < 0 || (n < 0 && !must_wait(n))) { // nobody is there: peer_read will say so
@@ -426,10 +436,14 @@ void reader_gone(i64 i) { // it has died, and the template cannot say so
     atomic_store_explicit(&words[i].conns, 0, memory_order_relaxed), atomic_store_explicit(&words[i].held, 0, memory_order_relaxed);
 }
 
-i64 workers_reader(void) {
-    i64 best = 0;
-    for (i64 i = 1; i < workers_n; i++)
-        if (peers[i].fd >= 0 && !peers[i].first && (!best || weight(i) < weight(best))) best = i;
+i64 workers_reader(void) { // one without a route first: what comes to another one waits until that ends
+    i64 best = 0, least = 0;
+    for (i64 i = 1; i < workers_n; i++) {
+        if (peers[i].fd < 0 || peers[i].first) continue;
+        i64 come = given[i] - atomic_load_explicit(&words[i].came, memory_order_acquire), has = weight(i) + come;
+        if (come || atomic_load_explicit(&words[i].runs, memory_order_relaxed) & 1) has += (i64)1 << 32;
+        if (!best || has < least) best = i, least = has;
+    }
     return best;
 }
 

@@ -21,7 +21,7 @@
 ;;%struct.Str
 %struct.Str = type { i64, ptr }
 ;;%struct.Words
-%struct.Words = type { i64, i64, i64, i64, i64, i8, i8, [3 x i64], [56 x i8], i64, [120 x i8] }
+%struct.Words = type { i64, i64, i64, i64, i64, i64, i8, i8, [3 x i64], [48 x i8], i64, [120 x i8] }
 ;;@J
 @J = external hidden global [8 x i8], align 8
 ;;@P
@@ -1994,12 +1994,12 @@ declare hidden void @memory_asked(i64, i64) nounwind
 ;;@memory_next %struct.Words @memory_asked @words @worker_me
 define available_externally hidden void @memory_next() #0 {
   %1 = load ptr, ptr @words, align 8
-  %2 = getelementptr inbounds i8, ptr %1, i64 32
-  %3 = load atomic i64, ptr %2 monotonic, align 32
+  %2 = getelementptr inbounds i8, ptr %1, i64 40
+  %3 = load atomic i64, ptr %2 monotonic, align 8
   %4 = load i64, ptr @worker_me, align 8
   %5 = getelementptr inbounds %struct.Words, ptr %1, i64 %4
-  %6 = getelementptr inbounds i8, ptr %5, i64 16
-  %7 = load atomic i64, ptr %6 monotonic, align 16
+  %6 = getelementptr inbounds i8, ptr %5, i64 24
+  %7 = load atomic i64, ptr %6 monotonic, align 8
   %8 = icmp slt i64 %7, %3
   br i1 %8, label %9, label %10
 
@@ -2331,8 +2331,8 @@ define available_externally hidden void @reader_gone(i64 %0) #0 {
   %2 = load ptr, ptr @words, align 8
   %3 = getelementptr inbounds %struct.Words, ptr %2, i64 %0
   store atomic i64 0, ptr %3 monotonic, align 128
-  %4 = getelementptr inbounds i8, ptr %3, i64 8
-  store atomic i64 0, ptr %4 monotonic, align 8
+  %4 = getelementptr inbounds i8, ptr %3, i64 16
+  store atomic i64 0, ptr %4 monotonic, align 16
   ret void
 }
 ;;@rec_again
@@ -5110,7 +5110,7 @@ define available_externally hidden void @workers_did(i64 %0) nofree norecurse no
   %2 = load ptr, ptr @words, align 8
   %3 = load i64, ptr @worker_me, align 8
   %4 = getelementptr inbounds %struct.Words, ptr %2, i64 %3
-  %5 = getelementptr inbounds i8, ptr %4, i64 48
+  %5 = getelementptr inbounds i8, ptr %4, i64 56
   %6 = getelementptr inbounds i64, ptr %5, i64 %0
   %7 = load i64, ptr %6, align 8
   %8 = add i64 %7, 1
@@ -5178,13 +5178,13 @@ define available_externally hidden void @workers_run(i1 zeroext %0) nofree norec
   %2 = load ptr, ptr @words, align 8
   %3 = load i64, ptr @worker_me, align 8
   %4 = getelementptr inbounds %struct.Words, ptr %2, i64 %3
-  %5 = getelementptr inbounds i8, ptr %4, i64 24
-  %6 = load atomic i64, ptr %5 monotonic, align 8
+  %5 = getelementptr inbounds i8, ptr %4, i64 32
+  %6 = load atomic i64, ptr %5 monotonic, align 32
   %7 = or i64 %6, 1
   %8 = add i64 %7, 2
   %9 = and i64 %6, -2
   %10 = select i1 %0, i64 %8, i64 %9
-  store atomic i64 %10, ptr %5 monotonic, align 8
+  store atomic i64 %10, ptr %5 monotonic, align 32
   ret void
 }
 ;;@workers_start

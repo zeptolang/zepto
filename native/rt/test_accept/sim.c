@@ -125,6 +125,8 @@ void rt_free_block(void *p, u64 size) {
 #endif
 }
 
+bool rt_plenty(u64 bytes) { (void)bytes; return true; } // for the sort of list.c
+
 // The memory of the tables (store.h). What is freed is gone at once, and what is retired is gone when the request is over, as
 // if a collection ran there and found no pointer to it.
 typedef struct Block { u64 size, retired, x[2]; } Block;

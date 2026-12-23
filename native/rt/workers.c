@@ -126,7 +126,8 @@ void clock_done(void) {
 
 // --- the limit for the memory ---
 
-extern void (*rt_others)(u64 more), (*rt_ask)(u64 enough); // gc.c
+extern void (*rt_others)(u64 more); // gc.c
+extern bool (*rt_ask)(u64 enough, u64 wish);
 void rt_make_room(void);
 u64 rt_since_gc(void);
 static u64 others; // so much of rt_held is what the other processes hold
@@ -159,19 +160,24 @@ static bool main_first(void) { return rt_not_here && GET_ALL(words[0].asks); }
 
 static bool giving; // this process gives back what it does not need, and wants nothing
 
-static void ask_others(u64 enough) {
+#ifdef ZEPTO_RUNTIME_TESTS
+static i64 stood; // so often main has waited for long
+#endif
+
+static bool ask_others(u64 enough, u64 wish) {
     static i64 patient; // from this moment on
-    if (!workers_n || giving || main_first()) return;
-    count_all(0);
-    if (enough && (rt_held <= enough || rt_held - others > enough)) return; // there is, or it would not help
+    if (!workers_n || giving || main_first()) return false;
+    if (worker_me) wish = 0; // only of main: readers that see a wish leave their routes to main, so it says none the first time
+    count_all(wish);
+    if (enough && (rt_held <= enough || rt_held - others > enough)) return !worker_me && rt_held <= enough; // there is, or it would not help
     i64 want[WORKERS_MOST], n = 0, from = rt_now(), most = from < patient ? 10000000 : 100000000;
     for (i64 i = 0; i < workers_n; i++)
         if (i != worker_me && holds(i)) want[n++] = i;
-    if (!n) return;
+    if (!n) return false;
     i64 no = atomic_fetch_add_explicit(&words[0].asked, 1, memory_order_relaxed) + 1;
     if (!worker_me && from >= patient) SET_ALL(words[0].asks, true); // in vain nobody need give way
     for (i64 k = 0; k < n; k++) net_send(bells[want[k]][1], (const u8 *)"", 1); // if it is full, there is enough to hear
-    for (; n && rt_held > enough && !main_first(); count_all(0)) {
+    for (; n && rt_held > enough && !main_first(); count_all(wish)) {
         i64 i = want[n - 1];
         gave(GET(words[0].asked)); // it has done so before it asked: two that ask do not wait for each other
         if (GET_ALL(words[i].gave) >= no || !holds(i)) n--; // who has died holds nothing
@@ -179,7 +185,14 @@ static void ask_others(u64 enough) {
         else n--;
     }
     if (!worker_me) SET_ALL(words[0].asks, false);
-    if (rt_held > enough) patient = rt_now() + 10 * (rt_now() - from); // or main could stand still for each request that is refused
+#ifdef ZEPTO_RUNTIME_TESTS
+    stood += !worker_me && rt_now() - from > 50000000;
+#endif
+    if (rt_held <= enough) return !worker_me; // the wish stays until main looks whether it has the room
+    if (wish) count_all(0);
+    // Or main could stand still for each request that is refused. A short wait must not shorten the time that a long one has set.
+    if (from >= patient) patient = rt_now() + 10 * (rt_now() - from);
+    return false;
 }
 
 static void look_at_others(u64 more) {
@@ -532,6 +545,7 @@ static bool fork_reader(i64 i, i64 main_fd) { // true in the reader
     if (pid == 0) {
         for (i64 k = 0; k < workers_n; k++) close_(&slots[k].life);
         fds_close(&ends), sys_close(main_fd), sys_close(pair[0]), sys_close(life[0]);
+        jproc_let_go(); // the lines on their way to the file: nothing that goes wrong in a route may touch them
         worker_me = i;
         rt_held = others = 0;
         rt_others = look_at_others, rt_ask = ask_others;
@@ -606,7 +620,7 @@ void workers_start(void (*child)(void)) {
     workers_n = worker_me = template_pid = 0;
     i64 n = workers_wanted();
     i32 s[2];
-    rt_others = rt_ask = 0;
+    rt_others = 0, rt_ask = 0;
     if (n < 2) return;
     i64 m = rt_os == 0 ? sys_linux(222, 0, (i64)sizeof(Words) * n, 3, 0x21, -1, 0) : sys_darwin(197, 0, (i64)sizeof(Words) * n, 3, 0x1001, -1, 0);
     bool ok = (m >= 0 || m <= -4096) && two_sockets(s);
@@ -628,7 +642,7 @@ void workers_start(void (*child)(void)) {
         // They end with main and not before: what stops main (also Ctrl-C in a terminal) is not for them.
         signal_does(1, 1), signal_does(2, 1), signal_does(3, 1), signal_does(15, 1);
         child();
-        rt_others = rt_ask = 0; // it holds next to nothing, and speaks for nobody
+        rt_others = 0, rt_ask = 0; // it holds next to nothing, and speaks for nobody
         rt_shrink = 0; // only main changes the shared memory
         rt_make_room(); // what reading the data has left behind would go into every reader
         template_runs(s[1]);
@@ -684,11 +698,12 @@ void workers_end(void) {
     }
     for (i64 i = 0; i < workers_n; i++) sys_close(bells[i][0]), sys_close(bells[i][1]);
 #ifdef ZEPTO_RUNTIME_TESTS
+    if (env_(S("ZEPTO_TEST_COUNTS"))) rt_err_str(rt_sprintf("main has stood still %d times for memory\n", stood));
     if (env_(S("ZEPTO_TEST_COUNTS"))) rt_err_str(rt_sprintf("the tables: %d KB, and %d KB from the system\n", (i64)shared_used() >> 10, (i64)shared_held() >> 10));
     if (env_(S("ZEPTO_TEST_COUNTS")))
         for (i64 i = 0; i < workers_n; i++) rt_err_str(rt_sprintf("process %d: answered %d, passed on %d, left %d, held %d KB at most\n", i, words[i].did[DID_ANSWER], words[i].did[DID_PASS], words[i].did[DID_LEAVE], (i64)(words[i].most >> 10)));
 #endif
     sys_munmap(words, sizeof(Words) * (u64)workers_n);
     words = 0, workers_n = template_pid = 0;
-    rt_others = rt_ask = 0, rt_held -= others, others = 0;
+    rt_others = 0, rt_ask = 0, rt_held -= others, others = 0;
 }

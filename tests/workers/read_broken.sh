@@ -72,8 +72,8 @@ try "what the others hold does not count" limited workers.c '    rt_held += othe
 '
 try "an answer that waits keeps the memory of its request" limited web.c '                rt_arena_end(arena), arena = -1;
 ' ''
-try "main never asks the others for room" asked workers.c 'if (!workers_n || giving || main_first()) return;' 'if (!workers_n || giving || main_first() || !worker_me) return;'
-try "a reader never asks the others for room" main_gives workers.c 'if (!workers_n || giving || main_first()) return;' 'if (!workers_n || giving || main_first() || worker_me) return;'
+try "main never asks the others for room" asked workers.c 'if (!workers_n || giving || main_first()) return false;' 'if (!workers_n || giving || main_first() || !worker_me) return false;'
+try "a reader never asks the others for room" main_gives workers.c 'if (!workers_n || giving || main_first()) return false;' 'if (!workers_n || giving || main_first() || worker_me) return false;'
 try "main does not hear that a reader needs memory" main_gives workers.c 'if (GET(words[worker_me].gave) >= no) return;' 'if (GET(words[worker_me].gave) >= no || !worker_me) return;'
 try "a route that found no room goes to a reader again and again" limited webwork.h 'return r->large && rt_held + rt_limit_one > rt_limit && rt_now() < r->large;' 'return r->large && false;'
 try "requests take more than they use when the tables are full" streams_hold gc.c 'return store_shared && rt_held > rt_limit_grow;' 'return false;'
@@ -106,10 +106,14 @@ try "nobody sees what another one is about to take" together workers.c 'SET(word
 try "a route without room is never tried again in a reader" short_once webwork.h ' && rt_now() < r->large;' ';'
 try "short requests wait behind long ones" main_is_free workers.c 'if (runs && !is_long) continue;' ';'
 try "main runs a long route itself when nothing else is there" main_is_free webwork.h 'bool is_long = reads && workers_long(r - routes);' 'bool is_long = false;'
-try "main waits for busy readers at each request that is refused" refused_changes workers.c 'if (rt_held > enough) patient =' 'if (false) patient ='
+try "main waits for busy readers at each request that is refused" refused_changes workers.c 'if (from >= patient) patient =' 'if (false) patient ='
 try "only main rings, so nobody hears a reader while main works" main_hears_nothing workers.c '    for (i64 k = 0; k < n; k++) net_send(' '    for (i64 k = 0; k < n && !worker_me; k++) net_send('
 try "who rings waits until somebody listens" refused_changes workers.c ', never_wait(b[1]);' ';'
 try "a route is kept from the readers after one that had no room" short_once web.c 'if (r->lacked && now - r->lacked < second) r->large' 'r->large'
 try "a number of workers that is none" settings jproc.c ": WORKERS_MOST + 1;" ": n;"
+try "a short wait shortens the time that a long one has set" stands_still workers.c 'if (from >= patient) patient =' 'patient ='
+try "a reader keeps the lines on their way to the file" reader_writes workers.c 'jproc_let_go(); // the lines' '; // the lines'
+try "what was printed is lost when the number of workers is wrong" settings jproc.c 'flushOut();
+            rt_err_str' 'rt_err_str'
 seq "$n" | xargs -P "${JOBS:-3}" -n 1 sh tests/workers/read_broken.sh "$zc" one "$t" > "$t/found"
 sort "$t/found"; [ $bad = 0 ] && [ "$(grep -c "^caught: " "$t/found")" = "$n" ] && echo "ALL $n CAUGHT" || { echo "SOME NOT CAUGHT"; exit 1; }

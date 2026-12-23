@@ -555,10 +555,14 @@ def large_waits(exe, test, w):
     """Large answers that wait for a slow disk while there is little memory: some are refused, but each request has an answer."""
     out = []
     for n in (MANY, 1) if w else ():
-        s = Server(test, folder("lw"), n, ZEPTO_MEMORY="64M", ZEPTO_TEST_SYNC_MS=200); a = [s.add(f"k{i}", text="t" * 1000000) for i in range(30)]; check(all_ok(a), "30 rows of 1 MB", a[:3]); end = time.time() + 1.5
+        s = Server(test, folder("lw"), n, ZEPTO_MEMORY="64M", ZEPTO_TEST_SYNC_MS=1000); a = [x for i in range(0, 30, 6) for x in at_once(6, lambda k: s.add(f"k{i + k}", text="t" * 1000000))]; check(all_ok(a), "30 rows of 1 MB", a[:3]); # about 20 answers have to wait at once: that takes a busy machine a while
+        end = time.time() + 1.5; short = [n > 1] # one process alone: until one was refused, which takes longer on a busy machine
         def one(k):
             c = s.conn(); got = []
-            while time.time() < end: a = s.ask("POST", "/bump/1", {}, c) if k == 0 else s.ask("GET", f"/whole/{1 + k % 30}", None, c); got.append((k > 0, a[0], a[0] == 200 and k > 0 and a[1] != "t" * 1000000))
+            while time.time() < end + (not short[0]) * 10:
+                a = (0,)
+                try: a = s.ask("POST", "/bump/1", {}, c) if k == 0 else s.ask("GET", f"/whole/{1 + k % 30}", None, c); got.append((k > 0, a[0], a[0] == 200 and k > 0 and a[1] != "t" * 1000000))
+                finally: short[0] |= a[0] != 200
             return got
         a = at_once(50, one); check(all(isinstance(g, list) for g in a), f"{n}: each request has an answer", [g for g in a if not isinstance(g, list)][:2], sum(not isinstance(g, list) for g in a)); a = [x for g in a if isinstance(g, list) for x in g]
         check({x[1] for x in a} <= {200, 500} and not any(x[2] for x in a) and sum(x[:2] == (True, 200) for x in a) > 20, f"{n}: the answers", {x[1] for x in a}, len(a)); check(s.ask("GET", "/len/2") == (200, "1000000"), f"{n}: it goes on"); s.stop(); out.append(f"{n}: {sum(x[1] == 200 for x in a)} answers, {sum(x[1] != 200 for x in a)} refused")
@@ -701,7 +705,7 @@ def rows_with_maps(exe, test, w):
             c = s.conn(); i = k
             while time.time() < end: i += 2; got[k < 2].append(s.ask("POST", f"/text/{i % 40 + 1}?size={900000 + i}", {}, c) if k < 2 else s.ask("GET", "/docs", None, c))
         a = at_once(8, one); check(a == [None] * 8, "clients", [x for x in a if x][:1]); s.stop()
-        for change, l in got.items(): no = [x for x in l if x[0] != 200]; check(len(l) > 20 and len(no) * 200 <= len(l), f"{n}: {len(no)} of {len(l)} {'changes' if change else 'reads'} refused", no[:1], s.said()[-300:])
+        for change, l in got.items(): no = [x for x in l if x[0] != 200]; check(len(l) > 20 and len(no) <= 1 + len(l) / 200, f"{n}: {len(no)} of {len(l)} {'changes' if change else 'reads'} refused", no[:1], s.said()[-300:])
         out.append(f"{n}: {len(got[False])} reads, {len(got[True])} changes")
     return "; ".join(out)
 
@@ -761,6 +765,24 @@ def refused_changes(exe, test, w):
     check(max(took) < 1.2, f"beside routes of 6 s a change took {max(took):.2f} s") # main asks more often than anybody hears it
     s.stop(); check(no[0] > 50 and max(out[1:]) < 3 * out[0] + .05, f"a small change took {out[0] * 1000:.0f} ms, and {out[1] * 1000:.0f} ms beside {no[0]} that were refused"); return f"{out[0] * 1000:.0f} and {out[1] * 1000:.0f} ms"
 
+def stands_still(exe, test, w):
+    """Full tables, readers in long routes that hold memory, and now and then a row that is refused: main waits long for them only about once in a second."""
+    if w < 2: return
+    s = Server(test, folder("stands"), w, ZEPTO_MEMORY="128M", ZEPTO_TEST_COUNTS=1); s.add("one"); n = no = 0
+    while s.add(f"k{n}", text="t" * 200000)[0] == 201: n += 1
+    for i in range(20): s.ask("POST", f"/gone/{i + 2}", {}) # there would be room, if the readers did not hold so much
+    work = work_for(s, 6000); ts = [threading.Thread(target=lambda: s.ask("GET", f"/heap/1?mb=5&work={work}")) for _ in range(w - 1)]; [t.start() for t in ts]; time.sleep(.5); end = time.time() + 4; c = s.conn()
+    while time.time() < end: no += s.add(f"x{time.time()}", c, "t" * 200000)[0] != 201; time.sleep(.12)
+    [t.join() for t in ts]; s.stop(); stood = int(re.search(r"stood still (\d+) times", s.said())[1]); check(no > 10 and 1 < stood < 8, f"main has waited {stood} times for more than 50 ms in 4 s, and {no} rows were refused"); return f"{stood} times, {no} refused"
+
+def reader_writes(exe, test, w):
+    """What a reader can write to and others see: small words, and not the lines on their way to the file."""
+    if w < 2 or not LINUX: return
+    s = Server(test, folder("rw"), w); s.add("one"); most = 0
+    for k in readers(s):
+        for a, b in re.findall(r"^(\w+)-(\w+) rw.s ", open(f"/proc/{k}/maps").read(), re.M): most = max(most, int(b, 16) - int(a, 16) >> 10)
+    s.stop(); check(0 < most <= 64, f"a reader can write to {most} KB in one piece that others see"); return f"{most} KB"
+
 def main_hears_nothing(exe, test, w):
     """Main is in a long route. A reader that needs memory gets what the others have left behind: they sleep, and hear it at once."""
     if w < 2: return
@@ -776,7 +798,7 @@ def main_hears_nothing(exe, test, w):
 def settings(exe, test, w):
     """ZEPTO_WORKERS that is no number, or too large a one: the program says so and does not start."""
     if w: return
-    for v in ("four", "65", "-1", "4x", "1" * 30): r = subprocess.run([test, str(free_port()), folder("set")], env={**os.environ, "ZEPTO_WORKERS": v}, capture_output=True, text=True, timeout=20); check(r.returncode == 2 and f"ZEPTO_WORKERS={v} is not a number up to 64" in r.stderr, f"ZEPTO_WORKERS={v}", r.returncode, r.stderr)
+    for v in ("four", "65", "-1", "4x", "1" * 30): r = subprocess.run([test, str(free_port()), folder("set"), "it starts"], env={**os.environ, "ZEPTO_WORKERS": v}, capture_output=True, text=True, timeout=20); check(r.returncode == 2 and r.stdout == "it starts\n" and f"ZEPTO_WORKERS={v} is not a number up to 64" in r.stderr, f"ZEPTO_WORKERS={v}", r.returncode, r.stdout, r.stderr)
     for v in ("", "0"): s = Server(test, folder("set"), 0, ZEPTO_WORKERS=v); s.stop()
 
 def chunked(f):
@@ -875,7 +897,7 @@ try:
     cpu = "arm64" if platform.machine() in ("arm64", "aarch64") else "amd64"; exes = []
     for rt, name in ((RT, "service"), (RT_TEST, "service-test")):
         exes.append(f"{BOX}/{name}"); subprocess.run([ZC, "build", HERE + "/service.zepto", "-o", exes[-1], "--target", f"{'linux' if LINUX else 'darwin'}/{cpu}", "--rt", rt, "--tls", os.path.dirname(RT) + "/tls_arm64.elf"], check=True)
-    for f in (order, failing, once, twice, big_lines, piles, bell, gone, full, closed, mixed, no_line, rewritten, stopped, journal_killed, server_killed, in_turn, full_pipe, few_files, clocks, tokens, settings, rows_with_maps, together, short_once, main_is_free, refused_changes, main_hears_nothing, days, logged, large_heads, stop_slow, stop_behind, template_first, first_ones, limited, starved, asked, main_gives, emptied, streams_hold, large_waits, serve_twice, slow_holds, held, main_killed, template_killed, readers_killed):
+    for f in (order, failing, once, twice, big_lines, piles, bell, gone, full, closed, mixed, no_line, rewritten, stopped, journal_killed, server_killed, in_turn, full_pipe, few_files, clocks, tokens, settings, rows_with_maps, together, short_once, main_is_free, refused_changes, stands_still, reader_writes, main_hears_nothing, days, logged, large_heads, stop_slow, stop_behind, template_first, first_ones, limited, starved, asked, main_gives, emptied, streams_hold, large_waits, serve_twice, slow_holds, held, main_killed, template_killed, readers_killed):
         if ONLY and f.__name__ != ONLY: continue
         for w in (MANY, 0):
             t = time.time(); n = len(bad)

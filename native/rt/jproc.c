@@ -195,19 +195,23 @@ static void no_file_limit(void) { // the server has asked already, and says whic
 }
 
 Str *env_(Str *name);
+void flushOut(void);
 
 i64 workers_wanted(void) {
-    if (rec_on) return 0; // a recording holds what one process has asked the system for
+    static i64 wanted = -1; // the first answer holds: a recording can stop while the data is being read, and then nobody shares the tables
+    if (wanted >= 0) return wanted;
+    if (rec_on) return wanted = 0; // a recording holds what one process has asked the system for
     Str *v = env_(S("ZEPTO_WORKERS"));
     i64 n = 0;
     for (i64 i = 0; v && i < v->len; i++) {
         n = v->p[i] >= '0' && v->p[i] <= '9' ? n * 10 + v->p[i] - '0' : WORKERS_MOST + 1;
         if (n > WORKERS_MOST) {
+            flushOut();
             rt_err_str(rt_sprintf("ZEPTO_WORKERS=%s is not a number up to %d: write for example ZEPTO_WORKERS=4, or 0 for a service without other processes\n", v, (i64)WORKERS_MOST));
             sys_exit(2);
         }
     }
-    return n;
+    return wanted = n;
 }
 
 i64 rt_fork(void) {
@@ -441,6 +445,11 @@ void jproc_forget(void) {
 void jproc_not_mine(void) {
     if (P.pid) sys_close(P.bell);
     P.pid = 0; // the memory stays, for jproc_ends
+}
+
+void jproc_let_go(void) {
+    if (J) sys_munmap(J, sizeof(Shared));
+    J = 0;
 }
 
 void jproc_stop(void) {

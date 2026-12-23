@@ -104,9 +104,10 @@ static i64 hint; // where the search for a free page starts
 u64 rt_held, st_most_held;
 // Other processes count in the limit, too (workers.c). rt_others brings what they hold in rt_held up to date. more: what this one is about to
 // take; they see it from now on. rt_ask: they shall give back what they do not need, and it waits a moment until rt_held is down to
-// `enough`. 0: as much as there is.
+// `enough`. 0: as much as there is. True, only in main: there is so much room now. wish: so much was promised to it like that, and somebody else
+// was faster; now the others see the wish while it waits.
 void (*rt_others)(u64 more);
-void (*rt_ask)(u64 enough);
+bool (*rt_ask)(u64 enough, u64 wish);
 void (*rt_shrink)(void);
 extern bool rt_in_route;     // web.c: true while a route runs
 static bool saying;          // an error is being written or a change taken back: that may go beyond the limit
@@ -206,13 +207,14 @@ bool rt_reserve(bool on) { // gives what it was
 }
 
 // Is there room for so much more? Whoever takes it says so before looking at the others: of two at the same time none may get it, but never both.
-static u64 enough;
+static u64 enough, wanted;
+static bool promised; // rt_ask has found room, and nobody has looked yet whether it is still there
 static bool within(u64 bytes, u64 limit) {
     if (rt_others) rt_others(bytes);
-    if (rt_held + bytes <= limit) return true;
+    if (rt_held + bytes <= limit) return promised = false, true;
     if (rt_others) rt_others(0); // it takes nothing
-    u64 more = bytes + rt_limit / 64; // or the next one would have to ask again
-    enough = limit > more ? limit - more : 0;
+    wanted = bytes + rt_limit / 64; // or the next one would have to ask again
+    enough = limit > wanted ? limit - wanted : 0;
     return false;
 }
 
@@ -252,8 +254,8 @@ static bool below(const u64 *limit, u64 over, u64 bytes) { // for the tables
     for (int tried = 0;;) {
         if (within(bytes, *limit + *limit / 8 * over)) return true;
         if (rt_limit_look()) continue;
-        if (tried == 2) return false;
-        if (tried++ == 1) release();
+        if (tried > 1 && !promised) return false;
+        if (tried++) release();
         else if (!worn()) rt_gc();
     }
 }
@@ -334,6 +336,7 @@ static u8 *take(u64 n, int state, int cls, int kind, Arena **out, u64 *page) {
                     if (too_little() && (rt_shrink || rt_others)) release(); // before anything is refused, all give back what they do not need
                     if (too_little()) oom(true);
                 } else if (tried <= 1) release(), tried = 1;
+                else if (promised) release();
                 else oom(true);
                 tried++, k = -1;
                 continue;
@@ -402,6 +405,7 @@ static __attribute__((noinline)) void *large(u64 size, int kind) {
     if (!fits(n * PAGE)) {
         collect(size);
         if (!fits(n * PAGE)) release();
+        if (!fits(n * PAGE) && promised) release();
         if (!fits(n * PAGE)) oom(true);
     }
     a = new_arena(n); // a mapping of its own, given back when the block dies
@@ -1060,7 +1064,7 @@ static void release(void) {
         }
     store_release();
     if (rt_shrink) rt_shrink();
-    if (rt_ask) rt_ask(enough);
+    if (rt_ask) promised = rt_ask(enough, promised ? wanted : 0) && !promised; // the second time everybody sees the wish
 }
 
 static void drain(void) {

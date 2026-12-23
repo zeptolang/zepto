@@ -45,6 +45,7 @@ i64 rt_fork(void);             // 0 in the new process, or a negative errno
 bool two_sockets(i32 *s);      // two ends of one stream; no other program gets them
 void kill_it(i64 pid); // with signal 9; 0: nobody
 void signal_does(i64 sig, i64 what); // 0: what the system does by itself; 1: nothing
-void jproc_not_mine(void);     // in a process that is forked while there is one: lets go of it
+void jproc_not_mine(void);     // in a process that is forked while there is one: it is not its own. Only jproc_ends still works
+void jproc_let_go(void);       // not even that: its memory is gone here
 void jproc_ends(i64 i, i64 pid); // when this program has ended, however that happens, the journal process ends that one, too. i: below WORKERS_MOST; pid 0: nobody
 #endif

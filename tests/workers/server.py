@@ -615,7 +615,7 @@ def stop_slow(exe, test, w):
 
 def stop_behind(exe, test, w):
     """SIGTERM while main is in a route. Many requests for main have come before it, more than a socket between two processes takes: all of them get their answers, and what is told is there after the next start."""
-    s = Server(test, folder("sb"), w); s.add("one"); t = time.time(); s.ask("POST", "/clock/1?work=300", {}); work = int(300 * .6 / (time.time() - t)) + 1; n = 200; pad = "t" * (20000 if LINUX else 600); head = {"Content-Type": "application/json"}
+    s = Server(test, folder("sb"), w); s.add("one"); t = time.time(); s.ask("POST", "/clock/1?work=300", {}); work = int(300 * .6 / (time.time() - t)) + 1; n = 800 if LINUX else 200; pad = "t" * (20000 if LINUX else 600); head = {"Content-Type": "application/json"}
     first = s.conn(); cs = [s.conn() for _ in range(n)]; [s.ask("GET", "/n/1", None, c) for c in [first, *cs]]; first.request("POST", f"/clock/1?work={work}", "{}", head); time.sleep(.1)
     for i, c in enumerate(cs): c.request("POST", "/items", json.dumps({"key": f"k{i}", "text": pad}), head)
     time.sleep(.3); s.p.send_signal(signal.SIGTERM)
@@ -665,7 +665,7 @@ def days(exe, test, w):
 def template_first(exe, test, w):
     """The process that starts readers is killed, and then the program ends. Nobody is left over, also not in a long route, and the port is free."""
     if w < 2: return
-    deaf = ("sh", "-c", "trap '' CHLD; exec \"$@\"", "-") # who starts the program does not want to hear of its children: that holds for this one, too
+    deaf = (sys.executable, "-c", "import os, signal, sys; signal.signal(signal.SIGCHLD, signal.SIG_IGN); os.execv(sys.argv[1], sys.argv[1:])") # who starts the program does not want to hear of its children: that holds for this one, too
     for sig, busy, pre in ((signal.SIGTERM, False, ()), (signal.SIGKILL, False, ()), (signal.SIGKILL, True, ()), (signal.SIGTERM, False, deaf)):
         s = Server(test, folder("tf"), w, pre); s.add("one"); long = threading.Thread(target=lambda: at_once(1, lambda _: s.ask("POST", f"/clock/1?work={work}", {})))
         if pre: k = s.kids.pop(); os.kill(k, signal.SIGKILL); time.sleep(.3); check("ended by signal 9" in s.said(), "the log of a killed reader", s.said()); s.kids = s.family(w)

@@ -23,7 +23,7 @@ PY
 }
 try "a reader shows what is not on the disk yet" order view.c 'at = version_hold(reader, false);' 'at = version_hold(reader, true);'
 try "a reader goes on with the version of its first request" in_turn view.c '    at = version_hold(reader, false);
-' '    if (seen) return true;
+' '    if (seen) return;
     at = version_hold(reader, false);
 '
 try "a reader holds its version between the requests" held web.c 'if (worker_me) view_leave();' ''
@@ -98,7 +98,7 @@ try "the error stands before what the route has written" logged web.c '    run_e
     return err;'
 try "the day follows no rule" days misc.c '    clock_told(from * 1000, (from + len) * 1000 - 1);' '    (void)from, (void)len;'
 try "the journal process hears of a reader only when the template is dead" template_first workers.c 'SET(words[i].pid, pid), jproc_ends(i, pid); // before' 'SET(words[i].pid, pid); // before'
-try "the number of a process is read twice" template_first jproc.c 'kill_it(get(&J->ends[i]));' 'if (get(&J->ends[i])) sys_call(129, 37, J->ends[i], 9, 0, 0, 0, 0);'
+try "the number of a process is read twice" template_first jproc.c 'kill_it(get(&J->ends[i]));' 'if (get(&J->ends[i])) sys_call(101, 0, (i64)(i64[2]){0, 1000000}, 0, 0, 0, 0, 0), sys_call(129, 37, get(&J->ends[i]), 9, 0, 0, 0, 0);'
 try "who starts the program does not want to hear of its children" template_first workers.c 'signal_does(rt_os == 0 ? 17 : 20, 0);' ';'
 try "a reader without room for a copy of a row refuses the request itself" rows_with_maps gc.c '    main_instead();
     if (rt_held + ARENA_BYTES' '    if (rt_held + ARENA_BYTES'

@@ -494,7 +494,8 @@ def right(fns):
     env = {}; out = io.StringIO(); old = sys.getrecursionlimit()
     try: code = compile(python(fns), "program", "exec")
     except SyntaxError: return None
-    child = subprocess.run([sys.executable, "-I", "-c", "import sys; exec(compile(sys.stdin.read(), 'program', 'exec'))"], input=python(fns) + "\nmain()\n", capture_output=True, text=True)
+    try: child = subprocess.run([sys.executable, "-I", "-c", "import sys; exec(compile(sys.stdin.read(), 'program', 'exec'))"], input=python(fns) + "\nmain()\n", capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired: return None  # a program that is made shorter may run without end
     return child.stdout if child.returncode == 0 else ("!" + child.stderr[-300:] if "Discard" not in child.stderr else None)
 
 class Tool:

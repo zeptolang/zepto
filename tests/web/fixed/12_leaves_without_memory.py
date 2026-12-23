@@ -1,7 +1,7 @@
 """A route that ends early (its client leaves an event stream, a password has to be hashed first, too many passwords wait) allocates
 nothing once its frame is gone, nor does the server when a hash is done: with full memory that ended the whole service. The runtime of
 tests/test_runtime.sh (ZEPTO_TEST_RT) ends it always then, so each way is needed only once."""
-import os, socket, subprocess, sys, tempfile, time
+import errno, os, socket, subprocess, sys, tempfile, time
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from hunt_lib import Checks, hooks
@@ -16,7 +16,11 @@ fn main() { serve(port=int(args()[0]), data=args()[1]) }
 
 
 def left(s, request):
-    k = socket.create_connection(("127.0.0.1", s.port), timeout=20)
+    for again in range(100):  # with some hundred connections at once a busy Mac has no port for the next one for a moment
+        try: k = socket.create_connection(("127.0.0.1", s.port), timeout=20); break
+        except OSError as e:
+            if e.errno != errno.EADDRNOTAVAIL or again == 99: raise
+            time.sleep(0.05)
     k.sendall(request)
     return k
 

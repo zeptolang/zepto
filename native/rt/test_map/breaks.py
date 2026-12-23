@@ -44,6 +44,8 @@ BREAKS = [  # what is wrong then, the text, its replacement
     ('nans in one place', 'hash_word(++nans)', 'hash_word(1)'),
     ('difference is intersection', 'return pick(s, o, false); }\nMap *set_symmetric', 'return pick(s, o, true); }\nMap *set_symmetric'),
     ('issubset looks the wrong way', 'return set_issubset(o, s); }', 'return set_issubset(s, o); }'),
+    ('spread changes the map before it has the memory', '    u32 *idx = size ? rt_alloc(size * 4, ATOMIC) : 0;\n    memcpy(bits, dead, (n + 63) / 64 * 8);\n    for (i64 i = 0, from = 0; i < n; i++)\n        if (!(dead[i >> 6] >> (i & 63) & 1)) memcpy(&es[i << m->pair], entry(m, from++), 8 << m->pair);\n    m->es = es, m->dead = bits, m->n = m->cap = n, m->last = NONE;\n    m->idx = idx, m->isize = size;\n    fill_index(m);\n}\n\n',
+     '    memcpy(bits, dead, (n + 63) / 64 * 8);\n    for (i64 i = 0, from = 0; i < n; i++)\n        if (!(dead[i >> 6] >> (i & 63) & 1)) memcpy(&es[i << m->pair], entry(m, from++), 8 << m->pair);\n    m->es = es, m->dead = bits, m->n = m->cap = n, m->last = NONE, m->isize = 0;\n    reindex(m);\n}\n\n'),
 ]
 src_scan = 'i64 cap = m->cap ? m->cap * 2 : 4;\n    u64 *es = rt_alloc(cap * 8 << m->pair, m->kkind && (!m->pair || m->vkind))'
 def run(a):

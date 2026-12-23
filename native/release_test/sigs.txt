@@ -288,6 +288,7 @@ parts_back	i64	ptr,i64,i64	nounwind
 parts_drop	void	ptr	nounwind
 parts_keep	ptr	ptr	nofree norecurse nosync nounwind willreturn memory(argmem: readwrite)
 parts_of	ptr	ptr,i64,ptr	nounwind
+parts_ready	void	ptr,i64,i64	nounwind
 parts_roots	void	ptr	nounwind
 parts_share	ptr	ptr,ptr	nounwind
 play_again	i1		nounwind

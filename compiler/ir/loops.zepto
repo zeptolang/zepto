@@ -8,8 +8,8 @@
 #     slow:  the loop as it is
 #
 # A loop may also call something in some of its rounds, or have a loop inside that not every round comes to. The copy has only
-# the other rounds: where a call would come, the round begins again with everything in it, and a little later come the tests
-# again, unless the calls come too often (see rare and put). Only release builds have such copies: LLVM keeps what the loop
+# the other rounds: where a call would come, the round begins again in the loop as it is, and after some rounds with a call
+# come the tests again (see rare and put). Only release builds have such copies: LLVM keeps what the loop
 # reads of its lists in registers then, and that pays for the tests; the own back end does not (a loop of three rounds with
 # calls took 18 % more).
 #
@@ -29,10 +29,9 @@ let lp_most_ins = 300  # longer loops stay as they are
 let lp_most_fn = 8000  # and all loops of longer functions: what comes after this takes more than twice as long for twice as much
 let lp_quiet = {"strEq", "strCmp"}  # calls that change nothing and take no memory
 let lp_no_effect = {"bound", "br", "fbr", "jmp"}  # without a result; what else has none is there for what it does
-let lp_again = 5  # rounds: a copy that has done as many has earned its tests
-let lp_pause = 4  # rounds: the first pause after one that has not
+let lp_again = 3  # rounds, and one more for each list: a copy that has done as many has earned its tests
+let lp_least = 8  # rounds: with fewer left the tests of a loop with calls and more than two lists cannot pay
 let lp_never = 1 << 62
-let lp_give_up = 16  # rounds: after such a pause the tests do not come again
 let lp_most_calls = 64  # instructions of a loop with calls: in longer ones the checks are a small part, and LLVM needs time for each copy
 let lp_wrong_index = 987654321
 
@@ -779,6 +778,9 @@ struct LpLoop {
                 size += len(b.ins)
             }
             if size > lp_most_calls { return false }
+            for bi in range(self.head, self.end) {  # escape.zepto wants to see an array in the frame in one place only
+                if any([i.op == "frame" for i in self.f.blocks[bi].ins]) { self.leave.add(bi) }
+            }
             let leads: {int} = set()  # to a block of leave
             for bi in range(self.end - 1, self.head - 1, -1) {
                 let b = self.f.blocks[bi].ins
@@ -1265,15 +1267,13 @@ struct LpLoop {
     #
     #     tests:  as before; a failed one goes to slow
     #     copy:   goes to back where it would come to a block of leave
-    #     back:   wait = 1 if the copy has done lp_again rounds since the tests, else twice what it was the last time
-    #     rounds: the loop as it is, once more, for the next wait rounds (see rounds); then the tests
-    #     slow:   the loop as it is
-    #
-    # A loop with another one inside is not written once more; its rounds are long anyway:
-    #
+    #     back:   wait = 0 if the copy has done enough rounds since the tests (lp_again), else about twice what it was the last time
     #     slow:   wait = never
-    #     the loop as it is, where each round that comes to a block of leave counts wait down; after the one that makes it 0
-    #     come the tests
+    #     the loop as it is; where a round comes out of the blocks of leave, it counts wait down, and when it is below 0,
+    #     the rest of the round is a copy that ends at the tests (see rest)
+    #
+    # So the calls are still written once only (LLVM puts a function that is called from one place into its caller), and a
+    # round without them has nothing to count.
     fn put(self, everywhere: [int]) {
         if len(self.leave) == 0 {
             self.put_tests()
@@ -1285,116 +1285,125 @@ struct LpLoop {
         self.back = tests + 1
         self.next_id += 2
         let wait = self.fresh()
-        let pause = self.fresh()  # what wait was at the start
-        self.pre.ins.append(Ins("const", pause, imm=lp_pause // 2, line=self.line, file=self.file))
+        let pause = self.fresh()  # one more than wait was at the start
+        self.pre.ins.append(Ins("const", pause, imm=max(2, 2 * self.lists()), line=self.line, file=self.file))
         self.pre.ins.append(Ins("jmp", t=tests, line=self.line, file=self.file))
         self.cur = IrBlock(tests)
         self.blocks.append(self.cur)
-        let v = self.ivs[0]
+        let k = self.clock()
+        let v = self.ivs[k]
         let first = self.emit(Ins("mov", self.fresh(), v.r))
+        if self.lists() > 2 { self.enough(k) }
         self.put_tests()
         self.copy_loop(everywhere)
         self.cur = IrBlock(self.back)
         self.blocks.append(self.cur)
-        let far = self.op("sub", if v.up { v.r } else { first }, if v.up { first } else { v.r })
-        let many = self.emit(Ins("set", self.fresh(), far, imm=lp_again, cond=5))
+        let far = self.op("sub", v.r, first)
+        let many = self.emit(Ins("set", self.fresh(), far, self.steps(v, lp_again + self.lists()), cond=if v.up { 5 } else { 3 }))
         let twice = self.op("add", pause, pause)
         let but_one = self.op("sub", twice, self.konst(1))
         self.emit(Ins("mov", pause, self.op("sub", twice, self.op("mul", many, but_one))))
-        self.emit(Ins("mov", wait, pause))
-        if self.is_flat() {
-            self.emit(Ins("jmp", t=self.next_id))
-            self.rounds(everywhere, wait, pause, tests)
-            self.goes(self.slow, self.head)
-            return
-        }
-        let enter = self.next_id
-        let turn = enter + 1
-        self.next_id += 2
-        let over = self.fresh()  # 1 if wait is 0
-        self.emit(Ins("jmp", t=enter))
-        self.goes(self.slow, enter).ins.insert(0, Ins("const", wait, imm=lp_never, line=self.line, file=self.file))
-        self.goes(enter, self.head)
-        self.count_down(wait, over)
-        let last = self.f.blocks[self.end - 1].ins
-        let jump = last.pop()
-        last.append(Ins("br", a=over, cond=1, t=tests, e=turn, line=jump.line, file=jump.file))
-        self.behind.append((self.end, IrBlock(turn, [jump])))  # a block that only jumps back: compiler/native/tidy.zepto looks for that
+        self.emit(Ins("sub", wait, pause, imm=1))
+        self.emit(Ins("jmp", t=self.head))
+        self.goes(self.slow, self.head).ins.insert(0, Ins("const", wait, imm=lp_never, line=self.line, file=self.file))
+        self.rest(everywhere, wait, tests)
     }
 
-    # is_flat tells whether the loop has no loop inside.
-    fn is_flat(self) -> bool {
-        for bi in range(self.head, self.end) {
-            if any([t <= bi for t in self.inner(self.f.blocks[bi].ins[-1])]) { return false }
-        }
-        return true
+    # lists is how many lengths the tests compare with.
+    fn lists(self) -> int {
+        return len({lp_key(p.limit) for p in self.proofs})
     }
 
-    # rounds writes the loop as it is once more, for wait rounds. So the loop itself has nothing to count: with calls in most
-    # rounds the program soon stays there, for as long as it runs, and one instruction more would be 5 % of a short round.
-    fn rounds(self, everywhere: [int], wait: int, pause: int, tests: int) {
-        let first = self.next_id
-        let turn = first + self.end - self.head
-        let after = turn + 1
-        self.next_id = after + 1
-        let name = self.new_names(everywhere)
-        let place = (t: int) => {
-            if t < self.head or t >= self.end { return t }
-            return if t == self.head { turn } else { first + t - self.head }
+    # clock is the counter that tells how many rounds the copy has done: one with a step that is a number, or else has been tested.
+    fn clock(self) -> int {
+        for k, v in enumerate(self.ivs) {
+            if lp_is_const(v.step) { return k }
         }
+        for k, v in enumerate(self.ivs) {
+            if len(self.rests_on(v.step.deps) - self.need) == 0 { return k }
+        }
+        return 0
+    }
+
+    # steps is how far n rounds move the counter v.
+    fn steps(self, v: LpIv, n: int) -> int {
+        if lp_is_const(v.step) { return self.konst(n * v.step.t.get(0, 0)) }
+        return self.op("mul", self.put_sum(v.step), self.konst(n))
+    }
+
+    # enough tests that lp_least rounds are left, if the head of the loop compares the counter k with something known. It comes
+    # before all other tests, so these numbers may be of any size; a wrong answer costs time and nothing else.
+    fn enough(self, k: int) {
+        let v = self.ivs[k]
+        if not lp_is_const(v.step) { return }
+        for to in self.inner(self.f.blocks[self.head].ins[-1]) {
+            for last in self.direct(k, self.at.get(to, set()), v.up) {
+                if len(self.rests_on(last.deps) - self.need) > 0 { continue }
+                let left = self.op("sub", self.put_sum(last), v.r)
+                self.test(if v.up { 5 } else { 3 }, left, self.steps(v, lp_least - 1))
+                return
+            }
+        }
+    }
+
+    # rest writes what comes behind the blocks of leave once more, up to the end of the round; after it come the tests.
+    fn rest(self, everywhere: [int], wait: int, tests: int) {
+        let ways: {int: int} = {}  # a block of fast (or the head) -> the block that counts before it
         for bi in range(self.head, self.end) {
-            let nb = IrBlock(first + bi - self.head)
+            if bi in self.fast { continue }
+            let j = self.f.blocks[bi].ins[-1]
+            for to in [j.t, j.e] {
+                if to not in self.fast or to in ways { continue }
+                ways[to] = self.next_id
+                self.next_id += 1
+            }
+            j.t = ways.get(j.t, j.t)
+            j.e = ways.get(j.e, j.e)
+        }
+        let again: {int: int} = {self.head: tests}  # a block of fast -> its copy
+        for bi in range(self.head + 1, self.end) {
+            if bi not in self.fast or bi not in ways and bi not in again { continue }
+            for x in [bi] + self.inner(self.f.blocks[bi].ins[-1]) {
+                if x not in self.fast or x in again { continue }
+                again[x] = self.next_id
+                self.next_id += 1
+            }
+        }
+        for bi, id in again.items() {
+            if bi == self.head { continue }
+            let nb = IrBlock(id)
+            let name = self.own_names(self.f.blocks[bi], everywhere)
             for i in self.f.blocks[bi].ins {
                 let c = copy_ins(i)
-                c.dst = name(c.dst)
+                c.a = name.get(c.a, c.a)
+                c.b = name.get(c.b, c.b)
+                c.c = name.get(c.c, c.c)
+                c.args = [name.get(x, x) for x in c.args]
+                c.dst = name.get(c.dst, c.dst)
                 if c.dst == i.dst and c.dst != -1 { self.defs[c.dst] += 1 }
-                c.a = name(c.a)
-                c.b = name(c.b)
-                c.c = name(c.c)
-                c.args = [name(r) for r in c.args]
-                c.t = place(c.t)
-                c.e = place(c.e)
+                c.t = again.get(c.t, c.t)
+                c.e = again.get(c.e, c.e)
                 nb.ins.append(c)
             }
-            self.blocks.append(nb)
+            self.behind.append((self.end, nb))
         }
-        self.cur = IrBlock(turn)
-        self.blocks.append(self.cur)
-        self.emit(Ins("sub", wait, wait, imm=1))
-        self.emit(Ins("br", a=self.emit(Ins("set", self.fresh(), wait, imm=0, cond=4)), cond=1, t=first, e=after))
-        self.cur = IrBlock(after)
-        self.blocks.append(self.cur)
-        self.emit(Ins("br", a=self.emit(Ins("set", self.fresh(), pause, imm=lp_give_up, cond=2)), cond=1, t=tests, e=self.head))
+        for to, id in ways.items() {
+            self.cur = IrBlock(id)
+            self.emit(Ins("sub", wait, wait, imm=1))
+            self.emit(Ins("br", a=self.emit(Ins("set", self.fresh(), wait, imm=0, cond=2)), cond=1, t=again[to], e=to))
+            self.behind.append((self.end, self.cur))
+        }
     }
 
-    # count_down makes the loop as it is count the rounds that come to a block of leave, on the way there.
-    fn count_down(self, wait: int, over: int) {
-        let counts = (j: Ins) => [Ins("sub", wait, wait, imm=1, line=j.line, file=j.file), Ins("set", over, wait, imm=0, cond=3, line=j.line, file=j.file)]
-        let ways: {int: int} = {}  # block of leave -> the block that counts before it
-        for bi in range(self.head, self.end) {
-            if bi not in self.fast { continue }
-            let b = self.f.blocks[bi].ins
-            let j = b[-1]
-            if j.op == "jmp" {  # stays the last one: the block may be the one before a loop inside
-                if j.t in self.leave {
-                    b.pop()
-                    b.extend(counts(j) + [j])
-                }
-                continue
-            }
-            for to in self.inner(j) {
-                if to not in self.leave { continue }
-                if to not in ways {
-                    ways[to] = self.next_id
-                    self.next_id += 1
-                    self.behind.append((to, IrBlock(ways[to], counts(j) + [Ins("jmp", t=to, line=j.line, file=j.file)])))
-                }
-                if j.t == to { j.t = ways[to] }
-                if j.e == to { j.e = ways[to] }
+    # own_names gives new names to the registers that only this block knows.
+    fn own_names(self, b: IrBlock, everywhere: [int]) -> {int: int} {
+        let here: {int: int} = {}
+        for i in b.ins {
+            for r in ins_uses(i) + [i.dst] {
+                if r != -1 { here[r] = here.get(r, 0) + 1 }
             }
         }
-        let head = self.f.blocks[self.head].ins
-        head.insert(0, Ins("const", over, imm=0, line=head[0].line, file=head[0].file))
+        return {r: new_reg(self.f, self.f.cls[r]) for r, n in here.items() if n == everywhere[r]}
     }
 }
 

@@ -344,6 +344,84 @@ fn new_row(g: [[int]], b: [int], k: int, at: int) -> int {
     return t
 }
 
+fn strides(xs: [int], ys: [int], st: int) -> int {  # long steps; what comes behind the call uses what came before it
+    let t = 0
+    let i = 0
+    while i < len(xs) {
+        let x = xs[i]
+        if x > 12 { t += say("p", x + i) }
+        ys[i] += x
+        t = (t * 3 + ys[i]) % 1000003
+        i += st
+    }
+    return t
+}
+
+fn strides_down(xs: [int], n: int) -> int {
+    let t = 0
+    let i = n - 1
+    while i >= 0 {
+        let x = xs[i]
+        if x > 11 { shrink(xs) }
+        t = (t * 3 + x) % 1000003
+        i -= 3
+    }
+    return t
+}
+
+fn texts(xs: [int]) -> int {  # the text of the rare round is built from an array in the frame
+    let t = 0
+    for i in range(len(xs)) {
+        if xs[i] == 7 { t += len(f"<{i}:{t}>") }
+        t += xs[i]
+    }
+    return t
+}
+
+fn one_caller(xs: [int], at: int, out: [int]) -> int {  # is put into its caller
+    let x = xs[at]
+    if x == 3 {
+        out.append(at)
+        return len(out)
+    }
+    if x == 5 { xs[at] = 4 }
+    if x == 8 { return xs[at + 1] }
+    return x
+}
+
+fn helper(xs: [int]) -> int {
+    let out: [int] = []
+    let t = 0
+    for i in range(len(xs)) {
+        if xs[i] > 2 { t += one_caller(xs, i, out) }
+        t = (t * 3 + xs[i]) % 1000003
+    }
+    return t + len(out) * 10000000
+}
+
+fn words(ks: [str], xs: [int]) -> int {  # compares texts behind the call
+    let t = 0
+    for i in range(len(xs)) {
+        if xs[i] == 4 { t += say("w", i) }
+        if ks[i] < "k4" { t += i * 3 }
+    }
+    return t
+}
+
+fn many_lists(g: [[int]], xs: [int], from: int, to: int) -> int {  # few rounds, and more to test than that is worth
+    let t = 0
+    for i in range(from, to) {
+        let x = xs[i]
+        if x > 3 { t += g[0][i] + g[1][i] * 3 } else { other_row(g, xs, i) }
+        t += x
+    }
+    return t
+}
+
+fn other_row(g: [[int]], xs: [int], i: int) {
+    g[i % 2] = xs[:len(xs) - i % 5]
+}
+
 fn some(n: int, a: int, m: int) -> [int] {
     return [(i * a + 1) % m for i in range(n)]
 }
@@ -403,6 +481,18 @@ fn main() {
             let rs = [some(k % 7 + 1, a + k, 53) for k in range(n)]
             attempt("inner calls", ws, () => str(inner_calls(rs, 3)) + str(rs))
             attempt("store or call", ws, () => str(store_or_call(ys, ws)))
+            for st in [1, 2, 5, 11] {
+                attempt("strides", ws, () => str(strides(ys, ws, st)))
+            }
+            let us = some(n, a, m)
+            attempt("strides down", us, () => str(strides_down(us, n)))
+            attempt("texts", us, () => str(texts(us)))
+            attempt("helper", us, () => str(helper(us)))
+            attempt("words", us, () => str(words([f"k{x % 10}" for x in us], us)))
+            for k in [3, 9, 40] {
+                let hs = [some(n + k % 2, k, 13), some(n, k + 1, 13), some(n, k + 2, 13), some(n, k + 3, 13)]
+                attempt("many lists", us, () => str(many_lists(hs, us, 2, k)) + str(hs))
+            }
             let zs = some(n + 5, a + 1, m)
             attempt("both", zs, () => str(both(ys, zs)))
         }

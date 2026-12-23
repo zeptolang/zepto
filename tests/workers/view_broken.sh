@@ -14,7 +14,7 @@ runs() { # RUNTIME FOLDER PORT: 0: nothing is found; 1: something is; 124: the t
     for a in moving waits; do timeout 300 python3 tests/workers/same.py "$zc" "$2/plain.elf" --only $a --jobs 1 > "$2/out" 2>&1 || return $?; done # the other runtime collects so often that these show nothing
     "$zc" build tests/memory/model -o "$2/model" --rt "$1" --tls native/rt/tls_arm64.elf || exit 1
     for a in "0 1-2" "25 3-4"; do STRESS=${a% *} timeout 300 python3 tests/memory/model.py "$2/model" --seeds "${a#* }" --steps 400 --wait 30 --port "$3" --dir "$2" > "$2/out" 2>&1 || return $?; done
-    for a in failing once twice; do timeout 150 python3 tests/workers/server.py "$zc" "$1" "$1" --only $a --rounds 1 > "$2/out" 2>&1 || return $?; done
+    for a in failing once twice no_line; do timeout 150 python3 tests/workers/server.py "$zc" "$1" "$1" --only $a --rounds 1 > "$2/out" 2>&1 || return $?; done
     timeout 900 python3 tests/memory/model.py "$2/model" --seeds 1-3 --steps 14 --wait 30 --port "$3" --dir "$2" --each > "$2/out" 2>&1
 }
 if [ "$2" = one ]; then # FOLDER NUMBER: one of the mistakes
@@ -155,6 +155,7 @@ try "what main has changed after serve() waits for the next disk" journal.c '   
 try "the lines of the folder before count for one without a file" journal.c 'journal.moved = journal.anew = false' 'journal.anew = false'
 try "the journal process takes lines for a folder without a file" jproc.c '    P.pid = 0, P.file = 0;' '    P.pid = 0;'
 try "a folder without a file is as good as none" journal.c '        if (journal.fd < 0) journal.open = true;' '        if (journal.fd < -1) journal.open = true;'
+try "an error while a line is written leaves the next version half done" journal.c '    if (!view_on) return put_line(l);' '    if (view_on || !view_on) return put_line(l);'
 try "a long value that goes is not given back" view.c 'if (b && !(new && new[c] == old[c])) commit_drop(b, *b);' '(void)b, (void)new;'
 try "a long value that stays goes with the old row" view.c 'if (b && !(new && new[c] == old[c])) commit_drop(b, *b);' 'if (b) commit_drop(b, *b), (void)new;'
 try "a long value stays when the new one only equals it" view.c 'return d->kind == K_STR && rt_eq(' 'return rt_eq('

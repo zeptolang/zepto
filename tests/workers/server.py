@@ -214,6 +214,24 @@ def big_lines(exe, test, w):
     want = {int(x[1]): z for x, z in zip(a, sizes)}; got = lambda: {i: int(s.ask("GET", f"/len/{i}")[1]) for i in want}
     check(got() == want, f"{w}: big rows"); s.stop(); s = Server(exe, d, w); check(got() == want, f"{w}: big rows after a restart"); s.stop()
 
+def no_line(exe, test, w):
+    """Every seventh change is not stored, because memory or the disk is full at that moment: nobody sees anything of it, and it can be made again."""
+    d = folder("line"); s = Server(test, d, w, ZEPTO_TEST_LINE=7, ZEPTO_TEST_PASS=1); end = time.time() + ROUNDS ** .5
+    def one(k):
+        c = s.conn(); mine = {}; lost = [0, 0]; i = 0
+        while time.time() < end or i < 60:
+            i += 1; key = f"k{k}-{i}"
+            while (a := s.ask("POST", "/items", {"key": key, "text": "t"}, c))[0] != 201: assert a[0] == 500, a; lost[0] += 1
+            id = a[1]; n = 0
+            for _ in range(5):
+                a = s.ask("POST", f"/bump/{id}", {}, c); assert a[0] == 500 or a == (200, str(n + 1)), (a, n); n += a[0] == 200; lost[1] += a[0] != 200
+                a = s.ask("GET", f"/n/{id}", None, c); assert a == (200, str(n)), (a, n)
+            mine[key] = n
+        return mine, lost
+    a = at_once(8, one); check(all(isinstance(x, tuple) for x in a), f"{w}: clients", [x for x in a if not isinstance(x, tuple)][:1])
+    all_ = {k: n for x in a if isinstance(x, tuple) for k, n in x[0].items()}; lost = [sum(x[1][i] for x in a if isinstance(x, tuple)) for i in (0, 1)]; now = s.items(); check(now == all_ and min(lost) > 20, f"{w}: the rows", len(now), len(all_), lost)
+    s.stop(); s = Server(exe, d, w); now = s.items(); check(now == all_, f"{w}: the rows after a new start", len(now), len(all_)); s.stop(); return f"{len(all_)} rows, {lost} changes were not stored"
+
 def rewritten(exe, test, w):
     """The file is written anew under load, three times (however slow the disk is), and the server is killed at some moment."""
     d = folder("re"); s = Server(exe, d, w); s.add("one"); most = 0; anew = 0; size = 0; end = time.time() + 90; c = [s.conn() for _ in range(64)]; done = [0]; go = lambda: anew < 3 and time.time() < end
@@ -630,7 +648,7 @@ try:
     cpu = "arm64" if platform.machine() in ("arm64", "aarch64") else "amd64"; exes = []
     for rt, name in ((RT, "service"), (RT_TEST, "service-test")):
         exes.append(f"{BOX}/{name}"); subprocess.run([ZC, "build", HERE + "/service.zepto", "-o", exes[-1], "--target", f"{'linux' if LINUX else 'darwin'}/{cpu}", "--rt", rt, "--tls", os.path.dirname(RT) + "/tls_arm64.elf"], check=True)
-    for f in (order, failing, once, twice, big_lines, piles, bell, gone, full, closed, mixed, rewritten, stopped, journal_killed, server_killed, in_turn, clocks, tokens, stop_slow, first_ones, limited, asked, main_gives, emptied, streams_hold, large_waits, serve_twice, slow_holds, held, main_killed, template_killed, readers_killed):
+    for f in (order, failing, once, twice, big_lines, piles, bell, gone, full, closed, mixed, no_line, rewritten, stopped, journal_killed, server_killed, in_turn, clocks, tokens, stop_slow, first_ones, limited, asked, main_gives, emptied, streams_hold, large_waits, serve_twice, slow_holds, held, main_killed, template_killed, readers_killed):
         if ONLY and f.__name__ != ONLY: continue
         for w in (MANY, 0):
             t = time.time(); n = len(bad)

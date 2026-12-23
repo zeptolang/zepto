@@ -1077,11 +1077,27 @@ static bool repair(void) {
 
 void journal_end(JournalLine *l) { buf_c(&l->b, "]\n"); }
 
+#ifdef ZEPTO_RUNTIME_TESTS
+// ZEPTO_TEST_LINE=N: something is wrong with every N-th line, by turns: no memory before it is written, a full disk, and no memory to say so.
+static i64 test_line(void) {
+    static i64 calls, n = -1;
+    if (n < 0) {
+        Str *v = test_switch(S("ZEPTO_TEST_LINE"));
+        n = v ? strToInt(v) : 0;
+    }
+    return n && ++calls % n == 0 ? calls / n % 3 + 1 : 0;
+}
+#else
+static i64 test_line(void) { return 0; }
+#endif
+
 static i64 put_line(JournalLine *l) {
+    i64 wrong = test_line();
+    if (wrong == 1) fail(S("out of memory"));
     // An fsync that fails here is not reported again to data_sync, so none is tried while lines of others wait for theirs.
     if (journal.broken && (journal.done != journal.seq || !repair())) return -2;
     if (rec_run) rec_wrote(l->b.p, l->b.n);
-    i64 r = jproc_put(l->b.p, l->b.n);
+    i64 r = wrong ? -28 : jproc_put(l->b.p, l->b.n);
     if (r == E_LOST) return -2;
     if (r == E_GONE) {
         if (journal.moved && !cut_file(journal.size)) return -2;
@@ -1090,6 +1106,7 @@ static i64 put_line(JournalLine *l) {
     } else if (r == 0) journal.moved = true, journal.given = journal.seq + 1;
     if (r < 0) {
         cut_file(journal.size); // before a text is made: there may be no memory for it
+        if (wrong == 3) fail(S("out of memory"));
         Str *e = path_error("write", journal.path, r);
         bool arena = rt_arena_on;
         rt_arena_on = false;

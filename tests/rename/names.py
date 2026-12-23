@@ -35,6 +35,7 @@ def hot():
         if os.path.basename(f) in ("html_entities.zepto", "dump.zepto", "regex.zepto"): continue
         for t in texts(read(f)):
             add("text in " + os.path.relpath(f, ROOT), [t] + (t.split() if re.fullmatch(r"[A-Za-z0-9_ \n]+", t) and len(t.split()) > 4 and "." not in t and t.lower() == t and len(max(t.split(), key=len)) < 25 and "_" in t else []))
+            if "{" in t: add("put together in " + os.path.relpath(f, ROOT), [re.sub(r"\{[^{}]*\}", n, t) for n in "012"])  # f"arg{i}"
             m = re.match(r"(%s)[ .({]" % NAME, t)
             if m and len(t) < 14: add("start of a text in " + os.path.relpath(f, ROOT), [m[1]])
     return out
@@ -65,10 +66,11 @@ def hidden_plain():  # what a name in a program may mean without being declared 
     return out + re.findall(r"(?m)^(?:struct|fn|enum) (%s)" % NAME, hidden) + "JNull JBool JInt JFloat JStr JList JMap Events pi inf min_int".split()
 
 
-def first():  # the names with the most meaning: those above, and the words that bring hidden code into a program
+def first():  # the names with the most meaning: those above, the words that bring hidden code into a program, and names with a number
     prog = read(ROOT + "/compiler/front/program.zepto")
     words = [w for l in re.findall(r"uses\(prog, \[([^\]]*)\]", prog) for w in re.findall(r'"(%s)"' % NAME, l)]
-    return sorted(set(hidden_plain() + words + "__fetch __fake_fetch __cookie __set_cookie Html body main_ route table test self_ none_ true_".split()))
+    numbered = [n for n, why in hot().items() if why.startswith("put together") and n.endswith("0") and len(n) > 2]
+    return sorted(set(hidden_plain() + words + numbered + "__fetch __fake_fetch __cookie __set_cookie Html body main_ route table test self_ none_ true_".split()))
 
 
 if __name__ == "__main__":

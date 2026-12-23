@@ -778,13 +778,13 @@ struct NG {
                 return (fix_zero(v!), 1)
             }
             Ident(p, name) => {
-                if name == "pi" and self.sym_at(p, name) == none { return (pi, 1) }
+                if name == "pi" and self.c.is_lang(p, name) { return (pi, 1) }
             }
             Call(_, callee, _, _) => {
                 match callee {
                     Ident(fp, fname) => {
                         let argv = self.argv(e)
-                        if fname == "float" and self.sym_at(fp, fname) == none and len(argv) == 1 and is_float {
+                        if fname == "float" and self.c.is_lang(fp, fname) and len(argv) == 1 and is_float {
                             let x = argv[0]
                             let xt = self.vty(x)
                             if xt.k == KInt {
@@ -940,7 +940,7 @@ struct NG {
         let s = self.sym_at(p, name)
         if expr_key(e) in self.c.fn_values and s == none { return alt_value(self, e, t) }
         if s == none {
-            if name == "inf" { return NVal(self.fconst(inf), t) }
+            if name == "inf" and self.c.is_lang(p, name) { return NVal(self.fconst(inf), t) }
             let v = variant_named(self, name, t)
             if v != none and len(v.fields) == 0 { return NVal(variant_obj(self, v!), t) }
             let tb = table_ident_inner(self, e)

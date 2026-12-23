@@ -243,6 +243,15 @@ struct Checker {
         return s
     }
 
+    # is_lang tells whether `name` at p, already checked, is that of the language: of the names in the program with the same
+    # text none is meant there. Whoever asks for a built-in function, `pi` or `inf` asks here and not for the text alone.
+    fn is_lang(self, p: Pos, name: str) -> bool {
+        let s = self.ident_syms.get(pos_key(p))
+        if s != none and s.name == name { return false }
+        if p.file < 0 and p.line > 0 { return true }  # hidden code; what the compiler makes itself has line 0
+        return not (name in self.variants or name in self.types or name in self.aliases)
+    }
+
     fn lookup(self, name: str) -> Sym? {
         for i in range(len(self.scopes) - 1, 0, -1) {
             let s = self.scopes[i].get(name)
@@ -825,7 +834,7 @@ struct Checker {
     # gone tells fail(...) and exit(...), unless the program has a function of that name.
     fn gone(self, e: Expr) -> bool {
         return match e {
-            Call(_, Ident(_, name), _, _) => (name == "fail" or name == "exit") and self.lookup(name) == none
+            Call(_, Ident(p, name), _, _) => (name == "fail" or name == "exit") and self.lookup(name) == none and self.is_lang(p, name)
             _ => false
         }
     }

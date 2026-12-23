@@ -81,8 +81,7 @@ struct Scan {
                 let b = info.builtin
                 match callee {
                     Ident(fp, name) => {
-                        let s = self.c.ident_syms.get(pos_key(fp))
-                        if runs and (s == none or s.name != name) {
+                        if runs and self.c.is_lang(fp, name) {
                             if name in ["print", "eprint", "str"] {
                                 for a in args {
                                     self.printed(a)

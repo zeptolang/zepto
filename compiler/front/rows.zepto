@@ -271,7 +271,7 @@ fn changes_plainly(c: Checker, code: fn(Walk), s: Sym?) -> bool {
                 }
             }
             Call(p, Ident(fp, name), args, _) => {
-                yes = yes or c.ident_syms.get(pos_key(fp)) == none and name.startswith("heap") and len(args) > 0 and same_sym(root_sym(c, args[0]), s)
+                yes = yes or name.startswith("heap") and is_builtin(name) and c.is_lang(fp, name) and len(args) > 0 and same_sym(root_sym(c, args[0]), s)
             }
             _ => {}
         }
@@ -507,7 +507,7 @@ fn rules_unchecked(c: Checker) {
         }
     }
     let is_parse_json = (e: Expr) => match e {
-        Call(_, Ident(fp, "parse_json"), _, _) => c.ident_syms.get(pos_key(fp)) == none
+        Call(_, Ident(fp, "parse_json"), _, _) => c.is_lang(fp, "parse_json")
         _ => false
     }
     let w = Walk((s: Stmt) => {
@@ -622,8 +622,7 @@ fn looks_only(c: Checker, code: fn(Walk), s: Sym, method: fn(FnDecl) -> bool, re
                         }
                     }
                     Ident(fp, name) => {
-                        let sym = c.ident_syms.get(pos_key(fp))
-                        let builtin = (sym == none or sym.name != name) and is_builtin(name)
+                        let builtin = is_builtin(name) and c.is_lang(fp, name)
                         if builtin and plain and not name.startswith("heap") {
                             for a in args + [n.x for n in named] {
                                 mark(a)
@@ -736,9 +735,8 @@ fn local_fns(c: Checker, code: fn(Walk)) -> LocalFns {
                         name == "sort" and t != none and prune(t).k == KList
                     }
                     Ident(fp, name) => {
-                        let s = c.ident_syms.get(pos_key(fp))
                         gives_back = name == "max" or name == "min"
-                        (s == none or s.name != name) and is_builtin(name)
+                        is_builtin(name) and c.is_lang(fp, name)
                     }
                     _ => false
                 }

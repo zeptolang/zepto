@@ -170,13 +170,7 @@ fn call_form(g: NG, e: Expr) -> str {
                 Ident(fp, name) => {
                     let s = g.sym_at(fp, name)
                     if s != none { return if s.decl != none { "program" } else { "value" } }
-                    if is_builtin(name) and (fp.file < 0 or not (is_variant_name(g, name) or struct_named(g, name) != none)) {
-                        return "builtin"
-                    }
-                    if is_variant_name(g, name) or struct_named(g, name) != none {
-                        return "program"
-                    }
-                    if is_builtin(name) { return "builtin" }
+                    return if is_builtin(name) and g.c.is_lang(fp, name) { "builtin" } else { "program" }
                 }
                 Field(_, x, name, _) => {
                     match x {
@@ -205,22 +199,6 @@ fn call_form(g: NG, e: Expr) -> str {
         }
         _ => return "value"
     }
-}
-
-fn is_variant_name(g: NG, name: str) -> bool {
-    for e in g.c.prog.enums {
-        for v in e.variants {
-            if v.name == name { return true }
-        }
-    }
-    return false
-}
-
-fn struct_named(g: NG, name: str) -> StructDecl? {
-    for s in g.c.prog.structs {
-        if s.name == name { return s }
-    }
-    return none
 }
 
 fn call_expr(g: NG, e: Expr, t: Type) -> NVal {
@@ -268,20 +246,20 @@ fn call_expr(g: NG, e: Expr, t: Type) -> NVal {
             }
             let id_name = ""
             let id_sym: Sym? = none
-            let is_id = false
+            let is_lang = false  # a function of the language
             match callee {
                 Ident(fp, name) => {
-                    is_id = true
                     id_name = name
                     id_sym = g.sym_at(fp, name)
+                    is_lang = is_builtin(name) and g.c.is_lang(fp, name)
                 }
                 _ => {}
             }
-            if is_id and id_sym == none and id_name == "parse_json" {
+            if is_lang and id_name == "parse_json" {
                 let x = g.expr(argv[0])
                 return g.unword(g.rt("json_parse", ty_int, [x.r, made_by_rt(g, t)]), t)
             }
-            if is_id and id_sym == none and id_name == "serve" {  # serve_(port, data, max_body, host) and the routes + everys
+            if is_lang and id_name == "serve" {  # serve_(port, data, max_body, host) and the routes + everys
                 let a = g.operands(argv)
                 let ir = Ins("addr", new_reg(g.f, 0), sym="routes")
                 g.emit(ir)
@@ -290,7 +268,7 @@ fn call_expr(g: NG, e: Expr, t: Type) -> NVal {
                 g.rt("web_serve", none, [a[0].r, a[1].r, a[2].r, a[3].r, ir.dst, ie.dst])
                 return NVal(no_reg, ty_void)
             }
-            if is_id and id_sym == none and id_name == "__fetch" {  # native/rt/fetch.h; the result is a Response as it stands
+            if is_lang and id_name == "__fetch" {  # native/rt/fetch.h; the result is a Response as it stands
                 let a = g.operands(argv)
                 use_tls(g.m)
                 let i = Ins("addr", new_reg(g.f, 0), sym="$tls")
@@ -298,10 +276,10 @@ fn call_expr(g: NG, e: Expr, t: Type) -> NVal {
                 g.rt("rt_tls_link", none, [i.dst])
                 return NVal(g.rt("fetch_", t, [a[0].r, a[1].r, a[2].r, a[3].r, a[4].r, a[5].r]), t)
             }
-            if is_id and id_sym == none and id_name == "call" {
+            if is_lang and id_name == "call" {
                 return call_route(g, args, named, argv, t)
             }
-            if is_id and id_sym == none and id_name == "send" {
+            if is_lang and id_name == "send" {
                 let data = g.expr(argv[0])
                 let dt = g.vty(argv[0])
                 let data_reg = data.r
@@ -316,13 +294,13 @@ fn call_expr(g: NG, e: Expr, t: Type) -> NVal {
                 g.rt("send_", none, [data_reg, ev.r])
                 return NVal(no_reg, ty_void)
             }
-            if is_id and id_sym == none and id_name == "to_json" {
+            if is_lang and id_name == "to_json" {
                 let a = g.operands(argv)
                 let indent = g.konst(0)  # made also when indent is given, as in Go
                 if len(a) > 1 { indent = a[1].r }
                 return NVal(g.rt("json_write", ty_str, [g.desc(g.vty(argv[0])), g.word(a[0]), indent]), t)
             }
-            if is_id and id_sym != none and id_sym.decl != none {
+            if id_sym != none and id_sym.decl != none {
                 let d = id_sym.decl!
                 let name = g.fnames.get(fn_key(d))
                 if name != none and fn_key(d) in g.tops {
@@ -332,7 +310,7 @@ fn call_expr(g: NG, e: Expr, t: Type) -> NVal {
                 return call_fnval(g, g.expr(callee).r, a, t)
             }
             let vo = variant_of(g, e, t)
-            if is_id and id_sym == none and is_builtin(id_name) and vo == none and not (t.k == KStruct and t.sdecl!.name == id_name) {
+            if is_lang {
                 if id_name == "print" or id_name == "eprint" {
                     return print_call(g, argv, named, id_name)
                 }

@@ -149,7 +149,7 @@ fn calls_builtin(g: NG, name: str) -> bool {
         match e {
             Call(_, callee, _, _) => {
                 match callee {
-                    Ident(p, n) => { if n == name and g.sym_at(p, n) == none { found = true } }
+                    Ident(p, n) => { if n == name and g.c.is_lang(p, n) { found = true } }
                     _ => {}
                 }
             }

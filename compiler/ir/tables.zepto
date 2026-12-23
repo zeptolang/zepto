@@ -709,7 +709,7 @@ fn tables_data(g: NG) -> str {
         let w = Walk((st: Stmt) => true, (e: Expr) => {
             match e {
                 Call(_, Ident(fp, name), _, _) => {
-                    if name == "serve" and g.sym_at(fp, name) == none { serves = true }
+                    if name == "serve" and g.c.is_lang(fp, name) { serves = true }
                 }
                 _ => {}
             }

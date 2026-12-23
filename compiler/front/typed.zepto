@@ -567,7 +567,7 @@ struct Typer {
             if s.decl != none { return "fn" }
             return self.syms.get(s.id, "local")
         }
-        if name == "pi" or name == "inf" { return "const" }
+        if (name == "pi" or name == "inf") and self.c.is_lang(p, name) { return "const" }
         let t = self.c.types.get(name)
         if t != none and prune(t).k == KStruct and prune(t).sdecl!.table and self.table_used(p) { return "table" }
         if self.is_variant(name) { return "variant" }

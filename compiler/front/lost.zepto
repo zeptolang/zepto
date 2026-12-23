@@ -171,6 +171,17 @@ struct LostFinder {
         return self.parts[k] == 1
     }
 
+    # makes tells a call that makes a new struct: P(1), also under another name, `type Q = P`.
+    fn makes(self, e: Expr) -> bool {
+        return match e {
+            Call(_, Ident(fp, name), _, _) => {
+                let t = if self.sym_of(fp) == none { type_name(self.c, Ident(fp, name)) } else { none }
+                t != none and t.k == KStruct and not t.sdecl!.table
+            }
+            _ => false
+        }
+    }
+
     # fresh reports whether an expression surely is no reference to something that exists elsewhere.
     fn fresh(self, e: Expr?) -> bool {
         if e == none { return true }
@@ -180,7 +191,7 @@ struct LostFinder {
             ListLit(_, xs) => all_fresh(xs)
             SetLit(_, xs) => all_fresh(xs)
             MapLit(_, _, vals) => all_fresh(vals)
-            Call(_, Ident(fp, name), args, named) => self.sym_of(fp) == none and name == "fail" or any([s.name == name and not s.table for s in self.c.prog.structs]) and all_fresh(args + [n.x for n in named])
+            Call(_, Ident(fp, name), args, named) => name == "fail" and self.c.is_lang(fp, name) or self.makes(e) and all_fresh(args + [n.x for n in named])
             _ => false
         }
     }
@@ -320,7 +331,7 @@ struct LostFinder {
                     }
                     Ident(fp, name) => {
                         if self.sym_of(fp) == none {
-                            if name.startswith("heap") and len(args) > 0 { r.append(args[0]) }
+                            if name.startswith("heap") and is_builtin(name) and self.c.is_lang(fp, name) and len(args) > 0 { r.append(args[0]) }
                             return r
                         }
                     }
@@ -778,7 +789,7 @@ struct LostWalk {
             Ident(fp, name) => {
                 let h = self.path(callee)
                 if h != none { h.escapes = true }
-                builtin = self.f.sym_of(fp) == none and is_builtin(name) and not name.startswith("heap")
+                builtin = is_builtin(name) and self.f.c.is_lang(fp, name) and not name.startswith("heap")
             }
             _ => self.expr(callee)
         }

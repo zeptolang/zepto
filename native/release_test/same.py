@@ -35,7 +35,8 @@ TARGET = os.environ.get('TARGET', 'darwin/arm64')
 # Programs for Linux run in the container, x86-64 there through the emulator of its kernel: a runner there takes one
 # program at a time.
 RUNNER = r'''
-import base64, json, subprocess, sys
+import base64, json, resource, subprocess, sys
+resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # no memory dump when the emulator falls over
 print("ready", flush=True)
 for line in sys.stdin:
     j = json.loads(line)

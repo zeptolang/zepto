@@ -48,8 +48,9 @@ for a in sys.argv[3:]:
 
 # In the container one process runs the programs, JOBS at a time.
 RUNNER = r'''
-import base64, json, subprocess, sys, threading
+import base64, json, resource, subprocess, sys, threading
 from concurrent.futures import ThreadPoolExecutor
+resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # no memory dump when the emulator falls over
 lock = threading.Lock()
 def go(j):
     try:

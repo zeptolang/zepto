@@ -571,7 +571,7 @@ struct LLGen {
         for a in i.args {
             arg(a, ll_type(self.f.cls[a]))
         }
-        let v = self.tmp("call " + ret + " " + fn_ + "(" + ", ".join(as) + (if i.hdr { ") #4" } else { ") #3" }) + ll_at(self, i))
+        let v = self.tmp("call " + ret + " " + fn_ + "(" + ", ".join(as) + (if i.op == "call" and i.cond == OWN_APART { ") #4" } else { ") #3" }) + ll_at(self, i))
         if i.dst != -1 { self.put(i.dst, self.convert(v, ret, ll_type(self.f.cls[i.dst]))) }
     }
 

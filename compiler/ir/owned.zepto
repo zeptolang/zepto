@@ -47,6 +47,7 @@ let OWN_B = 2
 let OWN_C = 3
 let OWN_ARG = 4
 let OWN_DATA = 16  # rt.h: struct List, the address of the elements
+let OWN_APART = 1  # `cond` of a call, which says nothing else there: own_apart
 let OWN_WORK = 1000000  # blocks that own_unread looks at in a program; behind that the answer is 2, which is always right
 let OWN_LOOKED = 2000000  # instructions that own_outlives looks at in a program; behind that the answer is false
 let own_grows = {"rt_alloc", "list_push", "list_insert", "list_extend", "map_set", "map_setdefault", "map_update", "set_add", "set_update", "heappush"}  # one by one these may need much memory, too
@@ -483,7 +484,7 @@ fn own_let_go(o: Owning, k: int, j: int) -> bool {
 fn own_apart(s: OwnFn, x: int) {
     let p = s.head[x]
     while p >= 0 {
-        if s.slot[p] == OWN_DEF and s.ins[s.at[p]].op == "call" { s.ins[s.at[p]].hdr = true }
+        if s.slot[p] == OWN_DEF and s.ins[s.at[p]].op == "call" { s.ins[s.at[p]].cond = OWN_APART }
         p = s.next[p]
     }
 }

@@ -1,0 +1,53 @@
+# Things of the program named like a function or number of the language: a call, a value and an arm mean those of the program.
+struct Point { x: int, y: int = 2 }
+
+type Spot = Point
+
+type len = Spot
+
+struct chr { code: int }
+
+struct to_json { val: int, next: int = 5 }
+
+struct call { word: str }
+
+enum Way {
+    send(to: str)
+    serve(n: int)
+    parse_json(n: int)
+    heappush(xs: [int], n: int)
+    other
+}
+
+enum Side { left, inf, pi }
+
+enum Answer { ok(v: int), fail(why: str), exit(code: int) }
+
+table log { text: str }
+
+fn side(s: Side) -> int {
+    return match s {
+        left => 1
+        inf => 2
+        pi => 3
+    }
+}
+
+fn answer(n: int) -> Answer {
+    if n > 2 { return exit(n) }
+    return if n > 0 { ok(n) } else { fail("none") }
+}
+
+fn main() {
+    print(Spot(1).y, len(3, 4), [Spot(n) for n in range(2)])
+    print(chr(65) == chr(65), to_json(7, 2), to_json(7).next, call("x"))
+    print(send("a"), serve(3), parse_json(4), heappush([1], 2), other)
+    print(side(inf), side(pi), [left, inf], Side.pi == pi)
+    let no = (n: int) => fail(f"no {n}")
+    print(answer(0), answer(1), answer(3), no(4))
+    log.add(text="a")
+    for q in log {
+        print(q.text, len(1, 2).x)
+    }
+    print([q.text for q in log])
+}

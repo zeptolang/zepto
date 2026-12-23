@@ -1,0 +1,8 @@
+ok    main.zepto:83  methods of tables
+ok    main.zepto:93  rules of fields
+    > {"error": "b must be from 0 to 3"}
+    > {"error": "a_b must be from 4 to 9"}
+    > x must be from 0 to 5
+    > b_x must be from 10 to 15
+2 tests, 0 failed
+exit 0

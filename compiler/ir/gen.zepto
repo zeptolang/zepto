@@ -27,7 +27,8 @@ struct NG {
     globals: {str: int} = {}  # the place in bss of each global variable, by the id of its Sym
     has: {str: int} = {}  # globals that may be used before their first value (c.early_globals): a word that says it is there
     fnames: {str: str} = {}  # the symbol of each function of the program, by fn_key
-    strs: {str: str} = {}
+    strs: {str: str} = {}  # the data of each text of the program
+    made_syms: {str: str} = {}  # what the compiler makes once: "desc", "variant", "fn" or "adapter" and what it is for
     made: [IrBlock] = []  # every block made; instructions name blocks by their number here
     f: Func = Func("")
     known: LpFacts = LpFacts()  # what loops.zepto asks about the registers of f
@@ -777,13 +778,13 @@ struct NG {
                 return (fix_zero(v!), 1)
             }
             Ident(p, name) => {
-                if name == "pi" and self.sym_at(p, name) == none { return (pi, 1) }
+                if name == "pi" and self.c.is_lang(p, name) { return (pi, 1) }
             }
             Call(_, callee, _, _) => {
                 match callee {
                     Ident(fp, fname) => {
                         let argv = self.argv(e)
-                        if fname == "float" and self.sym_at(fp, fname) == none and len(argv) == 1 and is_float {
+                        if fname == "float" and self.c.is_lang(fp, fname) and len(argv) == 1 and is_float {
                             let x = argv[0]
                             let xt = self.vty(x)
                             if xt.k == KInt {
@@ -939,7 +940,7 @@ struct NG {
         let s = self.sym_at(p, name)
         if expr_key(e) in self.c.fn_values and s == none { return alt_value(self, e, t) }
         if s == none {
-            if name == "inf" { return NVal(self.fconst(inf), t) }
+            if name == "inf" and self.c.is_lang(p, name) { return NVal(self.fconst(inf), t) }
             let v = variant_named(self, name, t)
             if v != none and len(v.fields) == 0 { return NVal(variant_obj(self, v!), t) }
             let tb = table_ident_inner(self, e)
@@ -1433,10 +1434,10 @@ fn is_int64(v: big) -> bool {
     return v >= big(min_int) and v <= big(9223372036854775807)
 }
 
-# go_where is the name of a function in the lines "at file:line in fn": f_name, m_Type_name with the prefix cut off.
+# go_where is the name of a function in the lines "at file:line in fn": name of f_name, Type_name of m_Type.name.
 fn go_where(name: str) -> str {
     let i = name.find("_")
-    if i >= 0 and i < 3 { return name[i + 1:] }
+    if i >= 0 and i < 3 { return name[i + 1:].replace(".", "_") }
     return name
 }
 

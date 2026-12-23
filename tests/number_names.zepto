@@ -1,0 +1,13 @@
+# `pi` and `inf` stay the numbers beside a type of this name; the type is meant where it is called or has a dot.
+struct pi { x: int }
+
+enum inf { a, b }
+
+fn area(r: float) -> float {
+    return pi * r * r
+}
+
+fn main() {
+    print(2.0 * pi, -inf, pi(3), inf.a, area(1.0))
+    print(1.0 < inf, pi(3).x, inf.a == inf.b)
+}

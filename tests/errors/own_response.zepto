@@ -1,0 +1,19 @@
+# The program's own types with names of the language: what needs the built-in one says so, in a line of the program.
+struct Response { code: int }
+
+enum Date { today, never }
+
+type Json = str(1..5)
+
+route GET "/a" () -> Response {
+    return Response(1)
+}
+
+fn main() {
+    print(Response(2), [today, never])
+    print(redirect("/a"))
+    print(fetch("http://127.0.0.1/"))
+    print(parse_date("2026-02-03"))
+    let j = parse_json("[1]")
+    print(j)
+}

@@ -123,13 +123,16 @@ fn ident(c: Checker, p: Pos, name: str, want: Type?) -> Type {
     if vs != none {
         let v = pick(c, vs, want, p, name)
         if v == none { return ty_err }
+        c.took_name(p, name, v)
         if len(v.fields) == 0 { return v.edecl!.t! }
         if want == none or want.k != KFn {
             return c.err(p, f"write `{name}(...)`", f"variant `{name}` needs {len(v.fields)} value(s)")
         }
         return lambda_of(c, p, Ident(p, name), len(v.fields), want)
     }
+    let t = c.types.get(name)
     if name == "pi" or name == "inf" { return ty_float }
+    if t != none and prune(t).k == KStruct and prune(t).sdecl!.table { return list_of(t) }  # a table used as a list
     if is_builtin(name) {
         if want != none and want.k == KFn {
             return lambda_of(c, p, Ident(p, name), len(want.args), want)
@@ -143,11 +146,7 @@ fn ident(c: Checker, p: Pos, name: str, want: Type?) -> Type {
         }
         return c.err(p, help, f"the built-in function `{name}` needs arguments here")
     }
-    let t = c.types.get(name)
-    if t != none {
-        if prune(t).k == KStruct and prune(t).sdecl!.table { return list_of(t) }  # a table used as a list
-        return c.err(p, "", f"`{name}` is a type, not a value")
-    }
+    if t != none { return c.err(p, "", f"`{name}` is a type, not a value") }
     let help = c.hint(name)
     if help != "" {} elif foreign.get(name, "") != "" {
         help = foreign[name]
@@ -197,11 +196,12 @@ fn similar(c: Checker, name: str) -> str {
     return best
 }
 
-# lambda_of checks a function name used as a value, as (a, b) => name(a, b).
+# lambda_of checks a function name used as a value, as (a, b) => name(a, b). The parameters have a space in their names:
+# the function may be called `arg0`.
 fn lambda_of(c: Checker, p: Pos, callee: Expr, n: int, want: Type) -> Type {
     c.fn_values.add(expr_key(callee))
-    let params = [Param(f"arg{i}", p) for i in range(n)]
-    let call_x = Call(p, callee, [Ident(p, f"arg{i}") for i in range(n)], [])
+    let params = [Param(f" arg{i}", p) for i in range(n)]
+    let call_x = Call(p, callee, [Ident(p, f" arg{i}") for i in range(n)], [])
     let key = pos_key(p)
     let ikey = "i" + key
     let named = c.ident_syms.get(key)  # what the name means: the arguments of the lambda stand at its place
@@ -235,7 +235,8 @@ fn pick(c: Checker, vs: [Variant], want: Type?, p: Pos, name: str) -> Variant? {
             if w.k == KEnum and w.edecl == v.edecl { return v }
         }
     }
-    c.err(p, f"write `{vs[0].edecl!.name}.{name}`", f"several enums have a variant `{name}`")
+    let more = if c.hidden_name(name) { f"; `{name}` alone is not the one of the language here" } else { "" }
+    c.err(p, f"write `{vs[0].edecl!.name}.{name}`" + more, f"several enums have a variant `{name}`")
     return none
 }
 
@@ -515,7 +516,7 @@ fn index(c: Checker, p: Pos, x: Expr, i: Expr) -> Type {
 fn type_name(c: Checker, e: Expr) -> Type? {
     match e {
         Ident(_, name) => {
-            if c.lookup(name) != none { return none }
+            if c.lookup(name) != none or c.in_prelude and is_builtin(name) { return none }
             let a = c.aliases.get(name)
             if a != none { return c.typ(a.te) }
             return c.types.get(name)
@@ -579,7 +580,7 @@ fn field(c: Checker, p: Pos, x: Expr, name: str, np: Pos, want: Type?) -> Type {
             ft
         }
         KOpt => c.err(np, f"check `x != none` first, or use `x!.{name}`", f"this value may be none, so it has no field `{name}`")
-        KEnum => c.err(np, "use `match` to get at the values of a variant", f"enum `{t.str()}` has no fields")
+        KEnum => c.err(np, c.with_instead(t.str(), "use `match` to get at the values of a variant"), f"enum `{t.str()}` has no fields")
         KVar => c.err(x.pos(), "give the variable or parameter a type", "the type of this value is not known yet")
         _ => c.err(np, "", f"{t.str()} has no field `{name}`")
     }

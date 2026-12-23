@@ -102,12 +102,20 @@ fn call(c: Checker, p: Pos, callee: Expr, args: [Expr], named: [NamedArg], want:
                 }
                 return call_value(c, e)
             }
-            let vs = c.variants.get(name)
+            let vs = if c.in_prelude { none } else { c.variants.get(name) }
             if vs != none {
                 let t = c.types.get(name)
-                if t == none or t.k != KStruct {
+                if t == none or t.k != KStruct or t.sdecl!.pos.line == 0 {  # a struct of the language itself has line 0
                     let v = pick(c, vs, want, fp, name)
-                    if v != none { return construct(c, e, v) }
+                    if v != none {
+                        let help = c.took_name(fp, name, v)
+                        if help != "" {
+                            for a in args + [n.x for n in named] {
+                                c.instead[pos_key(a.pos())] = help
+                            }
+                        }
+                        return construct(c, e, v, help)
+                    }
                     return ty_err
                 }
             }
@@ -179,6 +187,7 @@ fn call(c: Checker, p: Pos, callee: Expr, args: [Expr], named: [NamedArg], want:
                 return t
             }
             check_args(c, e)
+            if name in c.prog.left_out { return own_type(c, fp, name, c.prog.left_out[name]) }
             let help = call_hints.get(name, "")
             let h = c.hint(name)
             if h != "" {
@@ -260,8 +269,8 @@ fn call_value(c: Checker, e: CallX) -> Type {
 }
 
 # bind_args matches plain and named arguments with parameters and checks them.
-fn bind_args(c: Checker, e: CallX, ps: [Param], what: str) -> bool {
-    let sig = what + " takes (" + ", ".join([q.name + ": " + q.t!.str() for q in ps]) + ")"
+fn bind_args(c: Checker, e: CallX, ps: [Param], what: str, is_what: str = "") -> bool {
+    let sig = (if is_what == "" { what } else { is_what + ". It" }) + " takes (" + ", ".join([q.name + ": " + q.t!.str() for q in ps]) + ")"
     if len(e.args) > len(ps) {
         check_args(c, e)
         c.err(e.args[len(ps)].pos(), sig, f"too many arguments: {what} takes {len(ps)}, but {len(e.args)} are given")
@@ -316,16 +325,23 @@ fn page_arg(e: CallX, a: Expr) -> Expr {
     }
 }
 
-fn call_info(c: Checker, e: CallX) -> CallInfo {
-    return c.calls.setdefault(call_key(e.pos, len(e.args)), CallInfo())
+# own_type is the error for a built-in function that needs a type of the language where the program has its own.
+fn own_type(c: Checker, p: Pos, name: str, t: str) -> Type {
+    let own = c.types.get(t)
+    let what = if own != none and prune(own).k == KStruct { "the struct" } else { f"your `{t}`" }
+    return c.err(p, f"give {what} another name", f"`{name}` answers with the built-in `{t}`, but the program declares its own `{t}`")
 }
 
-fn construct(c: Checker, e: CallX, v: Variant) -> Type {
+fn call_info(c: Checker, e: CallX) -> CallInfo {
+    return c.calls.setdefault(call_key(e.pos, e.callee, len(e.args)), CallInfo())
+}
+
+fn construct(c: Checker, e: CallX, v: Variant, help: str = "") -> Type {
     if len(v.fields) == 0 {
-        c.err(e.pos, "write it without parentheses", f"variant `{v.name}` has no values")
+        c.err(e.pos, c.with_instead(pos_key(e.callee.pos()), "write it without parentheses"), f"variant `{v.name}` has no values")
         return v.edecl!.t!
     }
-    bind_args(c, e, v.fields, f"`{v.name}`")
+    bind_args(c, e, v.fields, f"`{v.name}`", help)
     return v.edecl!.t!
 }
 
@@ -465,7 +481,9 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
     if name == "parse_json" {
         if not count(c, e, name, 1, 1, []) { return ty_err }
         c.check_to(a[0], ty_str, "the JSON text")
-        let t = if want == none or prune(want).k == KVar { c.types["Json"] } else { want }
+        let any_json = want == none or prune(want).k == KVar
+        if any_json and "Json" not in c.types { return own_type(c, e.pos, name, "Json") }
+        let t = if any_json { c.types["Json"] } else { want! }
         let bad = jsonable(t, true, [])
         if bad != "" { return c.err(e.pos, "", bad) }
         return t
@@ -522,7 +540,7 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
         }
         if res == none or res.k != KStruct or res.sdecl!.pos.line != 0 {
             check_args(c, e)
-            return c.err(e.pos, "give the struct another name", "`call` answers with the built-in `Response`, but the program declares its own `Response`")
+            return own_type(c, e.pos, name, "Response")
         }
         if c.fn_ctx.route {
             c.err(e.pos, "move what both need into a function, and call that", "a route cannot `call` a route")
@@ -943,7 +961,7 @@ fn method(c: Checker, e: CallX, x: Expr, name: str, np: Pos, want: Type?) -> Typ
     if help == "" and t.k in method_names {
         help = "the methods of " + {KStr: "str", KList: "lists", KMap: "maps", KSet: "sets"}[t.k] + " are: " + method_names[t.k]
     }
-    return c.err(np, help, f"{t.str()} has no method `{name}`")
+    return c.err(np, c.with_instead(t.str(), help), f"{t.str()} has no method `{name}`")
 }
 
 fn str_method(c: Checker, e: CallX, name: str) -> Type? {

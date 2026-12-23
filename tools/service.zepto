@@ -150,8 +150,8 @@ fn visit_code(c: Checker, start: FnDecl, f: fn(Expr), g: fn(Stmt)) {
                         visit(none, lets[s.id], "let " + s.id)
                     }
                 }
-                Call(p, _, args, _) => {
-                    let info = c.calls.get(call_key(p, len(args)))
+                Call(p, callee, args, _) => {
+                    let info = c.calls.get(call_key(p, callee, len(args)))
                     if info != none and info.method != none {
                         visit(info.method, none, fn_key(info.method!))
                     }

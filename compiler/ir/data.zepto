@@ -48,11 +48,20 @@ fn desc_kind(k: Kind) -> int {
 
 struct NPlace { get: fn() -> NVal, set: fn(NVal) }
 
+# desc_key names a type for desc_sym. A type of the program has a dot before its name: it may be called `float`.
+fn desc_key(x: Type) -> str {
+    let t = prune(x)
+    if t.k == KStruct { return "." + t.sdecl!.name }
+    if t.k == KEnum { return "." + t.edecl!.name }
+    let parts = if t.k == KFn { t.args + [t.ret!] } else { t.args }
+    return f"{t.k}({",".join([desc_key(p) for p in parts])})"
+}
+
 # desc_sym is the symbol of the description of a type: {kind, n, descriptions of the arguments}.
 fn desc_sym(g: NG, x: Type) -> str {
     let t = prune(x)
-    let key = "desc " + t.str()
-    let found = g.strs.get(key)
+    let key = "desc " + desc_key(t)
+    let found = g.made_syms.get(key)
     if found != none { return found }
     if t.k == KPartial { fail(refuse(f"values of type {t.str()} here")) }
     if t.k == KStruct or t.k == KEnum { return desc_named(g, t, key) }
@@ -61,7 +70,7 @@ fn desc_sym(g: NG, x: Type) -> str {
     put_word(b, 0, 8, desc_kind(t.k))
     put_word(b, 8, 8, len(args))
     let sym = g.add_data(b)
-    g.strs[key] = sym
+    g.made_syms[key] = sym
     for i, a in enumerate(args) {
         let to = desc_sym(g, a)
         g.m.data_rel.append(DataRel(g.m.data_sym[sym] + 16 + 8 * i, to, 0))

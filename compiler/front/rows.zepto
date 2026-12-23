@@ -261,7 +261,7 @@ fn changes_plainly(c: Checker, code: fn(Walk), s: Sym?) -> bool {
     }, (e: Expr) => {
         match e {
             Call(p, Field(_, x, name, _), args, _) => {
-                let info = c.calls.get(call_key(p, len(args))) ?? CallInfo()
+                let info = c.calls.get(named_call_key(p, len(args))) ?? CallInfo()
                 let t = c.types_at.get(expr_key(x))
                 if info.method == none and name in changing and same_sym(root_sym(c, x), s) and t != none {
                     yes = yes or prune(t).k in [KList, KMap, KSet]
@@ -271,7 +271,7 @@ fn changes_plainly(c: Checker, code: fn(Walk), s: Sym?) -> bool {
                 }
             }
             Call(p, Ident(fp, name), args, _) => {
-                yes = yes or c.ident_syms.get(pos_key(fp)) == none and name.startswith("heap") and len(args) > 0 and same_sym(root_sym(c, args[0]), s)
+                yes = yes or name.startswith("heap") and is_builtin(name) and c.is_lang(fp, name) and len(args) > 0 and same_sym(root_sym(c, args[0]), s)
             }
             _ => {}
         }
@@ -302,7 +302,16 @@ fn rows(c: Checker) {
     }
     let seen: {str} = set()
     # a function gets a copy: if it plainly changes it and gives nothing back, the change would be lost
-    let dropped: {str} = set()  # calls whose result is not used
+    let dropped: {str} = set()  # calls whose result is not used; of `f(x)(y)` both
+    fn drop(x: Expr) {
+        match x {
+            Call(p, callee, args, _) => {
+                dropped.add(call_key(p, callee, len(args)))
+                drop(callee)
+            }
+            _ => {}
+        }
+    }
     let check_call = (e: Expr) => {
         match e {
             Comp(_, _, _, _, clauses) => {
@@ -314,7 +323,7 @@ fn rows(c: Checker) {
         }
         match e {
             Call(p, callee, args, _) => {
-                let info = c.calls.get(call_key(p, len(args)))
+                let info = c.calls.get(call_key(p, callee, len(args)))
                 if info == none { return true }
                 # a method of a part of a row works on the part itself: if it may change it, that is a change of the row
                 let recv = info.recv
@@ -338,7 +347,7 @@ fn rows(c: Checker) {
                 }
                 if f == none { return true }
                 for i, a in enumerate(info.argv) {
-                    if i < len(f.params) and (call_key(p, len(args)) in dropped or f.ret == none) and row_field(c, a) and clonable(c.types_at.get(expr_key(a))) {
+                    if i < len(f.params) and (call_key(p, callee, len(args)) in dropped or f.ret == none) and row_field(c, a) and clonable(c.types_at.get(expr_key(a))) {
                         let q = f.params[i]
                         if changes_plainly(c, (w: Walk) => w.block(f.body), q.sym) {
                             c.err(a.pos(), f"take it out, change it and put it back: `let x = row.part`, `{f.name}(x)`, `row.part = x`", f"`{f.name}` changes its `{q.name}`, but it gets a copy: a part of a row is changed through the row")
@@ -352,7 +361,7 @@ fn rows(c: Checker) {
     }
     let w = Walk((s: Stmt) => {
         match s {
-            ExprS(_, Call(p, _, args, _)) => { dropped.add(call_key(p, len(args))) }
+            ExprS(_, x) => drop(x)
             ForS(_, pat, source, body) => loop_looks(source, pat, (w: Walk) => w.block(body))
             _ => {}
         }
@@ -394,7 +403,7 @@ fn copy_of_row(c: Checker, e: Expr) -> str {
         Call(p, callee, args, named) => {
             let ct = c.types_at.get(expr_key(e))
             if ct == none { return "" }
-            let info = c.calls.get(call_key(p, len(args))) ?? CallInfo()
+            let info = c.calls.get(call_key(p, callee, len(args))) ?? CallInfo()
             match callee {
                 Field(_, x, name, _) => {
                     let xt = c.types_at.get(expr_key(x))
@@ -498,7 +507,7 @@ fn rules_unchecked(c: Checker) {
         }
     }
     let is_parse_json = (e: Expr) => match e {
-        Call(_, Ident(fp, "parse_json"), _, _) => c.ident_syms.get(pos_key(fp)) == none
+        Call(_, Ident(fp, "parse_json"), _, _) => c.is_lang(fp, "parse_json")
         _ => false
     }
     let w = Walk((s: Stmt) => {
@@ -601,7 +610,7 @@ fn looks_only(c: Checker, code: fn(Walk), s: Sym, method: fn(FnDecl) -> bool, re
                 }
             }
             Call(p, callee, args, named) => {
-                let info = c.calls.get(call_key(p, len(args))) ?? CallInfo()
+                let info = c.calls.get(call_key(p, callee, len(args))) ?? CallInfo()
                 let given = info.argv + args + [n.x for n in named]
                 let plain = not changeable(ty(e)) and not any([fn_typed(c, a) for a in given])
                 match callee {
@@ -613,8 +622,7 @@ fn looks_only(c: Checker, code: fn(Walk), s: Sym, method: fn(FnDecl) -> bool, re
                         }
                     }
                     Ident(fp, name) => {
-                        let sym = c.ident_syms.get(pos_key(fp))
-                        let builtin = (sym == none or sym.name != name) and is_builtin(name)
+                        let builtin = is_builtin(name) and c.is_lang(fp, name)
                         if builtin and plain and not name.startswith("heap") {
                             for a in args + [n.x for n in named] {
                                 mark(a)
@@ -727,9 +735,8 @@ fn local_fns(c: Checker, code: fn(Walk)) -> LocalFns {
                         name == "sort" and t != none and prune(t).k == KList
                     }
                     Ident(fp, name) => {
-                        let s = c.ident_syms.get(pos_key(fp))
                         gives_back = name == "max" or name == "min"
-                        (s == none or s.name != name) and is_builtin(name)
+                        is_builtin(name) and c.is_lang(fp, name)
                     }
                     _ => false
                 }

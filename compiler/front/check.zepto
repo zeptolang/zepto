@@ -170,6 +170,7 @@ struct Checker {
     cur: Pos? = none  # where the innermost of them is declared
     early: bool = false  # functions are not checked yet
     in_prelude: bool = false  # in a function of the prelude: a name there never means something of the program
+    instead: {str: str} = {}  # what the help says where a variant took its name from the language: by place and by enum
     let_of: {str: Stmt} = {}  # the declaration of each global variable, by the id of its Sym
     hint: fn(str) -> str = (name: str) => ""
     last_field_owner: Type? = none  # the type of x in the last x.name that was checked
@@ -253,6 +254,31 @@ struct Checker {
         return not (name in self.variants or name in self.types or name in self.aliases)
     }
 
+    # hidden_name tells whether the prelude has a function or struct of this name: fetch, Response.
+    fn hidden_name(self, name: str) -> bool {
+        let f = self.scopes[0].get(name)
+        let t = self.types.get(name)
+        return f != none and f.decl != none and f.decl!.prelude or t != none and t.k == KStruct and t.sdecl!.pos.line == 0
+    }
+
+    # took_name notes that `name` at p is the variant v, if the language has something of that name too. Then the types
+    # often do not fit, and the error says which of the two is meant.
+    fn took_name(self, p: Pos, name: str, v: Variant) -> str {
+        let hidden = self.hidden_name(name)
+        if not hidden and not is_builtin(name) and name != "pi" and name != "inf" { return "" }
+        let e = v.edecl!.name
+        let help = f"`{name}` is the variant of `{e}` here"
+        self.instead[pos_key(p)] = help
+        if hidden { self.instead[e] = help }  # who takes it for a Response asks for its fields
+        return help
+    }
+
+    # with_instead puts what `instead` says at key before a help.
+    fn with_instead(self, key: str, help: str) -> str {
+        let first = self.instead.get(key, "")
+        return if first == "" or help == "" { first + help } else { first + "; " + help }
+    }
+
     fn lookup(self, name: str) -> Sym? {
         for i in range(len(self.scopes) - 1, 0, -1) {
             let s = self.scopes[i].get(name)
@@ -260,6 +286,8 @@ struct Checker {
         }
         let s = self.scopes[0].get(name)
         if self.in_prelude and s != none and (s.decl == none or not s.decl!.prelude) { return none }
+        # a hidden function gives way to a variant of the program, as every built-in function does
+        if not self.in_prelude and s != none and s.decl != none and s.decl!.prelude and name in self.variants { return none }
         if not self.early { return s }
         # While the first values of globals and the default values are checked, a global variable may be one
         # that is declared further down, and not checked yet.
@@ -1428,7 +1456,7 @@ struct Checker {
         } elif from.k == KStr and (to.k == KInt or to.k == KFloat or to.k == KBig) {
             help = f"use `{to.str()}(x)`"
         }
-        self.err(p, help, f"{what} should be {to.str()}, but it is {from.str()}")
+        self.err(p, self.with_instead(pos_key(p), help), f"{what} should be {to.str()}, but it is {from.str()}")
     }
 
     # join_all gives several expressions one common type.

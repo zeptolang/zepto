@@ -105,9 +105,17 @@ fn call(c: Checker, p: Pos, callee: Expr, args: [Expr], named: [NamedArg], want:
             let vs = if c.in_prelude { none } else { c.variants.get(name) }
             if vs != none {
                 let t = c.types.get(name)
-                if t == none or t.k != KStruct {
+                if t == none or t.k != KStruct or t.sdecl!.pos.line == 0 {  # a struct of the language itself has line 0
                     let v = pick(c, vs, want, fp, name)
-                    if v != none { return construct(c, e, v) }
+                    if v != none {
+                        let help = c.took_name(fp, name, v)
+                        if help != "" {
+                            for a in args + [n.x for n in named] {
+                                c.instead[pos_key(a.pos())] = help
+                            }
+                        }
+                        return construct(c, e, v, help)
+                    }
                     return ty_err
                 }
             }
@@ -261,8 +269,8 @@ fn call_value(c: Checker, e: CallX) -> Type {
 }
 
 # bind_args matches plain and named arguments with parameters and checks them.
-fn bind_args(c: Checker, e: CallX, ps: [Param], what: str) -> bool {
-    let sig = what + " takes (" + ", ".join([q.name + ": " + q.t!.str() for q in ps]) + ")"
+fn bind_args(c: Checker, e: CallX, ps: [Param], what: str, is_what: str = "") -> bool {
+    let sig = (if is_what == "" { what } else { is_what + ". It" }) + " takes (" + ", ".join([q.name + ": " + q.t!.str() for q in ps]) + ")"
     if len(e.args) > len(ps) {
         check_args(c, e)
         c.err(e.args[len(ps)].pos(), sig, f"too many arguments: {what} takes {len(ps)}, but {len(e.args)} are given")
@@ -328,12 +336,12 @@ fn call_info(c: Checker, e: CallX) -> CallInfo {
     return c.calls.setdefault(call_key(e.pos, e.callee, len(e.args)), CallInfo())
 }
 
-fn construct(c: Checker, e: CallX, v: Variant) -> Type {
+fn construct(c: Checker, e: CallX, v: Variant, help: str = "") -> Type {
     if len(v.fields) == 0 {
-        c.err(e.pos, "write it without parentheses", f"variant `{v.name}` has no values")
+        c.err(e.pos, c.with_instead(pos_key(e.callee.pos()), "write it without parentheses"), f"variant `{v.name}` has no values")
         return v.edecl!.t!
     }
-    bind_args(c, e, v.fields, f"`{v.name}`")
+    bind_args(c, e, v.fields, f"`{v.name}`", help)
     return v.edecl!.t!
 }
 
@@ -953,7 +961,7 @@ fn method(c: Checker, e: CallX, x: Expr, name: str, np: Pos, want: Type?) -> Typ
     if help == "" and t.k in method_names {
         help = "the methods of " + {KStr: "str", KList: "lists", KMap: "maps", KSet: "sets"}[t.k] + " are: " + method_names[t.k]
     }
-    return c.err(np, help, f"{t.str()} has no method `{name}`")
+    return c.err(np, c.with_instead(t.str(), help), f"{t.str()} has no method `{name}`")
 }
 
 fn str_method(c: Checker, e: CallX, name: str) -> Type? {

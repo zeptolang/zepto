@@ -123,6 +123,7 @@ fn ident(c: Checker, p: Pos, name: str, want: Type?) -> Type {
     if vs != none {
         let v = pick(c, vs, want, p, name)
         if v == none { return ty_err }
+        c.took_name(p, name, v)
         if len(v.fields) == 0 { return v.edecl!.t! }
         if want == none or want.k != KFn {
             return c.err(p, f"write `{name}(...)`", f"variant `{name}` needs {len(v.fields)} value(s)")
@@ -234,7 +235,8 @@ fn pick(c: Checker, vs: [Variant], want: Type?, p: Pos, name: str) -> Variant? {
             if w.k == KEnum and w.edecl == v.edecl { return v }
         }
     }
-    c.err(p, f"write `{vs[0].edecl!.name}.{name}`", f"several enums have a variant `{name}`")
+    let more = if c.hidden_name(name) { f"; `{name}` alone is not the one of the language here" } else { "" }
+    c.err(p, f"write `{vs[0].edecl!.name}.{name}`" + more, f"several enums have a variant `{name}`")
     return none
 }
 
@@ -578,7 +580,7 @@ fn field(c: Checker, p: Pos, x: Expr, name: str, np: Pos, want: Type?) -> Type {
             ft
         }
         KOpt => c.err(np, f"check `x != none` first, or use `x!.{name}`", f"this value may be none, so it has no field `{name}`")
-        KEnum => c.err(np, "use `match` to get at the values of a variant", f"enum `{t.str()}` has no fields")
+        KEnum => c.err(np, c.with_instead(t.str(), "use `match` to get at the values of a variant"), f"enum `{t.str()}` has no fields")
         KVar => c.err(x.pos(), "give the variable or parameter a type", "the type of this value is not known yet")
         _ => c.err(np, "", f"{t.str()} has no field `{name}`")
     }

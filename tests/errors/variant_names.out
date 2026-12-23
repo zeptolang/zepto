@@ -1,0 +1,56 @@
+variant_names.zepto:11:12: error: the returned value should be Response, but it is Msg
+        return Response("hi", 201)
+               ^
+    help: `Response` is the variant of `Msg` here
+variant_names.zepto:11:21: error: `id` should be int, but it is str
+        return Response("hi", 201)
+                        ^
+    help: `Response` is the variant of `Msg` here; use `int(x)`
+variant_names.zepto:11:27: error: `text` should be str, but it is int
+        return Response("hi", 201)
+                              ^
+    help: `Response` is the variant of `Msg` here; use `str(x)` or an f-string
+variant_names.zepto:16:10: error: enum `Act` has no fields
+        if r.status == 200 { print(r.json()) }
+             ^
+    help: `fetch` is the variant of `Act` here; use `match` to get at the values of a variant
+variant_names.zepto:16:34: error: Act has no method `json`
+        if r.status == 200 { print(r.json()) }
+                                     ^
+    help: `fetch` is the variant of `Act` here
+variant_names.zepto:17:15: error: `n` should be int, but it is str
+        print(len("abc"), Response(body="x"))
+                  ^
+    help: `len` is the variant of `Shape` here; use `int(x)`
+variant_names.zepto:17:23: error: missing argument(s): `id`, `text`
+        print(len("abc"), Response(body="x"))
+                          ^
+    help: `Response` is the variant of `Msg` here. It takes (id: int, text: str)
+variant_names.zepto:17:32: error: `Response` has no parameter `body`
+        print(len("abc"), Response(body="x"))
+                                   ^
+    help: `Response` is the variant of `Msg` here. It takes (id: int, text: str)
+variant_names.zepto:18:18: error: the value should be int, but it is Shape
+        let n: int = len(3)
+                     ^
+    help: `len` is the variant of `Shape` here
+variant_names.zepto:19:11: error: variant `redirect` has no values
+        print(redirect("/x").status, stay(), circle(2.0).r, len(parse_int("3")))
+              ^
+    help: `redirect` is the variant of `Way` here; write it without parentheses
+variant_names.zepto:19:26: error: enum `Way` has no fields
+        print(redirect("/x").status, stay(), circle(2.0).r, len(parse_int("3")))
+                             ^
+    help: `redirect` is the variant of `Way` here; use `match` to get at the values of a variant
+variant_names.zepto:19:34: error: variant `stay` has no values
+        print(redirect("/x").status, stay(), circle(2.0).r, len(parse_int("3")))
+                                     ^
+    help: write it without parentheses
+variant_names.zepto:19:54: error: enum `Shape` has no fields
+        print(redirect("/x").status, stay(), circle(2.0).r, len(parse_int("3")))
+                                                         ^
+    help: use `match` to get at the values of a variant
+variant_names.zepto:19:61: error: `n` should be int, but it is int?
+        print(redirect("/x").status, stay(), circle(2.0).r, len(parse_int("3")))
+                                                                ^
+    help: `len` is the variant of `Shape` here; it may be none: check `x != none` first, use `x!`, or give a default with `x ?? d`

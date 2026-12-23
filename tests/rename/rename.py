@@ -303,11 +303,12 @@ def driver():  # the service driver of the benchmark, but the keys of an answer 
 
 
 def plain(b):  # times, random keys and salts are not the same twice (as in svcgate.py)
+    b = re.sub(r"(?<![0-9A-Za-z+/_-])[0-9A-Za-z+/_-]{20,}={0,2}(?![0-9A-Za-z+/_-])", "<random>", b)
     b = re.sub(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z?", "<time>", b)
     b = re.sub(r"(?<![\d.])1[789]\d{8}(\d{3})?(?!\d)", "<time>", b)
     b = re.sub(r'"file": "[0-9a-f]{16}"', "<file>", b); b = re.sub(r'"code": "[0-9A-Za-z]{10}"', "<code>", b)
     b = re.sub(r'(?<=")[0-9a-f]{16}(?=")', "<hash>", b)  # of the text of a migration, with its names
-    return re.sub(r"(?<![0-9A-Za-z+/_-])[0-9A-Za-z+/_-]{20,}={0,2}(?![0-9A-Za-z+/_-])", "<random>", b)
+    return b
 
 
 def words_shown(ll):

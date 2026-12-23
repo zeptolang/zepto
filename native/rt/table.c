@@ -1257,18 +1257,19 @@ void table_delete(TableDecl *d, Row r) {
 
 Row table_get(TableDecl *d, i64 id) { return by_id(ready(d), id); }
 
-static bool matches(Table *t, Row r, i64 n, const u64 *conds) {
+// Whether r meets the conditions; number `by` found it.
+static bool matches(Table *t, Row r, i64 n, const u64 *conds, i64 by) {
     for (i64 i = 0; i < n; i++)
-        if (!rt_eq(field_desc(t->d->row, (i64)conds[2 * i]), r[conds[2 * i]], conds[2 * i + 1])) return false;
+        if (i != by && !rt_eq(field_desc(t->d->row, (i64)conds[2 * i]), r[conds[2 * i]], conds[2 * i + 1])) return false;
     return true;
 }
 
-// The shortest list of rows that meet one of the conditions; n > 0.
-static Rows candidates(Table *t, i64 n, const u64 *conds) {
+// The shortest list of rows that meet one of the conditions, number *by; n > 0.
+static Rows candidates(Table *t, i64 n, const u64 *conds, i64 *by) {
     Rows best = {0, 0}, rows;
     for (i64 i = 0; i < n; i++) {
         if (!rows_with(t, (i64)conds[2 * i], conds[2 * i + 1], &rows)) rt_no_memory();
-        if (i == 0 || rows.n < best.n) best = rows;
+        if (i == 0 || rows.n < best.n) best = rows, *by = i;
         if (rows.n == 0) break;
     }
     return best;
@@ -1277,17 +1278,19 @@ static Rows candidates(Table *t, i64 n, const u64 *conds) {
 Row table_find(TableDecl *d, i64 n, const u64 *conds) {
     Table *t = ready(d);
     if (n == 0) return ids_after(&t->rows, 0, true);
-    Rows rows = candidates(t, n, conds);
+    i64 by;
+    Rows rows = candidates(t, n, conds, &by);
     Walk w = {rows, 0, 0};
     for (Row r; rows.n && (r = walk_next(&w));)
-        if (n == 1 || matches(t, r, n, conds)) return r;
+        if (matches(t, r, n, conds, by)) return r;
     return 0;
 }
 
 List *table_all(TableDecl *d, i64 n, const u64 *conds) {
     if (n == 0) return table_list(d);
     Table *t = ready(d);
-    Rows rows = candidates(t, n, conds);
+    i64 by;
+    Rows rows = candidates(t, n, conds, &by);
     if (n == 1) {
         List *l = list_new(rows.n, 8, SCAN);
         if (rows.n) rows_copy(rows, l->data);
@@ -1296,18 +1299,19 @@ List *table_all(TableDecl *d, i64 n, const u64 *conds) {
     List *l = list_new(0, 8, SCAN);
     Walk w = {rows, 0, 0};
     for (Row r; rows.n && (r = walk_next(&w));)
-        if (matches(t, r, n, conds)) list_push(l, (u64)r);
+        if (matches(t, r, n, conds, by)) list_push(l, (u64)r);
     return l;
 }
 
 i64 table_count(TableDecl *d, i64 n, const u64 *conds) {
     Table *t = ready(d);
     if (n == 0) return t->n;
-    Rows rows = candidates(t, n, conds);
+    i64 by;
+    Rows rows = candidates(t, n, conds, &by);
     if (n == 1) return rows.n;
     i64 c = 0;
     Walk w = {rows, 0, 0};
-    for (Row r; rows.n && (r = walk_next(&w));) c += matches(t, r, n, conds);
+    for (Row r; rows.n && (r = walk_next(&w));) c += matches(t, r, n, conds, by);
     return c;
 }
 

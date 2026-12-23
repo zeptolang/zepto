@@ -1,0 +1,15 @@
+# Above a global that has the name of a built-in function or number the name means the built-in one.
+let area = 2.0 * pi
+let far = () => pi
+let least = [abs(x) for x in [-3]]
+let near = sorted([-1, 2], key=abs)
+let low = -inf
+let word: str = abs(-2)
+let pi = 5.0
+let inf, limit = (1.0, 2)
+let abs = (x: int) => 55
+let below = 2.0 * pi + float(abs(-3))
+
+fn main() {
+    print(area, far(), least, near, low, below, word)
+}

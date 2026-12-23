@@ -169,6 +169,7 @@ struct Checker {
     busy: [LetPat] = []  # global variables whose first value is being checked
     cur: Pos? = none  # where the innermost of them is declared
     early: bool = false  # functions are not checked yet
+    early_calls: [(Pos, str, str, str)] = []  # calls of built-in functions where a global of this name is not meant yet
     in_prelude: bool = false  # in a function of the prelude: a name there never means something of the program
     instead: {str: str} = {}  # what the help says where a variant took its name from the language: by place and by enum
     let_of: {str: Stmt} = {}  # the declaration of each global variable, by the id of its Sym
@@ -310,6 +311,34 @@ struct Checker {
         let s = self.scopes[0].get(name)
         if s == none { return none }
         return self.let_of.get(s.id)
+    }
+
+    # not_global tells where a name of the language at p stands although the program has a global of this name, and gives the
+    # help for it: in a default value and above the declaration the global is not meant yet, everywhere else it is. Both are
+    # empty if there is no such global, and in its own first value: `let log = (x: float) => log(x) / log(2.0)`.
+    fn not_global(self, p: Pos, name: str, what: str) -> (str, str) {
+        let l = self.global_of(name)
+        if not self.early or p.file < 0 or l == none { return ("", "") }
+        let at = let_pos(l)
+        let line = if p.file == at.file { f"line {at.line}" } else { self.place(at) }
+        let cur = self.cur
+        if cur == none {
+            return ("in a default value", f"in a default value the name means the built-in {what}, not the global `{name}` ({line}): rename the global")
+        }
+        if pos_key(cur) == pos_key(at) { return ("", "") }
+        return ("above its declaration", f"above the global `{name}` ({line}) the name means the built-in {what}: rename the global, or move its declaration up if it does not need this variable")
+    }
+
+    # wrong_calls reports the calls of built-in functions that were meant for a global, when all types are known: `let abs =
+    # (x: int) => 5` is a function, beside `let max = 10` a call of `max` can only be the built-in one. What else was wrong
+    # at that place comes from taking it for the built-in function.
+    fn wrong_calls(self) {
+        for p, name, at, help in self.early_calls {
+            if prune(self.scopes[0][name].t).k == KFn {
+                self.d.list = [x for x in self.d.list if pos_key(x.pos) != pos_key(p)]
+                self.err(p, help, f"the global `{name}` cannot be used {at}")
+            }
+        }
     }
 
     # global checks a global variable, unless that is done.

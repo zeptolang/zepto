@@ -588,7 +588,7 @@ def plain(T):
             PAIR: ("pair", PAIR, ("lit", INT, 0), ("lit", STR, ""), ("list", LI)), KIND: ("kind", KIND, "Nil")}[T]
 
 class Make:
-    def __init__(self, rand, size): self.r, self.size, self.names, self.scopes, self.loop, self.ret, self.count, self.floor = rand, size, {}, [{}], 0, None, 0, 0
+    def __init__(self, rand, size): self.r, self.size, self.names, self.scopes, self.loop, self.ret, self.count, self.floor, self.right = rand, size, {}, [{}], 0, None, 0, 0, 0
 
     # names
     def new(self, T, hide=True):
@@ -669,7 +669,7 @@ class Make:
         if T == BOOL:
             def pair():
                 t = r.choice([INT, INT, INT, STR, LI, FLOAT, BIG]); return ("cmp", BOOL, (r.choice(["<", "<=", ">", ">=", "==", "!="]),), E(t), E(t))
-            return one(pair, pair, pair, lambda: ("cmp", BOOL, (r.choice(["<", "<="]), r.choice(["<", "<="])), E(INT), E(INT), E(INT)), lambda: (r.choice(["and", "or"]), BOOL, E(BOOL), E(BOOL)), lambda: (r.choice(["and", "or"]), BOOL, E(BOOL), E(BOOL)),
+            return one(pair, pair, pair, lambda: ("cmp", BOOL, (r.choice(["<", "<="]), r.choice(["<", "<="])), E(INT), E(INT), E(INT)), lambda: (r.choice(["and", "or"]), BOOL, E(BOOL), self.behind(d - 1)), lambda: (r.choice(["and", "or"]), BOOL, E(BOOL), self.behind(d - 1)),
                 lambda: ("not", BOOL, E(BOOL)), lambda: ("in", BOOL, r.random() < 0.3, E(INT), E(LI)), lambda: ("in", BOOL, r.random() < 0.3, E(STR), self.atom(MAP)), lambda: ("in", BOOL, False, E(INT), self.atom(SET)),
                 lambda: ("cmp", BOOL, (r.choice(["==", "!="]),), self.maybe(d - 1), ("lit", OPT, None)))
         if T == FLOAT: return one(lambda: ("bin", FLOAT, r.choice("+-*"), E(FLOAT), E(FLOAT)), lambda: ("bin", FLOAT, "/", E(INT), E(INT)), lambda: ("call", FLOAT, "float", E(INT)))
@@ -694,6 +694,12 @@ class Make:
         if ret != "same": self.ret = ret
         try: return f()
         finally: self.scopes.pop(); self.loop, self.ret, self.floor = old
+
+    def behind(self, d):
+        """the right side of `and` and `or`"""
+        old = self.right; self.right = len(self.scopes)
+        try: return self.e(BOOL, d)
+        finally: self.right = old
 
     def valued(self, T, d, n=None): return (self.stmts(self.r.randint(0, 3) if n is None else n, d - 1), self.e(T, d - 1))
 
@@ -769,9 +775,11 @@ class Make:
 
     def change(self, d):
         """an assignment to something that is there"""
-        r = self.r; own = {i for s in self.scopes[max(0, self.floor):] for i, _, _ in s.values()}
-        # an int? that a function value sets to none, after it was seen with a value outside, is an error when it runs: "the value is none"
-        all_ = [(i, t) for i, t, k in self.visible().values() if k == "var" and (t != OPT or i in own)]
+        r = self.r
+        # an int? that a function value, or a block to the right of `and` and `or`, sets to none, after it was seen with a value outside, is
+        # an error when it runs: "the value is none" (known, never silent)
+        ours = {i for s in self.scopes[max(0, self.floor, self.right):] for i, _, _ in s.values()}
+        all_ = [(i, t) for i, t, k in self.visible().values() if k == "var" and (t != OPT or i in ours)]
         if not all_: return ("do", ("call", INT, "tick", self.e(INT, d)))
         i, T = r.choice(all_); v = ("var", T, i); E = lambda t: self.e(t, d); way = r.random()
         if way < 0.35: return ("set", v, E(T))
@@ -801,7 +809,7 @@ class Make:
         if way < 0.83:
             fuel = ("var", INT, self.fuel)
             if self.names[self.fuel] not in self.visible() or self.visible()[self.names[self.fuel]][0] != self.fuel: return self.change(d)
-            c = ("and", BOOL, ("cmp", BOOL, (">",), fuel, ("lit", INT, 0)), self.e(BOOL, d))
+            c = ("and", BOOL, ("cmp", BOOL, (">",), fuel, ("lit", INT, 0)), self.behind(d))
             return ("while", c, [("aug", fuel, "-", ("lit", INT, 1))] + self.inside(lambda: self.stmts(r.randint(1, 3), d - 1), loop=1))
         if way < 0.88: return self.function(d)
         if way < 0.93: return ("match", *(lambda a: (a[0], a[1:]))(self.arms(d, lambda: self.stmts(r.randint(1, 2), d - 1))))

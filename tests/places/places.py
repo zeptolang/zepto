@@ -2,12 +2,12 @@
 """The same random body of code in every place where code can stand, against a reckoning in Python.
 
     places.py PACKAGE WORK [--minutes M | --batches N] [--seed S] [--bodies N] [--only PLACE;...] [--without PLACE;...]
-              [--release] [--target T [--run "COMMAND THAT RUNS A PROGRAM OF T"]] [--old PACKAGE] [--mask] [--show N]
+              [--try] [--release] [--target T [--run "COMMAND THAT RUNS A PROGRAM OF T"]] [--old PACKAGE] [--mask] [--show N]
 
 PACKAGE holds bin/zepto and lib/zepto/; WORK is a folder for the programs. Comparing two builds with each other shows no fault that
 both have; here the right output comes from body.py. A find is shortened and printed as a whole program with what is right.
 Last line: PLACES OK or PLACES WRONG, exit 0 or 1; exit 2 if nothing could be tested."""
-import argparse, collections, http.client, json, os, random, re, resource, shlex, shutil, subprocess, sys, time
+import argparse, collections, http.client, json, os, random, re, resource, shlex, shutil, subprocess, sys, tempfile, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import body as B
 from body import INT, STR, BOOL, FLOAT, LI, LS, MAP, SET, OPT, TUP, PAIR, KIND
@@ -250,33 +250,68 @@ def serve_and_ask(exe, port, data, what):
     err = p.communicate(timeout=30)[1].decode("utf-8", "replace")
     return (0 if rc is None else rc), "\n".join(lines), err or f"exit {rc}"
 
+def sh(cmd, cwd, limit):
+    try: p = subprocess.run(cmd, cwd=cwd, capture_output=True, timeout=limit, stdin=subprocess.DEVNULL); return p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
+    except subprocess.TimeoutExpired as t: return "time", (t.stdout or b"").decode("utf-8", "replace"), ""
+
+def fresh(first, port, work, data):
+    """the data folder as the program before this one left it"""
+    old = os.path.join(work, "first")
+    if not os.path.isdir(old): sh([first, str(port), old], work, 60)
+    os.makedirs(data, exist_ok=True)
+    for f in os.listdir(data): os.unlink(os.path.join(data, f))
+    for f in os.listdir(old): shutil.copy(os.path.join(old, f), data)
+
+def go(exe, first, mode, port, work, what, foreign):
+    """runs a program that was built: (exit status, output, errors, how often it was started again)"""
+    data = os.path.join(work, "data")
+    for again in range(3):  # under emulation about one start in 200 falls over: only what comes three times counts
+        if mode == "serve": fresh(first, port, work, data)
+        rc, out, err = serve_and_ask(exe, port, data, what) if mode == "web" else sh([exe] + ([str(port), data] if mode == "serve" else []), work, 60)
+        if rc == 0 or not foreign: break
+    return rc, out, err or f"exit {rc}", again
+
+def far():
+    """the other end of --run: the programs come in through the pipe"""
+    size, more, mode, port, what = json.loads(sys.stdin.buffer.readline()); work = tempfile.mkdtemp(prefix="places-far-")
+    try:
+        for name, n in (("main.exe", size), ("first.exe", more)):
+            with open(os.path.join(work, name), "wb") as f: f.write(sys.stdin.buffer.read(n))
+            os.chmod(os.path.join(work, name), 0o755)
+        print(json.dumps(go(os.path.join(work, "main.exe"), os.path.join(work, "first.exe"), mode, port, work, what, True)))
+    finally: shutil.rmtree(work)
+
+def length(t):
+    """for an index below 0 the length stands in the message or not, depending on the type of the list; this is not a find"""
+    return re.sub(r"(index out of range \[-\d+\]) with length \d+", r"\1", t)
+
 class Runner:
     def __init__(self, a, package=None):
         self.prefix = shlex.split(getattr(a, "run", None) or "")
         self.a, self.work = a, os.path.abspath(a.work); os.makedirs(self.work, exist_ok=True); self.port = 20000 + os.getpid() % 20000; self.zepto = os.path.join(package or a.package, "bin/zepto")
         self.flip = False; self.count = collections.Counter(); self.refused = collections.Counter(); self.example = {}; self.n = 0
 
-    def sh(self, cmd, limit):
-        self.count["processes"] += 1
-        try: p = subprocess.run(cmd, cwd=self.work, capture_output=True, timeout=limit, stdin=subprocess.DEVNULL); return p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
-        except subprocess.TimeoutExpired as t: return "time", (t.stdout or b"").decode("utf-8", "replace"), ""
+    def sh(self, cmd, limit): self.count["processes"] += 1; return sh(cmd, self.work, limit)
 
-    def fresh(self, data):
-        """the data folder as the program before this one left it"""
-        old = os.path.join(self.work, "first")
-        if not os.path.isdir(old):
-            open(os.path.join(self.work, "first.zepto"), "w").write(FIRST); self.sh([self.zepto, "build", *(["--target", self.a.target] if self.a.target else []), "first.zepto", "-o", "first.exe"], 300)
-            self.sh([*self.prefix, os.path.join(self.work, "first.exe"), str(self.port), old], 60)
-        os.makedirs(data, exist_ok=True)
-        for f in os.listdir(data): os.unlink(os.path.join(data, f))
-        for f in os.listdir(old): shutil.copy(os.path.join(old, f), data)
+    def first(self):
+        """the program before this one, which leaves the data folder"""
+        if os.path.exists(os.path.join(self.work, "first.exe")): return
+        with open(os.path.join(self.work, "first.zepto"), "w") as f: f.write(FIRST)
+        self.sh([self.zepto, "build", *(["--target", self.a.target] if self.a.target else []), "first.zepto", "-o", "first.exe"], 300)
 
-    def web(self, exe, items):
-        what = [PLACES[p][0](k, b)[1] for k, (b, p) in enumerate(items)]
-        if not self.prefix: return serve_and_ask(exe, self.port, os.path.join(self.work, "data"), what)
-        with open(os.path.join(self.work, "ask.json"), "w") as f: json.dump([exe, self.port, os.path.join(self.work, "data"), what], f)
-        rc, out, err = self.sh([*self.prefix, "python3", os.path.abspath(__file__), "--ask", os.path.join(self.work, "ask.json")], 120)
-        return json.loads(out) if rc == 0 else (rc, out, err)
+    def start(self, exe, mode, items):
+        """what a program that was built does; with --run it goes there through the pipe, a shared folder can lag behind"""
+        what = [PLACES[p][0](k, b)[1] for k, (b, p) in enumerate(items)] if mode == "web" else None
+        if not self.prefix: return go(exe, os.path.join(self.work, "first.exe"), mode, self.port, self.work, what, bool(self.a.target))
+        with open(exe, "rb") as f: main = f.read()
+        first = b""
+        if mode == "serve":
+            with open(os.path.join(self.work, "first.exe"), "rb") as f: first = f.read()
+        head = json.dumps([len(main), len(first), mode, self.port, what]).encode() + b"\n"
+        try: p = subprocess.run([*self.prefix, "python3", os.path.abspath(__file__), "--far"], cwd=self.work, capture_output=True, timeout=400, input=head + main + first)
+        except subprocess.TimeoutExpired: return "time", "", "", 0
+        if p.returncode: raise SystemExit("PLACES NOTHING TESTED: the other system does not answer: " + p.stderr.decode("utf-8", "replace")[-300:])
+        return json.loads(p.stdout)
 
     def text(self, items, mode):
         """the program, and for each line the item it belongs to"""
@@ -302,14 +337,9 @@ class Runner:
             if os.path.exists(exe): os.unlink(exe)
             rc, out, err = self.sh([self.zepto, "build", *(["--release"] if self.a.release else []), *(["--target", self.a.target] if self.a.target else []), "main.zepto", "-o", "main.exe"], 600)
             if rc == 0 and not os.path.exists(exe): return {}, {}, "no program"
-            if rc == 0 and mode == "web": rc, out, err = self.web(exe, items)
-            elif rc == 0:
-                data = os.path.join(self.work, "data")
-                for again in range(3):  # under emulation about one start in 200 falls over: only what comes three times counts
-                    if mode == "serve": self.fresh(data)
-                    rc, out, err = self.sh([*self.prefix, exe] + ([str(self.port), data] if mode == "serve" else []), 60); err = err or f"exit {rc}"
-                    if rc == 0 or not self.a.target: break
-                    self.count["started again"] += 1
+            if rc == 0:
+                if mode == "serve": self.first()
+                rc, out, err, again = self.start(exe, mode, items); self.count["started again"] += again
         errors = {}
         for m in re.finditer(r"main\.zepto:(\d+):\d+: error: (.*)", out + err):
             k = owner[int(m[1]) - 1] if int(m[1]) <= len(owner) else None
@@ -344,7 +374,7 @@ class Runner:
             if mode == "test only": continue
             for (b, p), r in zip(part, self.results(part, mode)):
                 self.count["compared"] += 1
-                if r == b.line: continue
+                if r == b.line or isinstance(r, str) and length(r) == length(b.line): continue
                 if isinstance(r, tuple) and r[0] == "refused": self.count["refused"] += 1; self.refused[p if "function" != p else "function", re.sub(r"`[^`]*`|\d+", "..", r[1])[:110]] += 1; self.example.setdefault(re.sub(r"`[^`]*`|\d+", "..", r[1])[:110], (b, p)); 
                 bad.append((b, p, b.line, r))
         return bad
@@ -400,6 +430,9 @@ def shorten(run, b, p, seconds=60):
     kind = lambda r: r[0] if isinstance(r, tuple) else "wrong"
     first = {q: r for _, q, _, r in run.test([(b, p)] + ([(b, sane)] if sane else []))}
     if p not in first: return b, None
+    own = Body({**b.b, "names": {i: i for i in b.b["names"]}})  # a name for each variable, or a block that is taken apart brings two of the same name together
+    if p not in {q for _, q, _, _ in run.test([(own, p)])}: return b, first[p]
+    b = own
     if sane in first: sane = None
     want, best, tried = kind(first[p]), b, 0
     def candidates(tree):
@@ -437,10 +470,10 @@ def older(run, old, bad):
     return [(b, p, r) for b, p, _, r in bad if (id(b), p) not in wrong]
 
 def main():
-    if sys.argv[1:2] == ["--ask"]: resource.setrlimit(resource.RLIMIT_CORE, (0, 0)); print(json.dumps(serve_and_ask(*json.load(open(sys.argv[2]))))); return
+    if sys.argv[1:2] == ["--far"]: resource.setrlimit(resource.RLIMIT_CORE, (0, 0)); return far()
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # a program that dies under emulation would leave a gigabyte behind, each time
     ap = argparse.ArgumentParser(); ap.add_argument("package"); ap.add_argument("work"); ap.add_argument("--minutes", type=float, default=1); ap.add_argument("--seed", type=int, default=1); ap.add_argument("--bodies", type=int, default=12)
-    ap.add_argument("--batches", type=int, help="so many times BODIES, whatever the time"); ap.add_argument("--only"); ap.add_argument("--without"); ap.add_argument("--release", action="store_true"); ap.add_argument("--target"); ap.add_argument("--run", help="what stands before a program to run it on its own system"); ap.add_argument("--old", help="an older package: lists what it did right and this one does not"); ap.add_argument("--mask", action="store_true"); ap.add_argument("--show", type=int, default=6); ap.add_argument("--seconds", type=float, default=40)
+    ap.add_argument("--batches", type=int, help="so many times BODIES, whatever the time"); ap.add_argument("--try", dest="tries", action="store_true", help="only bodies with a try of their own that fit into one of the places of --only"); ap.add_argument("--only"); ap.add_argument("--without"); ap.add_argument("--release", action="store_true"); ap.add_argument("--target"); ap.add_argument("--run", help="what stands before a program to run it on its own system"); ap.add_argument("--old", help="an older package: lists what it did right and this one does not"); ap.add_argument("--mask", action="store_true"); ap.add_argument("--show", type=int, default=6); ap.add_argument("--seconds", type=float, default=40)
     a = ap.parse_args(); a.package = os.path.abspath(a.package); Body.mask = a.mask; run = Runner(a); rand = random.Random(a.seed); end = time.time() + a.minutes * 60
     chosen = [p for p in PLACES if (not a.only or p in a.only.split(";")) and (not a.without or p not in a.without.split(";"))]
     old = None; lost = collections.Counter(); lost_one = {}
@@ -454,6 +487,7 @@ def main():
             try: b = Body(tree)
             except B.Discard: continue
             if b.failed and rand.random() < 0.75: continue
+            if a.tries and not ((has(b.b["stmts"], "try") or has(b.b["x"], "try")) and any(b.fits(PLACES[p][2]) for p in chosen)): continue
             batch.append(b)
         # a body the compiler refuses in a plain function says something about this generator, not about a place
         bad = run.test([(b, "function") for b in batch]); plain = {id(b): r for b, _, _, r in bad}; items = []

@@ -272,9 +272,10 @@ fn inner_calls(g: [[int]], k: int) -> int {  # both: calls in the inner loop, an
 fn store_or_call(xs: [int], ys: [int]) -> int {  # a store on one way, a call on the other, one behind both
     let t = 0
     for i in range(len(xs)) {
-        if xs[i] % 4 == 1 {
+        let k = xs[i] % 4
+        if k == 1 {
             ys[i] += 1000
-        } elif xs[i] % 4 == 2 {
+        } elif k == 2 {
             t += say("o", i)
         }
         if xs[i] % 16 == 9 { say("p", ys[i]) }

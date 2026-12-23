@@ -225,7 +225,7 @@ def bounded(cmd, d, env, inp=b"", timeout=20):
 class Runner:
     def __init__(self, package, work, release=False):
         lib = os.path.abspath(package) + "/lib/zepto"; m = os.uname()
-        self.driver, self.release = os.path.abspath(package) + "/bin/zepto", release
+        self.release = release
         self.zc, self.work = lib + "/zc", os.path.abspath(work)
         arch = "arm64" if m.machine in ("arm64", "aarch64") else "amd64"
         self.env = dict(os.environ, ZEPTO_RT=f"{lib}/rt_{arch}.elf", TZ="UTC", ZEPTO_MEMORY="700M"); os.environ["ZEPTO_MEMORY"] = "700M"; self.env.pop("RT", None)
@@ -246,7 +246,7 @@ class Runner:
     def build(self, prog, d):
         src = "src/main.zepto" if list(prog.files) == ["main.zepto"] else "src"
         verb = "test" if prog.kind == "test" else "build"
-        c = [self.driver, verb, "--release", src, "-o", "prog"] if self.release else [self.zc, verb, src, "-o", "prog"]
+        c = ["sh", os.path.dirname(self.zc) + "/llvm.sh", verb, src, "prog", ("darwin/" if sys.platform == "darwin" else "linux/") + "arm64"] if self.release else [self.zc, verb, src, "-o", "prog"]
         env = {k: v for k, v in self.env.items() if k != "ZEPTO_RT"} if self.release else self.env
         try: p = subprocess.run(c, cwd=d, env=env, capture_output=True, timeout=240)
         except subprocess.TimeoutExpired: return "BUILD timeout"
@@ -395,7 +395,8 @@ class Trials:
             if old in to or old in used or not self.allowed(prog, old, new, used): return False
             to[old] = new; used.add(new); return True
         for _ in range(R.randint(1, 4)):
-            a, b, c = R.sample(words, 3)
+            a, b, c = (R.choice(words) if R.random() < 0.4 else "".join(R.choice("abcdefghnprstuwyABCDT") for _ in range(R.randint(1, 3))) for _ in range(3))
+            if len({a, b, c}) < 3: continue
             way = R.randint(0, 9)
             if way >= 7:  # a member with the name of a function, type or variable of the program, or the other way round; names that differ in case only
                 old, other = R.choice(prog.free), R.choice(prog.free); x, y = prog.roles[old], prog.roles[other]
@@ -456,7 +457,7 @@ class Trials:
         pairs = sorted(((neutral[o], to[o]) for o in to), key=lambda p: -len(p[0])); table = dict(pairs)
         ra, rb = r.run(prog, a, neutral), r.run(prog, b, to)
         for edge in ("A-Za-z0-9", "A-Za-z0-9_", "A-Za-z"):  # "at file:line in Type_method" joins names; a short name may also stand beside "_" in the data
-            rx = re.compile(f"(?<![{edge}])(?:" + "|".join(re.escape(q) for q, _ in pairs) + f")(?![{edge}])") if pairs else re.compile("(?!)")
+            rx = re.compile(f"(?:(?<![{edge}])|(?<=\\\\[nrt]))(?:" + "|".join(re.escape(q) for q, _ in pairs) + f")(?![{edge}])") if pairs else re.compile("(?!)")
             back = lambda s: rx.sub(lambda m: table[m[0]], s)
             want, got = (json.dumps(put_in(x, back), sort_keys=True) for x in (ra, rb))  # both, since a quiet name may stand in the data too
             if want == got or want.replace("_", " ") == got.replace("_", " "):  # some messages write first_day as "first day"

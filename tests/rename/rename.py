@@ -323,6 +323,7 @@ def words_shown(ll):
 def unlike(x, y, pairs):
     """the first place where two programs differ and no pair of names is the reason, or none"""
     if len(x) != len(y): return "other lengths: %d and %d" % (len(x), len(y))
+    x, y = (re.sub(rb"[0-9a-f]{16}", b"<hash>----------", z) for z in (x, y))  # of the text of a migration, with its names
     if x == y: return None
     forms = []
     for q, n in pairs:
@@ -491,53 +492,54 @@ class Trials:
 
     def one(self, prog, pool, hows=None):
         to = self.choose(prog, pool); self.by_run = hows == ["run"]
-        for turn in range(12):  # until the checker takes the names that are left
+        for turn in range(16):  # until the checker takes the names that are left, and no harmless other code is left
             if not to: self.count["nothing to rename"] += 1; return
             neutral = self.quiet(prog, to); res = self.trial(prog, to, neutral, hows=hows)
-            if res is None or res[0] != "refused": break
-            named = {o: n for o, n in to.items() if f"`{n}`" in res[1]}  # the message says which name it is
-            small = named if len(named) == 1 else self.reduce(prog, to, neutral, "refused"); self.count["refusals"] += 1
-            if len(small) == 1:
-                (o, n), = small.items()
-                b = self.r.put(prog.with_names(small), "tb"); e = self.r.check(b)
-                self.refused.setdefault((min(prog.roles[o]), n), (prog.name, o, json.dumps(e and e[0])))
-            b = self.r.put(prog.with_names(small), "tb"); e = self.r.check(b)
-            if not e and len(small) == 1: self.refused.pop((min(prog.roles[next(iter(small))]), next(iter(small.values()))), None)
-            if e:
-                text = json.dumps(e[0])
-                if not any(n in text for n in small.values()) or e[0].get("line", 1) <= 0:
-                    self.refused[("message does not name it", "+".join(small.values()))] = (prog.name, "+".join(f"{o}({'/'.join(sorted(prog.roles[o]))})={n}" for o, n in small.items()), text[:500])
-            for o in small: self.not_here.add((prog.name, o, to.pop(o)))  # another function of that name may be allowed
+            if res is None: break
+            if res[0] == "refused": small = self.refusal(prog, to, neutral, res)
+            elif res[0] == "skip": self.count["skipped"] += 1; self.per["skipped " + prog.name + ": " + res[1][:100]] += 1; return
+            else:
+                small = self.wrong(prog, to, neutral, res, hows)
+                if small is None: return
+            for o in small: to.pop(o)
         else: self.count["given up"] += 1; return
-        self.count["trials"] += 1; self.per[prog.name] += 1
-        if res is None:
-            self.count["same"] += 1; self.count["names"] += len(to)
-            for o, n in to.items():
-                for role in prog.roles[o]: self.tried[role, n] += 1; self.tried[prog.name + " " + role, n] += self.each
-            return
-        if res[0] == "skip": self.count["skipped"] += 1; self.per["skipped " + prog.name + ": " + res[1][:100]] += 1; return
+        self.count["trials"] += 1; self.per[prog.name] += 1; self.count["names"] += len(to)
+        for o, n in to.items():
+            for role in prog.roles[o]: self.tried[role, n] += 1; self.tried[prog.name + " " + role, n] += self.each
+
+    def refusal(self, prog, to, neutral, res):
+        """the names that the checker does not take; notes the message, and whether it says what is wrong"""
+        named = {o: n for o, n in to.items() if f"`{n}`" in res[1]}  # the message says which name it is
+        small = named if len(named) == 1 else self.reduce(prog, to, neutral, "refused"); self.count["refusals"] += 1
+        b = self.r.put(prog.with_names(small), "tb"); e = self.r.check(b)
+        if e:
+            text = json.dumps(e[0])
+            if len(small) == 1: (o, n), = small.items(); self.refused.setdefault((min(prog.roles[o]), n), (prog.name, o, text))
+            if not any(n in text for n in small.values()) or e[0].get("line", 1) <= 0:
+                self.refused[("message does not name it", "+".join(small.values()))] = (prog.name, "+".join(f"{o}({'/'.join(sorted(prog.roles[o]))})={n}" for o, n in small.items()), text[:500])
+        self.not_here.update((prog.name, o, n) for o, n in small.items())  # another function of that name may be allowed
+        return small
+
+    def wrong(self, prog, to, neutral, res, hows):
+        """reduces a difference to as few names as possible; none if it does not come twice"""
         if res[0] == "code": hows = [res[1].split(":")[0]]
         again = self.trial(prog, to, neutral, hows=hows)
-        if again is None or again[0] != res[0]: self.count["not twice"] += 1; return
-        small = self.reduce(prog, to, neutral, res[0], hows)
+        if again is None or again[0] != res[0]: self.count["not twice"] += 1; return None
+        small = self.reduce(prog, to, neutral, res[0], hows); key = " + ".join(sorted("/".join(sorted(prog.roles[o])) + ":" + n for o, n in small.items()))
+        if len(small) == 1:  # do not trip over it again
+            (o, n), = small.items(); self.off.update((prog.name + " " if self.each else "") + f"{role}:{n}" for role in prog.roles[o])
         if res[0] == "code":  # other code need not be wrong: a name may bring hidden code with it, or be a text that is there already
             ran = self.trial(prog, small, neutral, hows=["run"])
             if ran is None or ran[0] == "skip":
                 self.count["other code, " + ("same result" if ran is None else "not run")] += 1
-                key = " + ".join(sorted("/".join(sorted(prog.roles[o])) + ":" + n for o, n in small.items()))
-                self.changers.setdefault(key, [prog.name, small, again[1][:300], ran and ran[1]])
-                if len(small) == 1: self.off.update((prog.name + " " if self.each else "") + f"{role}:{n}" for o, n in small.items() for role in prog.roles[o])
-                return
+                self.changers.setdefault(key, [prog.name, small, again[1][:300], ran and ran[1]]); return small
             res = ran; hows = ["run"]
-        last = self.trial(prog, small, neutral, hows=hows) or res
-        key = res[0] + " " + " + ".join(sorted("/".join(sorted(prog.roles[o])) + ":" + n for o, n in small.items()))
-        self.count["finds"] += 1
+        last = self.trial(prog, small, neutral, hows=hows) or res; key = res[0] + " " + key; self.count["finds"] += 1
         if key in self.finds: self.finds[key]["times"] += 1
         else:
             self.finds[key] = {"times": 1, "program": prog.name, "names": small, "quiet": {o: neutral[o] for o in small}, "what": last[1][:1500]}
             print(f"FIND {key}\n    {prog.name}: {small}\n    {last[1][:700]}", flush=True)
-        if len(small) == 1 and self.finds[key]["times"] >= 1:  # do not trip over it again
-            (o, n), = small.items(); self.off.update(f"{role}:{n}" for role in prog.roles[o])
+        return small
 
     def save(self, work):
         json.dump(self.finds, open(work + "/finds.json", "w"), indent=1)
@@ -573,7 +575,8 @@ def main():
     if show:
         to = dict(x.split("=") for x in a[3:]); p = good[0]; q = T.quiet(p, to)
         for o in to: print(o, "/".join(sorted(p.roles[o])), "=", to[o], "quiet:", q[o])
-        for hows in (None, ["run"]): res = T.trial(p, to, q, hows=hows); print("by running:" if hows else "by the code:", "the same" if res is None else f"{res[0]}: {res[1]}"); print("programs:", r.work + "/tmp/ta/src", r.work + "/tmp/tb/src"); return
+        for hows in (None, ["run"]): res = T.trial(p, to, q, hows=hows); print("by running:" if hows else "by the code:", "the same" if res is None else f"{res[0]}: {res[1]}")
+        print("programs:", r.work + "/tmp/ta/src", r.work + "/tmp/tb/src"); return
     print(f"{len(good)} programs ({sum(len(p.free) for p in good)} names of their own), {len(T.hot)} hot and {len(T.cold)} cold names, {time.time() - t0:.0f} s to start", flush=True)
     hot, cold = list(T.hot), list(T.cold); weight = [1 / (0.05 + p.seconds) for p in good]; t0 = saved = time.time()
     for f in known.split(","):  # finds of an earlier run: do not trip over them again

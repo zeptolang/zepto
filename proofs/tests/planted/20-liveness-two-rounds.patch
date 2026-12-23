@@ -1,5 +1,5 @@
---- a/selfnative/regalloc.zepto
-+++ b/selfnative/regalloc.zepto
+--- a/compiler/native/regalloc.zepto
++++ b/compiler/native/regalloc.zepto
 @@ -237,7 +237,7 @@
          live_out.append([0] * words)
      }

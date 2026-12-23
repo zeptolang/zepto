@@ -1,5 +1,5 @@
---- a/selfnative/tidy.zepto
-+++ b/selfnative/tidy.zepto
+--- a/compiler/native/tidy.zepto
++++ b/compiler/native/tidy.zepto
 @@ -14,7 +14,7 @@
          tidy_powers(b, defs, uses)
          tidy_copies(f, b, defs, uses)

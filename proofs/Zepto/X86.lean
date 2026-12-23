@@ -1,5 +1,5 @@
 import Zepto.Arm
-/-! x86-64: the bytes that `compile_x86` (`selfx86/amd64.zepto`, `encode.zepto`) writes, read back as a program of the common language. What
+/-! x86-64: the bytes that `compile_x86` (`compiler/x86/amd64.zepto`, `encode.zepto`) writes, read back as a program of the common language. What
 an instruction means is taken from the manual of the processor (Intel SDM, volume 2); a form that is not listed here is an error.
 
 Locations: rax rcx rdx rbx - - rsi rdi r8-r15 are 0-15 (rsp and rbp hold no values), the low halves of xmm0-xmm15 are 32-47 (nothing here

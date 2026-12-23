@@ -1,4 +1,4 @@
-# A list goes into a struct with its header if nobody uses the old one afterwards (selfgen/owned.zepto). Here every struct has
+# A list goes into a struct with its header if nobody uses the old one afterwards (compiler/ir/owned.zepto). Here every struct has
 # one place where that is not so, or only just so, and every list grows through one name and is read through the other.
 struct Two { a: [int], b: [int] }
 struct One { a: [int] }

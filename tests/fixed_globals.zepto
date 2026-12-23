@@ -1,5 +1,5 @@
 # Global variables that are one int or bool from start to end stand in the program as that number (fixed_globals in
-# selfgen/web.zepto): the same results, errors and wrong indexes as with a variable.
+# compiler/ir/web.zepto): the same results, errors and wrong indexes as with a variable.
 let window = 32768
 let day = 24 * 60 * 60
 let last = -1

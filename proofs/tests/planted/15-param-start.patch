@@ -1,5 +1,5 @@
---- a/selfnative/regalloc.zepto
-+++ b/selfnative/regalloc.zepto
+--- a/compiler/native/regalloc.zepto
++++ b/compiler/native/regalloc.zepto
 @@ -272,7 +272,7 @@
          if p > end[r] { end[r] = p }
      }

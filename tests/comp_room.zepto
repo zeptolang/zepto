@@ -1,4 +1,4 @@
-# Comprehensions that know their length before the loop (comp_sized in selfgen/data.zepto): the result must be what
+# Comprehensions that know their length before the loop (comp_sized in compiler/ir/data.zepto): the result must be what
 # appending gave, also when the elements change the source, fail half way, or are too many for the first piece of memory.
 struct Box { n: int, tags: [str] = [] }
 

@@ -1,5 +1,5 @@
---- a/selfnative/tidy.zepto
-+++ b/selfnative/tidy.zepto
+--- a/compiler/native/tidy.zepto
++++ b/compiler/native/tidy.zepto
 @@ -46,7 +46,7 @@
          let s = ins[k + 3]
          let last = ins[k + 4]

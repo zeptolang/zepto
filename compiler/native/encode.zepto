@@ -1,0 +1,232 @@
+# The ARM64 instructions that the code generator writes, one function per form, each giving the
+# 32-bit word. Registers are numbers 0..31 (31 is sp or xzr, by the form); the operands are already
+# in range: the callers check what can be out of range. Unit tests: compiler/native/tests/encode.zepto.
+
+# Opcodes of loads and stores with an unsigned scaled offset, and with a register index
+# (| 0x1000 scales the index by 8).
+let LDR_X = 0xF9400000
+let STR_X = 0xF9000000
+let LDR_D = 0xFD400000
+let STR_D = 0xFD000000
+let LDR_B = 0x39400000
+let STR_B = 0x39000000
+let LDR_XR = 0xF8606800
+let STR_XR = 0xF8206800
+let LDR_DR = 0xFC606800
+let STR_DR = 0xFC206800
+let LDR_BR = 0x38606800
+let STR_BR = 0x38206800
+
+# Data processing with an immediate of 12 bits.
+let ADD_I = 0x91000000
+let SUB_I = 0xD1000000
+let ADDS_I = 0xB1000000
+let SUBS_I = 0xF1000000
+
+# Three registers: rd = rn op rm.
+let ADD_R = 0x8B000000
+let SUB_R = 0xCB000000
+let AND_R = 0x8A000000
+let ORR_R = 0xAA000000
+let EOR_R = 0xCA000000
+let ADDS_R = 0xAB000000
+let SUBS_R = 0xEB000000
+let MUL_R = 0x9B007C00
+let SMULH_R = 0x9B407C00
+let SDIV_R = 0x9AC00C00
+let LSL_R = 0x9AC02000
+let LSR_R = 0x9AC02400
+let ASR_R = 0x9AC02800
+let FADD = 0x1E602800
+let FSUB = 0x1E603800
+let FMUL = 0x1E600800
+let FDIV = 0x1E601800
+let FMIN = 0x1E605800
+let FMAX = 0x1E604800
+
+# Two registers: rd = op rn.
+let FNEG = 0x1E614000
+let FABS = 0x1E60C000
+let FSQRT = 0x1E61C000
+let FRINTM = 0x1E654000
+let FRINTP = 0x1E64C000
+let SCVTF = 0x9E620000  # d = float(x)
+let FCVTZS = 0x9E780000  # x = int(d), toward zero
+let FMOV_XD = 0x9E660000  # x = the bits of d
+let FMOV_DX = 0x9E670000  # d = the bits of x
+
+# Four registers: rd = ra +- rn*rm.
+let FMADD = 0x1F400000
+let FMSUB = 0x1F408000
+let FNMSUB = 0x1F608000
+let FNMADD = 0x1F600000
+
+# Words without operands.
+let STP_FP_LR = 0xA9BF7BFD  # stp x29, x30, [sp, #-16]!
+let LDP_FP_LR = 0xA8C17BFD  # ldp x29, x30, [sp], #16
+let STP_PRE = 0xA9800000  # stp x, y, [sp, #-n]!
+let LDP_POST = 0xA8C00000  # ldp x, y, [sp], #n
+let STP_X = 0xA9000000  # two registers at an address, 8 bytes each
+let LDP_X = 0xA9400000
+let STP_D = 0x6D000000
+let LDP_D = 0x6D400000
+let RET = 0xD65F03C0
+let BRK_1 = 0xD4200020  # brk #1
+let CMP_SP_X16 = 0xEB3063FF  # cmp sp, x16
+let CMP_X9_ASR63 = 0xEB80FD3F  # cmp x9, xm, asr #63, with m in bits 16 to 20
+let BL = 0x94000000  # the offset is filled in by the linker
+let B = 0x14000000
+let CBZ = 0xB4000000
+let CBNZ = 0xB5000000
+
+fn x_movn(rd: int, imm16: int) -> int {
+    return 0x92800000 | (imm16 << 5) | rd
+}
+
+fn x_movz(rd: int, hw: int, imm16: int) -> int {
+    return 0xD2800000 | (hw << 21) | (imm16 << 5) | rd
+}
+
+fn x_movk(rd: int, hw: int, imm16: int) -> int {
+    return 0xF2800000 | (hw << 21) | (imm16 << 5) | rd
+}
+
+# x_mov is mov xd, xm (orr xd, xzr, xm).
+fn x_mov(rd: int, rm: int) -> int {
+    return 0xAA0003E0 | (rm << 16) | rd
+}
+
+fn x_fmov(rd: int, rn: int) -> int {
+    return 0x1E604000 | (rn << 5) | rd
+}
+
+# x_imm12 is op rd, rn, #imm12 (shifted left by 12 if hi).
+fn x_imm12(op: int, rd: int, rn: int, imm12: int, hi: bool) -> int {
+    let sh = if hi { 1 << 22 } else { 0 }
+    return op | sh | (imm12 << 10) | (rn << 5) | rd
+}
+
+# x_mem is a load or store at [base, #off*scale]; off is the scaled offset, 0..4095.
+fn x_mem(op: int, rt: int, base: int, off: int) -> int {
+    return op | (off << 10) | (base << 5) | rt
+}
+
+# x_low_bits keeps the low bits of rn that mask has, all of them from bit 0 on (and with a mask).
+fn x_low_bits(rd: int, rn: int, mask: int) -> int {
+    let n = 0
+    while mask >> n != 0 {
+        n += 1
+    }
+    return 0x92400000 | ((n - 1) << 10) | (rn << 5) | rd
+}
+
+# x_unscaled is the same with an offset in bytes from -256 to 255 (ldur, stur).
+fn x_unscaled(op: int, rt: int, base: int, off: int) -> int {
+    return (op - 0x1000000) | ((off & 511) << 12) | (base << 5) | rt
+}
+
+# x_pair is a load or store of two registers at base + 8 * off, off from -64 to 63.
+fn x_pair(op: int, r1: int, r2: int, base: int, off: int) -> int {
+    return op | ((off & 0x7f) << 15) | (r2 << 10) | (base << 5) | r1
+}
+
+# x_memr is a load or store at [base, idx], or [base, idx, lsl #3] if scaled.
+fn x_memr(op: int, rt: int, base: int, idx: int, scaled: bool) -> int {
+    let s = if scaled { 0x1000 } else { 0 }
+    return op | s | (idx << 16) | (base << 5) | rt
+}
+
+fn x_rrr(op: int, rd: int, rn: int, rm: int) -> int {
+    return op | (rm << 16) | (rn << 5) | rd
+}
+
+fn x_rr(op: int, rd: int, rn: int) -> int {
+    return op | (rn << 5) | rd
+}
+
+fn x_rrrr(op: int, rd: int, rn: int, rm: int, ra: int) -> int {
+    return op | (rm << 16) | (ra << 10) | (rn << 5) | rd
+}
+
+# x_add_lsl3 is add rd, rn, rm, lsl #3.
+fn x_add_lsl3(rd: int, rn: int, rm: int) -> int {
+    return 0x8B000C00 | (rm << 16) | (rn << 5) | rd
+}
+
+fn x_cmp(rn: int, rm: int) -> int {
+    return 0xEB00001F | (rm << 16) | (rn << 5)
+}
+
+fn x_cmp_imm(rn: int, imm12: int) -> int {
+    return 0xF100001F | (imm12 << 10) | (rn << 5)
+}
+
+fn x_cmn_imm(rn: int, imm12: int) -> int {
+    return 0xB100001F | (imm12 << 10) | (rn << 5)
+}
+
+fn x_csel(rd: int, rn: int, rm: int, cond: int) -> int {
+    return 0x9A800000 | (rm << 16) | (cond << 12) | (rn << 5) | rd
+}
+
+# x_cset is cset rd, cond (csinc rd, xzr, xzr, not cond).
+fn x_cset(rd: int, cond: int) -> int {
+    return 0x9A9F07E0 | ((cond ^ 1) << 12) | rd
+}
+
+fn x_neg(rd: int, rm: int) -> int {
+    return 0xCB0003E0 | (rm << 16) | rd
+}
+
+fn x_negs(rd: int, rm: int) -> int {
+    return 0xEB0003E0 | (rm << 16) | rd
+}
+
+fn x_mvn(rd: int, rm: int) -> int {
+    return 0xAA2003E0 | (rm << 16) | rd
+}
+
+fn x_lsl_imm(rd: int, rn: int, s: int) -> int {
+    return 0xD3400000 | (((64 - s) & 63) << 16) | ((63 - s) << 10) | (rn << 5) | rd
+}
+
+fn x_lsr_imm(rd: int, rn: int, s: int) -> int {
+    return 0xD3400000 | (s << 16) | (63 << 10) | (rn << 5) | rd
+}
+
+fn x_asr_imm(rd: int, rn: int, s: int) -> int {
+    return 0x93400000 | (s << 16) | (63 << 10) | (rn << 5) | rd
+}
+
+fn x_fcmp(rn: int, rm: int) -> int {
+    return 0x1E602000 | (rm << 16) | (rn << 5)
+}
+
+fn x_blr(rn: int) -> int {
+    return 0xD63F0000 | (rn << 5)
+}
+
+fn x_adrp(rd: int) -> int {
+    return 0x90000000 | rd
+}
+
+# x_bcond is b.cond with a word offset of 19 bits.
+fn x_bcond(cond: int, d: int) -> int {
+    return 0x54000000 | ((d & 0x7ffff) << 5) | cond
+}
+
+fn x_b(d: int) -> int {
+    return B | (d & 0x3ffffff)
+}
+
+fn x_bl(d: int) -> int {
+    return BL | (d & 0x3ffffff)
+}
+
+fn x_cbz(rt: int, d: int) -> int {
+    return CBZ | ((d & 0x7ffff) << 5) | rt
+}
+
+fn x_cbnz(rt: int, d: int) -> int {
+    return CBNZ | ((d & 0x7ffff) << 5) | rt
+}

@@ -1,4 +1,4 @@
-# Texts that are put together (selfgen/texts.zepto): f-strings, sums and print, with whole numbers that are written
+# Texts that are put together (compiler/ir/texts.zepto): f-strings, sums and print, with whole numbers that are written
 # straight to their place. The answers are those of str() and of one part after the other.
 
 struct P {

@@ -1,5 +1,5 @@
---- a/selfnative/tidy.zepto
-+++ b/selfnative/tidy.zepto
+--- a/compiler/native/tidy.zepto
++++ b/compiler/native/tidy.zepto
 @@ -667,7 +667,7 @@
          for k in range(len(ins) - 1, -1, -1) {
              let i = ins[k]

@@ -1,5 +1,5 @@
---- a/selfnative/arm64.zepto
-+++ b/selfnative/arm64.zepto
+--- a/compiler/native/arm64.zepto
++++ b/compiler/native/arm64.zepto
 @@ -58,7 +58,7 @@
  let a64cond = [0, 1, 11, 13, 12, 10, 3, 2]  # eq ne lt le gt ge ult uge
  

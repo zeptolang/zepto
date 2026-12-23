@@ -1,4 +1,4 @@
-# A single character is kept as a number where it can be (selfgen/chars.zepto): every way to get one and to use one, with
+# A single character is kept as a number where it can be (compiler/ir/chars.zepto): every way to get one and to use one, with
 # characters of 1 to 4 bytes, broken UTF-8 and the empty text. The answers are those of whole texts.
 
 fn texts() -> [str] {

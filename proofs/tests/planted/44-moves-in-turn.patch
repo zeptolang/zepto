@@ -1,5 +1,5 @@
---- a/selfnative/arm64.zepto
-+++ b/selfnative/arm64.zepto
+--- a/compiler/native/arm64.zepto
++++ b/compiler/native/arm64.zepto
 @@ -111,7 +111,7 @@
              if d == src[k] { continue }  # done
              let free = true

@@ -249,7 +249,7 @@ void flushOut(void) {
 
 void (*rt_out_hook)(const u8 *p, i64 n);
 bool rt_seen;
-void rt_mark(void) { rt_seen = true; } // the program calls it where it may change a global variable (selfgen/web.zepto)
+void rt_mark(void) { rt_seen = true; } // the program calls it where it may change a global variable (compiler/ir/web.zepto)
 
 static __attribute__((noinline)) void out_full(const u8 *p, i64 n) { // rt_out when the buffer has no room for p
     flushOut();
@@ -811,7 +811,7 @@ f64 mathResult(f64 r, Str *name, i64 n, f64 x, f64 y) {
     failf("%s(%s) is too large for a float", name, shown);
 }
 
-// listAtCheck checks an index that is made of literals only (computed_index in selfgen/data.zepto).
+// listAtCheck checks an index that is made of literals only (computed_index in compiler/ir/data.zepto).
 i64 listAtCheck(i64 i, i64 n) {
     if (i < 0 || i >= n) failf("index out of range [%d] with length %d", i, n);
     return i;
@@ -838,7 +838,7 @@ typedef struct ProgInfo {
     u8 *rtdata, *rtdata_end;
     i64 os;
     u8 *text;  // the code of the program
-    u8 *lines; // the table of places of calls (line_table in selfnative/link.zepto)
+    u8 *lines; // the table of places of calls (line_table in compiler/native/link.zepto)
 } ProgInfo;
 
 static ProgInfo prog;
@@ -850,7 +850,7 @@ void rt_globals_zero(void) {
 
 // The table of lines (prog.lines): the number of entries, the entries {address, line, file, function} in the order of
 // the addresses, and the names. The compiler's own code has an entry for the return address of every call, counted in
-// CODE_UNITs. The table of a release build (selfll/lltable.zepto) is marked with LINES_RANGES: an entry holds for all
+// CODE_UNITs. The table of a release build (compiler/llvm/lltable.zepto) is marked with LINES_RANGES: an entry holds for all
 // addresses, in bytes, up to the next one, and code that was inlined has several entries for one address, the innermost
 // function first; line 0 is code without a line.
 #define LINES_RANGES ((u64)1 << 63)

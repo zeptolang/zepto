@@ -2,7 +2,7 @@
 """The parts of a runtime image and what each of them refers to, for native/x86/build.sh: rt_parts.py RT.o RT.map RT.elf OUT
 
 RT.o is the runtime with every function and constant in a section of its own, RT.map what the linker did with it, RT.elf the
-image. OUT becomes the section .parts of the image. `zc link --release` (selfnative/shrink.zepto) takes from the image only
+image. OUT becomes the section .parts of the image. `zc link --release` (compiler/native/shrink.zepto) takes from the image only
 the parts that a program can reach, moves them together and corrects their references. All numbers are LEB128, 7 bits each,
 the low ones first:
   unit          the references stand at multiples of it: 4 for ARM64, 1 for x86-64

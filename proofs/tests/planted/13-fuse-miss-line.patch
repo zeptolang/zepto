@@ -1,5 +1,5 @@
---- a/selfnative/opt.zepto
-+++ b/selfnative/opt.zepto
+--- a/compiler/native/opt.zepto
++++ b/compiler/native/opt.zepto
 @@ -386,7 +386,7 @@
                  prefix.append(Ins("br", a=p, b=-1, imm=0, cond=1, t=hit_id, e=miss_id, line=get_ins.line, file=get_ins.file))
                  cur.ins = prefix

@@ -1,5 +1,5 @@
---- a/selfnative/opt.zepto
-+++ b/selfnative/opt.zepto
+--- a/compiler/native/opt.zepto
++++ b/compiler/native/opt.zepto
 @@ -281,7 +281,7 @@
                      if u.op == "call" and u.sym == "map_set" and len(u.args) == 3 and u.dst == -1 and f.cls[u.args[0]] == 0 and f.cls[u.args[1]] == 0 and f.cls[u.args[2]] == 0 and u.args[0] in m_eq and u.args[1] in k_eq and j + 1 < len(ins) {
                          return (i, j)

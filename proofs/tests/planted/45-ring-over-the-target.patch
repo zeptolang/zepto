@@ -1,5 +1,5 @@
---- a/selfnative/arm64.zepto
-+++ b/selfnative/arm64.zepto
+--- a/compiler/native/arm64.zepto
++++ b/compiler/native/arm64.zepto
 @@ -123,7 +123,7 @@
          }
          if left == before {  # only rings are left: the value of one place waits in a scratch register

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""escmem.py ZC: a list or a map that lies in a frame (selfgen/escape.zepto) must not keep alive what the heap would let go: the collector reads the
+"""escmem.py ZC: a list or a map that lies in a frame (compiler/ir/escape.zepto) must not keep alive what the heap would let go: the collector reads the
 frame as long as the function runs. Small programs, each with the step and without it; compared is what was alive at most after a collection."""
 import os, re, subprocess, sys, tempfile
 ZC = os.path.abspath(sys.argv[1]); ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../.."))

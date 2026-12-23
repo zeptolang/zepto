@@ -6,7 +6,7 @@ usage: laws.py [--x86] [--zc build/zc] [--irdump build/irdump] [--random 300] [-
 without `optimize`, or a law does not hold in native/rt. So laws.zepto, random programs and the programs PATH are linked from the
 same IR once with `opt 0` and once with `opt 1` and run; and once more with a load at every place where the theorems assume that there is a
 header to read (`HeadersOk`): one through null ends the program. A program that ends there anyway would show nothing: so each must do the same as
-the module that zc makes without fast loops (ZEPTO_LOOPS=0, selfgen/loops.zepto, which no theorem speaks of), and with copies that look whether
+the module that zc makes without fast loops (ZEPTO_LOOPS=0, compiler/ir/loops.zepto, which no theorem speaks of), and with copies that look whether
 the checks they leave out would have held (ZEPTO_LOOPS=check). --x86: the same for x86-64, whose runtime is another file, with code of its own in map.c
 (by Rosetta; without the early loads, the marks are the same). Also looked at, in the text of the code: functions that never return
 (`noret`), results narrower than 64 bits, where generated code stores, the places that COVERAGE.md names. Exit status 1 if anything is not as the proof says."""
@@ -35,14 +35,14 @@ def places():
     # escape.zepto: with ZEPTO_ESCAPE=check into a place in the frame that holds no value which is read again; and `cap`, not a length nor a
     # data pointer, of the places for lists and maps, where a function begins and no list is there yet
     known = {"data.zepto": 8, "embed.zepto": 2, "escape.zepto": 2, "gen.zepto": 5, "ncalls.zepto": 2, "obj.zepto": 3, "tables.zepto": 5, "test.zepto": 4, "texts.zepto": 1, "web.zepto": 6}
-    for f in sorted(glob.glob(os.path.join(root, "selfgen/*.zepto"))):
+    for f in sorted(glob.glob(os.path.join(root, "compiler/ir/*.zepto"))):
         n, want = len(re.findall(r'Ins\("storeg?"|[.](?:elem_)?store\(', open(f).read())), known.get(os.path.basename(f), 0)
         if n != want: out.append(f"{f}: {n} places write memory, {want} were looked at: does one of them write a length or a data pointer of a list, a string or a map that a program holds?")
     # law hdr: `optimize` and the checker take a load marked `hdr` for the length or the data pointer of a list, a string or a map. Any other
     # place in memory changes without a call. Which file asks how often for such a load, and which instructions carry the mark.
     # chars.zepto: `is_literal` and `literal_eq`, all through the text that is compared
     known = {"chars.zepto": 4, "data.zepto": 7, "gen.zepto": 3}
-    for f in sorted(glob.glob(os.path.join(root, "selfgen/*.zepto"))):
+    for f in sorted(glob.glob(os.path.join(root, "compiler/ir/*.zepto"))):
         n, want = len(re.findall(r"[.]hdr\(", open(f).read())), known.get(os.path.basename(f), 0)
         if n != want: out.append(f"{f}: {n} loads of a header, {want} were looked at: does one of them read something else than the length or the data pointer of a list, a string or a map?")
         n, want = len(re.findall(r"hdr\s*=\s*true", open(f).read())), {"gen.zepto": 2, "loops.zepto": 4}.get(os.path.basename(f), 0)
@@ -54,12 +54,12 @@ def places():
     asm = read("native/rt/sys_x86.h"); asm = asm[asm.index('ASM_FN("rt_try_enter")'):asm.index('ASM_FN("rt_unwind")')]
     size = max(int(k) + 8 for k in re.findall(r"movq %\w+, (\d+)\(%rdi\)", asm))
     if size > 8 * words: out.append(f"native/rt/sys_x86.h: rt_try_enter writes {size} bytes, a try has {8 * words}")
-    if not re.search(r"frame_words \+= " + str(words) + r"\b", read("selfgen/gen.zepto")): out.append(f"selfgen/gen.zepto: a try has not {words} words in the frame")
+    if not re.search(r"frame_words \+= " + str(words) + r"\b", read("compiler/ir/gen.zepto")): out.append(f"compiler/ir/gen.zepto: a try has not {words} words in the frame")
     text = read("proofs/COVERAGE.md")
     names = re.findall(r"`(\w+\.(?:c|h|zepto)):(\w+)`", text)  # `file:name`, and in the first table `file` `name`, `name`
     for f, l in re.findall(r"`(\w+\.zepto)`((?:,? `\w+`)+)", text): names += [(f, x) for x in re.findall(r"`(\w+)`", l)]
     for f, name in sorted(set(names)):
-        at = [p for d in ("native/rt", "selfgen", "selfnative", "selfx86", "proofs/tests") for p in glob.glob(os.path.join(root, d, f))]
+        at = [p for d in ("native/rt", "compiler/ir", "compiler/native", "compiler/x86", "proofs/tests") for p in glob.glob(os.path.join(root, d, f))]
         if not any(re.search(r"\b" + name + r"\b", open(p).read()) for p in at): out.append(f"proofs/COVERAGE.md: no {name} in {f}")
     return out
 
@@ -73,7 +73,7 @@ def narrow(syms):
     wide = ["void", "i64", "u64", "f64", "double", "unrounded"] + re.findall(r"^typedef [\w ]+\*(\w+);", c, re.M)
     kinds = re.findall(r"^(static |(?:NO)?INLINE )?(?:(?:inline|[A-Z_]+|_Noreturn|__attribute__\(\([^)]*\)\)) )*((?:(?:struct|enum|signed|unsigned|const) )*\w+) (\w+)\(", c, re.M)
     found = {s: (bool(st), t) for st, t, s in kinds if t not in wide}
-    said = "\n".join(open(f).read() for d in ("selfgen", "selfnative", "selfx86") for f in glob.glob(os.path.join(root, d, "*.zepto")))
+    said = "\n".join(open(f).read() for d in ("compiler/ir", "compiler/native", "compiler/x86") for f in glob.glob(os.path.join(root, d, "*.zepto")))
     out = [f"native/rt: {s} gives back a {found[s][1]}, generated code reads 64 bits" for s in sorted(found) if s in syms or not found[s][0] and f'"{s}"' in said]
     if not 10 < sum(not st for st, _ in found.values()) < 100: out.append(f"native/rt: {len(found)} functions with a narrow result found, is the pattern still right?")
     elf = os.path.join(root, "build", "rt_amd64.elf")

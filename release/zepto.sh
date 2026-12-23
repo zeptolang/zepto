@@ -1,7 +1,7 @@
 #!/bin/sh
 # The command `zepto`: reads the command line and calls the compiler (lib/zepto/zc), which is written in Zepto and
 # therefore cannot start other programs. So what has to start one is here or beside it in lib/zepto: `run`, `test`, the
-# release build (llvm.sh), the tools of selftools/ (zt: explore and test --hostile, mcp.sh: mcp), and replay and diff (selfreplay/replay.sh).
+# release build (llvm.sh), the tools of tools/ (zt: explore and test --hostile, mcp.sh: mcp), and replay and diff (replay/replay.sh).
 # release/build.sh installs this file as bin/zepto. For work on the runtime: ZEPTO_RT, another rt_arm64.elf or rt_amd64.elf.
 
 self=$0
@@ -80,7 +80,7 @@ compile() {
     fi
 }
 
-# tool SCRIPT ARGS: a script of selftools/ or selfreplay/, which finds the compiler and its runtime by these variables
+# tool SCRIPT ARGS: a script of tools/ or replay/, which finds the compiler and its runtime by these variables
 tool() {
     script=$lib/$1; shift
     [ -d "${TMPDIR:-/tmp}" ] && [ -w "${TMPDIR:-/tmp}" ] || notemp

@@ -529,7 +529,7 @@ class Gen:
         """An optional list, string, map or struct that is none on some runs, narrowed inside and outside a
         loop (if, and, continue, break, while, match, ??, !), in a function value called both with none and
         with a value; and guards of an index, a divisor and a variant inside loops. These are the facts on
-        one path that selfnative/opt.zepto must not carry to another (tests/native/opt_facts.zepto)."""
+        one path that compiler/native/opt.zepto must not carry to another (tests/native/opt_facts.zepto)."""
         r = self.r
         e = self.emit
         t, a, b = r.choice([("[int]", self.expr("[int]", 3), "len(o) + o[0]"), ("str", self.expr("str", 3), "len(o) + len(o.upper())"),

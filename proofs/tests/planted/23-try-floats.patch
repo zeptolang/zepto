@@ -1,5 +1,5 @@
---- a/selfnative/regalloc.zepto
-+++ b/selfnative/regalloc.zepto
+--- a/compiler/native/regalloc.zepto
++++ b/compiler/native/regalloc.zepto
 @@ -174,7 +174,7 @@
      }
      let forced = [false] * n

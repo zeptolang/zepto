@@ -32,7 +32,7 @@ jobs:
       - run: tests/run.sh build/zepto/bin/zepto ${{ matrix.part }}
       - name: Unit tests of the compiler
         if: matrix.part == 'language'
-        run: build/zepto/bin/zepto test self && build/zepto/bin/zepto test selfnative
+        run: build/zepto/bin/zepto test compiler/front && build/zepto/bin/zepto test compiler/native
       - name: Examples compile and are formatted
         if: matrix.part == 'language'
         run: |

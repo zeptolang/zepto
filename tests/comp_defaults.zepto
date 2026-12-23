@@ -1,5 +1,5 @@
 # `break`, `continue` and `try` in default values, which are put in where the function is called: here in the value of a
-# comprehension (comp_sized in selfgen/data.zepto). They are not in comp_room.zepto, because one such default is enough for
+# comprehension (comp_sized in compiler/ir/data.zepto). They are not in comp_room.zepto, because one such default is enough for
 # the whole program to make its lists in the other way.
 struct Slot {
     n: int = if true {

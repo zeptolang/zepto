@@ -2,7 +2,7 @@
 # Tests native/rt/regex.c against the answers of Go's regexp, on a Mac or on Linux:   native/rt/test_regex/run.sh
 # random.gz (6,000 patterns and texts made at random, seed 1), files.gz (the patterns of Zepto programs), hostile.gz (patterns
 # that are slow elsewhere) and bench.gz hold patterns already compiled, as the compiler puts them into a program, and what
-# Go 1.27 found. The generator (in this folder of version 0.2.7) had compared 240,000 at random. How the compiler compiles them (selfgen/regex.zepto) is tested by the programs of tests/.
+# Go 1.27 found. The generator (in this folder of version 0.2.7) had compared 240,000 at random. How the compiler compiles them (compiler/ir/regex.zepto) is tested by the programs of tests/.
 # The last line is REGEX OK or REGEX FAILED.
 cd "$(dirname "$0")" || exit 1
 status=0 b=../../../build/test_regex

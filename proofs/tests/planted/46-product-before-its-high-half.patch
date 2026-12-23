@@ -1,5 +1,5 @@
---- a/selfnative/arm64.zepto
-+++ b/selfnative/arm64.zepto
+--- a/compiler/native/arm64.zepto
++++ b/compiler/native/arm64.zepto
 @@ -495,8 +495,8 @@
          let a = ru(c, i.a, 16)
          let b = operand_b(c, i)

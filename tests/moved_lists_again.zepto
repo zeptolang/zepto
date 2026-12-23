@@ -1,4 +1,4 @@
-# Constructors that could get the same list twice because an error brings them back (selfgen/owned.zepto), structs that are
+# Constructors that could get the same list twice because an error brings them back (compiler/ir/owned.zepto), structs that are
 # copied into an optional, and one list that is handed to many functions. Every case has a struct of its own: a field is
 # decided for the whole program.
 struct Loop { a: [int] }

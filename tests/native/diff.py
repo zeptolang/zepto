@@ -24,7 +24,7 @@ Answers of the reference are cached by the Go code that it generates in build/na
 builds is build/native-gocache/, kept small. The last line is DIFF OK or DIFF FAILED; the exit status is 1 if any
 program differs."""
 import collections, concurrent.futures, glob, hashlib, json, os, re, shutil, subprocess, sys, tempfile, threading, time
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # selfx86/tests, tests/both and proofs/tests load this file
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # compiler/x86/tests, tests/both and proofs/tests load this file
 import reference
 
 # The known differences between the compiler (its programs are called native here) and the reference, which builds
@@ -259,7 +259,7 @@ def go_index(w, g):
     return True
 
 def natenv():
-    """The environment of the native build: --noopt (or ZEPTO_NATIVE_OPT=0) builds without selfnative/opt.zepto."""
+    """The environment of the native build: --noopt (or ZEPTO_NATIVE_OPT=0) builds without compiler/native/opt.zepto."""
     return dict(os.environ, ZEPTO_NATIVE_OPT="0") if NOOPT else os.environ
 
 NOOPT = os.environ.get("ZEPTO_NATIVE_OPT") == "0"

@@ -1,5 +1,5 @@
---- a/selfnative/tidy.zepto
-+++ b/selfnative/tidy.zepto
+--- a/compiler/native/tidy.zepto
++++ b/compiler/native/tidy.zepto
 @@ -54,7 +54,7 @@
              }
              ins[k + 4] = Ins("sar", last.dst, q.a, imm=n)

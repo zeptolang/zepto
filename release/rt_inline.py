@@ -4,7 +4,7 @@
 ARM64.ll is the runtime as one module, ARM64.module the symbols of its object file with their sizes, ARM64.image those of
 native/rt/rt_arm64.elf; the same for AMD64. OUT.ll has the functions that are the same text for both processors.
 
-It is read by zc (selfll/inline.zepto): blocks that start with `;;NAME USES...`, where USES are the blocks that this one
+It is read by zc (compiler/llvm/inline.zepto): blocks that start with `;;NAME USES...`, where USES are the blocks that this one
 needs. A function that programs can call is `available_externally`: LLVM inlines it or calls the one of the image. What
 such a function uses must be in the image too:
   - a function that other files can call, and data whose name stands once there and has the same size: by its name. A static
@@ -108,7 +108,7 @@ class Runtime:
             l = re.sub(r"(, | )![\w.]+ ![\d{}]+", "", l)
             if prof and self.mds[prof.group(1)].startswith('!{!"branch_weights"'): l += ", !prof " + self.mds[prof.group(1)].replace('!"expected", ', "")
             l = plain(re.sub(r"#\d+", self.group, l)).rstrip()
-            # as the calls that selfll/llgen.zepto writes: one that fails says from which line it was made, and a function
+            # as the calls that compiler/llvm/llgen.zepto writes: one that fails says from which line it was made, and a function
             # of the runtime is not the one of the C library with the same name
             if m := re.search(r"\bcall [^@]*@(?!llvm\.)[\w.$]+\(", l):
                 at = bracket(l, m.end())
@@ -133,7 +133,7 @@ class Runtime:
         t = NAME.sub(lambda m: "@" + new[m.group(1)], t)
         kind = "internal" if self.static(n) else "available_externally hidden"
         if n in LONGER: attrs = attrs.replace("alwaysinline", "")  # LLVM sees what is left of it, and decides
-        # #0 is the group of the program's own functions in selfll/llgen.zepto: each keeps a frame record, also one that never
+        # #0 is the group of the program's own functions in compiler/llvm/llgen.zepto: each keeps a frame record, also one that never
         # returns, or the calls that led to an error could not be named
         self.add(name, f"define {kind} {result} @{name}({params} {attrs.replace('nounwind', '')}".rstrip() + " #0 {\n" + t)
         return name

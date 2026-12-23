@@ -155,12 +155,12 @@ Best of seven runs, seconds, the same algorithms in three languages (Go 1.27, GC
 
 | folder | |
 |---|---|
-| `self/` | reading, checking and formatting a program |
-| `selfgen/` | the checked program becomes an intermediate representation; `backup` and `repair` |
-| `selfnative/`, `selfx86/` | from there to a program for ARM64 and for x86-64, with its own linker |
-| `selfll/` | from there to LLVM, for `--release` |
-| `selftools/` | `explore`, `test --hostile`, `spec`, `context`, `mcp` |
-| `selfreplay/` | `replay`, `diff`; the runtime's part is `native/rt/record.c` |
+| `compiler/front/` | reading, checking and formatting a program |
+| `compiler/ir/` | the checked program becomes an intermediate representation; `backup` and `repair` |
+| `compiler/native/`, `compiler/x86/` | from there to a program for ARM64 and for x86-64, with its own linker |
+| `compiler/llvm/` | from there to LLVM, for `--release` |
+| `tools/` | `explore`, `test --hostile`, `spec`, `context`, `mcp` |
+| `replay/` | `replay`, `diff`; the runtime's part is `native/rt/record.c` |
 | `native/rt/` | the runtime, C without a libc: memory, text, tables, HTTP; `native/tls/`: https for `fetch`, rustls |
 | `release/` | the command `zepto`, and how a release is made |
 | [SPEC-ops.md](SPEC-ops.md), [SPEC-python.md](SPEC-python.md) | running a service; known differences from Python |

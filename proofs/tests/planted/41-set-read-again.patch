@@ -1,5 +1,5 @@
---- a/selfnative/opt.zepto
-+++ b/selfnative/opt.zepto
+--- a/compiler/native/opt.zepto
++++ b/compiler/native/opt.zepto
 @@ -223,7 +223,7 @@
          for i in range(len(b.ins) - 1) {
              let st = b.ins[i]

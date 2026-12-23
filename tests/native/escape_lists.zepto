@@ -1,4 +1,4 @@
-# Lists, maps and sets that stay in their function lie in its frame (selfgen/escape.zepto), and all the ways in which one can leave it or
+# Lists, maps and sets that stay in their function lie in its frame (compiler/ir/escape.zepto), and all the ways in which one can leave it or
 # be known by two names. With ZEPTO_ESCAPE=0, 1 and check this must print the same; escplant.py plants mistakes that it must notice.
 struct Shelf { items: [str], table: {str: int}, marks: {int} }
 

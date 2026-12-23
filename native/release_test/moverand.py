@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Random programs that hand lists around: functions that take, keep, change and return them, loops, early ends, errors that
 are caught, constructors that get a variable which is read again or not. A list goes into a struct with its header only if
-nobody uses the old one afterwards (selfgen/owned.zepto); a mistake there gives two headers for the same elements. An
+nobody uses the old one afterwards (compiler/ir/owned.zepto); a mistake there gives two headers for the same elements. An
 interpreter here says what must be printed.
 usage: moverand.py ZC RTDIR [SEED] [PROGRAMS] [all]     as aliasrand.py"""
 import random, randrun

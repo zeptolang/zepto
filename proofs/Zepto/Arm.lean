@@ -1,5 +1,5 @@
 import Zepto.IR
-/-! ARM64: the words that `compile_arm64` (`selfnative/arm64.zepto`, `encode.zepto`) writes, read back as a program of the common language.
+/-! ARM64: the words that `compile_arm64` (`compiler/native/arm64.zepto`, `encode.zepto`) writes, read back as a program of the common language.
 
 Locations: x0-x30 are 0-30, d0-d31 are 32-63, the flags 64, the word at sp + 8k is 100 + k, the k-th argument that the caller left on
 the stack 100000 + k. What a register that a function must keep holds at entry is register 1000000 + it of the IR side. -/

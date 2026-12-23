@@ -32,7 +32,7 @@ for p in $pids; do wait "$p"; done
 "$llvm/clang" $CFLAGS -Wno-override-module -mllvm -inline-threshold=-10000 -mllvm -hot-cold-split=false \
     -ffunction-sections -fdata-sections -c "$t/rt.ll" -o "$t/rt.o"
 # A function with a result of 8 bits (bool) sets only al: the names go into the image as ret8$NAME, and the generator
-# extends what such a function returns (selfx86/amd64.zepto). A result of 16 bits would need the same: there is none.
+# extends what such a function returns (compiler/x86/amd64.zepto). A result of 16 bits would need the same: there is none.
 sed -n 's/^define [^@]* i\([0-9]*\) @\([A-Za-z0-9_.]*\)(.*/\1 \2/p' "$t/rt.ll" | sort -u > "$t/rets"
 if grep -q '^16 ' "$t/rets"; then echo "build.sh: a function returns 16 bits: $(grep '^16 ' "$t/rets" | head -3)"; exit 1; fi
 [ $arch = amd64 ] || : > "$t/rets"

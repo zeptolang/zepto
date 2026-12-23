@@ -1,5 +1,5 @@
---- a/selfnative/tidy.zepto
-+++ b/selfnative/tidy.zepto
+--- a/compiler/native/tidy.zepto
++++ b/compiler/native/tidy.zepto
 @@ -81,7 +81,6 @@
              while left > 0 and j + 1 < n and j - i < tidy_near {
                  j += 1

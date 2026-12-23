@@ -74,5 +74,8 @@ try "an answer that waits keeps the memory of its request" limited web.c '      
 ' ''
 try "main refuses before it asks the others for room" limited gc.c 'if (too_little() && rt_others) rt_others(true);' ';'
 try "a route that found no room goes to a reader again and again" limited webwork.h 'return r->large && rt_held + rt_limit_one > rt_limit;' 'return r->large && false;'
+try "main hears signals only after the fork" first_ones web.c '    sigs(); // before the fork: clients can already connect, and who does may also stop the service
+    workers_start(beside_main);' '    workers_start(beside_main);
+    if (!worker_me) sigs();'
 seq "$n" | xargs -P "${JOBS:-3}" -n 1 sh tests/workers/read_broken.sh "$zc" one "$t" > "$t/found"
 sort "$t/found"; [ $bad = 0 ] && [ "$(grep -c "^caught: " "$t/found")" = "$n" ] && echo "ALL $n CAUGHT" || { echo "SOME NOT CAUGHT"; exit 1; }

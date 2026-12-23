@@ -3918,6 +3918,8 @@ static void accept_all(void) {
     }
 }
 
+static void new_poll(void) { poll_fd = L ? sc(20, 0, 0x80000, 0, 0, 0, 0, 0) : sc(0, 362, 0, 0, 0, 0, 0, 0); }
+
 static void sigs(void) {
     u64 mask = (1 << (2 - 1)) | (1 << (15 - 1)); // SIGINT, SIGTERM
     if (L) {
@@ -4064,10 +4066,10 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
 #ifdef ZEPTO_RUNTIME_TESTS
     pos_look(); // the same clock in all processes
 #endif
+    new_poll();
+    sigs(); // before the fork: clients can already connect, and who does may also stop the service
     workers_start(beside_main);
-    poll_fd = L ? sc(20, 0, 0x80000, 0, 0, 0, 0, 0) : sc(0, 362, 0, 0, 0, 0, 0, 0);
-    if (worker_me) view_reader(worker_me), workers_hello();
-    else sigs();
+    if (worker_me) new_poll(), view_reader(worker_me), workers_hello();
     if (workers_n) poll_peer(0, true);
     if (L) {
         EpollEvent ev = {1, TAG_LISTEN};

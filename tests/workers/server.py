@@ -347,13 +347,13 @@ class Reads:
             elif i % 3 == 0: best = got
     def end(self): self.stop = True; [t.join() for t in self.ts]; return self.n
 
-def who(s): # which process has answered (with ZEPTO_TEST_POS)
-    c = s.conn(); c.request("GET", "/n/1"); r = c.getresponse(); r.read(); c.close(); return int(r.headers["X-Who"])
+def who(s, c=None): # which process has answered (with ZEPTO_TEST_POS)
+    k = c or s.conn(); k.request("GET", "/n/1"); r = k.getresponse(); r.read(); c or k.close(); return int(r.headers["X-Who"])
 
 def all_answer(s, w): # each reader has a request
-    end = time.time() + 5; seen = set()
-    while time.time() < end and len(seen - {0}) < w - 1: seen.add(who(s))
-    check(seen - {0} == set(range(1, w)), "each reader answers", seen)
+    end = time.time() + 5; seen = set(); all = [] # these stay open: a new connection goes to who has the fewest
+    while time.time() < end and len(seen - {0}) < w - 1 and len(all) < 200: all.append(s.conn()); seen.add(who(s, all[-1]))
+    [c.close() for c in all]; check(seen - {0} == set(range(1, w)), "each reader answers", seen, len(all))
 
 def slow_ones(s, n, millions): # that many slow routes at the same time, each in a reader of its own
     out = []; t = threading.Thread(target=lambda: out.extend(at_once(n, lambda _: s.ask("GET", f"/slow/1?millions={millions}"))), daemon=True); t.start(); time.sleep(.3); return t, out
@@ -409,6 +409,12 @@ def slow_holds(exe, test, w):
     while t.is_alive() or n < 60: n += 1; a.append(s.ask("POST", f"/text/1?size={3000000 + n}", {})); time.sleep(.01)
     took = time.time() - t0; t.join(); check([x[0] == 200 and json.loads(x[1]) for x in out[0]] == [[0, 0, 3000000, 0]] * 2, "what the slow routes have seen", out); check(all_ok(a), "changes beside a slow reader", [x for x in a if x[0] != 200][:2], len(a)); s.stop(); return f"{n} changes of 3 MB in {took:.1f} s, a slow route of {out[0][1][2]:.1f} s"
 
+def early(port): # only until somebody listens: the stop comes while the processes begin
+    end = time.time() + 20
+    while time.time() < end:
+        try: socket.create_connection(("127.0.0.1", port), 5).close(); return []
+        except ConnectionError: time.sleep(.0002)
+
 def first_ones(exe, test, w):
     """Clients that are there before the readers are. Once a connection that came to a reader together with its first message had no answer."""
     if w < 2: return
@@ -420,7 +426,7 @@ def first_ones(exe, test, w):
                 c = http.client.HTTPConnection("127.0.0.1", port, timeout=5); t = time.time()
                 try: a = s.ask("GET", "/health", None, c); return a[0], time.time() - t
                 except ConnectionError: time.sleep(.001)
-        a = at_once(6, one); check(kinds(a) == {200}, "the first requests of all", a); most = max([most] + [x[1] for x in a if isinstance(x, tuple)]); p.terminate(); check(p.wait(20) == 0, "the end")
+        a = at_once(6, one) if i % 2 else early(port); check(i % 2 == 0 or kinds(a) == {200}, "the first requests of all", a); most = max([most] + [x[1] for x in a if isinstance(x, tuple)]); p.terminate(); r = p.wait(20); check(r == 0, "the end", r)
     return f"{20 * ROUNDS} starts, the first answers after at most {most * 1000:.0f} ms"
 
 def memory_of(s): # MB of all processes together: what several have counts once (Linux)

@@ -142,6 +142,8 @@ static void on_peer(i64 i, bool writes) {
 // In each process that serves beside main, first of all.
 static void beside_main(void) {
     if (rt_data_not_mine) rt_data_not_mine();
+    if (L) sclose(poll_fd), sclose(sig_fd); // macOS gives a child no kqueue
+    poll_fd = sig_fd = -1;
     rt_data_sync = 0, rt_data_lost = 0, rt_data_in_doubt = 0, rt_data_losses = 0, rt_data_fd = 0;
     rt_data_rest = 0, rt_data_news = 0, rt_data_settle = 0, rt_data_close = 0;
     neverys = 0;

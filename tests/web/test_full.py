@@ -29,6 +29,11 @@ route POST "/small" (n: int) -> int {
     small.append(l)
     return len(small)
 }
+route GET "/cache" (n: int) -> int {
+    let l = [f"x{i}" for i in range(n)]
+    small.append(l)
+    return len(small)
+}
 route POST "/drop" -> int {
     kept.clear()
     small.clear()
@@ -212,6 +217,35 @@ def unread(c, path):
         s.close()
 
 
+def refused(c, path):
+    """Routes for GET that store have filled the memory to the last page of the readers. The server has none for many bodies then, or
+    even for a new connection, but every client is told so."""
+    s = service(path)
+    try:
+        def ask(req):
+            got = b""
+            with socket.create_connection(("127.0.0.1", s.port), timeout=20) as k:
+                try:
+                    k.sendall(req)
+                    while more := k.recv(65536): got += more
+                except OSError:
+                    pass
+            return got[9:12].decode()
+        def fill(what, times):
+            while times > 0: times -= ask(f"{what} HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n".encode()) != "200"
+        fill("POST /small?n=300", 3)
+        fill("GET /cache?n=300", 3)
+        body, got = b'{"text": "%s"}' % (b"t" * 30000), []
+        for i in range(6): # where the memory is full to the last page depends on what came before
+            fill("GET /cache?n=1", 30)
+            got += [ask(b"POST /body HTTP/1.1\r\nHost: a\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body)) for i in range(500)]
+        n = {a: got.count(a) for a in set(got)}
+        c(set(n) <= {"200", "503"}, "a body with full memory: 200, or 503 as long as no route has begun, never nothing", n)
+        c(ask(b"POST /drop HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n") in ("200", "503", "500"), "the service goes on")
+    finally:
+        s.close()
+
+
 def main():
     path, opts = args()
     c = Checks("test_full")
@@ -221,6 +255,7 @@ def main():
     brim(c, binary)
     streams(c, binary)
     unread(c, binary)
+    refused(c, binary)
     c.done()
 
 

@@ -327,10 +327,10 @@ Big *bigNeg_at(BigPlace *to, Big *a) {
 // --- lists ---
 // A list that does not leave its function: its head lies in the frame, and up to PLACE_LIST words of its elements. list_drop gives
 // back what it holds; selfgen/escape.zepto calls it where nobody needs the list any more, also if there was none: cap is 0 then.
-typedef struct ListPlace { List l; u64 words[PLACE_LIST]; } ListPlace;
 _Static_assert(sizeof(ListPlace) == 12 * 8, "ESC_WORDS of selfgen/escape.zepto");
 __attribute__((noinline)) void list_drop_full(List *l) {
     if (in_place(l)) place_left(l);
+    else if (l->esz > 8) flat_leave(l);
     else rt_free(l->data, l->cap * l->esz);
     l->cap = 0, l->data = 0;
 }

@@ -44,7 +44,7 @@ let OWN_B = 2
 let OWN_C = 3
 let OWN_ARG = 4
 let OWN_DATA = 16  # rt.h: struct List, the address of the elements
-let OWN_WORK = 1000000  # blocks that own_unread looks at in a program; behind that the answer is 2, which is always right
+let OWN_WORK = 1000000  # places and blocks that own_unread looks at in a program, and flat_later, each; behind that the answer is the careful one
 
 struct OwnFact {
     kind: int
@@ -81,7 +81,7 @@ struct Owning {
     todo: [int] = []
     later: [int] = []  # facts to look at once more: each one once, after all of `todo`, however many of those it relied on do not hold
     calls: {int: [(int, int)]} = {}  # who calls a function: function, instruction
-    valued: {str} = set()  # functions that are called in another way than by their name
+    valued: {str} = set()  # functions that are called in another way than by their name (but main, and what gives the global variables their values)
     quiet: {str} = set()  # for flat.zepto: functions of the runtime that run no code of the program
     wild: {int} = set()  # and the functions that call a function value, or one of the runtime that is not among these
     counted: bool = false
@@ -425,7 +425,6 @@ fn own_moved(o: Owning, f: OwnFact, by: int) -> bool {
 fn own_calls(o: Owning) {
     if o.counted { return }
     o.counted = true
-    o.valued = set([o.m.main_fn, o.m.init_fn])
     for r in o.m.data_rel { o.valued.add(r.sym) }
     for k, f in enumerate(o.m.funcs) {
         let n = 0

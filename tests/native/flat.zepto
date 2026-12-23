@@ -836,7 +836,7 @@ fn g5() {
     }
 }
 
-# flat [str]
+# either [str]
 fn g3() {
     let by: [[str]] = [[] for _ in range(10)]
     for i in range(100) { by[i * i % 10].append("s" + str(i)) }

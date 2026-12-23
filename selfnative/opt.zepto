@@ -20,18 +20,20 @@ fn local_cse(b: IrBlock) {
     let avail: {(int, int): int} = {}
     let alias: {int: int} = {}  # the register holds the same value as another one
     let checked: {(int, int)} = set()
+    # Where a register stands in these three, so that nobody has to look through all of them; what is not there any more may be named, too.
+    let aliases: {int: [int]} = {}
+    let loads: {int: [(int, int)]} = {}
+    let checks: {int: [(int, int)]} = {}
     let canon = (r: int) => alias.get(r, r)
     let kill = (r: int) => {  # r gets a new value
         if r in alias { alias.pop(r) }
-        for k in [k for k, v in alias.items() if v == r] {
-            alias.pop(k)
+        for k in aliases.pop(r, []) {
+            if alias.get(k, -1) == r { alias.pop(k) }
         }
-        for k in [k for k, v in avail.items() if k.0 == r or v == r] {
-            avail.pop(k)
+        for k in loads.pop(r, []) {
+            if k in avail and (k.0 == r or avail[k] == r) { avail.pop(k) }
         }
-        for k in [k for k in checked if k.0 == r or k.1 == r] {
-            checked.remove(k)
-        }
+        for k in checks.pop(r, []) { checked.discard(k) }
     }
     for i in range(len(b.ins)) {
         let ins = b.ins[i]
@@ -47,16 +49,25 @@ fn local_cse(b: IrBlock) {
                 mv.a = prev
                 b.ins[i] = mv
                 kill(dst)
-                alias[dst] = canon(prev)
+                let a = canon(prev)
+                alias[dst] = a
+                aliases.setdefault(a, []).append(dst)
             } else {
                 kill(dst)
-                if k.0 != dst { avail[k] = dst }
+                if k.0 != dst {
+                    avail[k] = dst
+                    loads.setdefault(k.0, []).append(k)
+                    loads.setdefault(dst, []).append(k)
+                }
             }
             continue
         } elif ins.op == "mov" {
             let a = canon(ins.a)
             kill(ins.dst)
-            if a != ins.dst { alias[ins.dst] = a }
+            if a != ins.dst {
+                alias[ins.dst] = a
+                aliases.setdefault(a, []).append(ins.dst)
+            }
             continue
         } elif ins.op == "bound" and ins.b != -1 {
             let k = (canon(ins.a), canon(ins.b))
@@ -64,6 +75,8 @@ fn local_cse(b: IrBlock) {
                 b.ins[i] = new_ins("nop")
             } else {
                 checked.add(k)
+                checks.setdefault(k.0, []).append(k)
+                checks.setdefault(k.1, []).append(k)
             }
             continue
         }

@@ -3,7 +3,7 @@
 and lists of it that grow, shrink, are sorted, reversed, given to functions, kept in structs and maps, while elements are held, changed,
 returned and given on. A part does at most a few of the things that make the rule refuse its type, so that many types are changed.
 usage: flatrand.py ZC [N] [SEED]      builds N programs (default 20) with the compiler ZC (its runtime: ZEPTO_RT) three times:
-ZEPTO_FLAT=0, all and check; output and exit status must be the same. ZEPTO=bin/zepto and RELEASE=1: --release instead.
+ZEPTO_FLAT=0, all and check, and all with ZEPTO_ESCAPE=check; output and exit status must be the same. ZEPTO=bin/zepto and RELEASE=1: --release instead.
        flatrand.py --write DIR [N] [SEED]    only writes the programs, for same.py
 KEEP=DIR keeps the programs that differ, STOP=1 stops at the first. Exit status 1 if one differs, or if no type is changed."""
 import os, random, re, subprocess, sys, tempfile
@@ -174,11 +174,14 @@ def program(r):
     return '\n'.join(out + ['fn main() {'] + [f'    part{k}()' for k in range(PARTS)] + ['}']) + '\n'
 
 
+MODES = ('0', 'all', 'check', 'all+')  # +: with ZEPTO_ESCAPE=check
+
+
 def one(j):
     n, seed, zc, dir = j; src = program(random.Random(f'{seed}-{n}')); p = f'{dir}/p{n}.zepto'; open(p, 'w').write(src); got = []; flat = seen = 0
     release = ['--release'] if os.environ.get('RELEASE') else []; tool = os.environ.get('ZEPTO') if release else zc
-    for mode in ('0', 'all', 'check'):
-        exe = f'{dir}/p{n}.{mode}'; env = {**os.environ, 'ZEPTO_FLAT': mode}
+    for mode in MODES:
+        exe = f'{dir}/p{n}.{mode}'; env = {**os.environ, 'ZEPTO_FLAT': mode.strip('+'), **({'ZEPTO_ESCAPE': 'check'} if mode[-1] == '+' else {})}
         if mode == 'all':
             q = subprocess.run([zc, 'build', p, '-o', exe], capture_output=True, text=True, env={**env, 'ZEPTO_FLAT': 'say'})
             for l in q.stderr.split('\n'): seen += l.startswith(('flat ', 'not flat ')) and 'does not pay' not in l; flat += l.startswith('flat ') or 'does not pay' in l
@@ -190,7 +193,7 @@ def one(j):
         except subprocess.TimeoutExpired: got.append('slow')
         os.remove(exe)
         if got[0] == 'slow': return n, 'slow', src, '', 0, 0
-    os.remove(p); bad = [m for m, x in zip(('all', 'check'), got[1:]) if x != got[0]]
+    os.remove(p); bad = [m for m, x in zip(MODES[1:], got[1:]) if x != got[0]]
     return n, 'DIFFERS: ' + ' '.join(bad) if bad else 'same', src, '', flat, seen
 
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Does selfgen/flat.zepto refuse every list whose elements must not lie side by side? tests/native/flat.zepto (lines `# refuse T: why` and
 `# flat T`) and flat_reader.zepto (the table in flat_reader.md) have a type of their own for each case. The programs must print the same with
-ZEPTO_FLAT=0, =all and =check, in both builds. flat_memory.zepto is like flat.zepto, and must do with little memory; flat_waits.zepto has routes.
+ZEPTO_FLAT=0, =all and =check, and with ZEPTO_ESCAPE=check, in both builds. flat_memory.zepto is like flat.zepto, and must do with little memory; flat_waits.zepto has routes.
 usage: flatcases.py ZEPTO [--release]        ZEPTO: bin/zepto of a package. Exit status 1 if something is wrong.
        flatcases.py --say ZC PROGRAM              only what the compiler ZC decides (flatplant.py)"""
 import os, re, subprocess, sys, tempfile
@@ -52,6 +52,10 @@ def table(name, zepto, tmp):
     return bad, want, got
 
 
+def switches(mode):  # '+': also what the frames hold is spoiled when nobody should need it any more (escape.zepto)
+    return {**os.environ, 'ZEPTO_FLAT': mode.strip('+'), **({'ZEPTO_ESCAPE': 'check'} if mode[-1] == '+' else {})}
+
+
 def main():
     if sys.argv[1] == '--say':
         with tempfile.TemporaryDirectory() as tmp: sys.exit(table(sys.argv[3], os.path.abspath(sys.argv[2]), tmp)[0] > 0)
@@ -61,8 +65,8 @@ def main():
             path = f'{root}/tests/native/{name}.zepto'; wrong, want, got = table(name, zepto, tmp); bad += wrong
             print(f'{name}: {sum(w == "refuse" for w in want.values())} to refuse, {sum(w == "flat" for w in want.values())} to change; decided about {len(got)}: {sum(w == "" for w in got.values())} side by side')
             first = None
-            for mode in ['0', '1'] + [f'{m} {n}' for m in ('all', 'check') for n in range(0, len(got) + STEP, STEP)]:
-                q = subprocess.run([zepto, 'build', *release, path, '-o', tmp + '/p'], capture_output=True, text=True, env={**os.environ, 'ZEPTO_FLAT': mode})
+            for mode in ['0', '1', '1 0+'] + [f'{m} {n}{e}' for m, e in (('all', ''), ('check', ''), ('all', '+')) for n in range(0, len(got) + STEP, STEP)]:
+                q = subprocess.run([zepto, 'build', *release, path, '-o', tmp + '/p'], capture_output=True, text=True, env=switches(mode))
                 if q.returncode: print(f'{name}, {mode}: not built: {(q.stdout + q.stderr)[-300:]}'); bad += 1; continue
                 q = subprocess.run([tmp + '/p'], capture_output=True, timeout=120, env=memory(name, mode))
                 if first is None: first = q.stdout, q.returncode

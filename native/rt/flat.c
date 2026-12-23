@@ -3,6 +3,7 @@
 // (list_get of desc.h). The functions that take an element out say where its words still are, in the room of the list; the caller reads
 // them at once, before anything else is allocated, and wipes the addresses among them, so that the list keeps nothing alive.
 #include "desc.h"
+#include "escape.h"
 
 #define MOST 4 // words of an element: flat_most
 #define FEW 32 // so many elements are sorted without a block of the heap
@@ -24,24 +25,53 @@ static inline void wipe(u64 *p, i64 esz) { // so that the list keeps nothing ali
     if (esz > 24) p[3] = 0;
 }
 
-// Names of their own, so that escape.zepto gives these lists no place in a frame.
+// Names of their own, for escape.zepto. A list that does not leave its function lies in the frame (escape.c), and as many elements as
+// fit into its place.
 List *flat_new(i64 len, i64 esz, int kind) { return list_new(len, esz, kind); }
 List *flat_for(u64 n, i64 esz, int kind, u64 first) { return list_for(n, esz, kind, first); }
+List *list_new_far(List *l, i64 len, i64 esz, int kind);
 
-// The room is 64 bytes at first, and then twice as many each time: as many elements as fill the block. (Eight elements of 24 bytes, 16, 32
-// and so on would leave a quarter of the larger blocks unused, and share the blocks of 192 bytes with structs, which then lie apart.)
-// Most lists of many are short: with 128 bytes at first, 400,000 lists with one to three pairs took a fifth more memory than with blocks.
+_Static_assert(sizeof(FlatPlace) == 20 * 8, "ESC_WORDS of selfgen/escape.zepto");
+static inline void framed_list(FlatPlace *to, i64 len, i64 esz, int kind) {
+    to->l.len = len, to->l.esz = (int)esz, to->l.kind = kind, to->l.data = to->words;
+    to->l.cap = esz == 16 ? 8 : esz == 24 ? 5 : 4;
+    __builtin_memset(to->words, 0, sizeof to->words); // all of them: the collector would keep alive what earlier calls have left
+}
+List *flat_new_at(FlatPlace *to, i64 len, i64 esz, int kind) {
+    if (__builtin_expect(len * esz > (i64)sizeof to->words, 0)) return list_new_far(&to->l, len, esz, kind);
+    framed_list(to, len, esz, kind);
+    return &to->l;
+}
+List *flat_for_at(FlatPlace *to, u64 n, i64 esz, int kind, u64 first) {
+    u64 len = n < first ? n : first;
+    if (__builtin_expect(len * (u64)esz > sizeof to->words, 0)) {
+        to->l.esz = (int)esz, to->l.kind = kind, to->l.data = to->words;
+        to->l.len = to->l.cap = 0; // rt_alloc can fail or collect
+        list_first_room(&to->l, n, first);
+    } else framed_list(to, (i64)len, esz, kind);
+    return &to->l;
+}
 
-// moved_on: may pop(0) have moved the data on from the beginning of their block? A block of up to 8192 bytes begins at a multiple of its
-// size, so most often the address says no. (It may say no for a rest that is half of its block: then the block is left to the collector.)
+// The room is 64 bytes at first, 96 for elements of 24 and 32, and then a power of two: as many elements as fill the block. (Eight elements of
+// 24 bytes, 16, 32 and so on would leave a quarter of the larger blocks unused, and share the blocks of 192 bytes with structs, which then
+// lie apart.) Most lists of many are short: with 128 bytes at first, 400,000 lists with one to three pairs took a fifth more memory than
+// with blocks.
+
+// moved_on: may pop(0) have moved the data on from the beginning of their block? A block of 64, 128, 256 ... 8192 bytes
+// begins at a multiple of its size, so most often the address says no. (It may say no for a rest that is half of its block, too: then the block
+// is left to the collector.)
 static inline bool moved_on(List *l) {
     u64 size = (u64)(l->cap * l->esz);
     return size > 8192 || ((u64)l->data & (((u64)2 << (63 - __builtin_clzll(size - 1))) - 1)) != 0;
 }
 
-// leave gives back the block of a list whose elements have moved.
-static void leave(List *l) {
+// flat_leave gives back the block of a list whose elements have moved, or are not needed any more.
+void flat_leave(List *l) {
     if (l->cap == 0) return;
+    if (in_place(l)) {
+        place_left(l);
+        return;
+    }
     u8 *start = moved_on(l) ? rt_begins(l->data) : l->data;
     rt_free(start, (u64)(l->cap * l->esz) + ((u8 *)l->data - start));
 }
@@ -49,23 +79,32 @@ static void leave(List *l) {
 // pop(0) leaves room in front of the elements. A queue would otherwise move to a new block again and again, twice as large as what is in it:
 // once half of its block is free, the elements go back to the beginning. (Each of them moves at most once for each element that was taken out.)
 __attribute__((noinline)) void flat_room_grow(List *l) {
-    u64 esz = l->esz, size = 2 * l->cap * esz, full = l->len * esz;
-    u8 *from = l->data;
-    if (l->cap && moved_on(l)) {
-        u8 *start = rt_begins(from);
-        u64 front = from - start;
-        if (front >= full && front > 0) {
-            memcpy(start, from, full);
-            if (l->kind == SCAN) memset(from, 0, full); // so that the list keeps nothing alive
-            l->data = start, l->cap += front / esz;
-            return;
-        }
+    u64 esz = l->esz, size = 2 * l->cap * esz, full = l->len * esz, had = l->cap * esz;
+    u8 *from = l->data, *start = from;
+    if (had) start = in_place(l) && in_stack(l) ? (u8 *)(l + 1) // (behind the last list of a page the data of any other one may begin)
+                   : moved_on(l)                ? rt_begins(from)
+                                                : from;
+    u64 front = from - start;
+    if (front >= full && front > 0) {
+        memcpy(start, from, full);
+        if (l->kind == SCAN) memset(from, 0, full); // so that the list keeps nothing alive
+        l->data = start, l->cap += front / esz;
+        return;
     }
-    if (size <= 64) size = 64;
+    if (size <= (esz == 16 ? 64 : 96)) size = esz == 16 ? 64 : 96;
     else if (size <= 8192) size = (u64)2 << (63 - __builtin_clzll(size - 1));
-    void *d = rt_alloc(size / esz * esz, l->kind);
-    if (l->len > 0) memcpy(d, from, full);
-    leave(l);
+    size = size / esz * esz;
+    bool pages = had > 8192 && front == 0;
+    if (pages && rt_extend(from, had, size)) {
+        l->cap = size / esz;
+        return;
+    }
+    void *d = rt_alloc(size, l->kind);
+    if (pages) rt_carry(d, from, full, had);
+    else {
+        if (full > 0) memcpy(d, from, full);
+        flat_leave(l);
+    }
     l->data = d, l->cap = size / esz;
 }
 
@@ -165,7 +204,7 @@ static void sort_places(List *l, List *keys, Desc *d, i64 rev, u64 *a, u64 *b) {
     }
     u8 *to = rt_alloc((u64)(n * esz), l->kind), *p = to;
     for (i64 j = 0; j < n; j++, p += esz) put((u64 *)p, (const u64 *)a[j], esz);
-    leave(l);
+    flat_leave(l);
     l->data = to, l->cap = n;
 }
 
@@ -182,7 +221,7 @@ void flat_sort(List *l, List *keys, Desc *d, i64 rev) {
     }
     __asm__ volatile("" :: "r"(l), "r"(keys)); // the scratch blocks are not looked into by the collector
     if (keys && keys->esz > 8 && keys->cap) {
-        leave(keys);
+        flat_leave(keys);
         keys->data = 0, keys->len = keys->cap = 0;
     }
 }
@@ -311,6 +350,11 @@ void flat_heapify(List *h, Desc *d) {
         else sift_down(h->data, n, i, &x, d, h->esz);
     }
 }
+
+// min and max: the address of an element of the list, which may lie in a frame. (best gives an element that lies alone.)
+u64 best(List *l, i64 sign, Desc *d);
+u64 flat_best(List *l, i64 sign, Desc *d) { return best(l, sign, d); }
+u64 flat_bestOr(List *l, i64 sign, Desc *d, u64 def) { return l->len == 0 ? def : best(l, sign, d); }
 
 // --- for tests (ZEPTO_FLAT=check) ---
 

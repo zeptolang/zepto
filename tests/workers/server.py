@@ -775,14 +775,16 @@ def together(exe, test, w):
     check(most[0] < 128 + 16 + 6 + kept and 200 in a and set(a) <= {200, 500}, f"at most {most[0]:.0f} MB, and the limit is 128 MB", a); return f"{before:.0f} MB before, {most[0]:.0f} at most, {a.count(200)} of {w} answered"
 
 def short_once(exe, test, w):
-    """Requests of a route for which there was no memory: after one of them the readers go on with this route, after many a moment later."""
+    """Requests of a route for which a reader has no memory go to main: after one of them the readers go on with this route, after many a moment later. (30 MB: less
+    than one request may hold, a quarter of the limit, and more than there is beside the tables.)"""
     if w < 2: return
     s = Server(test, folder("once"), w, ZEPTO_MEMORY="128M", ZEPTO_TEST_POS=1); s.add("one"); a = [s.add(f"k{i}", text="t" * 1000000) for i in range(105)]; check(all_ok(a), "the rows", a[-1])
     def share():
-        def one(_): c = s.conn(); return [by(s, "GET", "/heap/1?mb=1", c) for _ in range(30)]
+        def one(_): c = s.conn(); return [by(s, "GET", "/block?mb=1&work=0", c) for _ in range(30)]
         a = sum(at_once(8, one), []); check({x[0] for x in a} == {200}, "small ones", a[:3]); return sum(x[1] > 0 for x in a)
-    before = share(); a = s.ask("GET", "/heap/1?mb=100"); one = share(); check(a[0] == 500 and one > .85 * before, f"after one large one readers answered {one} of 240, before {before}")
-    time.sleep(1.1); a = at_once(6 * w, lambda _: s.ask("GET", "/heap/1?mb=100")[0]); check(set(a) == {500}, "large ones", a); time.sleep(1.2); after = share(); s.stop(); check(before > 100 and after > before / 2, f"readers answered {before} of 240 before, and {after} afterwards"); return f"by readers {before}, then {after}"
+    before = share(); a = by(s, "GET", "/block?mb=30&work=0"); one = share(); check(a == (200, 0) and one > .85 * before, f"after one large one, answered by main {a}, readers answered {one} of 240, before {before}")
+    time.sleep(1.1); a = at_once(6 * w, lambda _: by(s, "GET", "/block?mb=30&work=0")); check({x[1] for x in a} == {0} and {x[0] for x in a} <= {200, 500}, "large ones", a); soon = share(); time.sleep(1.2); after = share(); s.stop()
+    check(before > 100 and after > before / 2, f"readers answered {before} of 240 before, and {after} afterwards"); return f"by readers {before}, after one large one {one}, after many {soon}, a second later {after}"
 
 def main_is_free(exe, test, w):
     """All readers are in long routes. Short reads on connections of main do not wait for them, and main does not take a long one itself while others want something."""

@@ -282,7 +282,7 @@ fn comp_sized(g: NG, val: Expr, cl: CompClause, et: Type) -> int {
     let i = no_reg  # the number of a range, if it is not k, and its step, if it is not 1: every register counts here
     let step = no_reg
     let n = no_reg
-    let count_at = 0  # n of a range lies in the frame, at this word: it is needed only when the room is full
+    let top = no_reg  # what n of range(n) is counted from: mostly a variable that has its register already, so n needs none
     let l = no_reg  # the list, and what enumerate counts from
     let off = no_reg
     let lt = et
@@ -292,9 +292,7 @@ fn comp_sized(g: NG, val: Expr, cl: CompClause, et: Type) -> int {
         if len(a) == 3 { step = hold(a[2].r) }
         n = hold(g.rt("rangeCount", ty_int, [lo, if len(a) == 1 { a[0].r } else { a[1].r }, if len(a) == 3 { step } else { g.konst(1) }]))
         if len(a) > 1 { i = hold(lo) }
-        count_at = g.f.frame_words
-        g.f.frame_words += 1
-        g.store(frame_at(g, count_at), 0, n)
+        if len(a) == 1 { top = if a[0].r in g.is_var and assigns([val]) { hold(a[0].r) } else { a[0].r } }
     } elif numbered {
         let argv = g.argv(src)
         let a = g.operands(argv)
@@ -346,8 +344,8 @@ fn comp_sized(g: NG, val: Expr, cl: CompClause, et: Type) -> int {
     g.jmp(head)
     g.enter(full)
     if ranged {
-        n = g.load(frame_at(g, count_at), 0, ty_int).r
-        g.brc(0, k, n, 0, after, more)
+        if top != no_reg { n = top }
+        g.brc(if top != no_reg { 5 } else { 0 }, k, n, 0, after, more)  # range(-3) has no numbers
     } else {
         n = g.list_len(l)  # the elements may have changed it
         g.brc(5, k, n, 0, after, more)
@@ -367,13 +365,6 @@ fn comp_sized(g: NG, val: Expr, cl: CompClause, et: Type) -> int {
         g.enter(done)
     }
     return res
-}
-
-# frame_at is the address of a word in the frame.
-fn frame_at(g: NG, word: int) -> int {
-    let at = Ins("frame", new_reg(g.f, 0), imm=word)
-    g.emit(at)
-    return at.dst
 }
 
 # calls reports whether the block calls a function, other than the one that ends the program or throws at its end.

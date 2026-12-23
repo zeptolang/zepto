@@ -1,0 +1,35 @@
+# the bound of range(n) in a comprehension: changed by the value, by a lambda, hidden by the name of the number, below 0
+struct Box { n: int }
+
+let total = 5
+
+fn shrink() -> int {
+    total -= 1
+    return total
+}
+
+fn main() {
+    for start in [-3, 0, 1, 5, 70, 9000] {
+        let n = start
+        let a = [i for i in range(n)]
+        let b = [n for n in range(n)]
+        let less = () => {
+            n -= 1
+            return n
+        }
+        let c = [less() + i for i in range(n)]
+        print(len(a), sum(a), len(b), sum(b), len(c), sum(c), n)
+        let m = start
+        let d = [if i % 2 == 0 { m += 1; m } else { m -= 3; m } for i in range(m)]
+        print(len(d), sum(d), m)
+        let box = Box(start)
+        let grow = (x: int) => {
+            box.n += x
+            return box.n
+        }
+        let e = [grow(i) for i in range(box.n)]
+        print(len(e), sum(e), box.n)
+    }
+    let f = [shrink() for i in range(total)]
+    print(f, total)
+}

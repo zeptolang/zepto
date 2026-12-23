@@ -249,6 +249,7 @@ struct Checker {
         let s = self.ident_syms.get(pos_key(p))
         if s != none and s.name == name { return false }
         if p.file < 0 and p.line > 0 { return true }  # hidden code; what the compiler makes itself has line 0
+        if name == "pi" or name == "inf" { return name not in self.variants }  # beside a type of this name it stays the number
         return not (name in self.variants or name in self.types or name in self.aliases)
     }
 

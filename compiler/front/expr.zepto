@@ -130,8 +130,8 @@ fn ident(c: Checker, p: Pos, name: str, want: Type?) -> Type {
         return lambda_of(c, p, Ident(p, name), len(v.fields), want)
     }
     let t = c.types.get(name)
-    if t != none and prune(t).k == KStruct and prune(t).sdecl!.table { return list_of(t) }  # a table used as a list
     if name == "pi" or name == "inf" { return ty_float }
+    if t != none and prune(t).k == KStruct and prune(t).sdecl!.table { return list_of(t) }  # a table used as a list
     if is_builtin(name) {
         if want != none and want.k == KFn {
             return lambda_of(c, p, Ident(p, name), len(want.args), want)

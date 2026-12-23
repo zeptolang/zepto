@@ -1,1 +1,4 @@
-302 {'Location': '/x'} Response(body='a', status=200, headers={})
+own_response.zepto:5:13: error: `redirect` answers with the built-in `Response`, but the program declares its own `Response`
+        let r = redirect("/x")
+                ^
+    help: give the struct another name

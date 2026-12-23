@@ -1,8 +1,10 @@
 """Folders with equal values in a `unique` column, written by an older package that did not compare them, opened by a new one.
-usage: uniques_old.py NEW OLD [--n 30] [--seed 1] [--release] [--pairs]    --pairs: unique(p, q) in place of the column
+usage: uniques_old.py NEW OLD [--n 30] [--seed 1] [--release] [--pairs] [--rt RT.elf]    --pairs: unique(p, q) in place of the column
+--rt: a runtime of tests/test_runtime.sh for this system: fsync fails now and then (the change must be gone), and the start that changes the file is killed at every named point
 The new program must start, name the rows, keep them, and let no new equal value in. What is equal says `==` in the program itself."""
-import argparse, http.client, os, random, socket, subprocess, sys, tempfile, time
+import argparse, errno, http.client, os, random, socket, subprocess, sys, tempfile, time
 import uniques
+RT = None; KILLS = "planned migrating half-written written kept renamed".split()
 def program(seed, pairs):
     m = uniques.Make(seed, nan=False); r = random.Random(seed)
     late = lambda t: "big" in t or ("?" in t and "(" in t)
@@ -67,20 +69,28 @@ fn main() {{ serve(port=int(args()[0]), data=args()[1]) }}
 """)
     return "\n".join(z)
 class S:
-    def __init__(self, exe, d):
-        s = socket.socket(); s.bind(("127.0.0.1", 0)); self.port = s.getsockname()[1]; s.close(); self.log = open(d + ".log", "w+"); self.p = subprocess.Popen([exe, str(self.port), d], stdout=self.log, stderr=self.log); self.up = False
+    def __init__(self, exe, d, kill=""):
+        self.flag = d + ".flag"; self.c = None
+        s = socket.socket(); s.bind(("127.0.0.1", 0)); self.port = s.getsockname()[1]; s.close(); self.log = open(d + ".log", "w+"); self.p = subprocess.Popen([exe, str(self.port), d], stdout=self.log, stderr=self.log, env=dict(os.environ, ZEPTO_TEST_FSYNC=self.flag, ZEPTO_TEST_KILL=kill)); self.up = False
         for _ in range(4000):
             if self.p.poll() is not None: return
             try: socket.create_connection(("127.0.0.1", self.port), 1).close(); self.up = True; return
-            except OSError: time.sleep(.005)
-    def __call__(self, path, m="POST"):
-        c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20); c.request(m, path); r = c.getresponse(); return r.status, r.read().decode()
+            except OSError as e: time.sleep(1 if e.errno == errno.EADDRNOTAVAIL else .005)
+    def __call__(self, path, m="POST"):  # one connection for all: a new one for each uses up the ports of a Mac
+        while not self.c:
+            self.c = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
+            try: self.c.connect()
+            except OSError as e:
+                if e.errno != errno.EADDRNOTAVAIL: raise
+                self.c = None; time.sleep(1)  # another program has used up the ports
+        self.c.request(m, path); r = self.c.getresponse(); return r.status, r.read().decode()
     def said(self): self.log.seek(0); return self.log.read()
     def end(self): self.p.terminate(); self.p.wait(); return self.said()
+KILLED = {}; FAILED = {}
 def one(new, old, seed, pairs, rel):
     z = program(seed, pairs); d = tempfile.mkdtemp(); r = random.Random(seed + 7)
     def build(pk, n, text, *f):
-        open(f"{d}/{n}.zepto", "w").write(text); b = subprocess.run([pk + "/bin/zepto", "build", *f, f"{d}/{n}.zepto", "-o", f"{d}/{n}"], capture_output=True, text=True); return "" if b.returncode == 0 else (b.stdout + b.stderr).strip()[:300]
+        open(f"{d}/{n}.zepto", "w").write(text); b = subprocess.run([pk + "/bin/zepto", "build", *f, f"{d}/{n}.zepto", "-o", f"{d}/{n}"], capture_output=True, text=True, env=dict(os.environ, ZEPTO_RT=os.path.abspath(RT)) if RT and pk == new else None); return "" if b.returncode == 0 else (b.stdout + b.stderr).strip()[:300]
     e = build(old, "old", z.replace("MORE", ""))
     if e: return "refused by the old one", e
     n1 = z.replace("MORE", ""); n2 = z.replace("note: int = 0", "note: int = 0, more: str = \"m\"").replace("MORE", 'migrate "notes" (row: T) { row.note = row.note + 100 }\nmigrate "again" { for r in T { if r.id % 2 == 0 { r.more = "x" } } }')
@@ -91,6 +101,9 @@ def one(new, old, seed, pairs, rel):
     for i in range(4): s(f"/delete/{r.randrange(1, 20)}")
     doubles = s("/pairs", "GET")[1] == "true"; rows = s("/rows", "GET")[1]; s.end(); steps = 0
     for exe in ("new", "new", "new2", "new2"):
+        for k in KILLS if RT else []:
+            s = S(f"{d}/{exe}", d + "/data", k); KILLED[k, s.p.poll()] = KILLED.get((k, s.p.poll()), 0) + 1
+            if s.up: s.end()
         s = S(f"{d}/{exe}", d + "/data")
         if not s.up: return ("BAD with old pairs" if doubles else "BAD without pairs"), f"does not start ({exe}): " + s.said()[:400]
         now = s("/rows", "GET")[1]; strip = lambda t: "\n".join(x.split(", note=")[0] for x in t.split("\n"))
@@ -100,17 +113,28 @@ def one(new, old, seed, pairs, rel):
         for _ in range(26):
             k = r.random(); id = r.randrange(1, 40); i = r.randrange(24)
             path = f"/add/{i}" if k < .3 else f"/set/{id}/{i}" if k < .65 else f"/note/{id}" if k < .8 else f"/undo/{id}/{i}" if k < .9 else f"/delete/{id}"
-            before = s("/rows", "GET")[1] if "undo" in path else ""; st, t = s(path); steps += st == 200
+            fails = RT and r.random() < .35
+            before = s("/rows", "GET")[1] if "undo" in path or fails else ""
+            if fails: open(s.flag, "w").write("1")
+            st, t = s(path)
+            if fails:
+                hit = not os.path.exists(s.flag); hit or os.remove(s.flag)
+                if hit:
+                    FAILED[st] = FAILED.get(st, 0) + 1; after = s("/rows", "GET")[1]
+                    if st not in (500, 503) or after != before: return "BAD", f"fsync failed at {path}: {st} {t[:200]}\n{before}\n{after}"
+                    continue
+            steps += st == 200
             if st == 418 and s("/rows", "GET")[1] != before: return "BAD", "undo left something " + path
             if st == 200 and t.split()[0] != t.split()[1] or st not in (200, 404, 418): return "BAD", f"{path}: should be, is: {st} {t[:300]} {s.said()[-300:]}\n{s('/rows', 'GET')[1][:900]}"
         if not p and s("/pairs", "GET")[1] == "true": return "BAD", "a new pair"
         rows = s("/rows", "GET")[1]; s.end()
     return ("right, with pairs" if doubles else "right, no pairs"), steps
 if __name__ == "__main__":
-    o = argparse.ArgumentParser(); o.add_argument("new"); o.add_argument("old"); o.add_argument("--n", type=int, default=30); o.add_argument("--seed", type=int, default=1); o.add_argument("--release", action="store_true"); o.add_argument("--pairs", action="store_true"); o.add_argument("--show", type=int); a = o.parse_args()
+    o = argparse.ArgumentParser(); o.add_argument("new"); o.add_argument("old"); o.add_argument("--n", type=int, default=30); o.add_argument("--seed", type=int, default=1); o.add_argument("--rt"); o.add_argument("--release", action="store_true"); o.add_argument("--pairs", action="store_true"); o.add_argument("--show", type=int); a = o.parse_args()
     if a.show is not None: print(program(a.show, a.pairs)); sys.exit()
-    c = {}; steps = 0
+    c = {}; steps = 0; RT = a.rt
     for s in range(a.seed, a.seed + a.n):
         k, t = one(a.new, a.old, s, a.pairs, ["--release"] * a.release); c[k] = c.get(k, 0) + 1; steps += t if isinstance(t, int) else 0
         if "BAD" in k or k == "BUILD" or k == "refused by the old one" and c[k] == 1: print(f"seed {s} {k}: {t}")
     print(f"{os.path.basename(a.new)} seeds {a.seed}..{a.seed + a.n - 1}{' pairs' * a.pairs}: {steps} steps,", ", ".join(f"{n} {k}" for k, n in sorted(c.items())))
+    if RT: print("fsync failed, answers:", FAILED, " killed (point, exit status):", KILLED)

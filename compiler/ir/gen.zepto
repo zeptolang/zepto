@@ -653,12 +653,16 @@ struct NG {
             let rn = self.raw_node(lt)
             value = self.mk(Binary(self.syn_pos(), op, rn, x), self.c.assign_ts.get(pos_key(p)) ?? lt)
             let cur = self.expr(target)
-            let k = lt.k
-            if op == "+" and k == KList {
-                self.rt("list_extend", none, [cur.r, self.expr(x).r])
-                return
-            } elif op == "|" and k == KSet {
-                self.rt("map_update", none, [cur.r, self.expr(x).r])
+            if alters(lt, op) {  # the one that the variable has now, also if x gives it another one
+                let id = id_sym!.id
+                let again = if id in self.globals or id in self.cell { runs_code(self, [x]) } else { assigns([x]) }
+                if again {
+                    let t = self.reg(cur.t)
+                    self.mov(t, cur.r)
+                    cur = NVal(t, cur.t)
+                }
+                alter(self, lt, op, cur.r, self.expr(x).r)
+                if again { place_of(self, target).set(NVal(cur.r, self.vty(target))) }
                 return
             }
             if cur.r in self.is_var {

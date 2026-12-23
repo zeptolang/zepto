@@ -13,7 +13,8 @@ Where the checker refuses a name, that is fine, and noted; a crash, an internal 
 reduced to as few new names as possible.
 
 usage: rename.py PACKAGE WORKDIR [--seed N] [--minutes M] [--sets tests,own,models,services,visible] [--only WORD] [--part I/N]
-                 [--names NAME,NAME | --names first: the names with the most meaning, each in every kind of every program] [--release] [--trials N] [--join 0.6] [--known FINDS.json,...]
+                 [--names NAME,NAME | --names first: the names with the most meaning, each in every kind of every program;
+                 --names long: names of up to 4,200 characters] [--release] [--trials N] [--join 0.6] [--known FINDS.json,...]
                  [--hot 0.7: the share of the names that mean something to the front of the compiler] [--run: compare by running, always] [--off ROLE:NAME,...]
        rename.py PACKAGE WORKDIR --show PROGRAM OLD=NEW [OLD=NEW...]     one trial by hand: writes both programs, prints both results
 PACKAGE is an unpacked Zepto (bin/zepto, lib/zepto). Works on Linux (in the container) and on a Mac. The last line is RENAME OK or
@@ -32,6 +33,7 @@ MEMBERS = set("""split strip lstrip rstrip splitlines join replace find rfind co
 CONTEXT = set("table route every migrate drop test assert unique cascade was partial type html f GET POST PUT PATCH DELETE HEAD date datetime self main _".split())
 NAMED = set("key reverse maxsplit sep end indent base url start length event port data host max_body max_age path secure http_only same_site body token headers method timeout type status".split())  # built-in ones take these
 PLAIN = {"fn", "localfn", "struct", "enum", "variant", "table", "alias", "param", "rparam", "mparam", "lparam", "global", "local", "loop", "comp", "catch", "bind"}
+MEMBER = {"field", "column", "method", "payload"}
 TYPE = {"struct", "enum", "table", "alias"}
 WIRE = {"field", "column", "payload", "rparam", "variant", "table"}
 ODD = [b"internal error", b"internal compiler", b"not supported", b"native:", b"self:", b"panic", b"Traceback", b"LLVM", b"clang", b"undefined", b"redefinition", b"index out of", b"is not in the map"]
@@ -261,10 +263,11 @@ class Runner:
         return None, f"exit {p.returncode}: " + (p.stdout + p.stderr)[:600].decode(errors="replace")
 
     def run(self, prog, d, to, seconds=20):
+        for old in glob.glob(d + "/run*") + [d + "/data"]: shutil.rmtree(old, ignore_errors=True)  # what an earlier run left
         if prog.kind == "service": return self.serve(prog, d, to)
         out = []
         for i, inp in enumerate(prog.inputs or [b""]):
-            c = f"{d}/run{i}"; os.makedirs(c, exist_ok=True)
+            c = f"{d}/run{i}"; os.makedirs(c)
             try: code, o, e = bounded(["../prog"], c, self.env, prog.data_with(inp, to), seconds)
             except subprocess.TimeoutExpired: out.append("timeout"); break
             left = {os.path.relpath(os.path.join(a, f), c): open(os.path.join(a, f), "rb").read().decode("latin-1") for a, _, fs in os.walk(c) for f in fs}
@@ -303,6 +306,7 @@ def plain(b):  # times, random keys and salts are not the same twice (as in svcg
     b = re.sub(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z?", "<time>", b)
     b = re.sub(r"(?<![\d.])1[789]\d{8}(\d{3})?(?!\d)", "<time>", b)
     b = re.sub(r'"file": "[0-9a-f]{16}"', "<file>", b); b = re.sub(r'"code": "[0-9A-Za-z]{10}"', "<code>", b)
+    b = re.sub(r'(?<=")[0-9a-f]{16}(?=")', "<hash>", b)  # of the text of a migration, with its names
     return re.sub(r"(?<![0-9A-Za-z+/_-])[0-9A-Za-z+/_-]{20,}={0,2}(?![0-9A-Za-z+/_-])", "<random>", b)
 
 
@@ -352,17 +356,18 @@ class Trials:
         self.hot, self.cold = list(names.hot()), list(names.cold())
         self.tried = collections.Counter(); self.refused = {}; self.finds = {}; self.count = collections.Counter(); self.per = collections.Counter()
 
-    def allowed(self, prog, old, new, used):
+    def allowed(self, prog, old, new, used, own=False):
         roles = prog.roles[old]
-        if new in used or new in prog.roles or not IDENT.match(new) or new in names.KEYWORDS or new == "main": return False
+        if new in used or new in prog.roles and not own or not IDENT.match(new) or new in names.KEYWORDS or new == "main": return False
         if roles & PLAIN and (new in prog.plain): return False
+        if "bind" in roles and "variant" not in roles and new[:1].isupper(): return False  # in a pattern that means a variant
         if roles & TYPE and new in prog.types: return False
         if "method" in roles and new == "str": return False  # how a value is printed
         if new in ("body",) and roles & {"rparam", "param", "fn"}: return False  # `= body` in a route
         if new in ("test",) and False: return False
         if (prog.name, old, new) in self.not_here: return False
         if any((r, new) in self.refused and not self.each or f"{r}:{new}" in self.off or f"{prog.name} {r}:{new}" in self.off for r in roles): return False
-        if not self.by_run and new in prog.words: return False  # one text less in the program: other code
+        if not self.by_run and new in prog.words and not own: return False  # one text less in the program: other code
         return True
 
     def choose(self, prog, pool):
@@ -371,7 +376,7 @@ class Trials:
         if self.rand.random() < self.joins: self.join(prog, to, used)
         share = self.rand.choice([1.0, 1.0, 0.7, 0.4])
         for old in free:
-            if old in to or self.rand.random() > share: continue
+            if old in to or old in used or self.rand.random() > share: continue
             role = min(prog.roles[old]); best = None
             for new in self.rand.sample(pool, len(pool) if self.each else min(24, len(pool))):  # each: every name in every kind of every program
                 if best is not None and self.score(prog, role, new) >= self.score(prog, role, best): continue
@@ -386,11 +391,17 @@ class Trials:
         R = self.rand; owners = [o for o in prog.owners if o in prog.free]; fns = [f for f in prog.free if "fn" in prog.roles[f]]
         words = ["a", "b", "c", "A", "B", "x", "int", "str", "f", "m", "v", "desc", "get", "add", "T", "rt", "fn", "value", "default", "check"]
         def give(old, new):
-            if old in to or not self.allowed(prog, old, new, used): return False
+            if old in to or old in used or not self.allowed(prog, old, new, used): return False
             to[old] = new; used.add(new); return True
         for _ in range(R.randint(1, 4)):
             a, b, c = R.sample(words, 3)
-            way = R.randint(0, 6)
+            way = R.randint(0, 9)
+            if way >= 7:  # a member with the name of a function, type or variable of the program, or the other way round; names that differ in case only
+                old, other = R.choice(prog.free), R.choice(prog.free); x, y = prog.roles[old], prog.roles[other]
+                if way == 9: give(old, other.swapcase() if R.random() < 0.3 else other.capitalize() if other[0].islower() else other.lower())
+                elif old not in to and other not in to and (x <= MEMBER and not y & (MEMBER | {"catch"}) or y <= MEMBER and not x & (MEMBER | TYPE)) and self.allowed(prog, old, other, used, own=True) and other not in prog.named and old not in prog.named:
+                    to[old] = other; used.add(other)
+                continue
             if way <= 2 and len(owners) >= 2:
                 s, t = R.sample(owners, 2); ms, ts = [m for m in prog.owners[s] if m in prog.free], [m for m in prog.owners[t] if m in prog.free]
                 same = lambda k: [m for m in k if prog.roles[m] & ({"method"} if way else {"method", "variant", "field", "column"})]
@@ -443,7 +454,7 @@ class Trials:
             found = r.check(b); return ("build", e) if found is None else ("refused", json.dumps(found[0])[:600])
         pairs = sorted(((neutral[o], to[o]) for o in to), key=lambda p: -len(p[0])); table = dict(pairs)
         ra, rb = r.run(prog, a, neutral), r.run(prog, b, to)
-        for edge in ("A-Za-z0-9", "A-Za-z0-9_"):  # "at file:line in Type_method" joins names; a short name may also stand beside "_" in the data
+        for edge in ("A-Za-z0-9", "A-Za-z0-9_", "A-Za-z"):  # "at file:line in Type_method" joins names; a short name may also stand beside "_" in the data
             rx = re.compile(f"(?<![{edge}])(?:" + "|".join(re.escape(q) for q, _ in pairs) + f")(?![{edge}])") if pairs else re.compile("(?!)")
             back = lambda s: rx.sub(lambda m: table[m[0]], s)
             want, got = (json.dumps(put_in(x, back), sort_keys=True) for x in (ra, rb))  # both, since a quiet name may stand in the data too
@@ -567,6 +578,7 @@ def main():
         for v in json.load(open(f)).values() if f else []:
             if len(v["names"]) == 1: T.off.update(f"{role}:{n}" for p in good if p.name == v["program"] for o, n in v["names"].items() for role in p.roles[o])
     if pool: hot = cold = names.first() if pool == "first" else pool.split(","); T.each = pool == "first"
+    if pool == "long": hot = cold = [c + "ab" * n + d for n in (15, 30, 31, 32, 60, 63, 64, 100, 127, 128, 250, 255, 256, 500, 512, 1000, 2100) for c in "xYt" for d in ("", "1", "_z")]
     while time.time() - t0 < minutes * 60 and T.count["trials"] + T.count["nothing to rename"] < trials:
         T.one(T.rand.choices(good, weight)[0], hot if T.rand.random() < share else cold, ["run"] if by_run else None)
         if time.time() - saved > 30: T.save(work); saved = time.time(); print(f"  {(saved - t0) / 60:.1f} min {dict(T.count)}", flush=True)

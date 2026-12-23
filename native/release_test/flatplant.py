@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Do the tests notice a list whose elements lie side by side although the program can tell? Plants mistakes in a copy of the compiler, one at
-a time (selfgen/flat.zepto and what it asks owned.zepto), and expects that tests/native/flat.zepto, flat_reader.zepto or flat_memory.zepto prints something else
+a time (selfgen/flat.zepto), and expects that a program of flatcases.py (tests/native/flat*.zepto) prints something else
 with each, or that flatcases.py's table is broken. PROGRAMS=N: says whether N random programs of flatrand.py would have noticed, too.
 usage: flatplant.py ZC [NAME...]      ZC builds the compilers (its runtime: ZEPTO_RT). Exit status 1 if a mistake is not found."""
 import os, re, shutil, subprocess, sys, tempfile
@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 here = os.path.dirname(os.path.abspath(__file__)); root = os.path.dirname(os.path.dirname(here)); sys.path.insert(0, here)
 import flatcases
 PROGRAMS = os.environ.get('PROGRAMS', '')
-F, O = 'flat', 'owned'
+F = 'flat'
 PLANTS = {
     'append moves nothing': [(F, 'if i.sym == "list_push" { "put" } else { "call" }, n, true)', 'if i.sym == "list_push" { "put" } else { "call" }, n, i.sym != "list_push")')],
     'only append moves something': [(F, 'if i.sym == "list_push" { "put" } else { "call" }, n, true)', 'if i.sym == "list_push" { "put" } else { "call" }, n, i.sym == "list_push")')],
@@ -18,28 +18,38 @@ PLANTS = {
     'only the function itself, not what it calls': [(F, 'let new = f.moves | bits |', 'let new = f.moves |')],
     'a function value moves nothing': [(F, 'at[n] = any_', 'at[n] = 0')],
     'a function that calls a function value moves nothing': [(F, 'callers.extend(list(o.wild))', '')],
-    'an element is never read later': [(F, 'if later == none or own_after(later, n) != 0 {', 'if false {')],
-    'an element comes from the same round of the loop': [(F, '} elif r not in written {', '} elif false {')],
-    'nothing moves within a block': [(F, 'and flat_after(takes, span.0, span.1) >= span.1 and', 'and')],
-    'what is read last does not count': [(F, 'and flat_after(takes, span.0, span.1) >= span.1 and', 'and flat_after(takes, span.0, span.1) + 1 >= span.1 and')],
+    'an element is never read later': [(F, '} elif true in late.after {', '} elif false {')],
+    'an element comes from the same round of the loop': [(F, '    for n in read { if n != -1 { return none } }\n', '')],
+    'nobody asks what a loop reads in its next round': [(F, '    while again {\n        again = false\n        for k in range(blocks - 1, -1, -1) {', '    while again {\n        again = false\n        for k in range(-1, -1, -1) {')],
+    'nothing moves within a block': [(F, 'if span != none and not flat_between(takes, span.0, span.1) { continue }', 'if span != none { continue }')],
+    'what is read last does not count': [(F, 'not flat_between(takes, span.0, span.1)', 'not flat_between(takes, span.0, span.1 - 1)')],
     'a parameter is no element': [(F, '        flat_give(z, to, z.o.m.funcs[to].params[j], FLAT_ELEM, tid, 0)\n', '')],
-    'a parameter is not live before its first use': [(O, 'if k < 0 { return l.live[0] }', 'if k < 0 { return 0 }')],
+    'a parameter is not live before its first use': [(F, '    if live[0] != 0 { lo = 0 }  # before the first place: a parameter\n', '')],
     'a result is no element': [(F, 'if to != -1 { flat_give(z, x.0, to, FLAT_ELEM, tid, x.1) }', '')],
     'what was taken out always goes to registers': [(F, 'if flat_apart(z, k, c, t, tid) {', 'if true {')],
     'what was taken out may be written to in registers': [(F, 'if i.op != "load" or i.b != -1', 'if i.op == "load" and i.b != -1')],
     'what was taken out may be something else before': [(F, 'if z.fns[k].pops.get(n) != tid { return false }', '')],
     'two variables share what was taken out': [(F, 'c.words[(r, code)] = new', 'for q in range(len(c.s.up)) { if own_root(c.s, q) == own_root(c.s, r) { c.words[(q, code)] = new } }')],
-    'what was taken out stays in the frame': [(F, 'if self.t.kind == 0 { self.fill(a, [self.number(0)] * self.t.words) }', '')],
+    'what was taken out stays in the list': [(F, 'if true in e.t.addrs {', 'if false {')],
+    'a float goes to the runtime as it is': [(F, 'if e.c.f.cls[r] == 1 {', 'if false {')],
     'an element is never needed longer than its list': [(F, '        flat_kept(z, k)\n', '')],
-    'only a list that was made in the function': [(F, 'if x in given { out.append((x, false)) }', '')],
-    'only a list that was given to the function': [(F, 'if made { out.append((x, true)) }', '')],
-    'a function never comes back to itself': [(F, 'return (if i.op == "callr" { -1 } else { o.known[i.sym] }) in from_', 'return false')],
-    'the list is always needed as long as the element': [(F, 'if x != c and l != none and (n in l.reads or i.op != "ret" and own_after(l, n) != 0) { continue }', 'if x != c { continue }')],
+    'nobody asks where an element comes from': [(F, 'bad = lists == none', 'bad = false')],
+    'a variable holds the same list for ever': [(F, 'if not l.one or not l.at(q) { bad = true }', 'if not l.at(q) { bad = true }')],
+    'a variable never gets a second list': [(F, 'if not l.place or not l.at(q) { bad = true }', 'if not l.at(q) { bad = true }')],
+    'one list for each variable is no matter': [(F, '} elif len(holders) > 0 and (after or late.here[j]) {', '} elif false {')],
+    'a function never comes back to itself': [(F, 'return to != -2 and to in flat_callers(z, k)', 'return false')],
+    'an element that a function gives back comes from a list that is needed': [(F, 'if z.o.known[i.sym] in z.gives { return none }', 'if false { return none }')],
+    'no request waits': [(F, 'z.many = len(g.c.prog.routes) > 0', 'z.many = false')],
+    'only a request itself waits': [(F, 'or to in z.waits', 'or false')],
+    'the list is always needed as long as the element': [(F, 'return self.late != none and self.late.needs(q)', 'return true')],
     'a field, a list or a function value keeps nothing': [(F, '        if flat_role(z, x.0, own_fn(o, x.0).ins[x.1].a, FLAT_DATA) != x.2 { flat_refuse(z, x.2, x.3, x.0, x.1) }', '        if false { return }')],
     'a global variable keeps nothing': [(F, 'if i.op == "storeg" { "a global variable keeps an element" }', 'if i.op == "storeg" { "" }')],
     'a function value may get an element': [(F, 'return "a function value gets an element"', 'return ""')],
     'a function value may give one back': [(F, 'if z.o.m.funcs[k].name in z.o.valued { return "a function value gives an element back" }', '')],
     'the runtime keeps nothing': [(F, 'return f"{i.sym} keeps an element"', 'return ""')],
+    'a map does not keep its keys': [(F, 'map_set -.kk', 'map_set -.xk')],
+    'setdefault does not keep the key': [(F, 'map_setdefault G.kk', 'map_setdefault G.xk')],
+    'a set does not keep what is added': [(F, 'set_add -.k', 'set_add -.x')],
     'every pair or struct may be copied': [(F, 'let t = z.fl.types[x.2]\n        if z.live >> x.2 & 1 == 0 or t.pair { continue }', 'let t = z.fl.types[x.2]\n        if z.live >> x.2 & 1 == 0 or not t.list { continue }')],
     'every list may be copied': [(F, 'let t = z.fl.types[x.2]\n        if z.live >> x.2 & 1 == 0 or t.pair { continue }', 'let t = z.fl.types[x.2]\n        if z.live >> x.2 & 1 == 0 or t.pair or t.list { continue }')],
     'new, but perhaps used again': [(F, 'if not o.facts[x.0].holds or o.facts[x.0].again {', 'if not o.facts[x.0].holds and false {')],
@@ -52,7 +62,7 @@ PLANTS = {
             return none
         }''', '''            fills[i.imm // 8] = q
         }''')],
-    'a word may change before it is stored': [(F, 'if r == v or flat_after(flat_writes(s, r), q, n) < n { return none }', 'if r == v { return none }')],
+    'a word may change before it is stored': [(F, 'if r == v or flat_between(flat_writes(s, r), q, n) { return none }', 'if r == v { return none }')],
     'the words are read after there is room': [(F, '    let words = if e.t.list { [] } else { e.words(v) }\n    let to = e.reg()\n', '    let to = e.reg()\n'),
         (F, '        e.fill(to, words)\n    } elif empty', '        e.fill(to, e.words(v))\n    } elif empty')],
 }

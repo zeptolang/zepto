@@ -26,7 +26,7 @@ class Part:
         elif what == 'pair': g.t = '(' + ', '.join(fs) + ')'; names = [str(j) for j in range(len(fs))]
         else:
             g.head = [f'struct Q{k} {{ v: int, w: str }}']; g.t = f'[Q{k}]'; names = []
-        g.names = names
+        g.names = names; g.key = what == 'pair' and 'big' not in fs
         g.risky = r.choice([0, 0, 0, 1, 1, 2, 4])  # so many things the rule may refuse
         g.used = set()
 
@@ -59,7 +59,7 @@ class Part:
 
     def safe(g, l, depth=0):
         """Statements after which no element is held."""
-        r = g.r; k = r.randrange(25); some = f'if len({l}) > 0 {{ '; p = g.name('p'); i = g.name('i')
+        r = g.r; k = r.randrange(27); some = f'if len({l}) > 0 {{ '; p = g.name('p'); i = g.name('i')
         if k < 3: return [f'{l}.append({g.new()})']
         if k == 3: return [f'let {p} = {g.new()}', f'{l}.append({p})']
         if k == 4: return [f'for {i} in range({r.choice([1, 3, 7, 20])}) {{', f'    n += 1', f'    {l}.append({g.new()})', '}']
@@ -80,7 +80,9 @@ class Part:
         if k == 19 and g.what == 'pair': return [f'let {i}: [{g.t}] = []', f'for {p} in range(9) {{', '    n += 1', f'    heappush({i}, {g.new()})', '}', f'while len({i}) > 0 {{', f'    let {p} = heappop({i})', f'    t = (t * 7 + {g.use(p)}) % 1000003', '}']
         if k == 20 and depth < 2: return [f'if rnd(3) == 0 {{'] + ['    ' + x for x in g.safe(l, depth + 1)] + ['} else {'] + ['    ' + x for x in g.safe(l, depth + 1)] + ['}']
         if k == 21 and depth < 2: return ['try {'] + ['    ' + x for x in g.safe(l, depth + 1)] + [f'    t += {g.use(f"{l}[rnd(len({l}) + 9)]")}', '} catch e {', '    show(e)', f'    t += len({l})', '}']
-        if k > 21: return g.taken(l)
+        if 21 < k < 25: return g.taken(l)
+        if k == 25: return [f'for {i} in range({r.choice([30, 90, 300])}) {{', '    n += 1', f'    {l}.append({g.new()})', f'    if len({l}) > {r.choice([1, 4, 9, 33])} {{', f'        let {p} = {l}.pop(0)', f'        t = (t * 7 + {g.use(p)}) % 1000003', '    }', '}']  # a queue
+        if k == 26 and g.key: return [some + f'if {g.element(l)} in {{{g.new()}, {g.new()}}} {{ t += 1 }} }}']
         return [f't += len({l})']
 
     def taken(g, l):
@@ -111,7 +113,7 @@ class Part:
 
     def bad(g, l):
         """Statements that the rule may have to refuse: something may move or be copied while an element is known by another name."""
-        r = g.r; k = r.randrange(26); p, q, i = g.name('p'), g.name('q'), g.name('i'); mix = lambda: ['    ' + x for _ in range(r.randrange(1, 3)) for x in g.safe(l, 1)]; some = f'if len({l}) > 0 {{'
+        r = g.r; k = r.randrange(29); p, q, i = g.name('p'), g.name('q'), g.name('i'); mix = lambda: ['    ' + x for _ in range(r.randrange(1, 3)) for x in g.safe(l, 1)]; some = f'if len({l}) > 0 {{'
         end = [f'    {g.change(p)}', f'    t += {g.use(p, True)}', '}']
         if k < 4: return [some, f'    let {p} = {g.element(l)}'] + mix() + end
         if k == 4: return [some, f'    let {p} = {l}.pop()'] + mix() + end
@@ -133,6 +135,11 @@ class Part:
         if k in (21, 22): g.want('grow'); return [some, f'    let {p} = {g.element(l)}', f'    grow{g.k}({l}, 9)'] + end
         if k in (23, 24):  # read before the next one is loaded
             return [some, f'    let {p} = {l}[0]', f'    for {i} in range({r.choice([3, 9])}) {{', f'        t = (t * 3 + {g.use(p)}) % 1000003', f'        {r.choice([f"{l}.append({g.new()})", f"{l}.insert(0, {g.new()})", f"{l}[0] = {g.new()}"])}', f'        {p} = {g.element(l)}', '    }'] + end
+        if k > 25 and g.key:  # as a key, and then the list goes on
+            if k == 26: keep = [f'let {q}: {{{g.t}}} = set()', f'for {p} in {l} {{ {q}.add({p}) }}']
+            elif k == 27: keep = [f'let {q}: {{{g.t}: int}} = {{}}', f'for {p} in {l} {{ {q}[{p}] = {q}.get({p}, 0) + 1 }}']
+            else: keep = [f'let {q}: {{{g.t}: int}} = {{}}', f'for {p} in {l} {{ t += {q}.setdefault({p}, len({q})) }}']
+            return ['if true {'] + ['    ' + x for x in keep] + mix() + [f'    for {p} in {l} {{ if {p} in {q} {{ t = (t * 3 + 1) % 1000003 }} }}', f'    show(str({q}))', '}']
         return [f'{l} = [{p} for {p} in {l} if {g.use(p)} % 3 != 0]']
 
     def text(g):

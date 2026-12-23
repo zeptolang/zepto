@@ -234,6 +234,22 @@ fn mapped(m: {str: [Entry]}, depth: int) -> int {
     return (r + b.gain * b.a + len(m)) % 1000003
 }
 
+# refuse Retry: only a `catch` needs the element
+struct Retry { a: int, b: int, gain: int }
+fn retries(n: int) -> [Retry] { return [Retry(i, n, (i * 7919 + n) % 1009) for i in range(2000)] }
+fn tried(depth: int) -> int {
+    if depth == 0 { fail("bottom") }
+    let b = retries(depth)[depth % 7]
+    let r = 0
+    try {
+        r = tried(depth - 1)
+        if r % 3 != 1 { fail("again") }
+    } catch e {
+        r += b.gain * b.a + len(e)
+    }
+    return r % 1000003
+}
+
 # refuse Rec: no call at all, but the same variable gets five lists one after the other
 struct Rec { id: int, x: float, n: int }
 fn recs_of(n: int, k: int) -> [Rec] { return [Rec(i, float(i), k) for i in range(n)] }
@@ -262,9 +278,11 @@ fn main() {
     print("picked", picked(1500))
     print("alone", alone_b(1500))
     print("needed", needed(1500, [Needed(i, 0, i * i) for i in range(2000)]))
-    print("include", include(Parser([]), 1500))
-    print("played", played(1500))
-    print("walked", walked(1500))
-    print("mapped", mapped({}, 1500))
+    # The makers of the lists are called here, too: LLVM would put them into the only function that calls them, whose frame then holds each list.
+    print("include", include(Parser(lex(1)), 1500), len(lex(2)))
+    print("played", played(1500), len(side(1).pawns), len(side(2).pawns))
+    print("walked", walked(1500), len(row(1)), len(row(2)))
+    print("mapped", mapped({"x": entries(1)}, 1500), len(entries(2)))
+    print("tried", tried(1500), len(retries(1)))
     phases(300000)
 }

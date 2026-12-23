@@ -44,8 +44,7 @@ let OWN_B = 2
 let OWN_C = 3
 let OWN_ARG = 4
 let OWN_DATA = 16  # rt.h: struct List, the address of the elements
-let OWN_TWICE = -2
-let OWN_WORK = 1000000  # blocks that own_unread looks at in a program; behind that the answer is 2, which is always right
+let OWN_WORK = 1000000  # blocks that own_live looks at in a program; behind that nothing is known any more, which is always right
 
 struct OwnFact {
     kind: int
@@ -69,6 +68,7 @@ struct OwnFn {
     slot: [int] = []
     next: [int] = []  # the place before this one
     enters: [int] = []  # calls that can come back a second time, with an error
+    writes: {int: [int]} = {}  # for flat.zepto, see flat_writes: the instructions that write a register
 }
 
 struct Owning {
@@ -301,101 +301,125 @@ fn own_owned(o: Owning, f: OwnFact, by: int) -> bool {
     return left < 2
 }
 
-# own_unread is 0 if no register of the classes is read after one of the instructions `takes`, or in a `catch`; 1 if only
-# `given` is, the register whose list the only one of them takes; 2 otherwise. OWN_TWICE for `given`: one of `takes` may read
-# two registers of the classes.
-fn own_unread(o: Owning, s: OwnFn, classes: [int], takes: [int], given: int) -> int {
-    let bit: {int: int} = {}  # of every register of the classes
-    let reads: {int: int} = {}  # what an instruction reads of them
-    let writes: {int: int} = {}
-    let slots: {int: int} = {}
+# Which registers of some classes are read later: made by own_live, asked with own_after.
+struct OwnLive {
+    s: OwnFn
+    bit: {int: int} = {}  # of every register of the classes
+    reads: {int: int} = {}  # what an instruction reads of them
+    writes: {int: int} = {}
+    slots: {int: int} = {}  # how often
+    first: int = 0  # the first block that counts
+    kill: [int] = []  # what a block writes, for the blocks from there on
+    live: [int] = []  # what is read after its start, before it is written
+    at: [[int]] = []  # the places in a block, the last one first
+}
+
+# own_live is none if there are too many registers, or if it would take too long.
+fn own_live(o: Owning, s: OwnFn, classes: [int]) -> OwnLive? {
+    let l = OwnLive(s)
     for c in classes {
         let p = s.head[c]
         while p >= 0 {
             let n = s.at[p]
-            let i = s.ins[n]
-            let r = match s.slot[p] {
-                0 => i.dst
-                1 => i.a
-                2 => i.b
-                3 => i.c
-                _ => i.args[s.slot[p] - OWN_ARG]
-            }
-            if r not in bit {
-                if len(bit) == 62 { return 2 }
-                bit[r] = 1 << len(bit)
+            let r = own_reg(s, p)
+            if r not in l.bit {
+                if len(l.bit) == 62 { return none }
+                l.bit[r] = 1 << len(l.bit)
             }
             if s.slot[p] == OWN_DEF {
-                writes[n] = bit[r]
+                l.writes[n] = l.bit[r]
             } else {
-                reads[n] = (reads.get(n) ?? 0) | bit[r]
-                slots[n] = (slots.get(n) ?? 0) + 1
+                l.reads[n] = (l.reads.get(n) ?? 0) | l.bit[r]
+                l.slots[n] = (l.slots.get(n) ?? 0) + 1
             }
             p = s.next[p]
         }
     }
-    for n in takes {
-        if given != OWN_TWICE and slots[n] > 1 { return 2 }
-    }
-    let places = sorted(set(list(reads.keys()) + list(writes.keys()) + s.enters), reverse=true)
+    let places = sorted(set(list(l.reads.keys()) + list(l.writes.keys()) + s.enters), reverse=true)
     # Only the blocks from the first place to the last one count, with the loops around them: no way out of these comes back.
-    let first = s.from_[own_block(s, places[-1])]
-    let blocks = s.to[own_block(s, places[0])] + 1 - first
+    l.first = s.from_[own_block(s, places[-1])]
+    let blocks = s.to[own_block(s, places[0])] + 1 - l.first
     o.work += blocks
-    if o.work > OWN_WORK { return 2 }
-    # what a block reads before it writes it, and what it writes
-    let gen = [0] * blocks
-    let kill = [0] * blocks
-    let at: [[int]] = [[] for _ in range(blocks)]  # the places in a block, the last one first
+    if o.work > OWN_WORK { return none }
+    let gen = [0] * blocks  # what a block reads before it writes it
+    l.kill = [0] * blocks
+    l.at = [[] for _ in range(blocks)]
     let b = blocks - 1
     for n in places {
-        while b > 0 and n < s.ends[first + b - 1] { b -= 1 }
-        let w = writes.get(n) ?? 0
-        gen[b] = gen[b] & ~w | (reads.get(n) ?? 0)
-        kill[b] |= w
-        at[b].append(n)
+        while b > 0 and n < s.ends[l.first + b - 1] { b -= 1 }
+        let w = l.writes.get(n) ?? 0
+        gen[b] = gen[b] & ~w | (l.reads.get(n) ?? 0)
+        l.kill[b] |= w
+        l.at[b].append(n)
     }
-    let live = gen.copy()  # at the start of a block
+    l.live = gen.copy()
     let again = any([x != 0 for x in gen])
     while again {
         again = false
         for k in range(blocks - 1, -1, -1) {
-            let x = gen[k] | own_out(s, live, first, k) & ~kill[k]
-            if x != live[k] {
-                live[k] = x
+            let x = gen[k] | own_out(l, k) & ~l.kill[k]
+            if x != l.live[k] {
+                l.live[k] = x
                 again = true
             }
         }
     }
-    let left = 0
-    for n in takes + s.enters {
-        let k = own_block(s, n) - first
-        if k < 0 { left |= live[0] }  # only flat.zepto asks about an instruction before the first place, for a parameter,
-        if k < 0 or k >= blocks { continue }  # or behind the last one
-        let x = own_out(s, live, first, k)
-        for q in at[k] {
-            if q <= n { break }
-            x = x & ~(writes.get(q) ?? 0) | (reads.get(q) ?? 0)
-        }
-        left |= x & ~(writes.get(n) ?? 0)
+    return l
+}
+
+# own_after: which registers are read after instruction n, but for one that it writes itself?
+fn own_after(l: OwnLive, n: int) -> int {
+    let k = own_block(l.s, n) - l.first
+    if k < 0 { return l.live[0] }  # before the first place: only a parameter is read later
+    if k >= len(l.live) { return 0 }
+    let x = own_out(l, k)
+    for q in l.at[k] {
+        if q <= n { break }
+        x = x & ~(l.writes.get(q) ?? 0) | (l.reads.get(q) ?? 0)
     }
+    return x & ~(l.writes.get(n) ?? 0)
+}
+
+# own_reg is the register at place p.
+fn own_reg(s: OwnFn, p: int) -> int {
+    let i = s.ins[s.at[p]]
+    return match s.slot[p] {
+        0 => i.dst
+        1 => i.a
+        2 => i.b
+        3 => i.c
+        _ => i.args[s.slot[p] - OWN_ARG]
+    }
+}
+
+# own_unread is 0 if no register of the classes is read after one of the instructions `takes`, or in a `catch`; 1 if only
+# `given` is, the register whose list the only one of them takes; 2 otherwise.
+fn own_unread(o: Owning, s: OwnFn, classes: [int], takes: [int], given: int) -> int {
+    let l = own_live(o, s, classes)
+    if l == none { return 2 }
+    let left = 0
+    for n in takes {
+        if l.slots[n] > 1 { return 2 }
+        left |= own_after(l, n)
+    }
+    for n in s.enters { left |= own_after(l, n) }
     if left == 0 { return 0 }
-    if given < 0 or left != bit[given] { return 2 }
+    if given < 0 or left != l.bit[given] { return 2 }
     # The constructor must not get the same list once more: is there a way back to it on which nothing is put into `given`?
     # Any call may fail, so every `catch` can come next, also before something that is written right behind the constructor.
     let n = takes[0]
     let home = own_block(s, n)
     let ways: [int] = []
     for q in s.enters { ways.extend(own_next(s, own_block(s, q))[:1]) }  # the `catch`, see try_stmt; the other way leads into the body
-    if not any([q > n and (writes.get(q) ?? 0) & left != 0 for q in at[home - first]]) { ways.extend(own_next(s, home)) }
-    let seen = [false] * blocks
+    if not any([q > n and (l.writes.get(q) ?? 0) & left != 0 for q in l.at[home - l.first]]) { ways.extend(own_next(s, home)) }
+    let seen = [false] * len(l.live)
     while len(ways) > 0 {
-        let k = ways.pop() - first
-        if k == home - first {
-            if not any([q < n and (writes.get(q) ?? 0) & left != 0 for q in at[k]]) { return 2 }
-        } elif k >= 0 and k < blocks and not seen[k] {
+        let k = ways.pop() - l.first
+        if k == home - l.first {
+            if not any([q < n and (l.writes.get(q) ?? 0) & left != 0 for q in l.at[k]]) { return 2 }
+        } elif k >= 0 and k < len(seen) and not seen[k] {
             seen[k] = true
-            if kill[k] & left == 0 { ways.extend(own_next(s, first + k)) }
+            if l.kill[k] & left == 0 { ways.extend(own_next(s, l.first + k)) }
         }
     }
     return 1
@@ -407,11 +431,11 @@ fn own_next(s: OwnFn, k: int) -> [int] {
     return [x for x in [i.t, i.e] if x >= 0]
 }
 
-# own_out is what is read after block first + k.
-fn own_out(s: OwnFn, live: [int], first: int, k: int) -> int {
+# own_out is what is read after block l.first + k.
+fn own_out(l: OwnLive, k: int) -> int {
     let out = 0
-    for t in own_next(s, first + k) {
-        if t >= first and t - first < len(live) { out |= live[t - first] }
+    for t in own_next(l.s, l.first + k) {
+        if t >= l.first and t - l.first < len(l.live) { out |= l.live[t - l.first] }
     }
     return out
 }

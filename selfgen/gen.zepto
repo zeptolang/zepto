@@ -326,7 +326,7 @@ struct NG {
             self.is_var.add(nr)
             r = nr
         }
-        if v != no_reg { self.mov(r!, v) }
+        if v != no_reg { self.mov(r!, v) }  # never v itself: flat_fills (flat.zepto) takes a new list in its own register for one that is being filled
     }
 
     fn set_var(self, id: str, v: int) {

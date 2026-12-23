@@ -691,7 +691,7 @@ fn a18() {
     print("a18", ps[1].x, ps[1].y)
 }
 
-# refuse A19: a function takes an element out and gives it back
+# flat A19: a function takes an element out and gives it back: right if it gets a block of its own
 struct A19 { x: int, y: int = 0 }
 fn a19_take(ps: [A19]) -> A19 {
     let a = ps.pop()
@@ -705,7 +705,7 @@ fn a19() {
     print("a19", a.x, a.y, b.x, b.y, a == b, len(ps))
 }
 
-# refuse A20: what was taken out in the round before is read after the next one was taken out
+# flat A20: what was taken out in the round before is read after the next one was taken out: right if it is copied out
 struct A20 { x: int, y: int = 0 }
 fn a20() {
     let ps = [A20(i, i * i) for i in range(6)]

@@ -396,12 +396,18 @@ struct LLGen {
                     }
                 }
             }
+            let stores = 0
             for k, i in enumerate(b.ins) {
                 if self.dead { break }
                 if checks { self.check.before(self, i, b, k) }
                 self.at_ins = (n, k)
                 self.ins(i)
                 if checks { self.check.after(self, i, b, k) }
+                if i.op == "store" { stores += 1 } elif i.op == "call" or i.op == "callr" { stores = 0 }
+                if stores == 64 {  # a long list that is written out: LLVM compares every store with all others of the block
+                    self.p("  call void asm sideeffect \"\", \"~{memory}\"()\n")
+                    stores = 0
+                }
             }
             if not self.dead and n + 1 < len(f.blocks) {
                 self.p(f"  br label %b{f.blocks[n + 1].id}\n")

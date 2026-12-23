@@ -16,7 +16,8 @@
 #
 # What it relies on: only calls change the length and the place of the data of a list (loads marked hdr); memory of
 # elements, of fields and of globals does not overlap; a list or struct in a register, field or element that is not optional
-# is never 0, one in a global is 0 only before it is initialised.
+# is never 0, one in a global is 0 only before it is initialised. Where elements lie side by side (flat.zepto), `lea` gives the
+# address of one, and all that is read or written there are its fields: no `load` or `store` takes such an element as a whole.
 
 let lp_small = 1073741824  # 2^30: every atom that a test has seen is below
 let lp_most_ins = 300  # longer loops stay as they are
@@ -54,7 +55,9 @@ enum LpVal {
 
 # A list, text or struct that is the same in every round.
 struct LpPlace {
-    kind: str  # reg, glob, field (off of a), inner (a list in the struct a, at off), elem (idx of a), some (a, tested against none)
+    # reg, glob, field (off of a), inner (a list in the struct a, at off), elem (idx of a), side (the same where they lie side by
+    # side: off is the size of an element), some (a, tested against none)
+    kind: str
     a: int
     off: int = 0
     idx: LpSum? = none

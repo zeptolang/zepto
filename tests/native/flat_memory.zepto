@@ -1,0 +1,196 @@
+# Lists whose elements lie side by side must not keep alive what the program does not need any more. native/release_test/flatcases.py runs this
+# with little memory (ZEPTO_MEMORY), and each case needs much more if the compiler gets it wrong. "side by side" and "stays": what it should decide.
+struct Node { v: int, next: Node? }
+struct Log { last: Node, n: int = 0 }
+
+# From here on nobody needs the first node but the log, and that moves on: a frame that still holds the first one holds them all.
+fn run(l: Log, n: int) -> int {
+    for _ in range(n) {
+        let m = Node(l.n)
+        l.last.next = m
+        l.last = m
+        l.n += 1
+    }
+    return l.n
+}
+
+# flat (int, Node)
+fn pairs(n: int) -> [(int, Node)] { return [(i, Node(i)) for i in range(n)] }
+fn popped() {
+    let ps = pairs(1)
+    let l = Log(ps.pop().1)
+    ps.append((7, Node(7)))  # for the old place in the list still holds it
+    let a = run(l, 1)  # many variables, so that no register holds the first node by chance
+    let b = run(l, 2)
+    let c = run(l, 3)
+    let d = run(l, 4)
+    let e = run(l, 5)
+    let f = run(l, 6)
+    let g = run(l, 7)
+    let h = run(l, 8)
+    let i = run(l, 9)
+    let j = run(l, 10)
+    let k = run(l, 3000000)
+    print("popped", a, b, c, d, e, f, g, h, i, j, k)
+}
+
+fn popped_front() {
+    let ps = pairs(1)
+    let l = Log(ps.pop(0).1)
+    ps.append((7, Node(7)))
+    let a = run(l, 1)  # many variables, so that no register holds the first node by chance
+    let b = run(l, 2)
+    let c = run(l, 3)
+    let d = run(l, 4)
+    let e = run(l, 5)
+    let f = run(l, 6)
+    let g = run(l, 7)
+    let h = run(l, 8)
+    let i = run(l, 9)
+    let j = run(l, 10)
+    let k = run(l, 3000000)
+    print("popped_front", a, b, c, d, e, f, g, h, i, j, k)
+}
+
+# refuse (int, Node, bool): right, but it does not pay in the middle of a list; ZEPTO_FLAT=all does not ask
+fn waiting(n: int) -> [(int, Node, bool)] { return [(i, Node(i), true) for i in range(n)] }
+fn from_middle() {
+    let ps = waiting(1)
+    let l = Log(ps.pop(len(ps) - 1).1)
+    ps.append((7, Node(7), true))
+    let a = run(l, 1)  # many variables, so that no register holds the first node by chance
+    let b = run(l, 2)
+    let c = run(l, 3)
+    let d = run(l, 4)
+    let e = run(l, 5)
+    let f = run(l, 6)
+    let g = run(l, 7)
+    let h = run(l, 8)
+    let i = run(l, 9)
+    let j = run(l, 10)
+    let k = run(l, 3000000)
+    print("from_middle", a, b, c, d, e, f, g, h, i, j, k)
+}
+
+fn into_middle() {
+    let l = Log(Node(0))
+    let ps = waiting(0)
+    ps.insert(0, (1, Node(1), false))
+    l.last = ps[0].1
+    ps.clear()
+    let a = run(l, 1)  # many variables, so that no register holds the first node by chance
+    let b = run(l, 2)
+    let c = run(l, 3)
+    let d = run(l, 4)
+    let e = run(l, 5)
+    let f = run(l, 6)
+    let g = run(l, 7)
+    let h = run(l, 8)
+    let i = run(l, 9)
+    let j = run(l, 10)
+    let k = run(l, 3000000)
+    print("into_middle", a, b, c, d, e, f, g, h, i, j, k)
+}
+
+# flat Whole: what was taken out is given to a function as a whole
+struct Whole { node: Node, n: int }
+fn whole_log(w: Whole) -> Log { return Log(w.node, w.n) }
+fn whole() {
+    let ws = [Whole(Node(1), 0)]
+    let l = whole_log(ws.pop())
+    ws.append(Whole(Node(2), 0))
+    let a = run(l, 1)  # many variables, so that no register holds the first node by chance
+    let b = run(l, 2)
+    let c = run(l, 3)
+    let d = run(l, 4)
+    let e = run(l, 5)
+    let f = run(l, 6)
+    let g = run(l, 7)
+    let h = run(l, 8)
+    let i = run(l, 9)
+    let j = run(l, 10)
+    let k = run(l, 3000000)
+    print("whole", a, b, c, d, e, f, g, h, i, j, k)
+}
+
+# A search that holds the best move of every level. Its list is dead by then, and 2000 moves lie in it.
+# refuse Best: the list was made here
+struct Best { from_: int, to: int, gain: int }
+fn best_moves(n: int) -> [Best] { return [Best(i, n, (i * 7919 + n) % 1009) for i in range(2000)] }
+fn best(depth: int) -> int {
+    if depth == 0 { return 0 }
+    let ms = best_moves(depth)
+    let b = ms[0]
+    for m in ms { if m.gain > b.gain { b = m } }
+    let r = best(depth - 1)
+    return (r + b.gain * b.from_) % 1000003
+}
+
+# refuse Given: it was given to the function
+struct Given { from_: int, to: int, gain: int }
+fn given_moves(n: int) -> [Given] { return [Given(i, n, (i * 7919 + n) % 1009) for i in range(2000)] }
+fn given(depth: int, ms: [Given]) -> int {
+    if depth == 0 { return 0 }
+    let b = ms[depth % 7]
+    let r = given(depth - 1, given_moves(depth))
+    return (r + b.gain * b.from_) % 1000003
+}
+
+# refuse Held: it lies in a struct that was given to the function
+struct Held { from_: int, to: int, gain: int }
+struct Board { name: str, moves: [Held] }
+fn board(n: int) -> Board { return Board("b", [Held(i, n, (i * 7919 + n) % 1009) for i in range(2000)]) }
+fn held(depth: int, bd: Board) -> int {
+    if depth == 0 { return 0 }
+    let b = bd.moves[depth % 7]
+    let r = held(depth - 1, board(depth))
+    return (r + b.gain * b.from_) % 1000003
+}
+
+# refuse Picked: another function finds the element, and that is all that comes back
+struct Picked { from_: int, to: int, gain: int }
+fn pick(n: int) -> Picked {
+    let ms = [Picked(i, n, (i * 7919 + n) % 1009) for i in range(2000)]
+    return ms[n % 7]
+}
+fn picked(depth: int) -> int {
+    if depth == 0 { return 0 }
+    let b = pick(depth)
+    let r = picked(depth - 1)
+    return (r + b.gain * b.from_) % 1000003
+}
+
+# refuse Alone: only the element is handed on, two functions call each other
+struct Alone { from_: int, to: int, gain: int }
+fn alone_a(depth: int, b: Alone) -> int {
+    if depth == 0 { return 0 }
+    let r = alone_b(depth - 1)
+    return (r + b.gain * b.from_) % 1000003
+}
+fn alone_b(depth: int) -> int {
+    let ms = [Alone(i, depth, (i * 7919 + depth) % 1009) for i in range(2000)]
+    return alone_a(depth, ms[depth % 7])
+}
+
+# flat Needed: the list itself is needed as long as the element, on every level
+struct Needed { from_: int, to: int, gain: int }
+fn needed(depth: int, ms: [Needed]) -> int {
+    if depth == 0 { return 0 }
+    let b = ms[depth % 7]
+    let r = needed(depth - 1, ms)
+    return (r + b.gain * b.from_ + ms[0].gain) % 1000003
+}
+
+fn main() {
+    popped()
+    popped_front()
+    from_middle()
+    into_middle()
+    whole()
+    print("best", best(1500))
+    print("given", given(1500, given_moves(0)))
+    print("held", held(1500, board(0)))
+    print("picked", picked(1500))
+    print("alone", alone_b(1500))
+    print("needed", needed(1500, [Needed(i, 0, i * i) for i in range(2000)]))
+}

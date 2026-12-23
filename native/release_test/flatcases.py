@@ -1,22 +1,25 @@
 #!/usr/bin/env python3
 """Does selfgen/flat.zepto refuse every list whose elements must not lie side by side? tests/native/flat.zepto (lines `# refuse T: why` and
 `# flat T`) and flat_reader.zepto (the table in flat_reader.md) have a type of their own for each case. The programs must print the same with
-ZEPTO_FLAT=0, =all and =check, in both builds.
+ZEPTO_FLAT=0, =all and =check, in both builds. flat_memory.zepto is like flat.zepto, and must do with little memory.
 usage: flatcases.py ZEPTO [--release]        ZEPTO: bin/zepto of a package. Exit status 1 if something is wrong.
-       flatcases.py --say ZC flat|flat_reader  only what the compiler ZC decides (flatplant.py)"""
+       flatcases.py --say ZC flat|flat_reader|flat_memory  only what the compiler ZC decides (flatplant.py)"""
 import os, re, subprocess, sys, tempfile
 here = os.path.dirname(os.path.abspath(__file__)); root = os.path.dirname(os.path.dirname(here))
+PROGRAMS = {'flat': '1g', 'flat_reader': '1g', 'flat_memory': '32m'}
 STEP = 40  # the compiler looks at 60 types of a program, so it is told to leave out the first 0, 40, 80, ...
-# Right although the table refuses it: the address of an element keeps the whole block of the list alive.
-RIGHT = {'Outlives'}
 # Only a condition is named for these ("right if it is copied at once"), and the rule meets it.
 COPY = 'COPY'
 
 
+def memory(name, mode):  # with `all 40` nothing is left to change, as with 0
+    return {**os.environ, 'ZEPTO_MEMORY': PROGRAMS[name] if mode in ('1', 'all 0', 'check 0') else '1g'}
+
+
 def expected(name):
-    if name == 'flat':
+    if name != 'flat_reader':
         out = {}
-        for what, t in re.findall(r'^# (refuse|flat) (.+?)(?:: .*)?$', open(f'{root}/tests/native/flat.zepto').read(), re.M): out[t] = what
+        for what, t in re.findall(r'^# (refuse|flat) (.+?)(?:: .*)?$', open(f'{root}/tests/native/{name}.zepto').read(), re.M): out[t] = what
         return out
     out = {}
     for l in open(f'{root}/tests/native/flat_reader.md'):
@@ -24,7 +27,7 @@ def expected(name):
         if not m: continue
         named = re.findall(r'\*\*REFUSE\*\* `([^`]+)`', m[2])  # of several types only this one
         for t in re.findall(r'`([^`]+)`', m[1]) or [m[1]]:
-            if '**REFUSE**' in m[2] and (not named or t in named) and t not in RIGHT: out[t] = 'refuse'
+            if '**REFUSE**' in m[2] and (not named or t in named): out[t] = 'refuse'
     return out
 
 
@@ -54,14 +57,14 @@ def main():
         with tempfile.TemporaryDirectory() as tmp: sys.exit(table(sys.argv[3], os.path.abspath(sys.argv[2]), tmp)[0] > 0)
     zepto = os.path.abspath(sys.argv[1]); release = ['--release'] if '--release' in sys.argv else []; bad = 0
     with tempfile.TemporaryDirectory() as tmp:
-        for name in ('flat', 'flat_reader'):
+        for name in PROGRAMS:
             path = f'{root}/tests/native/{name}.zepto'; wrong, want, got = table(name, zepto, tmp); bad += wrong
             print(f'{name}: {sum(w == "refuse" for w in want.values())} to refuse, {sum(w == "flat" for w in want.values())} to change; decided about {len(got)}: {sum(w == "" for w in got.values())} side by side')
             first = None
             for mode in ['0', '1'] + [f'{m} {n}' for m in ('all', 'check') for n in range(0, len(got) + STEP, STEP)]:
                 q = subprocess.run([zepto, 'build', *release, path, '-o', tmp + '/p'], capture_output=True, text=True, env={**os.environ, 'ZEPTO_FLAT': mode})
                 if q.returncode: print(f'{name}, {mode}: not built: {(q.stdout + q.stderr)[-300:]}'); bad += 1; continue
-                q = subprocess.run([tmp + '/p'], capture_output=True, timeout=120)
+                q = subprocess.run([tmp + '/p'], capture_output=True, timeout=120, env=memory(name, mode))
                 if first is None: first = q.stdout, q.returncode
                 elif (q.stdout, q.returncode) != first: print(f'{name}, ZEPTO_FLAT={mode}: another output {q.stderr[-200:]}'); bad += 1
     print('all right' if not bad else f'{bad} WRONG'); sys.exit(bad > 0)

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Do the tests notice a list whose elements lie side by side although the program can tell? Plants mistakes in a copy of the compiler, one at
-a time (selfgen/flat.zepto and what it asks owned.zepto), and expects that tests/native/flat.zepto or flat_reader.zepto prints something else
+a time (selfgen/flat.zepto and what it asks owned.zepto), and expects that tests/native/flat.zepto, flat_reader.zepto or flat_memory.zepto prints something else
 with each, or that flatcases.py's table is broken. PROGRAMS=N: says whether N random programs of flatrand.py would have noticed, too.
 usage: flatplant.py ZC [NAME...]      ZC builds the compilers (its runtime: ZEPTO_RT). Exit status 1 if a mistake is not found."""
 import os, re, shutil, subprocess, sys, tempfile
@@ -12,21 +12,28 @@ F, O = 'flat', 'owned'
 PLANTS = {
     'append moves nothing': [(F, 'if i.sym == "list_push" { "put" } else { "call" }, n, true)', 'if i.sym == "list_push" { "put" } else { "call" }, n, i.sym != "list_push")')],
     'only append moves something': [(F, 'if i.sym == "list_push" { "put" } else { "call" }, n, true)', 'if i.sym == "list_push" { "put" } else { "call" }, n, i.sym == "list_push")')],
-    'a store moves nothing': [(F, 'FlatSite(tid, "store", n, not flat_fills(z, k, i.a))', 'FlatSite(tid, "store", n, false)')],
+    'a store moves nothing': [(F, 'FlatSite(tid, "store", n, not z.fills[data])', 'FlatSite(tid, "store", n, false)')],
     'every store fills a new list': [(F, '    return made\n}\n\n# flat_from is', '    return true\n}\n\n# flat_from is'), (F, '{ made = true } elif i.op != "add" { return false }', '{ made = true }')],
     'a function that is called moves nothing': [(F, 'if q != none { q.moves } else { 0 }', '0')],
     'only the function itself, not what it calls': [(F, 'let new = f.moves | bits |', 'let new = f.moves |')],
     'a function value moves nothing': [(F, 'at[n] = any_', 'at[n] = 0')],
     'a function that calls a function value moves nothing': [(F, 'callers.extend(list(o.wild))', '')],
-    'an element is never read later': [(F, 'or own_unread(z.o, s, [c], takes, OWN_TWICE) == 0 { continue }', 'or true { continue }')],
+    'an element is never read later': [(F, 'if later == none or own_after(later, n) != 0 {', 'if false {')],
     'an element comes from the same round of the loop': [(F, '} elif r not in written {', '} elif false {')],
-    'nothing moves within a block': [(F, 'if lo < len(l) and l[lo] < last { return false }', '')],
-    'what is read last does not count': [(F, 'if lo < len(l) and l[lo] < last { return false }', 'if lo < len(l) and l[lo] + 1 < last { return false }')],
-    'a parameter is no element': [(F, '        flat_give(z, to, z.o.m.funcs[to].params[j], FLAT_ELEM, tid, how, 0)\n', '')],
-    'a parameter is not live before its first use': [(O, 'if k < 0 { left |= live[0] }', '')],
-    'a result is no element': [(F, 'if to != -1 { flat_give(z, x.0, to, FLAT_ELEM, tid, how, x.1) }', '')],
-    'what was taken out may be given back': [(F, 'if how & FLAT_OUT != 0 { return', 'if false { return')],
-    'what was taken out lives for ever': [(F, 'if how & FLAT_OUT != 0 { l.extend([x.0 for x in f.pops if x.1 == tid]) }', '')],
+    'nothing moves within a block': [(F, 'and flat_after(takes, span.0, span.1) >= span.1 and', 'and')],
+    'what is read last does not count': [(F, 'and flat_after(takes, span.0, span.1) >= span.1 and', 'and flat_after(takes, span.0, span.1) + 1 >= span.1 and')],
+    'a parameter is no element': [(F, '        flat_give(z, to, z.o.m.funcs[to].params[j], FLAT_ELEM, tid, 0)\n', '')],
+    'a parameter is not live before its first use': [(O, 'if k < 0 { return l.live[0] }', 'if k < 0 { return 0 }')],
+    'a result is no element': [(F, 'if to != -1 { flat_give(z, x.0, to, FLAT_ELEM, tid, x.1) }', '')],
+    'what was taken out always goes to registers': [(F, 'if flat_apart(z, k, c, t, tid) {', 'if true {')],
+    'what was taken out may be written to in registers': [(F, 'if i.op != "load" or i.b != -1', 'if i.op == "load" and i.b != -1')],
+    'what was taken out may be something else before': [(F, 'if z.fns[k].pops.get(n) != tid { return false }', '')],
+    'what was taken out stays in the frame': [(F, 'if self.t.kind == 0 { self.fill(a, [self.number(0)] * self.t.words) }', '')],
+    'an element is never needed longer than its list': [(F, '        flat_kept(z, k)\n', '')],
+    'only a list that was made in the function': [(F, 'if x in given { out.append((x, false)) }', '')],
+    'only a list that was given to the function': [(F, 'if made { out.append((x, true)) }', '')],
+    'a function never comes back to itself': [(F, 'return (if i.op == "callr" { -1 } else { o.known[i.sym] }) in from_', 'return false')],
+    'the list is always needed as long as the element': [(F, 'if x != c and l != none and (n in l.reads or i.op != "ret" and own_after(l, n) != 0) { continue }', 'if x != c { continue }')],
     'a field, a list or a function value keeps nothing': [(F, '        if flat_role(z, x.0, own_fn(o, x.0).ins[x.1].a, FLAT_DATA) != x.2 { flat_refuse(z, x.2, x.3, x.0, x.1) }', '        if false { return }')],
     'a global variable keeps nothing': [(F, 'if i.op == "storeg" { "a global variable keeps an element" }', 'if i.op == "storeg" { "" }')],
     'a function value may get an element': [(F, 'return "a function value gets an element"', 'return ""')],
@@ -44,13 +51,9 @@ PLANTS = {
             return none
         }''', '''            fills[i.imm // 8] = q
         }''')],
-    'a word may change before it is stored': [(F, 'if q != made and s.ins[q].dst in values and q > min(', 'if false and s.ins[q].dst in values and q > min(')],
-    'the words are read after there is room': [(F, '''    let words = if t.list { [] } else { flat_words(s, v, t.words, x.n, e, edits) }
-    let to = new_reg(e.f, 0)
-''', '    let to = new_reg(e.f, 0)\n'), (F, '''    if not t.list {
-        for j, r in enumerate(words)''', '''    if not t.list {
-        let words = flat_words(s, v, t.words, x.n, e, edits)
-        for j, r in enumerate(words)''')],
+    'a word may change before it is stored': [(F, 'if r == v or flat_after(flat_writes(s, r), q, n) < n { return none }', 'if r == v { return none }')],
+    'the words are read after there is room': [(F, '    let words = if e.t.list { [] } else { e.words(v) }\n    let to = e.reg()\n', '    let to = e.reg()\n'),
+        (F, '        e.fill(to, words)\n    } elif empty', '        e.fill(to, e.words(v))\n    } elif empty')],
 }
 
 
@@ -64,13 +67,13 @@ def one(j):
     q = subprocess.run([zc, 'build', d, '-o', d + '/zc'], capture_output=True, text=True, env={**os.environ, 'ZEPTO_FLAT': '0'})
     if q.returncode: return name, 'not built: ' + (q.stdout + q.stderr)[-300:]
     found = []
-    for program in ('flat', 'flat_reader'):
+    for program in flatcases.PROGRAMS:
         path = f'{root}/tests/native/{program}.zepto'; first = None
         for mode in ('0', 'all 0', 'all 40', 'all 80', 'all 120', 'all 160', 'check 0', 'check 40', 'check 80', 'check 120', 'check 160'):
             q = subprocess.run([d + '/zc', 'build', path, '-o', d + '/p'], capture_output=True, text=True, env={**os.environ, 'ZEPTO_FLAT': mode})
             if q.returncode: got = 'not built'
             else:
-                try: q = subprocess.run([d + '/p'], capture_output=True, timeout=60); got = q.returncode, q.stdout
+                try: q = subprocess.run([d + '/p'], capture_output=True, timeout=60, env=flatcases.memory(program, mode)); got = q.returncode, q.stdout
                 except subprocess.TimeoutExpired: got = 'slow'
             if first is None: first = got
             elif got != first: found.append(f'{program} with {mode.split()[0]}'); break

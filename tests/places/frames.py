@@ -289,6 +289,7 @@ class Make:
         if self.lean:
             t = r.choice("SSSB"); v = self.some(t); w = self.some(t, True)
             if k < 5 and v: return self.let(t, (v, v))
+            if k < 7 and self.loop < 2 and self.fns: return self.hand_on()
             if k < 10: return self.let(t)
             if k < 13 and w: x = self.e(t); return Node(f"{w} = {x[0]}", f"{w} = {x[1]}")
             if k < 15: a, b = self.new("n"), self.some("S"); return self.count(a, b) if b else self.say()
@@ -340,6 +341,13 @@ class Make:
         head = f"{v} > 3" if t == "B" else f"len({v}) > {n}"
         if t == "S" and r.random() < .4: head = r.choice([f'{v} != ""', f'{v}.endswith("/") and len({v}) > 1', f'len({v}) > {n} and "a" in {v}', f'{v}.startswith("a")'])
         step = Node(cut, f"tick(); {cut}"); return Node(parts=[(f"while {head}", f"while {head}", [step] + body if r.random() < .6 or any(True for _ in body if "continue" in "\n".join(_.text("z", 0))) else body + [step])])
+    def straight(self, f):
+        a = [(self.from_map(u, 1) if u in ("S", "B", "L", "P") else None) or self.e(u, 1) for n, u in f.params]; deep = ["2"] if f.depth else []
+        return f"{f.name}({', '.join([x for x, y in a] + deep)})", f"{f.name}({', '.join([y for x, y in a] + deep)})"
+    def hand_on(self):
+        """A call of an earlier function whose texts and numbers come straight out of a map or a list."""
+        f = self.r.choice(self.fns[-3:]); a = [(self.from_map(u, 1) if u in ("S", "B") and self.r.random() < .8 else None) or self.e(u, 1) for n, u in f.params]; deep = ["1"] if f.depth else []
+        return self.let(f.ret, (f"{f.name}({', '.join([x for x, y in a] + deep)})", f"{f.name}({', '.join([y for x, y in a] + deep)})"))
     def nest(self):
         """An outer loop gives a value its second name, an inner one goes on with the first: where the second name begins, the value lies in the
         place that the inner loop writes to, and must move away."""
@@ -416,7 +424,7 @@ class Make:
         r = self.r; self.vars = []; self.pure = False; self.ret = None; self.funs = []; self.locked = set(); body = []
         for t in r.sample(["S", "B", "L", "M", "MB", "ML", "MP", "P", "OS"], 6): body.append(self.let(t, None if t in ("OS",) else self.make(t, 1) if t not in ("S", "B") else self.lit(t)))
         for f in self.fns + r.sample(self.fns, len(self.fns)):
-            x = self.call(f.ret, 1, f)
+            x = self.call(f.ret, 1, f) if r.random() < .6 else self.straight(f)
             if r.random() < .5: body.append(Node(f"print({x[0]})", f"out({x[1]})"))
             else: body.append(self.let(f.ret, x)); body.append(self.say())
         c = [n for n, t, w in self.vars]

@@ -101,9 +101,14 @@ class G:
     def call(s, vs, ind):  # a call in some rounds, that may change what the tests before the loop have looked at
         r = s.r; p = '    ' * ind; v = r.choice(vs)
         c = s.c(f'{v} % {s.c(2, 3, 5, 9)} == {s.small()}', f'{s.lst()}[{v}] % {s.c(3, 7)} == {s.small()}', f'{s.lst()}[{v}] == {s.small()}', s.cond(vs))
-        x = s.c(f't += touch(a, b, g, p, {s.idx(vs)})', f'touch(a, b, g, p, {v})', f'a.append({v})', 'if len(a) > 2 { a.pop() }', f'p.xs = p.xs[1:] + [{v}]', f'gl.append({v})', f't += far({v})')
+        w = s.idx(vs) if r.random() < .3 else v
+        x = s.c(f'a.append({v})', f'b.append({v})', f'p.xs.append({v})', f'gl.append({v})', f'a.extend([{v}, 1])', f'g.append([{v}, 3, 1, 4, 1])', f't += far({w})', f't += more(a, b, p, {w})', f'more(b, a, p, {v})',
+            f'fields(p, {v})', f'lists(g, {v})', f'news(p, {v})', f't += deep(a, b, g, p, {w})', f'print(f"{{t}} {{{v}}}")', f'by_name({s.c("more", "fewer")}, a, b, p, {v})')
+        if r.random() < .15: x = s.c(f't += touch(a, b, g, p, {w})', 'if len(a) > 2 { a.pop() }', f'p.xs = p.xs[1:] + [{v}]', f'less(a, {v})')
+        if r.random() < .3: x += s.c('\n', ' ; ').replace(' ; ', '\n') + f'{p}    t += {s.val(vs)}'  # what it reads after the call
         if s.back and r.random() < .3: x = f'i -= touch(a, b, g, p, {v}) + {s.small()}'
-        return [f'{p}if {c} {{ {x} }}'] if r.random() < .7 else [f'{p}if {c} {{', f'{p}    {x}'] + s.stmts(vs, 2, ind + 1, 2) + [p + '}']
+        if r.random() < .3: return [p + x]  # in every round
+        return [f'{p}if {c} {{ {x} }}'] if '\n' not in x and r.random() < .7 else [f'{p}if {c} {{', f'{p}    {x}'] + s.stmts(vs, 2, ind + 1, 2) + [p + '}']
     def pair(s, ind, outer):  # two counters that meet, or one that runs to 0: a few statements, all about them
         r = s.r; p = '    ' * ind; s.outer = outer or ['0']; s.row = False
         a0 = s.c('0','0','1','k','-1'); b0 = s.c('n','n - 1','len(a) - 1','len(a)','3','5','m','-2','k'); st = s.c('1','1','1','2')
@@ -178,6 +183,15 @@ def program(seed, n):
     o += ['fn far(v: int) -> int {', '    if v == 7 { return int("seven") }', '    return v ^ 5', '}', '']
     o += ['fn touch(a: [int], b: [int], g: [[int]], p: P, v: int) -> int {', '    let w = v % 8', '    if w == 0 { a.append(v) }', '    if w == 1 and len(b) > 1 { b.pop() }', '    if w == 2 { gn = v % 9 }', '    if w == 3 { p.n = v % 11 }',
           '    if w == 4 { p.xs = [v, 1, 2, 3, 4, 5] }', '    if w == 5 and len(g) > 0 { g[0] = [v, v, 2, 1] }', '    if w == 6 { p.q = P2([1, v, 3, 0, 1, 2]) }', '    if w == 7 and len(a) > 3 {', '        a.pop()', '        a.pop()', '    }', '    return w', '}', '']
+    o += ['fn more(a: [int], b: [int], p: P, v: int) -> int {', '    if v % 3 == 0 { a.append(v) }', '    if v % 5 == 1 { b.extend([v, 2]) }', '    if v % 4 == 2 { p.xs.append(v % 7) }', '    return v % 6', '}', '']
+    o += ['fn fewer(a: [int], b: [int], p: P, v: int) -> int {', '    if len(a) > 1 { a.pop() }', '    if len(b) > 2 and v % 2 == 0 { b.pop() }', '    return v % 6', '}', '']
+    o += ['fn by_name(f: fn([int], [int], P, int) -> int, a: [int], b: [int], p: P, v: int) { f(a, b, p, v) }', '']
+    o += ['fn fields(p: P, v: int) {', '    if v % 3 == 1 { p.n = v % 11 }', '    if v % 4 == 1 { p.w = v % 3 }', '    if v % 5 == 2 { gn = v % 9 }', '}', '']
+    o += ['fn lists(g: [[int]], v: int) {', '    if len(g) > 0 and v % 3 == 1 { g[v % len(g)] = [v, 2] }', '}', '']
+    o += ['fn news(p: P, v: int) {', '    if v % 3 == 1 { p.xs = [v, 1, 2] }', '    if v % 4 == 3 { p.q = P2([1, v]) }', '    if v % 5 == 4 { gl = [v, 1] }', '}', '']
+    o += ['fn less(a: [int], v: int) { if v % 2 == 1 { a.clear() } }', '']
+    o += ['fn deeper(a: [int], b: [int], g: [[int]], p: P, v: int) -> int {', '    if v % 6 == 1 { fields(p, v) }', '    if v % 6 == 2 { news(p, v) }', '    if v % 6 == 3 { lists(g, v) }', '    return more(a, b, p, v)', '}', '']
+    o += ['fn deep(a: [int], b: [int], g: [[int]], p: P, v: int) -> int { return if v % 7 == 5 { v } else { deeper(a, b, g, p, v) } }', '']
     for k in range(n): o += g.fn(k)
     o += ['fn show(k: int, t: str, a: [int], b: [int], g: [[int]], bs: [bool], fl: [float], p: P) {', '    print(k, t, a, b, g, bs, fl, p, gl, gn)', '}', '', 'fn run(k: int, c: int) {', '    let v = args_of(c)']
     o += ['    gl = [3, 1, 4, 1, 5, 9, 2, 6]', '    gn = v.gn', '    let r = ""', '    try {', '        r = str(call(k, v))', '    } catch e {', '        r = "error: " + e', '    }',
@@ -358,22 +372,35 @@ PLANTED = [
     ("len((self.rests_on(s.deps) | self.size_rests(s, facts)) - self.need) == 0", "len(self.rests_on(s.deps) - self.need) == 0"),
     ("big_[v.atom + 1] = max(m, least)", "big_[v.atom + 1] = least"),
     ("p.deps = p.deps | x.deps\n                    sure = true", "sure = true"),
-    # loops with calls (rare)
-    ("i.dst == -1 and i.op not in lp_no_effect or i.dst in self.early for i in b", "i.dst in self.early for i in b"),
-    ("i.dst == -1 and i.op not in lp_no_effect or i.dst in self.early for i in b", "i.dst == -1 and i.op not in lp_no_effect for i in b"),
-    ("{ have[to] & got }", "{ have[to] | got }"),
-    ("                leads.add(bi)", "                if bi in self.leave { leads.add(bi) }"),
-    ("if len(self.leave) > 0 { return self.atom_sum(self.atom(\"reg\", r, 0)) }", ""),
-    ("{self.head: tests}  # a block of fast", "{self.head: tests + 2}  # a block of fast"),
-    ("cond=1, t=again[to], e=to))", "cond=1, t=tests, e=to))"),
-    ("cond=1, t=again[to], e=to))", "cond=1, t=again[to], e=self.head))"),
-    ("        self.emit(Ins(\"jmp\", t=self.head))\n", "        self.emit(Ins(\"jmp\", t=self.end))\n"),
-    ("c.args = [name.get(x, x) for x in c.args]", ""),
-    ("or x in again or x + 1 in self.heads { continue }", "or x in again { continue }"),
-    ("or to in ways or to + 1 in self.heads { continue }", "or to in ways { continue }"),
-    ("i.sym not in lp_quiet and not (sums and i.sym in lp_sums))", "false)"),
-    ("for r, n in here.items() if n == everywhere[r]}", "for r in here}"),
-    ("if here.get(r, 0) == everywhere[r] { new_reg(self.f, self.f.cls[r]) } else { r }", "new_reg(self.f, self.f.cls[r])"),
+    # loops with calls
+    ("if self.grows and i.op == \"call\" and (i.sym in lp_grows or i.sym in self.effects) { self.new_era() }", ""),
+    ("i.sym in lp_grows or i.sym in self.effects) { self.new_era() }", "i.sym in lp_grows) { self.new_era() }"),
+    ("if any([self.era_out.get(e.src, 1) != self.era for e in edges]) { self.new_era() }", ""),
+    ("for e in sorted(eras)[::-1] {", "for e in sorted(eras) {"),
+    ("                if c < 0 { return none }\n            }\n            if c > 0 {", "            }\n            if c > 0 {"),
+    ("if self.grows { self.atom(\"later\", n, self.era) } else { self.atom(\"len\", n, 0) }", "self.atom(\"len\", n, 0)"),
+    ("                    if a.kind == \"len\" { r = self.places[a.a].len }", "                    if a.kind == \"len\" or a.kind == \"later\" { r = self.places[a.a].len }"),
+    ("                    if self.atoms[d].kind == \"later\" { continue }".replace("        ", "", 1), ""),
+    ("                    if idx != none and any([self.atoms[a].kind == \"later\" for a in idx.deps]) { return LpNone }\n", ""),
+    ("self.places[n].reg >= 0 and not self.calls {", "self.places[n].reg >= 0 {"),
+    ("self.grows = self.grows or e.grows", ""),
+    ("self.stores_pointers = self.stores_pointers or e.pointers", ""),
+    ("self.stored = self.stored | e.fields", ""),
+    ("self.stored_globals = self.stored_globals | e.globals", ""),
+    ("if e == none or e.bad or e.only { return false }", "if e == none or e.only { return false }"),
+    ("let lp_grows = {\"list_push\", \"list_extend\"}", "let lp_grows = {\"list_push\", \"list_extend\", \"list_pop\"}"),
+    ("let lp_grows = {\"list_push\", \"list_extend\"}", "let lp_grows = {\"list_push\", \"list_extend\", \"list_clear\"}"),
+    ("                    if i.sym in lp_grows {\n                        e.grows = true\n                    } elif", "                    if"),
+    ("                } elif i.op == \"callr\" {\n                    e.bad = true\n", ""),
+    ("if i.size == 8 and i.a not in flat { e.pointers = true }", ""),
+    ("e.fields.add(i.imm)", "e.globals.add(i.imm)"),
+    ("e.globals.add(i.imm)\n                } elif i.op == \"store\"", "e.grows = true\n                } elif i.op == \"store\""),
+    ("            x.bad = e.bad\n", ""),
+    ("x.grows = x.grows or e.grows", ""),
+    ("x.pointers = x.pointers or e.pointers", ""),
+    ("x.fields = x.fields | e.fields", ""),
+    ("x.globals = x.globals | e.globals", ""),
+    ("!= was { todo.append(c) }", "!= was { }"),
 ]
 
 

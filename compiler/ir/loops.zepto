@@ -1,4 +1,4 @@
-# Index loops without checks. A loop that reads or writes lists by an index
+# Index loops without checks. An innermost loop that calls nothing (but see Calls below) and reads or writes lists by an index
 # gets a second, fast copy of its blocks. Code before the loop tests once that every index stays inside its list in every
 # round; then the copy runs, which has no checks for these indexes and no overflow checks in their sums. If a test fails, the
 # loop runs as it was written: what it prints, where it fails and with which line is the same by construction.
@@ -7,18 +7,19 @@
 #     fast:  the loop without the checks that the tests prove
 #     slow:  the loop as it is
 #
-# A loop may also call something in some of its rounds, or have a loop inside that not every round comes to. The copy has only
-# the other rounds: where a call would come, the round begins again in the loop as it is, and after some rounds with a call
-# come the tests again (see rare and put). Only release builds have such copies: LLVM keeps what the loop
-# reads of its lists in registers then, and that pays for the tests; the own back end does not (a loop of three rounds with
-# calls took 18 % more).
-#
 # The proof. Values are sums of products of atoms (LpSum). An atom is a number that does not change in the loop (a
 # register, a global, a field, a length) or a counter: a register that the loop changes in one place, at its end, by an amount
 # that does not change. The tests make sure that each atom they rely on lies in 0 .. 2^30 - 1; so a sum of a
 # few products of two of them cannot leave 64 bits, and its sign is known if all its factors have the same one.
 # A counter that grows is never below its first value, and where a comparison such as i < n has just held, not above
 # n - 1. Put into the sum of an index, that gives its greatest and its smallest value.
+#
+# Calls. A loop of a release build may call what cannot make a list shorter or put another list, text or struct in the place of
+# one: functions of the runtime (lp_calm, lp_grows) and those of the program that do nothing else, by themselves and by what
+# they call (lp_effects). What they store counts as stored by the loop. Such a call may take memory, so the copy loads the
+# data pointer of a list where the loop does. If lists can grow, each length that the loop reads is an atom of its own time, its
+# era: a later one is not less than an earlier one of the same list, and none is less than the length that the tests see
+# (least). Eras have numbers that only grow on every way through a round, and no fact goes from one round to the next.
 #
 # What it relies on: only calls change the length and the place of the data of a list (loads marked hdr); memory of
 # elements, of fields and of globals does not overlap; a list or struct in a register, field or element that is not optional
@@ -27,15 +28,31 @@
 let lp_small = 1073741824  # 2^30: every atom that a test has seen is below
 let lp_most_ins = 300  # longer loops stay as they are
 let lp_most_fn = 8000  # and all loops of longer functions: what comes after this takes more than twice as long for twice as much
+let lp_most_twice = 40  # instructions of a function that LLVM may still write into its caller twice
+let lp_most_calls = 64  # with calls: LLVM writes many of them into the loop, and that twice
 let lp_quiet = {"strEq", "strCmp"}  # calls that change nothing and take no memory
-let lp_sums = {"idiv", "imod", "ishl", "ishr", "ipow", "fdiv", "fmod", "ffloorDiv", "fpow", "fsqrt", "floatToInt"}  # also, for LLVM: most are no calls there
-let lp_no_effect = {"bound", "br", "fbr", "jmp"}  # without a result; what else has none is there for what it does
-let lp_cost = 7  # instructions that the tests need for each list, about; and lp_gain are saved by an access that is proven
-let lp_gain = 2
-let lp_least = 8  # rounds: with fewer left the tests of a loop with calls and more than two lists cannot pay
-let lp_never = 1 << 62
-let lp_most_calls = 64  # instructions of a loop with calls: in longer ones the checks are a small part, and LLVM needs time for each copy
+# For release builds also those that change no length, no element, no field and no global of the program: sums (most are no
+# calls there), and what makes texts and numbers or looks something up. They may take memory, so data may move.
+let lp_sums = {"idiv", "imod", "ishl", "ishr", "ipow", "fdiv", "fmod", "ffloorDiv", "fpow", "fsqrt", "floatToInt"}
+let lp_calm = {"rt_alloc", "strCat", "rt_cat", "showInt", "fmtInt", "fmtStr", "strSlice", "strSub", "strRepeat", "str_strip", "strHas", "str_find", "str_find_", "str_rfind",
+    "str_startswith", "str_endswith", "str_count", "str_isalpha", "str_isdigit", "str_isalnum", "str_isspace", "str_islower", "str_isupper", "ord", "byteAt", "strAt",
+    "strRuneLen", "rt_runecount", "str_upper", "str_lower", "strToInt", "strToFloat", "rt_out_str", "map_has", "map_at", "map_find", "map_getOr", "map_set", "set_add",
+    "charCmp", "char_code", "char_ord", "char_str", "char_in", "strCharAt", "strHasChar", "strIsChar", "strIs2", "strIs4", "str_removeprefix", "str_removesuffix",
+    "grow_add", "grow_char", "grow_int", "grow_word"}
+let lp_grows = {"list_push", "list_extend"}  # a list gets longer, its elements stay
+let lp_fresh = {"strCatN", "strConcatN", "rt_out_parts", "list_new", "list_for", "list_more", "list_cut", "list_copy", "listSlice", "listConcat", "listRepeat", "map_new",
+    "list_drop", "map_drop"}  # in a function that a loop calls: what they change is its own
 let lp_wrong_index = 987654321
+
+# LpEffect is what a call of a function may change of what the caller knows. bad: anything.
+struct LpEffect {
+    bad: bool = false
+    only: bool = false  # too much for LLVM to write it into its caller, unless it is called from one place only, and it is
+    grows: bool = false
+    pointers: bool = false  # elements that are lists, texts or structs
+    fields: {int} = set()  # by their offset, of whatever struct
+    globals: {int} = set()
+}
 
 # What the generator knows about the registers of a function and its instructions do not say.
 struct LpFacts {
@@ -76,7 +93,7 @@ struct LpPlace {
 }
 
 struct LpAtom {
-    kind: str  # iv, reg, glob, field, len
+    kind: str  # iv, reg, glob, field, len; later: a length read in the loop where lists grow, off tells when (see least)
     a: int
     off: int = 0
     reg: int = -1
@@ -181,6 +198,7 @@ fn lp_full_key(s: LpSum) -> str {
 
 struct LpLoop {
     f: Func
+    effects: {str: LpEffect}
     known: [LpKind]
     keep: bool  # see fast_loops
     defs: [int]
@@ -204,18 +222,17 @@ struct LpLoop {
     stored: {int} = set()  # offsets of the fields that the loop stores
     stored_globals: {int} = set()
     stores_pointers: bool = false
+    calls: bool = false  # a call that may take memory: the data of a list may move
+    grows: bool = false  # a call that makes a list longer
+    era: int = 0  # how often that may have been since the round began; a number for each time and for ways that meet
+    eras: int = 1
+    era_out: {int: int} = {}  # block -> era at its end
     proofs: [LpProof] = []
     need: {int} = set()
-    leave: {int} = set()  # the blocks that the copy does not have, because of calls that come back and of loops inside
-    heads: {int} = set()  # of the loops inside
-    fast: {int} = set()  # the blocks that a round without them can pass
-    early: {int} = set()  # the registers that a round may read before it assigns them, if leave is not empty
     # the tests
     blocks: [IrBlock] = []
     cur: IrBlock
     slow: int = -1
-    back: int = -1  # the block where the copy goes instead of a block in leave
-    behind: [(int, IrBlock)] = []  # blocks to put before the block with this number
     next_id: int = 0
     line: int = 0
     file: int = 0
@@ -382,7 +399,6 @@ struct LpLoop {
 
     # start_of is the value of r before the loop: a constant if the block before gives it one.
     fn start_of(self, r: int) -> LpSum {
-        if len(self.leave) > 0 { return self.atom_sum(self.atom("reg", r, 0)) }  # the tests come again in the middle of the loop
         for i in self.pre.ins[::-1] {
             if i.dst != r { continue }
             if i.op == "mov" and not i.hdr and self.defs[i.a] == 1 {
@@ -662,6 +678,11 @@ struct LpLoop {
             }
             big_[v.atom + 1] = max(m, least)
         }
+        if self.grows {
+            for i in s.deps {
+                if self.atoms[i].kind == "later" { big_[i + 1] = 281474976710656.0 }  # 2^48, no memory has more
+            }
+        }
         let total = 0.0
         for m, c in s.t.items() {
             let x = abs(float(c))
@@ -680,6 +701,7 @@ struct LpLoop {
         let out: {int} = set()
         for d in deps {
             let k = self.iv_atom.get(d, -1)
+            if self.atoms[d].kind == "later" { continue }
             if k < 0 {
                 out.add(d)
             } else {
@@ -701,6 +723,42 @@ struct LpLoop {
             }
         }
         return out
+    }
+
+    # least is a sum that s is never below, without lengths read in the loop; none if there is none. Lists only grow there: a
+    # length is at least what it was in an earlier era, and at least what the tests before the loop see.
+    fn least(self, s: LpSum) -> LpSum? {
+        if not self.grows { return s }
+        let when: {int: [(int, int)]} = {}  # list -> era and factor
+        let out = LpSum({}, s.deps.copy())
+        for m, c in s.t.items() {
+            let later = m > 0 and m < 1024 and self.atoms[m - 1].kind == "later"
+            if m > 1023 and (self.atoms[m // 1024 - 1].kind == "later" or self.atoms[m % 1024 - 1].kind == "later") { return none }
+            if later {
+                let a = self.atoms[m - 1]
+                when.setdefault(a.a, []).append((a.off, c))
+            } else {
+                out.t[m] = c
+            }
+        }
+        for n, eras in when.items() {
+            let c = 0
+            for e in sorted(eras)[::-1] {
+                c += e.1
+                if c < 0 { return none }
+            }
+            if c > 0 {
+                let x = lp_add(out, self.atom_sum(self.atom("len", n, 0)), c)
+                if x == none { return none }
+                out = x!
+            }
+        }
+        return out
+    }
+
+    fn new_era(self) {
+        self.eras += 1
+        self.era = self.eras
     }
 
     # --- the walk through the loop ---
@@ -742,12 +800,14 @@ struct LpLoop {
         if op == "load" and i.hdr {
             let n = self.node(i.a)
             if n < 0 { return LpNone }
-            return if i.imm == 0 { LpNum(self.atom_sum(self.atom("len", n, 0))) } else { LpData(n, i.imm) }
+            if i.imm != 0 { return LpData(n, i.imm) }
+            return LpNum(self.atom_sum(if self.grows { self.atom("later", n, self.era) } else { self.atom("len", n, 0) }))
         }
         if op == "load" and i.size == 8 and i.b != -1 and self.known[i.dst] == LpPtr and not self.stores_pointers {
             match self.look(i.a) {
                 LpData(n, _) => {
                     let idx = self.num(i.b)
+                    if idx != none and any([self.atoms[a].kind == "later" for a in idx.deps]) { return LpNone }
                     if idx != none and len(self.counters_in(idx)) == 0 and self.size(idx, facts) < 4e18 { return LpNode(self.place("elem", n, 0, idx)) }
                 }
                 _ => {}
@@ -761,87 +821,25 @@ struct LpLoop {
         return LpNone
     }
 
-    # rare finds what a round can pass without a call that comes back and without a loop inside this one (fast). The copy has only
-    # that. Where it would come to anything else (leave), it goes back to the start of the round in the loop as it is, so this
-    # round begins twice, and nothing that it has done by then may be seen: no store, no new value for a register in early. A
-    # block that does such a thing and can lead to a block of leave is in leave, too. False if every round passes one of them,
-    # or if there is one and calls is false.
-    fn rare(self, calls: bool) -> bool {
-        for bi in range(self.head, self.end) {
-            let b = self.f.blocks[bi].ins
-            if any([lp_comes_back(b, k, calls) for k in range(len(b))]) { self.leave.add(bi) }
-            for to in self.inner(b[-1]) {
-                if to <= bi {
-                    self.leave.add(to)
-                    self.heads.add(to)
-                }
-            }
-        }
-        if len(self.leave) > 0 {
-            if not calls or not self.find_early() { return false }
-            let size = 0
-            for b in self.f.blocks[self.head:self.end] {
-                size += len(b.ins)
-            }
-            if size > lp_most_calls { return false }
-            for bi in range(self.head, self.end) {  # escape.zepto wants to see an array in the frame in one place only
-                if any([i.op == "frame" for i in self.f.blocks[bi].ins]) { self.leave.add(bi) }
-            }
-            let leads: {int} = set()  # to a block of leave
-            for bi in range(self.end - 1, self.head - 1, -1) {
-                let b = self.f.blocks[bi].ins
-                if bi not in self.leave {
-                    if not any([to in leads for to in self.inner(b[-1])]) { continue }
-                    if any([i.dst == -1 and i.op not in lp_no_effect or i.dst in self.early for i in b]) { self.leave.add(bi) }
-                }
-                leads.add(bi)
-            }
-        }
-        let some = {self.head}
-        for bi in range(self.head, self.end) {
-            if bi not in some or bi in self.leave { continue }
-            self.fast.add(bi)
-            for to in self.inner(self.f.blocks[bi].ins[-1]) { some.add(to) }
-        }
-        return self.end - 1 in self.fast
-    }
-
-    # find_early finds the registers that a round may read before it assigns them. False if a loop inside has a second way in.
-    fn find_early(self) -> bool {
-        let have: {int: {int}} = {self.head: set()}  # block -> what every way to it has assigned
-        for bi in range(self.head, self.end) {
-            if bi not in have { continue }
-            let got = have[bi].copy()
-            for i in self.f.blocks[bi].ins {
-                for r in ins_uses(i) {
-                    if r not in got { self.early.add(r) }
-                }
-                if i.dst != -1 { got.add(i.dst) }
-            }
-            for to in self.inner(self.f.blocks[bi].ins[-1]) {
-                if to <= bi {
-                    if to not in have or len(have[to] - got) > 0 { return false }
-                } else {
-                    have[to] = if to in have { have[to] & got } else { got }
-                }
-            }
-        }
-        return true
-    }
-
-    # inner is where t goes inside the loop, but for its head.
-    fn inner(self, t: Ins) -> [int] {
-        return [to for to in [t.t, t.e] if to > self.head and to < self.end]
-    }
-
-    # survey notes what the copy assigns and stores; false if it is not a loop that this file understands.
-    fn survey(self, calls: bool) -> bool {
-        if not self.rare(calls) { return false }
+    # survey notes what the loop assigns and stores; false if it is not a loop that this file understands.
+    fn survey(self) -> bool {
         let data: {int} = set()
-        for bi in range(self.head, self.end) {
-            if bi not in self.fast { continue }
-            for i in self.f.blocks[bi].ins {
+        for b in self.f.blocks[self.head:self.end] {
+            for i in b.ins {
                 if i.dst != -1 { self.inside[i.dst] = self.inside.get(i.dst, 0) + 1 }
+                if i.op == "call" {
+                    if i.sym in lp_grows { self.grows = true }
+                    if i.sym in lp_grows or i.sym in lp_calm { self.calls = true }
+                    let e = self.effects.get(i.sym)
+                    if e != none {
+                        self.calls = true
+                        self.grows = self.grows or e.grows
+                        self.stores_pointers = self.stores_pointers or e.pointers
+                        self.stored = self.stored | e.fields
+                        self.stored_globals = self.stored_globals | e.globals
+                    }
+                }
+                if i.op == "frame" { return false }  # escape.zepto wants to see an array in the frame in one place only
                 if i.op == "load" and i.hdr and i.imm > 0 {
                     data.add(i.dst)
                 } elif i.op == "storeg" {
@@ -864,16 +862,21 @@ struct LpLoop {
         let into: {int: [LpEdge]} = {self.head: [LpEdge(set(), self.head - 1)]}
         for bi in range(self.head, self.end) {
             let edges = into.get(bi)
-            if edges == none or bi in self.leave { continue }  # nothing comes here
+            if edges == none { continue }  # nothing comes here
             if len(self.atoms) > 400 { return false }  # so that a product is never taken for an atom (LpSum)
             let here = edges[0].facts
             for e in edges[1:] {
                 here = here & e.facts
             }
             self.at[bi] = here
+            if self.grows {
+                self.era = self.era_out.get(edges[0].src, 1)
+                if any([self.era_out.get(e.src, 1) != self.era for e in edges]) { self.new_era() }
+            }
             let b = self.f.blocks[bi]
             for k, i in enumerate(b.ins) {
                 if i.op == "bound" { self.check(bi, k, i, here) }
+                if self.grows and i.op == "call" and (i.sym in lp_grows or i.sym in self.effects) { self.new_era() }
                 if i.dst != -1 {
                     if i.dst in self.iv_of {
                         self.iv_of.pop(i.dst)  # what reads it after this is not looked at
@@ -887,6 +890,7 @@ struct LpLoop {
                     }
                 }
             }
+            if self.grows { self.era_out[bi] = self.era }
             let t = b.ins[-1]
             let ways: [(int, LpEdge)] = []
             if t.op == "jmp" {
@@ -917,13 +921,23 @@ struct LpLoop {
         let idx = self.num(i.a)
         let limit = self.operand(i)
         if idx == none or limit == none or len(self.counters_in(limit!)) > 0 { return }
-        let p = LpProof(bi, k, [], [], limit!, idx!.deps | limit!.deps)
+        let end = self.least(limit!)
+        if end == none { return }
+        let p = LpProof(bi, k, [], [], end!, idx!.deps | end!.deps)
         for upper in [false, true] {
             let found: [LpSum] = []
             let sure = false
-            for x in self.extreme(idx!, facts, upper) {
+            for far in self.extreme(idx!, facts, upper) {
+                let x = far
                 let room = if upper { lp_add(limit!, x, -1) } else { x }
                 if upper and room != none { room = lp_add(room!, lp_const(1), -1) }
+                if self.grows and room != none {
+                    room = self.least(room!)
+                    if room == none { continue }
+                    let y = if upper { lp_add(lp_add(end!, room!, -1)!, lp_const(1), -1) } else { room }
+                    if y == none { continue }
+                    x = y!
+                }
                 if room != none and self.not_negative(room!) {
                     p.deps = p.deps | x.deps
                     sure = true
@@ -1108,10 +1122,13 @@ struct LpLoop {
         return match v {
             LpNum(s) => {
                 let r = -1
-                if i.op == "load" and i.hdr and len(s.deps) == 1 { r = self.places[self.atoms[list(s.deps)[0]].a].len }
+                if i.op == "load" and i.hdr and len(s.deps) == 1 {
+                    let a = self.atoms[list(s.deps)[0]]
+                    if a.kind == "len" { r = self.places[a.a].len }
+                }
                 r
             }
-            LpData(n, off) => if self.places[n].reg >= 0 { self.put_data(n, off) } else { -1 }
+            LpData(n, off) => if self.places[n].reg >= 0 and not self.calls { self.put_data(n, off) } else { -1 }
             LpNode(n) => if i.op == "load" or i.op == "add" { self.places[n].reg } else { -1 }
             LpGlob(off) => if i.op == "loadg" { self.loaded("glob", 0, off) } else { -1 }
             LpField(n, off) => if i.op == "load" { self.loaded("field", n, off) } else { -1 }
@@ -1160,9 +1177,10 @@ struct LpLoop {
         self.wrong(b, put("set", put("and", put("xor", u, sum_, 0, 0), put("xor", y, sum_, 0, 0), 0, 0), zero, 0, 2), c)
     }
 
-    # new_names gives the registers that only the loop knows new names for a copy, so that each still has one place that assigns
-    # it: the optimizer behind this depends on that.
-    fn new_names(self, everywhere: [int]) -> fn(int) -> int {
+    # copy_loop writes the fast copy. Registers that only the loop knows get new names there, so that each still has one place
+    # that assigns it: the optimizer behind this depends on that.
+    fn copy_loop(self, everywhere: [int]) {
+        let proven = {(p.block, p.ins) for p in self.proofs}
         let here: {int: int} = {}
         for b in self.f.blocks[self.head:self.end] {
             for i in b.ins {
@@ -1173,7 +1191,7 @@ struct LpLoop {
             }
         }
         let names: {int: int} = {}
-        return (r: int) => {
+        let name = (r: int) => {
             if r == -1 { return -1 }
             let n = names.get(r, -1)
             if n < 0 {
@@ -1182,26 +1200,16 @@ struct LpLoop {
             }
             return n
         }
-    }
-
-    # copy_loop writes the fast copy.
-    fn copy_loop(self, everywhere: [int]) {
-        let proven = {(p.block, p.ins) for p in self.proofs}
-        let name = self.new_names(everywhere)
         let before = self.cur
         let ids: {int: int} = {}
         for bi in range(self.head, self.end) {
-            if bi in self.leave {
-                ids[bi] = self.back
-                continue
-            }
             ids[bi] = self.next_id
             self.next_id += 1
         }
         let made: {int: IrBlock} = {}
         let reached = {self.head}
         for bi in range(self.head, self.end) {
-            if bi not in reached or bi not in self.at { continue }  # none of leave is in at
+            if bi not in reached or bi not in self.at { continue }
             let nb = IrBlock(ids[bi])
             made[bi] = nb
             let facts = self.at[bi]
@@ -1261,198 +1269,38 @@ struct LpLoop {
             if bi in made { self.blocks.append(made[bi]) }
         }
     }
-
-    fn goes(self, id: int, to: int) -> IrBlock {
-        self.cur = IrBlock(id)
-        self.blocks.append(self.cur)
-        self.cur.ins.append(Ins("jmp", t=to, line=self.line, file=self.file))
-        return self.cur
-    }
-
-    # put writes the tests, the copy and the ways from them to the loop as it is. If the copy leaves for calls:
-    #
-    #     tests:  as before; a failed one goes to slow
-    #     copy:   goes to back where it would come to a block of leave
-    #     back:   wait = 0 if the copy has done enough rounds since the tests (worth), else about twice what it was the last time
-    #     slow:   wait = never
-    #     the loop as it is; where a round comes out of the blocks of leave, it counts wait down, and when it is below 0,
-    #     the rest of the round is a copy that ends at the tests (see rest)
-    #
-    # So the calls are still written once only (LLVM puts a function that is called from one place into its caller), and a
-    # round without them has nothing to count.
-    fn put(self, everywhere: [int]) {
-        if len(self.leave) == 0 {
-            self.put_tests()
-            self.copy_loop(everywhere)
-            self.goes(self.slow, self.head)
-            return
-        }
-        let tests = self.next_id
-        self.back = tests + 1
-        self.next_id += 2
-        let wait = self.fresh()
-        let pause = self.fresh()  # one more than wait was at the start
-        self.pre.ins.append(Ins("const", pause, imm=max(2, 2 * self.lists()), line=self.line, file=self.file))
-        self.pre.ins.append(Ins("jmp", t=tests, line=self.line, file=self.file))
-        self.cur = IrBlock(tests)
-        self.blocks.append(self.cur)
-        let k = self.clock()
-        let v = self.ivs[k]
-        let first = self.emit(Ins("mov", self.fresh(), v.r))
-        if self.lists() > 2 { self.enough(k) }
-        self.put_tests()
-        self.copy_loop(everywhere)
-        self.cur = IrBlock(self.back)
-        self.blocks.append(self.cur)
-        let far = self.op("sub", v.r, first)
-        let many = self.emit(Ins("set", self.fresh(), far, self.steps(v, self.worth()), cond=if v.up { 5 } else { 3 }))
-        let twice = self.op("add", pause, pause)
-        let but_one = self.op("sub", twice, self.konst(1))
-        self.emit(Ins("mov", pause, self.op("sub", twice, self.op("mul", many, but_one))))
-        self.emit(Ins("sub", wait, pause, imm=1))
-        self.emit(Ins("jmp", t=self.head))
-        self.goes(self.slow, self.head).ins.insert(0, Ins("const", wait, imm=lp_never, line=self.line, file=self.file))
-        self.rest(everywhere, wait, tests)
-    }
-
-    # lists is how many lengths the tests compare with.
-    fn lists(self) -> int {
-        return len({lp_key(p.limit) for p in self.proofs})
-    }
-
-    # worth is how many rounds a copy has to do to earn its tests: what they cost by what a round saves, if every branch in it
-    # goes each way equally often.
-    fn worth(self) -> int {
-        let often = {self.head: 1024}  # block -> in how many of 1024 rounds it runs
-        for bi in range(self.head, self.end) {
-            if bi not in self.fast or bi not in often { continue }
-            let ways = [to for to in self.inner(self.f.blocks[bi].ins[-1]) if to in self.fast]
-            for to in ways { often[to] = often.get(to, 0) + often[bi] // len(ways) }
-        }
-        let reads: {str: int} = {}  # the same access in two blocks counts once a round
-        for p in self.proofs {
-            let k = " | ".join([lp_key(x) for x in [p.limit] + p.high])
-            reads[k] = min(1024, reads.get(k, 0) + often.get(p.block, 0))
-        }
-        return max(3, min(100, 1 + lp_cost * self.lists() * 1024 // (lp_gain * max(32, sum(list(reads.values()))))))
-    }
-
-    # clock is the counter that tells how many rounds the copy has done: one with a step that is a number, or else has been tested.
-    fn clock(self) -> int {
-        for k, v in enumerate(self.ivs) {
-            if lp_is_const(v.step) { return k }
-        }
-        for k, v in enumerate(self.ivs) {
-            if len(self.rests_on(v.step.deps) - self.need) == 0 { return k }
-        }
-        return 0
-    }
-
-    # steps is how far n rounds move the counter v.
-    fn steps(self, v: LpIv, n: int) -> int {
-        if lp_is_const(v.step) { return self.konst(n * v.step.t.get(0, 0)) }
-        return self.op("mul", self.put_sum(v.step), self.konst(n))
-    }
-
-    # enough tests that lp_least rounds are left, if the head of the loop compares the counter k with something known. It comes
-    # before all other tests, so these numbers may be of any size; a wrong answer costs time and nothing else.
-    fn enough(self, k: int) {
-        let v = self.ivs[k]
-        if not lp_is_const(v.step) { return }
-        for to in self.inner(self.f.blocks[self.head].ins[-1]) {
-            for last in self.direct(k, self.at.get(to, set()), v.up) {
-                if len(self.rests_on(last.deps) - self.need) > 0 { continue }
-                let left = self.op("sub", self.put_sum(last), v.r)
-                self.test(if v.up { 5 } else { 3 }, left, self.steps(v, lp_least - 1))
-                return
-            }
-        }
-    }
-
-    # rest writes what comes behind the blocks of leave once more, up to the end of the round; after it come the tests. The block
-    # before a loop inside has no copy: that loop has only one way in, through its own tests. It is in leave, so its end counts.
-    fn rest(self, everywhere: [int], wait: int, tests: int) {
-        let ways: {int: int} = {}  # a block of fast -> the block that counts before it
-        for bi in range(self.head, self.end) {
-            if bi in self.fast { continue }
-            let j = self.f.blocks[bi].ins[-1]
-            for to in [j.t, j.e] {
-                if to not in self.fast or to in ways or to + 1 in self.heads { continue }
-                ways[to] = self.next_id
-                self.next_id += 1
-            }
-            j.t = ways.get(j.t, j.t)
-            j.e = ways.get(j.e, j.e)
-        }
-        let again: {int: int} = {self.head: tests}  # a block of fast -> its copy
-        for bi in range(self.head + 1, self.end) {
-            if bi not in self.fast or bi not in ways and bi not in again { continue }
-            for x in [bi] + self.inner(self.f.blocks[bi].ins[-1]) {
-                if x not in self.fast or x in again or x + 1 in self.heads { continue }
-                again[x] = self.next_id
-                self.next_id += 1
-            }
-        }
-        for bi, id in again.items() {
-            if bi == self.head { continue }
-            let nb = IrBlock(id)
-            let name = self.own_names(self.f.blocks[bi], everywhere)
-            for i in self.f.blocks[bi].ins {
-                let c = copy_ins(i)
-                c.a = name.get(c.a, c.a)
-                c.b = name.get(c.b, c.b)
-                c.c = name.get(c.c, c.c)
-                c.args = [name.get(x, x) for x in c.args]
-                c.dst = name.get(c.dst, c.dst)
-                if c.dst == i.dst and c.dst != -1 { self.defs[c.dst] += 1 }
-                c.t = again.get(c.t, c.t)
-                c.e = again.get(c.e, c.e)
-                nb.ins.append(c)
-            }
-            self.behind.append((self.end, nb))
-        }
-        for to, id in ways.items() {
-            self.cur = IrBlock(id)
-            self.emit(Ins("sub", wait, wait, imm=1))
-            self.emit(Ins("br", a=self.emit(Ins("set", self.fresh(), wait, imm=0, cond=2)), cond=1, t=again[to], e=to))
-            self.behind.append((self.end, self.cur))
-        }
-    }
-
-    # own_names gives new names to the registers that only this block knows.
-    fn own_names(self, b: IrBlock, everywhere: [int]) -> {int: int} {
-        let here: {int: int} = {}
-        for i in b.ins {
-            for r in ins_uses(i) + [i.dst] {
-                if r != -1 { here[r] = here.get(r, 0) + 1 }
-            }
-        }
-        return {r: new_reg(self.f, self.f.cls[r]) for r, n in here.items() if n == everywhere[r]}
-    }
 }
 
-# lp_comes_back tells whether b[k] is a call after which the program goes on here, and which may change something.
-fn lp_comes_back(b: [Ins], k: int, sums: bool) -> bool {
-    let i = b[k]
-    return (i.op == "callr" or i.op == "call" and i.sym not in lp_quiet and not (sums and i.sym in lp_sums)) and (k + 1 >= len(b) or b[k + 1].op != "dead")
-}
-
-# lp_may tells whether a loop is worth a look: short, with an index.
-fn lp_may(f: Func, head: int, end: int) -> bool {
+# lp_may tells whether a loop is worth a look: short, with an index, without calls that come back.
+fn lp_may(f: Func, head: int, end: int, calls: bool, effects: {str: LpEffect}) -> bool {
     let count = 0
     let index = false
+    let some = false
     for j in range(head, end) {
         let b = f.blocks[j].ins
         count += len(b)
         if len(b) == 0 or count > lp_most_ins { return false }
-        index = index or any([i.op == "bound" or i.op == "br" and i.cond == 6 for i in b])
+        for k, i in enumerate(b) {
+            if i.op == "bound" or i.op == "br" and i.cond == 6 {
+                index = true
+            } elif i.op == "callr" or i.op == "call" and i.sym not in lp_quiet {
+                if k + 1 < len(b) and b[k + 1].op == "dead" { continue }
+                if not calls or i.op == "callr" { return false }
+                if i.sym in lp_calm or i.sym in lp_grows {
+                    some = true
+                } elif i.sym not in lp_sums {
+                    let e = effects.get(i.sym)
+                    if e == none or e.bad or e.only { return false }
+                    some = true
+                }
+            }
+        }
     }
-    return index
+    return index and not (some and count > lp_most_calls)
 }
 
-# lp_loops are the loops worth a look that are entered in one place, as (first block, block behind the last); a loop comes before
-# those inside it.
-fn lp_loops(f: Func) -> [(int, int)] {
+# lp_loops are the innermost loops worth a look that are entered in one place, as (first block, block behind the last).
+fn lp_loops(f: Func, calls: bool, effects: {str: LpEffect}) -> [(int, int)] {
     let last: {int: int} = {}
     let back: {int: int} = {}
     for j, b in enumerate(f.blocks) {
@@ -1469,20 +1317,17 @@ fn lp_loops(f: Func) -> [(int, int)] {
     let heads = sorted(last.keys())
     for k, h in enumerate(heads) {
         let end = last[h]
-        if h == 0 or back[h] != 1 { continue }
-        if k + 1 < len(heads) and heads[k + 1] < end and any([last[x] > end for x in heads[k + 1:] if x < end]) { continue }
+        if h == 0 or back[h] != 1 or k + 1 < len(heads) and heads[k + 1] < end { continue }
         if f.blocks[end - 1].ins[-1].op != "jmp" { continue }
         let p = f.blocks[h - 1].ins
-        if len(p) == 0 or p[-1].op != "jmp" or p[-1].t != h or not lp_may(f, h, end) { continue }
+        if len(p) == 0 or p[-1].op != "jmp" or p[-1].t != h or not lp_may(f, h, end, calls, effects) { continue }
         out.append((h, end))
     }
     if len(out) == 0 { return out }
-    let inside = [-1] * len(f.blocks)  # block -> the place in out of the innermost loop around it
-    let around: [int] = []  # and of the loop around that one
-    for k, l in enumerate(out) {
-        around.append(inside[l.0])
-        for j in range(l.0, l.1) {
-            inside[j] = k
+    let loop = [-1] * len(f.blocks)
+    for h, end in out {
+        for j in range(h, end) {
+            loop[j] = h
         }
     }
     let entered: {int} = set()
@@ -1490,38 +1335,110 @@ fn lp_loops(f: Func) -> [(int, int)] {
         if len(b.ins) == 0 { continue }
         let t = b.ins[-1]
         for to in [t.t, t.e] {
-            let k = if to == -1 { -1 } else { inside[to] }
-            while k != -1 and (j < out[k].0 or j >= out[k].1) {
-                if to != out[k].0 or j != to - 1 { entered.add(out[k].0) }
-                k = around[k]
-            }
+            if to != -1 and loop[to] != -1 and loop[to] != loop[j] and not (to == loop[to] and j == to - 1) { entered.add(loop[to]) }
         }
     }
     return [l for l in out if l.0 not in entered]
 }
 
-# fast_loops gives the loops of the program their fast copies; calls: also those with calls in some rounds. ZEPTO_LOOPS=0 leaves
-# them out. For tests of the own back end: ZEPTO_LOOPS=calls makes the same copies as for a release build; with
-# ZEPTO_LOOPS=check these copies also look whether what has been proven is so, and if not, end with an index that no program
-# has (see wrong). The check mode of the release build (ZEPTO_LL_CHECK=1) does the same.
+# lp_effects finds what each function may change, by itself and by what it calls.
+fn lp_effects(m: Module, facts: {str: LpFacts}) -> {str: LpEffect} {
+    let out: {str: LpEffect} = {}
+    let callers: {str: [str]} = {}
+    for f in m.funcs { out[f.name] = LpEffect() }
+    for f in m.funcs {
+        let e = out[f.name]
+        let known = facts.get(f.name)
+        if known == none {
+            e.bad = true
+            continue
+        }
+        let flat = set(known.flat)
+        let data: {int} = set()
+        let frame: {int} = set()
+        for b in f.blocks {
+            for k, i in enumerate(b.ins) {
+                if i.op == "call" {
+                    if k + 1 < len(b.ins) and b.ins[k + 1].op == "dead" { continue }
+                    if i.sym in lp_quiet or i.sym in lp_sums or i.sym in lp_calm or i.sym in lp_fresh { continue }
+                    if i.sym in lp_grows {
+                        e.grows = true
+                    } elif i.sym in out {
+                        callers.setdefault(i.sym, []).append(f.name)
+                    } else {
+                        e.bad = true
+                    }
+                } elif i.op == "callr" {
+                    e.bad = true
+                } elif i.op == "frame" {
+                    frame.add(i.dst)
+                } elif i.op == "load" and i.hdr and i.imm > 0 {
+                    data.add(i.dst)
+                } elif i.op == "storeg" {
+                    e.globals.add(i.imm)
+                } elif i.op == "store" and i.a not in frame {
+                    if i.a in data {
+                        if i.size == 8 and i.a not in flat { e.pointers = true }
+                    } elif i.b != -1 {
+                        e.bad = true
+                    } else {
+                        e.fields.add(i.imm)
+                    }
+                }
+            }
+            if e.bad { break }
+        }
+    }
+    let sites: {str: int} = {}
+    for f in m.funcs {
+        for b in f.blocks {
+            for i in b.ins {
+                if i.sym != "" { sites[i.sym] = sites.get(i.sym, 0) + 1 }
+            }
+        }
+    }
+    for f in m.funcs { out[f.name].only = sites.get(f.name, 0) == 1 and sum([len(b.ins) for b in f.blocks]) > lp_most_twice }
+    let todo = [f.name for f in m.funcs]
+    while len(todo) > 0 {
+        let name = todo.pop()
+        let e = out[name]
+        for c in callers.get(name, []) {
+            let x = out[c]
+            if x.bad { continue }
+            let was = (x.bad, x.grows, x.pointers, len(x.fields), len(x.globals))
+            x.bad = e.bad
+            x.grows = x.grows or e.grows
+            x.pointers = x.pointers or e.pointers
+            x.fields = x.fields | e.fields
+            x.globals = x.globals | e.globals
+            if (x.bad, x.grows, x.pointers, len(x.fields), len(x.globals)) != was { todo.append(c) }
+        }
+    }
+    return out
+}
+
+# fast_loops gives the loops of the program their fast copies. ZEPTO_LOOPS=0 leaves that out. ZEPTO_LOOPS=check is for tests:
+# the copy looks whether what has been proven is so, and if not, ends with an index that no program has (see wrong). The
+# check mode of the release build (ZEPTO_LL_CHECK=1) does the same.
 fn fast_loops(m: Module, facts: {str: LpFacts}, release: bool) {
     let how = env("ZEPTO_LOOPS") ?? ""
     if how == "0" or (env("ZEPTO_NATIVE_OPT") ?? "") == "0" { return }
     let keep = how == "check" or (env("ZEPTO_LL_CHECK") ?? "") == "1"
     let calls = release or how == "check" or how == "calls"
+    let effects: {str: LpEffect} = if calls { lp_effects(m, facts) } else { {} }
     for f in m.funcs {
         let known = facts.get(f.name)
-        if known != none and not f.noregs { loops_of(f, known, keep, calls) }
+        if known != none and not f.noregs { loops_of(f, known, keep, calls, effects) }
     }
 }
 
-fn loops_of(f: Func, known: LpFacts, keep: bool, calls: bool) {
+fn loops_of(f: Func, known: LpFacts, keep: bool, calls: bool, effects: {str: LpEffect}) {
     let size = 0
     for b in f.blocks {
         size += len(b.ins)
     }
     if size > lp_most_fn { return }
-    let loops = lp_loops(f)
+    let loops = lp_loops(f, calls, effects)
     if len(loops) == 0 { return }
     let defs = count_defs(f)
     let everywhere = count_uses(f)
@@ -1545,12 +1462,11 @@ fn loops_of(f: Func, known: LpFacts, keep: bool, calls: bool) {
         kinds[r] = LpFlat
     }
     let next_id = len(f.blocks)
-    let added: {int: [IrBlock]} = {}  # what comes before a block, or behind the last one
-    let doors: {int: {int}} = {}  # head of a loop with a copy -> the blocks that may lead to it
+    let added: {int: [IrBlock]} = {}
     for h, end in loops {
         let pre = f.blocks[h - 1]
-        let lp = LpLoop(f, kinds, keep, defs, def_of, h, end, pre, cur=pre)
-        if not lp.survey(calls) { continue }
+        let lp = LpLoop(f, effects, kinds, keep, defs, def_of, h, end, pre, cur=pre)
+        if not lp.survey() { continue }
         lp.counters()
         if len(lp.ivs) == 0 or not lp.walk() or len(lp.proofs) == 0 { continue }
         lp.iv_of = {v.r: k for k, v in enumerate(lp.ivs)}
@@ -1562,22 +1478,14 @@ fn loops_of(f: Func, known: LpFacts, keep: bool, calls: bool) {
         lp.file = jump.file
         lp.slow = next_id
         lp.next_id = next_id + 1
-        lp.put(everywhere)
-        if keep { doors[h] = {lp.slow, lp.back} | set(range(h, end)) }
-        added.setdefault(h, []).extend(lp.blocks)
-        for to, b in lp.behind {
-            added.setdefault(to, []).append(b)
-        }
+        lp.put_tests()
+        lp.copy_loop(everywhere)
+        let slow = IrBlock(lp.slow, [Ins("jmp", t=h, line=jump.line, file=jump.file)])
+        lp.blocks.append(slow)
+        added[h] = lp.blocks
         next_id = lp.next_id
     }
     if len(added) == 0 { return }
-    for b in f.blocks + [x for bs in added.values() for x in bs] {
-        if len(doors) == 0 { break }
-        if len(b.ins) == 0 { continue }
-        for to in [b.ins[-1].t, b.ins[-1].e] {
-            if to in doors and b.id not in doors[to] { fail(f"loops: block {b.id} of {f.name} goes past the tests of the loop at {to}") }
-        }
-    }
     let blocks: [IrBlock] = []
     let where_: {int: int} = {}
     for j, b in enumerate(f.blocks) {
@@ -1587,10 +1495,6 @@ fn loops_of(f: Func, known: LpFacts, keep: bool, calls: bool) {
         }
         where_[j] = len(blocks)
         blocks.append(b)
-    }
-    for x in added.get(len(f.blocks), []) {
-        where_[x.id] = len(blocks)
-        blocks.append(x)
     }
     for j, b in enumerate(blocks) {
         b.id = j

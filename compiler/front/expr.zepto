@@ -197,7 +197,7 @@ fn similar(c: Checker, name: str) -> str {
 # lambda_of checks a function name used as a value, as (a, b) => name(a, b). The parameters have a space in their names:
 # the function may be called `arg0`.
 fn lambda_of(c: Checker, p: Pos, callee: Expr, n: int, want: Type) -> Type {
-    c.fn_values.add(expr_key(callee))
+    c.fn_values[expr_key(callee)] = want
     let params = [Param(f" arg{i}", p) for i in range(n)]
     let call_x = Call(p, callee, [Ident(p, f" arg{i}") for i in range(n)], [])
     let key = pos_key(p)
@@ -255,11 +255,10 @@ fn unary(c: Checker, p: Pos, op: str, x: Expr) -> Type {
 # binary checks l op r; left is the type of l when it is known already (x op= y).
 fn binary(c: Checker, p: Pos, op: str, l: Expr, r: Expr, want: Type?, left: Type?) -> Type {
     let hint: Type? = none
-    if want != none and (want.k == KList or want.k == KSet) { hint = want }
+    let puts = op in ["+", "|", "^"]  # `-` and `&` put nothing of the right side into the result, and not all of the left one
+    if want != none and (want.k == KList or want.k == KSet) { hint = if puts { want } else { bare(want) } }
     let a = if left != none { left } else { c.check(l, hint) }
-    if a.k == KList and op == "+" or a.k == KSet {  # `-` and `&` put nothing of the right side into the result
-        hint = if op in ["+", "|", "^"] { as_declared(a, want) } else { bare(a) }
-    }
+    if a.k == KList and op == "+" or a.k == KSet { hint = if puts { as_declared(a, want) } else { bare(a) } }
     let b = c.check(r, hint)
     if a.k == KErr or b.k == KErr {
         if a.k == KErr and b.k != KErr and b.k != KInt { return b }
@@ -441,7 +440,7 @@ fn compare(c: Checker, p: Pos, xs: [Expr], ops: [str]) -> Type {
 }
 
 fn coalesce(c: Checker, p: Pos, x: Expr, d: Expr, want: Type?) -> Type {
-    let t = c.raw(x, none)
+    let t = c.raw_place(x, none)
     if t.k == KErr {
         c.check(d, want)
         return ty_err
@@ -454,7 +453,7 @@ fn coalesce(c: Checker, p: Pos, x: Expr, d: Expr, want: Type?) -> Type {
     if t.k != KOpt {
         return c.err(p, "remove `?? ...`", f"the left side of `??` is {t.str()}, which is never none")
     }
-    let dt = c.check(d, as_declared(t.args[0], want))
+    let dt = c.check(d, as_declared(bare(t.args[0]), want))
     if dt.k == KOpt {
         c.conv(d, dt, t, "the default")
         return t
@@ -541,7 +540,7 @@ fn field(c: Checker, p: Pos, x: Expr, name: str, np: Pos, want: Type?) -> Type {
         }
         return c.err(np, "", f"enum `{tn.str()}` has no variant `{name}`")
     }
-    let t = c.check(x, none)
+    let t = c.check_place(x, none)
     c.borrow(x)
     c.last_field_owner = t
     return match t.k {

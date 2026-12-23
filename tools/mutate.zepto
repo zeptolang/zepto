@@ -1775,17 +1775,17 @@ fn mu_bad(c: Checker, te: TypeExpr) -> str {
                 NameT(_, "str") => true
                 _ => false
             }
-            let list = match base {
-                GenT(_, _, _) => true
-                _ => false
+            let kind = match base {
+                GenT(_, k, _) => k
+                _ => ""
             }
             if text {
                 if lo != "" and lo != "0" { return "\"\"" }
                 if hi != "" { return f"\"x\" * {int(hi) + 1}" }
                 return if pattern != "" { "\"?!\"" } else { "" }
             }
-            if list {
-                if lo != "" and lo != "0" { return "[]" }
+            if kind != "" {
+                if lo != "" and lo != "0" { return if kind == "list" { "[]" } else { "{}" } }
                 let one = mu_good(c, base)
                 return if hi != "" and one.startswith("[") and one != "[none]" {
                     f"{one} * {int(hi) + 1}"

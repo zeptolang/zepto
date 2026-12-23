@@ -16,6 +16,8 @@ values: nothing is refused
     ??, to a variable with a plain type -> boss
     what is only looked for -> 0 none 5000 {'admin'} set()
     a parameter with a plain type -> 5000
+    a function in a variable without a type -> 5000 5000 5000
+    a left side that loses something -> {'admin'}{'admin'}
     a function value -> 5002
 declared places: all are refused
     a variable -> REFUSED JSON: the value must be from 1 to 3
@@ -34,6 +36,14 @@ declared places: all are refused
     setdefault -> REFUSED JSON: the value [0] must be one of: admin, member
     add -> REFUSED JSON: the value must be one of: admin, member
     |= -> REFUSED JSON: the value [0] must be one of: admin, member
+    a list in a tuple -> REFUSED JSON: the value must be from 1 to 3
+    its element -> REFUSED JSON: the value must be from 1 to 3
+    heappush -> REFUSED JSON: the value must be from 1 to 3
+    get with a default -> REFUSED JSON: the value must be one of: admin, member
+    pop with a default -> REFUSED JSON: the value must be one of: admin, member
+    union -> REFUSED JSON: the value [0] must be one of: admin, member
+    a list behind ?? -> REFUSED JSON: the value must be one of: admin, member
+    a parameter of a function value in a declared place -> REFUSED JSON: the value must be from 1 to 3
     a function value with a declared result -> REFUSED JSON: the value must be from 1 to 3
 a type with the name of a built-in one
     right -> Flags(on=[true])

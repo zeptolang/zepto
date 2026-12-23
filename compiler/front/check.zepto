@@ -212,7 +212,7 @@ struct Checker {
     test_fns: {str: FnDecl} = {}  # tests, by place: the function of the body, as checked (for the generator)
     in_row_calls: {str: bool} = {}  # calls of methods on parts of a row, by expr_key: true if it may change the row
     alts: AltNames? = none  # the alternatives of a pattern that are being checked
-    fn_values: {str} = set()  # a variant or a built-in used as a function value, by expr_key
+    fn_values: {str: Type} = {}  # a variant or a built-in used as a function value, by expr_key, and the type that its place declares
     try_syms: {str: Sym} = {}  # the variable of a `catch`, by the place of the try
     uses_tables: bool = false
     callbacks: bool = false  # Go may call functions of the program
@@ -455,27 +455,27 @@ struct Checker {
             }
         }
         self.fn_ctx = FnCtx(ty_void)
-        let defaults = (ps: [Param]) => {
+        let defaults = (ps: [Param], row: bool) => {
             for q in ps {
                 let d = q.def
-                if d != none { self.default_value(d, q.t!) }
+                if d != none { self.default_value(d, if row { in_row(q.t!) } else { q.t! }) }
             }
         }
         for f in self.prog.fns {
-            defaults(f.params)
+            defaults(f.params, false)
         }
         for s in self.prog.structs {
-            defaults(s.fields)
+            defaults(s.fields, s.table)
             for m in s.methods {
-                defaults(m.params)
+                defaults(m.params, false)
             }
         }
         for e in self.prog.enums {
             for v in e.variants {
-                defaults(v.fields)
+                defaults(v.fields, false)
             }
             for m in e.methods {
-                defaults(m.params)
+                defaults(m.params, false)
             }
         }
     }
@@ -1316,11 +1316,12 @@ struct Checker {
                 if self.last_field_tuple {
                     return self.err(p, "build a new tuple", "tuples cannot be changed")
                 }
-                return t
+                return if ruled(t) and row_field(self, e) { in_row(t) } else { t }
             }
             Index(_, _, _) => {
                 self.target_key = expr_key(e)  # index() looks whether x can change: x must not be checked one more time, see note_conv
-                return self.check_place(e, none)
+                let t = self.check_place(e, none)
+                return if ruled(t) and row_field(self, e) { in_row(t) } else { t }
             }
             _ => return self.err(e.pos(), "", "this cannot be assigned to")
         }

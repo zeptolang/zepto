@@ -234,7 +234,7 @@ fn check_args(c: Checker, e: CallX) {
 
 # call_value calls a function stored in a variable, a field or returned by a call.
 fn call_value(c: Checker, e: CallX) -> Type {
-    let t = c.check(e.callee, none)
+    let t = c.check_place(e.callee, none)
     let known = t.k != KVar
     if not known {  # g => g(1): the arguments say what g takes
         let ps: [Type] = []
@@ -271,7 +271,7 @@ fn call_value(c: Checker, e: CallX) -> Type {
 }
 
 # bind_args matches plain and named arguments with parameters and checks them.
-fn bind_args(c: Checker, e: CallX, ps: [Param], what: str, is_what: str = "") -> bool {
+fn bind_args(c: Checker, e: CallX, ps: [Param], what: str, is_what: str = "", row: bool = false) -> bool {
     let sig = (if is_what == "" { what } else { is_what + ". It" }) + " takes (" + ", ".join([q.name + ": " + q.t!.str() for q in ps]) + ")"
     if len(e.args) > len(ps) {
         check_args(c, e)
@@ -306,7 +306,7 @@ fn bind_args(c: Checker, e: CallX, ps: [Param], what: str, is_what: str = "") ->
             continue
         }
         let name = if q.name == "" { f"value {i + 1}" } else { f"`{q.name}`" }
-        c.check_to(x, q.t!, name)
+        c.check_to(x, if row { in_row(q.t!) } else { q.t! }, name)
     }
     if len(missing) > 0 {
         c.err(e.pos, sig, "missing argument(s): " + ", ".join(missing))
@@ -838,11 +838,12 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
     if name in ["heappush", "heappop", "heapify"] {
         let n = if name == "heappush" { 2 } else { 1 }
         if not count(c, e, name, n, n, []) { return ty_err }
-        let t = c.check(a[0], none)
+        let t = c.check_place(a[0], none)
         let el = new_var()
         if not unify(t, list_of(el)) {
             return c.err(a[0].pos(), "", f"`{name}` works on a list, not on {t.str()}")
         }
+        if t.k == KList { el = t.args[0] }  # with the rules that were declared for it
         if row_field(c, a[0]) {  # the argument would be a copy, and the change lost
             c.err(a[0].pos(), f"take it out, change it and put it back: `let h = row.heap`, `{name}{if n == 1 { "(h)" } else { "(h, x)" }}`, `row.heap = h`", f"`{name}` changes its list, but a list of a row is changed through the row")
         }
@@ -891,6 +892,7 @@ fn method(c: Checker, e: CallX, x: Expr, name: str, np: Pos, want: Type?) -> Typ
         check_args(c, e)
         return c.err(x.pos(), "give the variable a type when you declare it", "the type of this value is not known yet")
     }
+    if ruled(t) and row_field(c, x) { t = in_row(t) }
     for m in methods_of(t) {
         if m.name == name {
             if not m.has_self {
@@ -946,9 +948,9 @@ fn method(c: Checker, e: CallX, x: Expr, name: str, np: Pos, want: Type?) -> Typ
     } elif t.k == KList {
         r = list_method(c, e, t, name)
     } elif t.k == KMap {
-        r = map_method(c, e, t, name)
+        r = map_method(c, e, t, name, want)
     } elif t.k == KSet {
-        r = set_method(c, e, t, name)
+        r = set_method(c, e, t, name, want)
     }
     if r != none {
         if row_field(c, x) { c.in_row_calls[e.key] = name in changing }
@@ -1036,7 +1038,7 @@ fn list_method(c: Checker, e: CallX, t: Type, name: str) -> Type? {
     return ty_void
 }
 
-fn map_method(c: Checker, e: CallX, t: Type, name: str) -> Type? {
+fn map_method(c: Checker, e: CallX, t: Type, name: str, want: Type?) -> Type? {
     let k = t.args[0]
     let v = t.args[1]
     let arity = {"keys": (0, 0), "values": (0, 0), "items": (0, 0), "get": (1, 2), "pop": (1, 2), "remove": (1, 1), "setdefault": (2, 2), "update": (1, 1), "copy": (0, 0), "clear": (0, 0)}
@@ -1051,7 +1053,7 @@ fn map_method(c: Checker, e: CallX, t: Type, name: str) -> Type? {
         if name == "get" and is_none(a[1]) {  # m.get(k, none)
             two = false
         } else {
-            let d = c.check(a[1], if prune(v).k == KVar { none } elif puts { v } else { bare(v) })
+            let d = c.check(a[1], if prune(v).k == KVar { none } elif puts { v } else { as_declared(bare(v), want) })
             if d.k == KErr and prune(v).k == KVar { return ty_err }
             c.may_be_void(a[1], d)
             c.conv(a[1], d, v, "the default")
@@ -1071,7 +1073,7 @@ fn map_method(c: Checker, e: CallX, t: Type, name: str) -> Type? {
     return ty_void
 }
 
-fn set_method(c: Checker, e: CallX, t: Type, name: str) -> Type? {
+fn set_method(c: Checker, e: CallX, t: Type, name: str, want: Type?) -> Type? {
     let el = t.args[0]
     let a = e.args
     if name in ["add", "remove", "discard"] {
@@ -1088,7 +1090,7 @@ fn set_method(c: Checker, e: CallX, t: Type, name: str) -> Type? {
         return ty_void
     }
     if name in ["union", "intersection", "difference", "issubset", "issuperset"] {
-        if count(c, e, name, 1, 1, []) { c.check_to(a[0], bare(t), "the argument") }
+        if count(c, e, name, 1, 1, []) { c.check_to(a[0], if name == "union" { as_declared(bare(t), want) } else { bare(t) }, "the argument") }
         if name.startswith("iss") { return ty_bool }
         return t
     }

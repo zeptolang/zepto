@@ -63,6 +63,14 @@ route POST "/half/{id}" (id: int) -> str {  # a change that stops half way
     try { u.boxes[0].half() } catch e { said = e }
     return f"{said}: {u.boxes[0].at[1]}"
 }
+route POST "/name/{id}" (id: int, req: Request) -> str {  # straight from JSON into a column: the check of the row answers
+    if id == 0 { return User.add(name=parse_json(req.text())).name }
+    let u = User.get(id)!
+    u.name = parse_json(req.text())
+    return u.name
+}
+route POST "/set/{id}" (id: int, req: Request) { User.get(id)!.roles = parse_json(req.text()) }
+route POST "/named" (req: Request) -> int { return User.count(name=parse_json(req.text())) }
 fn made(what: str) -> User {  # by the program itself, not from outside
     if what == "roles" { return User.add(name="x", roles={"admin", "boss"}) }
     if what == "at" { return User.add(name="x", at=(9, "")) }
@@ -96,7 +104,15 @@ fn main() { serve(port=int(args()[0]), data=args()[1]) }
 '''
 MIGRATE = '''
 struct Opts { dark: bool = false, size: int = 3 }
-fn made_opts() -> Opts { return parse_json("{\\"dark\\": true}") }  # reads JSON while the stored rows are read
+fn made_opts() -> Opts {  # reads JSON and changes rows that break a rule, while the stored rows are read
+    for u in User.all() { u.seen = u.seen }
+    let first = User.get(2)
+    if first != none {
+        first.seen = first.seen
+        first.boxes.reverse()
+    }
+    return parse_json("{\\"dark\\": true}")
+}
 struct Read { roles: {Role} }
 migrate "read something wrong and go on" (row: User) {
     try {
@@ -158,6 +174,11 @@ check(s.request("POST", "/read", json={"roles": []}).text == "0", "a default tha
 r = s.request("POST", "/late", json={"roles": ["boss"]})
 check(r.status == 400 and error(r) == WRONG["set"][1].replace("[1]", "[0]"), "after a default value that changes a row", r.text)
 check(s.request("POST", "/late", json={"roles": ["admin"]}).text == "7", "a default value that changes a row")
+for i in (0, 1):
+    r = s.request("POST", f"/name/{i}", data='"' + "x" * 21 + '"')
+    check(r.status == 409 and error(r) == "name must have 1 to 20 characters", "JSON straight into a column", r.text)
+check(s.request("POST", "/named", data='"' + "x" * 21 + '"').text == "0", "a name that is only looked for")
+check(s.request("POST", "/set/2", data='["admin", "boss"]').status == 500, "JSON straight into a column of a wrong row")
 last = len(rows)
 made = {"roles": "roles [1] must be one of: admin, member", "at": "at [0] must be from 1 to 3", "kind": "kind Both.r Level.n must be from 1 to 3",
         "boxes": "boxes [1] roles [0] must be one of: admin, member", "shelf": "shelf kind Held.b at [0] must be from 1 to 3"}

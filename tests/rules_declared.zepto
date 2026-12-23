@@ -6,6 +6,7 @@ type Few = [int](1..2)
 type bool = [bool](1..2)  # the name of a built-in type: inside, it is the built-in one
 struct Item { qty: Small, price: int, tags: Few = [1], role: Role = "member", by: {str: Small} = {} }
 struct Flags { on: bool }
+struct Pair { two: ([Small], str) = ([1], "") }
 struct Team { roles: [Role] = [], lead: Role? = none, seen: {Role} = {}, by: {Role: [Role]} = {} }
 
 fn shown(name: str, f: fn() -> str) {
@@ -15,6 +16,8 @@ fn shown(name: str, f: fn() -> str) {
 fn plain(n: int) -> int { return n }
 
 fn small(n: Small) -> int { return n }
+
+fn give(n: int) -> Small { return n }
 
 fn main() {
     let it: Item = parse_json("{\"qty\": 2, \"price\": 10, \"by\": {\"a\": 1}}")
@@ -114,6 +117,18 @@ fn main() {
         return f"{t.roles.count(parse_json(boss))} {t.by.get(parse_json(boss))} {it.by.get("b", parse_json(big))} {s} {t.seen & parse_json("[\"boss\"]")}"
     })
     shown("a parameter with a plain type", () => str(plain(parse_json(big))))
+    shown("a function in a variable without a type", () => {
+        let f = give
+        f = (n) => parse_json(big)
+        let fs = {"a": give}
+        fs["b"] = (n) => parse_json(big)
+        return f"{f(1)} {fs["b"](1)} {[give, (n) => parse_json(big)][1](1)}"
+    })
+    shown("a left side that loses something", () => {
+        let x: {Role} = parse_json("[\"admin\", \"boss\"]") - {"boss"}
+        let y: {Role} = parse_json("[\"admin\", \"boss\"]") & {"admin"}
+        return str(x) + str(y)
+    })
     shown("a function value", () => {
         let f = (n) => n + it.qty
         return str(f(parse_json(big)))
@@ -185,6 +200,45 @@ fn main() {
         let t = Team()
         t.seen |= parse_json("[\"boss\"]")
         return str(t)
+    })
+    shown("a list in a tuple", () => {
+        let p = Pair()
+        p.two.0.append(parse_json(big))
+        return str(p)
+    })
+    shown("its element", () => {
+        let p = Pair()
+        p.two.0[0] = parse_json(big)
+        return str(p)
+    })
+    shown("heappush", () => {
+        let h: [Small] = []
+        heappush(h, parse_json(big))
+        return str(h)
+    })
+    shown("get with a default", () => {
+        let names: {str: str} = {}
+        let x: Role = names.get("a", parse_json(boss))
+        return x
+    })
+    shown("pop with a default", () => {
+        let names: {str: str} = {}
+        let x: Role = names.pop("a", parse_json(boss))
+        return x
+    })
+    shown("union", () => {
+        let s = {"admin"}
+        let x: {Role} = s.union(parse_json("[\"boss\"]"))
+        return str(x)
+    })
+    shown("a list behind ??", () => {
+        let t = Team(by={"admin": []})
+        (t.by.get("admin") ?? []).append(parse_json(boss))
+        return str(t)
+    })
+    shown("a parameter of a function value in a declared place", () => {
+        let f: fn(Small) -> int = small
+        return str(f(parse_json(big)))
     })
     shown("a function value with a declared result", () => {
         let f: fn(str) -> Small = parse_json

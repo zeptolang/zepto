@@ -528,7 +528,15 @@ fn default_fn(g: NG, s: StructDecl, f: Param) -> str {
         g.later.append(() => {
             g.captured = captured_in(g, (w: Walk) => w.expr(f.def!))
             g.start(name, [], ty_int)
-            let what = if g.lenient < 0 { no_reg } else { loadg(g, g.lenient) }
+            # Its code may change rows while the stored ones are read, before any was checked: a row that is there passes.
+            let start = no_reg
+            let wrong = no_reg
+            if g.lenient >= 0 {
+                start = loadg(g, g.lenient)
+                wrong = loadg(g, g.lenient + 8)
+                storeg(g, g.lenient, g.konst(0))
+                storeg(g, g.lenient + 8, g.op("or", 0, wrong, start))
+            }
             let v = g.expr(f.def!)
             if v.r == no_reg {
                 g.rt("rt_unreachable", none, [])
@@ -536,8 +544,10 @@ fn default_fn(g: NG, s: StructDecl, f: Param) -> str {
                 return
             }
             let x = g.word(v)
-            # its code may have added or changed a row while the stored rows are read
-            if what != no_reg { g.emit(Ins("storeg", a=what, sym="bss", imm=g.lenient)) }
+            if g.lenient >= 0 {
+                storeg(g, g.lenient, start)
+                storeg(g, g.lenient + 8, wrong)
+            }
             g.emit(Ins("ret", a=x))
         })
     }
@@ -615,7 +625,7 @@ fn rows_start(g: NG) {
     storeg(g, g.lenient + 8, g.konst(0))
 }
 
-# rows_run stands before a row is added or changed: the start is over, or a migrate runs.
+# rows_run stands before a row is added or changed and before JSON is read: the start is over, or code of the program runs in it.
 fn rows_run(g: NG) {
     if g.lenient >= 0 { storeg(g, g.lenient, g.konst(0)) }
 }

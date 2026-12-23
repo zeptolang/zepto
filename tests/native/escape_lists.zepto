@@ -358,6 +358,14 @@ fn bags(n: int) {
     print(small.xs[0], len(small.xs), small.names[1])
 }
 
+# A map that lost most of its entries: its room is no power of two any more.
+fn few(n: int, left: int) -> int {
+    let m: {int: int} = {}
+    for i in range(n) { m[i] = i * i }
+    for i in range(n - left) { m.pop(i) }
+    return len(m) * 1000 + m[n - 1] % 1000
+}
+
 fn main() {
     given(len(args()))
     texts_in(11)
@@ -382,4 +390,5 @@ fn main() {
     nested(4)
     changed_while_read(9)
     bags(5)
+    print(few(300, 5), few(17, 7), few(1000, 1))
 }

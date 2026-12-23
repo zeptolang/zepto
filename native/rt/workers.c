@@ -148,10 +148,14 @@ static void peers_make(i64 n) {
 
 i64 peer_fd(i64 i) { return peers[i].fd; }
 
-void peer_new(i64 i, i64 fd) {
-    peer_gone(i);
+static void peer_at(i64 i, i64 fd) {
     never_wait(fd);
     peers[i].fd = fd;
+}
+
+void peer_new(i64 i, i64 fd) {
+    peer_gone(i), peer_at(i, fd);
+    peer_send(i, &(Msg){.kind = MSG_HELLO}, -1, 0);
 }
 
 void peer_gone(i64 i) {
@@ -249,12 +253,34 @@ i64 workers_reader(void) {
     return best;
 }
 
+typedef struct Poll {
+    i32 fd;
+    u16 events, revents;
+} Poll;
+
+static i64 wait_for(Poll *f, i64 n, i64 ns) { // ns < 0: as long as it takes
+    i64 ts[2] = {ns / 1000000000, ns % 1000000000};
+    if (rt_os == 0) return sys_linux(73, (i64)f, n, ns < 0 ? 0 : (i64)ts, 0, 8, 0); // ppoll
+    return sys_darwin(230, (i64)f, n, ns < 0 ? -1 : (ns + 999999) / 1000000, 0, 0, 0);
+}
+
+void workers_hello(void) {
+    Msg m;
+    i64 fd;
+    for (const u8 *p; !peer_next(0, &m, &fd, &p);) { // the first one that comes is it
+        Poll f = {(i32)peers[0].fd, 1, 0};
+        wait_for(&f, 1, -1);
+        if (!peer_read(0) && peers[0].at == peers[0].in.n) sys_exit(0); // main has ended
+    }
+}
+
 // --- the template ---
 
 typedef struct Slot {
     i64 pid;
     i64 life; // a socket whose other end the reader has: it closes when the reader ends, however that happens
-    i64 next; // not to be forked again before this time
+    i64 born, next; // not to be forked again before this time
+    i64 quick; // how many in this place, one after the other, ended within a second
 } Slot;
 static Slot slots[WORKERS_MOST];
 static Fds ends; // main's ends of the sockets to the readers, until main has them (macOS)
@@ -275,12 +301,12 @@ static bool fork_reader(i64 i, i64 main_fd) { // true in the reader
         for (i64 k = 0; k < workers_n; k++) close_(&slots[k].life);
         fds_close(&ends), sys_close(main_fd), sys_close(pair[0]), sys_close(life[0]);
         worker_me = i;
-        peers_make(1), peer_new(0, pair[1]);
+        peers_make(1), peer_at(0, pair[1]);
         return true;
     }
     sys_close(pair[1]), sys_close(life[1]);
     if (pid < 0) return sys_close(pair[0]), sys_close(life[0]), false;
-    s->pid = pid, s->life = life[0];
+    s->pid = pid, s->life = life[0], s->born = rt_now();
     Msg m = {.kind = MSG_READER, .who = i};
     send_some(main_fd, (const u8 *)&m, sizeof m, 0, 0, pair[0]); // a small one into an empty socket: it goes as a whole
     if (rt_os == 0) sys_close(pair[0]);
@@ -289,7 +315,6 @@ static bool fork_reader(i64 i, i64 main_fd) { // true in the reader
 }
 
 static void reader_ended(i64 i, bool stops) {
-    static i64 last, quick;
     i64 st = 0, now = rt_now();
     Slot *s = &slots[i];
     while (sys_call(260, 7, s->pid, (i64)&st, 0, 0, 0, 0) == -E_INTR) {} // wait4
@@ -298,9 +323,8 @@ static void reader_ended(i64 i, bool stops) {
     view_reader_gone(i);
     atomic_store_explicit(&words[i].conns, 0, memory_order_relaxed);
     if (stops) return;
-    quick = now - last < 10000000000 ? quick + 1 : 0, last = now;
-    i64 wait = quick < 3 ? 0 : 100000000LL << (quick - 3 < 7 ? quick - 3 : 7); // up to 10 s, or a fault at the start would keep a core busy
-    s->next = now + (wait < 10000000000 ? wait : 10000000000);
+    s->quick = now - s->born < 1000000000 ? s->quick + 1 : 0;
+    s->next = now + (s->quick < 3 ? 0 : s->quick < 6 ? 100000000 : 1000000000); // or a fault at the start would keep a core busy
     st &= 0xffff;
     if (st & 127) rt_err_str(rt_sprintf("a reader process was ended by signal %d: its connections are broken, and another one takes its place\n", st & 127));
     else rt_err_str(rt_sprintf("a reader process ended with exit code %d: its connections are broken, and another one takes its place\n", st >> 8));
@@ -308,7 +332,6 @@ static void reader_ended(i64 i, bool stops) {
 
 static void template_runs(i64 main_fd) { // returns in the readers
     bool stops = false;
-    i64 kill_at = 0;
     for (i64 i = 0; i < workers_n; i++) slots[i] = (Slot){.life = -1};
     for (;;) {
         i64 now = rt_now(), until = 0, alive = 0;
@@ -318,31 +341,21 @@ static void template_runs(i64 main_fd) { // returns in the readers
             else if (!stops && (!until || slots[i].next < until)) until = slots[i].next;
         }
         if (stops && !alive) sys_exit(0);
-        if (stops) until = kill_at;
-        if (stops && now >= kill_at) {
-            for (i64 i = 1; i < workers_n; i++)
-                if (slots[i].pid) sys_call(129, 37, slots[i].pid, 9, 0, 0, 0, 0);
-            until = 0;
-        }
-        struct Poll {
-            i32 fd;
-            u16 events, revents;
-        } f[WORKERS_MOST];
-        f[0] = (struct Poll){(i32)main_fd, 1, 0};
-        for (i64 i = 1; i < workers_n; i++) f[i] = (struct Poll){(i32)slots[i].life, 1, 0}; // -1 is skipped
-        i64 ns = until ? (until > now ? until - now : 0) : -1, n;
-        if (rt_os == 0) {
-            i64 ts[2] = {ns / 1000000000, ns % 1000000000};
-            n = sys_linux(73, (i64)f, workers_n, ns < 0 ? 0 : (i64)ts, 0, 8, 0); // ppoll
-        } else n = sys_darwin(230, (i64)f, workers_n, ns < 0 ? -1 : (ns + 999999) / 1000000, 0, 0, 0);
-        if (n <= 0) continue;
+        Poll f[WORKERS_MOST];
+        f[0] = (Poll){(i32)main_fd, 1, 0};
+        for (i64 i = 1; i < workers_n; i++) f[i] = (Poll){(i32)slots[i].life, 1, 0}; // -1 is skipped
+        if (wait_for(f, workers_n, until ? (until > now ? until - now : 0) : -1) <= 0) continue;
         for (i64 i = 1; i < workers_n; i++)
             if (f[i].revents && slots[i].pid) reader_ended(i, stops);
         if (!f[0].revents) continue;
         Msg m;
         i64 none, got = receive_some(main_fd, (u8 *)&m, sizeof m, &none);
-        if (got <= 0) sys_exit(0); // main has ended, and the readers see that themselves
-        if (m.kind == MSG_STOP) stops = true, kill_at = rt_now() + 3000000000;
+        if (got <= 0) { // main has ended. A reader in a long route would keep the port, and the next program could not listen
+            for (i64 i = 1; i < workers_n; i++)
+                if (slots[i].pid) sys_call(129, 37, slots[i].pid, 9, 0, 0, 0, 0);
+            sys_exit(0);
+        }
+        if (m.kind == MSG_STOP) stops = true;
         for (i64 k = 0; m.kind == MSG_TOOK && k < m.who; k++) sys_close(fds_take(&ends));
     }
 }
@@ -371,7 +384,7 @@ void workers_start(void (*child)(void)) {
     }
     sys_close(s[1]);
     template_pid = pid;
-    peers_make(n), peer_new(0, s[0]);
+    peers_make(n), peer_at(0, s[0]);
 }
 
 void rest_a_moment(void) {
@@ -385,11 +398,16 @@ void workers_stop(void) {
         if (peers[i].fd >= 0) peer_send(i, &(Msg){.kind = MSG_STOP}, -1, 0);
 }
 
+bool workers_left(void) {
+    for (i64 i = 0; i < workers_n; i++)
+        if (peers[i].fd >= 0) return true;
+    return false;
+}
+
 void workers_end(void) {
     i64 st;
-    if (template_pid)
-        while (sys_call(260, 7, template_pid, (i64)&st, 0, 0, 0, 0) == -E_INTR) {} // it ends after the readers
-    for (i64 i = 0; i < workers_n; i++) peer_gone(i);
+    for (i64 i = 0; i < workers_n; i++) peer_gone(i); // whoever is still there ends now
+    while (sys_call(260, 7, template_pid, (i64)&st, 0, 0, 0, 0) == -E_INTR) {}
 #ifdef ZEPTO_RUNTIME_TESTS
     if (env_(S("ZEPTO_TEST_COUNTS")))
         for (i64 i = 0; i < workers_n; i++) rt_err_str(rt_sprintf("process %d: answered %d, passed on %d, left %d\n", i, words[i].did[DID_ANSWER], words[i].did[DID_PASS], words[i].did[DID_LEAVE]));

@@ -21,7 +21,9 @@ i64 workers_wanted(void); // ZEPTO_WORKERS, at most WORKERS_MOST
 void workers_start(void (*child)(void));
 void workers_stop(void); // main: the service stops. Readers end what they have begun, and nobody forks a new one
 void rest_a_moment(void); // 20 ms
-void workers_end(void);  // main: waits until all are gone, so that the port is free
+bool workers_left(void); // main: some have not ended yet
+void workers_end(void);  // main: ends those that are left. Then all are gone, and the port is free
+void workers_hello(void); // a reader: waits until main knows it. Before that it holds no version: if the template died now, nobody would take that back
 
 // In a reader, while a route runs: throws the run away, and main runs the route. For what only one process can do right. Otherwise 0.
 extern void (*rt_not_here)(void);
@@ -38,7 +40,7 @@ bool workers_least(void); // nobody has less than this process
 i64 workers_reader(void); // main: the reader with the fewest, or 0 if there is none
 
 // Messages. For main, 0 is the template and 1 to workers_n - 1 are the readers; for a reader, 0 is main.
-enum { MSG_CONN = 1, MSG_STOP, MSG_READER, MSG_TOOK };
+enum { MSG_CONN = 1, MSG_STOP, MSG_READER, MSG_HELLO, MSG_TOOK };
 enum { CONN_POSTED = 1, CONN_MUST = 2 };
 typedef struct Msg {
     i64 kind, n; // n bytes come with it
@@ -48,7 +50,7 @@ typedef struct Msg {
 } Msg;
 
 i64 peer_fd(i64 i);          // -1: there is none
-void peer_new(i64 i, i64 fd); // the socket of a MSG_READER
+void peer_new(i64 i, i64 fd); // the socket of a MSG_READER. The reader hears that main has it
 // Never waits: what the socket does not take is kept. fd: a descriptor (or -1); from here on it belongs to the message.
 void peer_send(i64 i, const Msg *m, i64 fd, const u8 *p);
 bool peer_waits(i64 i);      // there is something left to send

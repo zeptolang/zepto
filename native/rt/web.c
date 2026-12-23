@@ -4050,7 +4050,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
 #endif
     workers_start(beside_main);
     poll_fd = L ? sc(20, 0, 0x80000, 0, 0, 0, 0, 0) : sc(0, 362, 0, 0, 0, 0, 0, 0);
-    if (worker_me) view_reader(worker_me);
+    if (worker_me) view_reader(worker_me), workers_hello();
     else sigs();
     if (workers_n) poll_peer(0, true);
     if (L) {
@@ -4085,6 +4085,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             bool busy = ncoros > 0;
             for (i64 i = 0; i < nconns && !busy; i++)
                 busy = conns[i]->reading || conns[i]->out.n > 0 || conns[i]->active != 0 || conns[i]->qhead != 0;
+            if (workers_n && !worker_me && workers_left()) busy = true; // they may still give a connection back
             if (!busy) break;
             if (now_ns >= stop_at_ns) { // srv.Shutdown 1 s deadline expired: cancel remaining coroutines
                 stop_expired = true;

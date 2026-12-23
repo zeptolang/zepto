@@ -47,7 +47,7 @@ class Server:
     def start(self, exe, folder, workers, pre, env):
         self.folder, self.file, self.port = folder, folder + "/tables.jsonl", free_port()
         self.log = open(folder + ".log", "ab+"); self.log.seek(0, 2); self.log_from = self.log.tell()
-        self.p = subprocess.Popen([*pre, exe, str(self.port), folder], env={**os.environ, "ZEPTO_WORKERS": str(workers), **{k: str(v) for k, v in env.items()}}, stdout=subprocess.DEVNULL, stderr=self.log)
+        self.p = subprocess.Popen([*pre, exe, str(self.port), folder], env={**os.environ, "ZEPTO_WORKERS": str(workers), **({"ZEPTO_TEST_PASS": "1"} if workers > 1 else {}), **{k: str(v) for k, v in env.items()}}, stdout=subprocess.DEVNULL, stderr=self.log)
         servers.append(self); end = time.time() + 60
         while True:
             if self.p.poll() is not None: raise RuntimeError(f"the server ended with {self.p.returncode}: {self.said()}")
@@ -329,11 +329,107 @@ def full(exe, test, w):
         return f"{n} lines until it was full"
     finally: shutil.rmtree(d, ignore_errors=True); shutil.rmtree(d + "/data", ignore_errors=True); [os.remove(x) for x in (fill, d + "/data.log") if os.path.exists(x)]
 
+# --- several processes: w is the number that serve ---
+
+def readers(s): return children(s.kids[1])
+
+class Reads:
+    """Clients that read while others change: no answer may be wrong, but a connection may break. `least` is what every later answer must show."""
+    def __init__(self, s, n=8): self.s, self.wrong, self.n, self.broken, self.stop, self.least = s, [], 0, 0, False, 0; self.ts = [threading.Thread(target=self.run, args=(i,)) for i in range(n)]; [t.start() for t in self.ts]
+    def run(self, i):
+        c = self.s.conn(); c.timeout = 20; best = 0
+        while not self.stop:
+            least = self.least; path = ("/n/1", "/slow/1?millions=1", "/len/1")[i % 3]
+            try: a = self.s.ask("GET", path, None, c)
+            except (OSError, http.client.HTTPException): self.broken += 1; c.close(); c = self.s.conn(); c.timeout = 20; time.sleep(.002); continue
+            self.n += 1; got = json.loads(a[1]) if a[0] == 200 else a
+            if a[0] != 200 or i % 3 == 0 and got < max(best, least) or i % 3 == 1 and (got[0] != got[1] or got[0] < least or got[2] != 0): self.wrong.append((path, a, best, least))
+            elif i % 3 == 0: best = got
+    def end(self): self.stop = True; [t.join() for t in self.ts]; return self.n
+
+def count_up(s, r, n):
+    c = s.conn()
+    for _ in range(n): a = s.ask("POST", "/bump/1", {}, c); assert a[0] == 200, a; r.least = int(a[1])
+
+def readers_killed(exe, test, w):
+    """A reader ends at any moment: its connections break, another one comes at once, no answer is wrong, and what it held of the shared memory is free again."""
+    if w < 2: return
+    s = Server(test, folder("rk"), w, ZEPTO_MEMORY="64M"); s.add("one"); s.add("large"); r = Reads(s); slowest = 0
+    for i in range(ROUNDS * 2):
+        count_up(s, r, 100); old = readers(s); victims = random.sample(old, 1 if i % 3 else len(old)); [os.kill(k, (9, 6)[i % 2]) for k in victims]; t = time.time()
+        while time.time() < t + 5 and (len(now := readers(s)) != w - 1 or set(now) & set(victims)): time.sleep(.005)
+        check(len(now) == w - 1 and not set(now) & set(victims), "a new reader in the place of the one that ended", old, victims, now); slowest = max(slowest, time.time() - t)
+        time.sleep(random.random() * .1)
+    a = [s.ask("POST", f"/text/2?size={3000000 + i}", {}) for i in range(150)]; check(all(x[0] == 200 for x in a), "400 MB of changes: nobody who has died holds old versions", [x for x in a if x[0] != 200][:2], s.said()[-300:])
+    n = r.end(); check(not r.wrong, "answers of readers", r.wrong[:3]); check(s.said().count("was ended by signal") >= ROUNDS * 2, "the log says so", s.said()); s.kids = s.family(w); s.stop(); return f"{n} reads, {r.broken} broken, a new one after at most {slowest * 1000:.0f} ms"
+
+def template_killed(exe, test, w):
+    """The process that starts readers ends: the service goes on, also when the readers end one after the other, and stops as it should."""
+    if w < 2: return
+    s = Server(test, folder("tk"), w, ZEPTO_MEMORY="64M"); s.add("one"); s.add("large"); r = Reads(s); count_up(s, r, 50); all = readers(s); os.kill(s.kids[1], 9)
+    for k in all: count_up(s, r, 50); os.kill(k, 9)
+    count_up(s, r, 50); time.sleep(.2); a = [s.ask("POST", f"/text/2?size={3000000 + i}", {}) for i in range(150)]; check(all_ok(a), "400 MB of changes: nobody who has died holds old versions", [x for x in a if x[0] != 200][:2], s.said()[-300:])
+    n = r.end(); check(not r.wrong and s.ask("GET", "/n/1") == (200, str(50 * (len(all) + 2))), "answers", r.wrong[:3]); check(s.said().count("none of them is replaced") == 1, "the log says so once", s.said()); s.stop(); return f"{n} reads, {r.broken} broken"
+
+def all_ok(a): return all(x[0] in (200, 201) for x in a)
+
+def main_killed(exe, test, w):
+    """The program is killed while readers are in long routes: nobody is left, and it starts again at once on the same port and the same folder."""
+    if w < 2: return
+    slowest = 0; d = folder("mk"); s = Server(exe, d, w); s.add("one")
+    for i in range(ROUNDS):
+        ts = [threading.Thread(target=lambda: at_once(1, lambda _: s.ask("GET", "/slow/1?millions=100"))) for _ in range(2 * w)]; [t.start() for t in ts]; time.sleep(.1 + random.random() * .1); s.kill(); t = time.time()
+        p = subprocess.Popen([exe, str(s.port), d], env={**os.environ, "ZEPTO_WORKERS": str(w)}, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True); up = None
+        while p.poll() is None and time.time() < t + 10 and not up:
+            try: up = s.ask("GET", "/n/1")
+            except (OSError, http.client.HTTPException): time.sleep(.005)
+        slowest = max(slowest, time.time() - t); check(up == (200, "0"), "it starts again at once", up, p.poll() is not None and p.stderr.read()); check(time.time() - t < 1, f"it starts again within a second, not {time.time() - t:.2f} s"); s.gone(); [t.join() for t in ts]; p.send_signal(signal.SIGTERM); p.wait(20); p.stderr.close(); s = Server(exe, d, w)
+    s.stop(); return f"again after at most {slowest * 1000:.0f} ms"
+
+def stop_slow(exe, test, w):
+    """SIGTERM while readers are in routes: a short one gets its answer, a very long one does not hold the service up."""
+    if w < 2: return
+    s = Server(exe, folder("ss"), w); s.add("one"); out = {}
+    def one(k): out[k] = at_once(1, lambda _: s.ask("GET", f"/slow/1?millions={(3, 400)[k % 2]}"))[0]
+    ts = [threading.Thread(target=one, args=(k,)) for k in range(2)]; [t.start() for t in ts]; time.sleep(.05); t = time.time(); s.stop(); took = time.time() - t; [x.join() for x in ts]
+    check(isinstance(out[0], tuple) and out[0][0] == 200, "the short one has its answer", out[0]); check(took < 3, f"the stop took {took:.1f} s"); return f"stopped after {took:.2f} s"
+
+def in_turn(exe, test, w):
+    """One connection reads and changes in turn, with all requests sent at once: each answer shows the changes before it. No descriptor is left behind."""
+    if w < 2: return
+    s = Server(test, folder("turn"), w); s.add("one"); n = 0; pids = [s.p.pid, s.kids[1], *readers(s)]
+    def open_files(): return [len(os.listdir(f"/proc/{p}/fd")) if LINUX else subprocess.run(["lsof", "-a", "-p", str(p), "-d", "0-999"], capture_output=True, text=True).stdout.count("\n") for p in pids]
+    def go(k):
+        c = socket.create_connection(("127.0.0.1", s.port), 60); f = c.makefile("rb"); r = random.Random(k); left = 40; got = []
+        while left > 0:
+            ops = [r.choice("GGGP") for _ in range(r.randint(1, 30))]; left -= 1; c.sendall(b"".join((f"GET /n/{k + 2} HTTP/1.1\r\nHost: x\r\n\r\n" if o == "G" else f"POST /bump/{k + 2} HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}").encode() for o in ops))
+            for o in ops:
+                head = b""
+                while not head.endswith(b"\r\n\r\n"):
+                    x = f.readline(); head += x
+                    if not x: return got + [("closed", head)]
+                got.append((o, int(f.read(int(re.search(rb"(?i)content-length: (\d+)", head)[1])))))
+        c.close(); return got
+    [s.add(f"k{k}") for k in range(24)]; go_before = at_once(24, go); before = open_files(); a = at_once(24, go); want = [max([x[1] for x in g if x[0] == "P"], default=0) for g in go_before if isinstance(g, list)]
+    for k, got in enumerate(a):
+        at = want[k]
+        if not isinstance(got, list): check(False, "a connection", got); continue
+        for i, (o, v) in enumerate(got):
+            at += o == "P"
+            if v != at: check(False, f"answer {i} on connection {k}", o, v, at); break
+        n += len(got)
+    time.sleep(.2); after = open_files(); check(all(y <= x + 3 for x, y in zip(before, after)), "open files of each process before and after", before, after); checks[0] += n; s.stop(); return f"{n} answers, open files {after}"
+
+def tokens(exe, test, w):
+    """No two processes draw the same random numbers."""
+    if w < 2: return
+    s = Server(test, folder("tokens"), w); a = at_once(16, lambda k: [(c := s.conn()) and s.ask("GET", "/token", None, c)[1] for _ in range(50)]); a = [y for x in a for y in x]; check(len(set(a)) == 800, "all tokens are different", len(set(a))); s.stop()
+
 try:
     cpu = "arm64" if platform.machine() in ("arm64", "aarch64") else "amd64"; exes = []
     for rt, name in ((RT, "service"), (RT_TEST, "service-test")):
         exes.append(f"{BOX}/{name}"); subprocess.run([ZC, "build", HERE + "/service.zepto", "-o", exes[-1], "--target", f"{'linux' if LINUX else 'darwin'}/{cpu}", "--rt", rt, "--tls", os.path.dirname(RT) + "/tls_arm64.elf"], check=True)
-    for f in (order, failing, once, twice, big_lines, piles, bell, gone, full, closed, mixed, rewritten, stopped, journal_killed, server_killed):
+    for f in (order, failing, once, twice, big_lines, piles, bell, gone, full, closed, mixed, rewritten, stopped, journal_killed, server_killed, in_turn, tokens, stop_slow, main_killed, template_killed, readers_killed):
         if ONLY and f.__name__ != ONLY: continue
         for w in (MANY, 0):
             t = time.time(); n = len(bad)

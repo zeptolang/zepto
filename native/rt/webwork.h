@@ -1,6 +1,7 @@
 // The part of web.c for a service with several processes (workers.h): which requests a reader answers itself, and how a connection moves
 // from one process to another. Included by web.c before web_serve.
 
+void rt_err_str(Str *s);
 static i64 turn_events; // how much there was to do in this turn of the loop
 
 // Watches the socket to another process.
@@ -104,6 +105,14 @@ static void conn_taken(const Msg *m, i64 fd, const u8 *p) {
 }
 
 static void stop_serving(void);
+static void on_peer(i64 i, bool writes);
+
+static void reader_new(i64 i, i64 fd) {
+    on_peer(i, false); // what the one before has still sent
+    peer_new(i, fd);
+    if (shutting) peer_send(i, &(Msg){.kind = MSG_STOP}, -1, 0);
+    poll_peer(i, true);
+}
 
 static void on_peer(i64 i, bool writes) {
     if (peer_fd(i) < 0) return;
@@ -114,12 +123,14 @@ static void on_peer(i64 i, bool writes) {
     for (const u8 *p; peer_next(i, &m, &fd, &p);) {
         if (m.kind == MSG_CONN) conn_taken(&m, fd, p);
         else if (m.kind == MSG_STOP) stop_serving();
-        else if (m.kind == MSG_READER) peer_new(m.who, fd), poll_peer(m.who, true);
+        else if (m.kind == MSG_READER) reader_new(m.who, fd);
     }
     if (there) return poll_peer(i, false);
     if (worker_me) sys_exit(0); // main has ended
-    if (i == 0) rt_write_all(2, (const u8 *)"the process that starts readers has ended: none of them is replaced from here on\n", 82);
-    peer_gone(i); // a reader: the template starts another one
+    peer_gone(i); // a reader: the template starts another one, and takes back what this one held
+    if (i == 0 && !shutting) rt_err_str(S("the process that starts readers has ended: none of them is replaced from here on\n"));
+    for (i64 k = 1; peer_fd(0) < 0 && k < workers_n; k++) // without it that is left to main
+        if (peer_fd(k) < 0) view_reader_gone(k);
 }
 
 // In each process that serves beside main, first of all.

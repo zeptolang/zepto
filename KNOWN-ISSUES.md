@@ -23,6 +23,7 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 ## Data
 
 - Every row is in memory. If the tables have reached the limit for memory and rows at random places are deleted, a part of the room comes back only with a restart.
+- When the tables have reached the limit for memory, deletes can be refused too, and some changes and searches (500, `out of memory: the tables hold ...`). Nothing is lost. Start the program with more memory (`ZEPTO_MEMORY`) and delete then.
 - A start that changes the tables needs more memory than any other start.
 - **Do not name a type of your own `int`, `float`, `big`, `bool` or `str` if tables store it.** The file notes it like the built-in type of that name. So if you change its fields later, the program starts without asking for a `migrate`, and the next change of a row drops what the new version does not have.
 - `none` counts as a value for `unique`.
@@ -44,6 +45,22 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 - With full memory a connection can be closed without an answer although the change was stored, and the log says nothing. We saw it with two requests sent in one go of which the second asked for 3 MB.
 - Near the limit, after a route that made more than 1 MB, one large block can stay in use until the program ends. Then large requests are refused, though nothing needs that memory. We saw it in 12 of 63 runs of a test at the limit.
 
+## Language
+
+Here a program does something else than SPEC.md says, or than Python where SPEC.md says nothing, and there is no message. All of it is in 0.2.7 too.
+
+- **A loop straight over a list of a row, `for x in row.xs`, does not walk a copy, as SPEC.md says.** If the loop itself changes `row.xs`, it sees a part of that, in our runs the first change: after one `append` it goes round once more, after one `pop` once less. The row itself is right. With a map or a set such a loop stops with "the map or set changed size during the loop". Take the copy first: `let l = row.xs`, then `for x in l`.
+- **`xs *= 2` on a list and `-=`, `&=`, `^=` on a set make a new value.** Another name for the same list or set keeps the old one, in Python it changes too. `+=` on a list and `|=` on a set are right. Use `xs.extend(xs.copy())`, `s.discard(x)`.
+- **`for k, v in m.items()` walks the map itself, not a list.** The loop sees a value that it changes further on in the map, and stops with a message if it adds a key. Take the list first: `let l = m.items()`, then `for k, v in l`.
+- `xs += f()`, `xs[i] += f()` and `s.items += f()` on lists read the list after `f` has run, Python before it. That only shows if `f` puts another list in the same place, or fails. Compute the right side first, into a variable.
+- **A line that begins with `-` is a statement of its own, and its value is lost**: `let total = price`, below it `+ tax`, below it `- discount` gives `price + tax`. A line that begins with `+` is joined to the one above, although SPEC.md says that the statement has ended, and one that begins with `//` is a comment, also between brackets. Put the operator at the end of the line above; `+` and `-` can also stand in front between brackets.
+- `days_between` never gives more than 106,751 days (292 years) in either direction.
+- `float(b)` gives `inf` for a `big` that is too large, in place of an error.
+- `center`, `ljust` and `rjust` take a fill of several letters or of none, and the text gets another width. Python refuses it.
+- The rule `str(0..60, "")`, with an empty pattern, accepts every text.
+- `nan` and `-0.0`: `max(1.0, nan)` is `nan`, `max([nan, 1.0])` is `1.0`, `min(0.0, -0.0)` is `-0.0`, and `(1.0, nan) < (1.0, 2.0)` is `true`. Python gives `1.0`, `nan`, `0.0` and `False`.
+- `enumerate(xs, start=n)` goes on with the smallest number after the largest `int`, in place of an error.
+
 ## Compiler
 
 - **A global that `parse_json` fills in the first value can get a wrong number, without a message**, if a field that is missing in the text takes a default from a global further down in the file: with `struct Config { size: int = limit }`, then `let config: Config = parse_json("{}")`, then `let limit = int(env("LIMIT") ?? "5")`, `config.size` is 0. A plain number such as `let limit = 5` is right. With a text or a list, also a constant one, the program crashes. Write the global that the default uses above the one that is read from JSON. Calls and structs made in the program itself find the right order.
@@ -51,7 +68,5 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 - Global variables whose first values need each other, as in `let a = [b[0]]` and `let b = [a[0]]`, pass `zepto check` and end the build with "native: ... is not supported yet", without a line. Fill one of them in a function.
 - A global variable with the name of a variant (of the program, or of the built-in `Json` where a `Json` is expected) is not meant in a default value and above its declaration: with `enum Light { red, green }` and `let red = Light.green`, `red` is the variant there, without a message, and the variable everywhere else. The same goes for the name of a type in `let a, b = ...`. Give the variable another name.
 - A change of a copy of a part of a row is refused if nobody can see it. If the copy was also put somewhere else, for example into a list, the compiler says nothing.
-- **A loop straight over a list of a row, `for x in row.xs`, does not walk a copy, as SPEC.md says.** If the loop itself changes `row.xs`, it sees a part of that, in our runs the first change: after one `append` it goes round once more, after one `pop` once less. The row itself is right. With a map or a set such a loop stops with "the map or set changed size during the loop". Take the copy first: `let l = row.xs`, then `for x in l`.
-- `xs[i] += [...]` and `s.items += [...]` on lists read the element after the right side has run, Python before it. That only shows if the right side puts another list in the same place, or fails. Then compute the right side first, into a variable.
 - A default value with a block in which a function value uses a variable of that block is refused: "native: this use of `n` in a function value is not supported yet". Put the block into a function of its own and call that in the default.
 - x86-64 is younger than ARM64: the tests of the language and of services pass on a real processor, the long tests ran on emulated ones only.

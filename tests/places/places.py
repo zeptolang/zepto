@@ -265,9 +265,12 @@ def fresh(first, port, work, data):
 def go(exe, first, mode, port, work, what, foreign):
     """runs a program that was built: (exit status, output, errors, how often it was started again)"""
     data = os.path.join(work, "data")
-    for again in range(3):  # under emulation about one start in 200 falls over: only what comes three times counts
+    end = time.time() + 60; again = -1
+    while again < 2:  # under emulation about one start in 200 falls over: only what comes three times counts
+        again += 1
         if mode == "serve": fresh(first, port, work, data)
         rc, out, err = serve_and_ask(exe, port, data, what) if mode == "web" else sh([exe] + ([str(port), data] if mode == "serve" else []), work, 60)
+        if "address already in use" in err and time.time() < end: again -= 1; time.sleep(0.3); continue  # another program has the port
         if rc == 0 or not foreign: break
     return rc, out, err or f"exit {rc}", again
 
@@ -288,7 +291,7 @@ def length(t):
 class Runner:
     def __init__(self, a, package=None):
         self.prefix = shlex.split(getattr(a, "run", None) or "")
-        self.a, self.work = a, os.path.abspath(a.work); os.makedirs(self.work, exist_ok=True); self.port = 20000 + os.getpid() % 20000; self.zepto = os.path.join(package or a.package, "bin/zepto")
+        self.a, self.work = a, os.path.abspath(a.work); os.makedirs(self.work, exist_ok=True); self.port = 10000 + os.getpid() % 10000; self.zepto = os.path.join(package or a.package, "bin/zepto")
         self.flip = False; self.count = collections.Counter(); self.refused = collections.Counter(); self.example = {}; self.n = 0
 
     def sh(self, cmd, limit): self.count["processes"] += 1; return sh(cmd, self.work, limit)

@@ -17,6 +17,10 @@ for f in "store.c/void \*store_alloc" "shared.c/void \*shared_take"; do
 done
 sed -i 's/^bool shared_give(const void \*at) {$/&\n    if (calm()) memset(to_write(at), 0xDD, shared_size(at));/' "$t/shared.c"
 grep -q '0xDD, shared_size(at)' "$t/shared.c"
+# a node that there was no memory for is nobody's: whoever looks at one ends here
+echo 'void nowhere_away(void) { if (failed) memset(to_write(area->nowhere), 0xDD, TREE_NODES * TREE_MOST); }' >> "$t/versions.c"
+sed -i 's/^static bool sound(Space \*s) { /void nowhere_away(void);\n&nowhere_away(); /' "$t/view.c"
+grep -q '{ nowhere_away(); return' "$t/view.c"
 echo 'void spare_away(void) { if (nspare) store_free(spare[--nspare]); }' >> "$t/index.c"
 sed -i 's/^    tx.no++;$/&\n    void hurt_from_here(void);\n    hurt_from_here();/' "$t/table.c"
 grep -q 'hurt_from_here();' "$t/table.c"

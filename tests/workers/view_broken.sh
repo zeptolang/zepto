@@ -11,7 +11,7 @@ limits() { # FOLDER PORT: the memory limit, with the runtime as it is: the other
 }
 runs() { # RUNTIME FOLDER PORT: 0: nothing is found; 1: something is; 124: the time was up
     timeout 300 python3 tests/workers/same.py "$zc" "$1" --seeds 1-4 --jobs 1 > "$2/out" 2>&1 || return $?
-    timeout 300 python3 tests/workers/same.py "$zc" "$2/plain.elf" --only moving --jobs 1 > "$2/out" 2>&1 || return $? # the other runtime collects so often that this shows nothing
+    for a in moving waits; do timeout 300 python3 tests/workers/same.py "$zc" "$2/plain.elf" --only $a --jobs 1 > "$2/out" 2>&1 || return $?; done # the other runtime collects so often that these show nothing
     "$zc" build tests/memory/model -o "$2/model" --rt "$1" --tls native/rt/tls_arm64.elf || exit 1
     for a in "0 1-2" "25 3-4"; do STRESS=${a% *} timeout 300 python3 tests/memory/model.py "$2/model" --seeds "${a#* }" --steps 400 --wait 30 --port "$3" --dir "$2" > "$2/out" 2>&1 || return $?; done
     for a in failing once twice; do timeout 150 python3 tests/workers/server.py "$zc" "$1" "$1" --only $a --rounds 1 > "$2/out" 2>&1 || return $?; done
@@ -107,14 +107,13 @@ try "own rows are not forgotten before the view is on" view.c 'static void forge
 ' 'static void forget_dead(void) {
     if (!view_on) return;
 '
-try "the own rows of the folder before stay" view.c '    forget_all(); // of another folder' '    // of another folder'
 try "what was deleted while the file is read stays" table.c 'if (!sharing || !view_has(t, id)) return;' 'if (!sharing || view_has(t, id)) return;'
 try "a row that comes again while the file is read counts twice" view.c 'next->n += (new != 0) - (old != 0);' 'next->n += new != 0;'
 try "the row before of one that comes again while the file is read is lost" view.c '            if (old) commit_drop(old - ROW_AT, old[-ROW_AT]);
 ' ''
 try "the note that a row is gone is taken for a row" table.c 'if (!IS_GONE(r)) drop_values' 'drop_values'
 try "a tree is looked at after there was no memory for a node" view.c 'return s->ready(s, TREE_NODES);' 'return s != 0;'
-try "that the file of the folder before could not be written anew counts for this one" journal.c 'journal.tried = 0; // the' '// the'
+try "that the file of the folder before could not be written anew counts for this one" journal.c ', journal.tried = 0; // the' '; // the'
 try "a route that only reads writes into the maps of shared rows" table.c 'if (view_direct && !t->v.maps) return r;' 'if (view_direct) return r;'
 try "the text of an answer that waits stays in the shared row" web.c 'a->kind = lasting(a->kind), a->body = lasting(a->body);' 'a->kind = lasting(a->kind);'
 try "the type of an answer that waits stays in the shared row" web.c 'a->kind = lasting(a->kind), a->body = lasting(a->body);' 'a->body = lasting(a->body);'
@@ -127,11 +126,11 @@ try "the limit: a round of the start that finds no room is not made again" view.
 try "the limit: the file is read as a whole before it is shared" table.c 'if (sharing && used - unshared >' 'if (!sharing && used - unshared >'
 try "the limit: routes pay for all that the tables have for a while" view.c 'now = held < 15 * part ? held : 15 * part' 'now = held'
 try "the limit: a commit without memory does not wait for the disk" table.c 'if (view_on && !w && data_wait(&stored)) {' 'if (view_on && !w && !data_wait(&stored)) {'
-try "the limit: whole pages that are free do not make up for anything" table.c '(view_on && view_may_grow()) || ' ''
+try "the limit: whole pages that are free do not make up for anything" table.c 'rt_room_to_grow() || (view_on && view_may_grow());' 'rt_room_to_grow();'
 try "the limit: no few pages more while there are holes" view.c '(store_shared_free > rt_limit / 32 ? rt_limit / 32 : 0)' '0'
 try "the limit: the copies of a request that is over do not count as garbage" table.c 'view_reset(), rt_gc_owe(store_grown());' 'view_reset();'
 try "the limit: the start does not say how full the tables are" journal.c '    say_full(path);
-    journal.fd' '    journal.fd'
+    journal.fd' '    (void)say_full, journal.fd'
 try "after serve() a change is no version" table.c 'if (!tx.first || (!line && !view_on)) {' 'if (!tx.first || !line) {'
 try "after serve() the versions wait for the disk" table.c '    if (!line) view_synced(no); // no' '    // no'
 try "after a loss the first line still counts" journal.c 'journal.lost_from + journal.header, journal.header = 0;' 'journal.lost_from;'

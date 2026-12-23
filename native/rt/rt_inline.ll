@@ -4134,7 +4134,7 @@ define available_externally hidden ptr @strSlice_at(ptr %0, ptr %1, i64 %2, i64 
 
 9:                                                ; preds = %7
   %10 = call ptr @slice_step_at(ptr %0, ptr %1, i64 %2, i64 %3, i64 %4, i64 %5, i64 %6) nobuiltin nomerge
-  br label %57
+  br label %59
 
 11:                                               ; preds = %7
   %12 = load i64, ptr %1, align 8
@@ -4194,7 +4194,7 @@ define available_externally hidden ptr @strSlice_at(ptr %0, ptr %1, i64 %2, i64 
   %38 = getelementptr inbounds i8, ptr %1, i64 8
   %39 = load ptr, ptr %38, align 8
   %40 = icmp eq ptr %0, null
-  br i1 %40, label %52, label %41, !prof !{!"branch_weights", i32 1, i32 2000}
+  br i1 %40, label %54, label %41, !prof !{!"branch_weights", i32 1, i32 2000}
 
 41:                                               ; preds = %33
   %42 = ptrtoint ptr %39 to i64
@@ -4205,24 +4205,28 @@ define available_externally hidden ptr @strSlice_at(ptr %0, ptr %1, i64 %2, i64 
   %47 = ptrtoint ptr %46 to i64
   %48 = sub i64 %47, %44
   %49 = icmp ult i64 %45, %48
-  %50 = icmp eq i64 %37, %12
-  %51 = select i1 %49, i1 true, i1 %50, !prof !{!"branch_weights", i32 4001, i32 4000000}
-  br i1 %51, label %52, label %54, !prof !{!"branch_weights", i32 4001, i32 4000000}
+  br i1 %49, label %54, label %50, !prof !{!"branch_weights", i32 1, i32 2000}
 
-52:                                               ; preds = %41, %33
-  %53 = call ptr @piece_slow(ptr %0, ptr nonnull %1, i64 %23, i64 %37) nobuiltin nomerge
-  br label %57
+50:                                               ; preds = %41
+  %51 = icmp eq i64 %37, %12
+  %52 = icmp slt i64 %37, 2
+  %53 = or i1 %52, %51
+  br i1 %53, label %54, label %56, !prof !{!"branch_weights", i32 1, i32 2000}
 
-54:                                               ; preds = %41
-  %55 = getelementptr inbounds i8, ptr %39, i64 %23
+54:                                               ; preds = %50, %41, %33
+  %55 = call ptr @piece_slow(ptr %0, ptr nonnull %1, i64 %23, i64 %37) nobuiltin nomerge
+  br label %59
+
+56:                                               ; preds = %50
+  %57 = getelementptr inbounds i8, ptr %39, i64 %23
   store i64 %37, ptr %0, align 8
-  %56 = getelementptr inbounds i8, ptr %0, i64 8
-  store ptr %55, ptr %56, align 8
-  br label %57
+  %58 = getelementptr inbounds i8, ptr %0, i64 8
+  store ptr %57, ptr %58, align 8
+  br label %59
 
-57:                                               ; preds = %54, %52, %9
-  %58 = phi ptr [ %10, %9 ], [ %53, %52 ], [ %0, %54 ]
-  ret ptr %58
+59:                                               ; preds = %56, %54, %9
+  %60 = phi ptr [ %10, %9 ], [ %55, %54 ], [ %0, %56 ]
+  ret ptr %60
 }
 ;;@strSub
 declare hidden ptr @strSub(ptr readonly, i64, i64) nounwind
@@ -4231,7 +4235,7 @@ define available_externally hidden ptr @strSub_at(ptr %0, ptr %1, i64 %2, i64 %3
   %5 = getelementptr inbounds i8, ptr %1, i64 8
   %6 = load ptr, ptr %5, align 8
   %7 = icmp eq ptr %0, null
-  br i1 %7, label %20, label %8, !prof !{!"branch_weights", i32 1, i32 2000}
+  br i1 %7, label %22, label %8, !prof !{!"branch_weights", i32 1, i32 2000}
 
 8:                                                ; preds = %4
   %9 = ptrtoint ptr %6 to i64
@@ -4242,27 +4246,29 @@ define available_externally hidden ptr @strSub_at(ptr %0, ptr %1, i64 %2, i64 %3
   %14 = ptrtoint ptr %13 to i64
   %15 = sub i64 %14, %11
   %16 = icmp ult i64 %12, %15
-  br i1 %16, label %20, label %17, !prof !{!"branch_weights", i32 1, i32 2000}
+  br i1 %16, label %22, label %17, !prof !{!"branch_weights", i32 1, i32 2000}
 
 17:                                               ; preds = %8
   %18 = load i64, ptr %1, align 8
   %19 = icmp eq i64 %3, %18
-  br i1 %19, label %20, label %22, !prof !{!"branch_weights", i32 1, i32 2000}
+  %20 = icmp slt i64 %3, 2
+  %21 = or i1 %20, %19
+  br i1 %21, label %22, label %24, !prof !{!"branch_weights", i32 1, i32 2000}
 
-20:                                               ; preds = %17, %8, %4
-  %21 = call ptr @piece_slow(ptr %0, ptr nonnull %1, i64 %2, i64 %3) nobuiltin nomerge
-  br label %25
+22:                                               ; preds = %17, %8, %4
+  %23 = call ptr @piece_slow(ptr %0, ptr nonnull %1, i64 %2, i64 %3) nobuiltin nomerge
+  br label %27
 
-22:                                               ; preds = %17
-  %23 = getelementptr inbounds i8, ptr %6, i64 %2
+24:                                               ; preds = %17
+  %25 = getelementptr inbounds i8, ptr %6, i64 %2
   store i64 %3, ptr %0, align 8
-  %24 = getelementptr inbounds i8, ptr %0, i64 8
-  store ptr %23, ptr %24, align 8
-  br label %25
+  %26 = getelementptr inbounds i8, ptr %0, i64 8
+  store ptr %25, ptr %26, align 8
+  br label %27
 
-25:                                               ; preds = %22, %20
-  %26 = phi ptr [ %21, %20 ], [ %0, %22 ]
-  ret ptr %26
+27:                                               ; preds = %24, %22
+  %28 = phi ptr [ %23, %22 ], [ %0, %24 ]
+  ret ptr %28
 }
 ;;@strToBig @bigBase
 define available_externally hidden ptr @strToBig(ptr readonly %0) #0 {

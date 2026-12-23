@@ -172,14 +172,16 @@ Str *fmtInt_at(TextPlace *to, i64 v, Str *pad, i64 flags, i64 width, i64 prec) {
 
 // A piece of s. The bytes of nearly every text lie in the heap or in the program: then the piece is a head in its place and
 // nothing else. This path is in line in release programs (release/rt_inline.py), so what it calls is not static.
+// (The head keeps all of s alive until the place is used again or the function returns. One character has a text of its own, which does not.)
 __attribute__((noinline)) Str *piece_slow(TextPlace *to, Str *s, i64 a, i64 n) {
     if (n == s->len) return text_move(to, s); // s itself: who keeps it needs no new head
+    if (n <= 1) return str_new(s->p + a, n);
     if (to) return in_frame(s->p) ? text_put(to, s->p + a, n) : head(to, s->p + a, n);
-    return n <= 1 || in_frame(s->p) ? str_new(s->p + a, n) : strSub(s, a, n);
+    return in_frame(s->p) ? str_new(s->p + a, n) : strSub(s, a, n);
 }
 static inline Str *piece(TextPlace *to, Str *s, i64 a, i64 n) {
     const u8 *p = s->p;
-    if (__builtin_expect(!to || in_stack(p) || n == s->len, 0)) return piece_slow(to, s, a, n);
+    if (__builtin_expect(!to || in_stack(p) || n == s->len || n <= 1, 0)) return piece_slow(to, s, a, n);
     return head(to, p + a, n);
 }
 Str *strSub_at(TextPlace *to, Str *s, i64 i, i64 n) { return piece(to, s, i, n); }

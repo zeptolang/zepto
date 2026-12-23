@@ -382,7 +382,8 @@ class Trials:
     def allowed(self, prog, old, new, used, own=False):
         roles = prog.roles[old]
         if new in used or new in prog.roles and not own or not IDENT.match(new) or new in names.KEYWORDS or new == "main": return False
-        if roles & PLAIN and (new in prog.plain): return False
+        beside = new in ("pi", "inf") and roles <= TYPE  # they stay the numbers beside a type of this name
+        if roles & PLAIN and new in prog.plain and not beside: return False
         if "bind" in roles and "variant" not in roles and new[:1].isupper(): return False  # in a pattern that means a variant
         if roles & TYPE and new in prog.types: return False
         if "method" in roles and new == "str": return False  # how a value is printed
@@ -390,7 +391,7 @@ class Trials:
         if new in ("test",) and False: return False
         if (prog.name, old, new) in self.not_here: return False
         if any((r, new) in self.refused and not self.each or f"{r}:{new}" in self.off or f"{prog.name} {r}:{new}" in self.off for r in roles): return False
-        if not self.by_run and new in prog.words and not own: return False  # one text less in the program: other code
+        if not self.by_run and new in prog.words and not own and not beside: return False  # one text less in the program: other code
         return True
 
     def choose(self, prog, pool):

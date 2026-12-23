@@ -1,0 +1,26 @@
+# The numbers pi and inf beside types of the program, in every place where a number may stand: a type of that name must not take their place.
+struct Disk { radius: float, label: str = "d"
+    fn area(self) -> float { return pi * self.radius * self.radius } }
+enum Turn { half, part(angle: float)
+    fn size(self) -> float { return match self { half => pi
+        part(angle) => min(angle, 2.0 * pi) } } }
+table Shape { title: str, best: float = 0.0 }
+type Degrees = float
+let full = 2.0 * pi
+let worst = [inf, -inf, pi]
+
+fn nearest(points: [float], limit: float = inf) -> float { let best = inf
+    for point in points { if point < best and point < limit { best = point } }
+    return best }
+fn to_degrees(angle: float) -> Degrees { return angle / pi * 180.0 }
+
+route GET "/area" (radius: float) -> {str: float} { let title = f"{pi:.2f}"; Shape.add(title=title, best=Disk(radius).area()); return {"area": round(Disk(radius).area(), 3), "pi": pi} }
+
+test "numbers" {
+    print(round(Disk(2.0).area(), 4), round(full, 4), worst, [round(turn.size(), 3) for turn in [half, part(1.0), part(inf)]], f"{pi:.3f} {inf}")
+    print(nearest([3.0, 2.5]), nearest([]), nearest([4.0], limit=pi), round(to_degrees(pi), 6), {"pi": pi, "inf": inf}, pi > 3.0 and inf > pi)
+    let counted: {float: str} = {pi: "round", inf: "no end"}; print(counted[pi], counted.get(inf, "none"), pi in counted, max([pi, 1.0]), pi == inf)
+    print(call("GET", "/area?radius=1.5").body, Shape.all())
+}
+
+fn main() { serve(port=int(args()[0]), data=args()[1]) }

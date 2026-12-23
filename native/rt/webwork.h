@@ -104,7 +104,7 @@ static void conn_filled(void *p) {
 
 static void conn_taken(const Msg *m, i64 fd, const u8 *p) {
     i64 before = nconns;
-    if (fd < 0) return;
+    if (fd < 0) return; // this process may not have another open file: the client finds its connection closed
     conn_new(fd);
     if (nconns == before) return; // there was no memory for it
     Conn *c = conns[nconns - 1];
@@ -119,6 +119,7 @@ static void on_peer(i64 i, bool writes);
 
 static void reader_new(i64 i, i64 fd) {
     on_peer(i, false); // what the one before has still sent
+    if (fd < 0) return; // nobody else has this socket: the reader finds it closed and ends, and another one is started
     peer_new(i, fd);
     if (shutting) peer_send(i, &(Msg){.kind = MSG_STOP}, -1, 0);
     poll_peer(i, true);

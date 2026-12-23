@@ -49,6 +49,8 @@ extern i64 clock_at; // in a reader: the moment of this run (rt_now), 0 if it ha
 // not counted: it is main's until somebody writes to it. Who finds no room asks the others for what they do not need. If that is not enough,
 // a reader leaves the route to main, and main refuses it.
 void memory_asked(i64 no, i64 who); // somebody has; in main: this reader
+void memory_next(void);      // before each request: there can be many until the next message is read
+void workers_run(bool on);   // a route goes on, or has ended or waits
 void memory_turn(bool rests); // in each turn of the loop. rests: there was nothing to do for a whole second
 
 enum { DID_ANSWER, DID_PASS, DID_LEAVE, DIDS }; // requests that this process has answered, given to another one, and begun in vain

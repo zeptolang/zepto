@@ -66,9 +66,12 @@ class Server:
     def stop(self):
         self.mb = 0
         if self.p.poll() is None:
-            if sys.platform == "linux": self.mb = next(int(l.split()[1]) >> 10 for l in open(f"/proc/{self.p.pid}/status") if l.startswith("VmHWM")) # ru_maxrss begins there with what this program once had
-            self.p.send_signal(signal.SIGTERM)
-            late = threading.Timer(60, self.p.kill); late.start(); _, code, used = os.wait4(self.p.pid, 0); late.cancel()
+            self.p.send_signal(signal.SIGTERM); late = threading.Timer(60, self.p.kill); late.start(); done = 0
+            while sys.platform == "linux" and not done: # ru_maxrss begins there with what this program once had. The program may go on for long after serve()
+                self.mb = next((int(l.split()[1]) >> 10 for l in open(f"/proc/{self.p.pid}/status") if l.startswith("VmHWM")), self.mb)
+                done, code, used = os.wait4(self.p.pid, os.WNOHANG); time.sleep(0 if done else .002)
+            if not done: _, code, used = os.wait4(self.p.pid, 0)
+            late.cancel()
             self.p.returncode = os.waitstatus_to_exitcode(code); self.mb = self.mb or used.ru_maxrss >> 20 # at most
         running.discard(self.p); self.out.close(), self.err.close(); return self.p.returncode
 

@@ -16,7 +16,9 @@ typedef struct Words { // of one process, to be read by all
     _Alignas(128) _Atomic i64 conns;
     _Atomic u64 held; // what counts in the limit
     _Atomic i64 gave; // the last time that somebody has asked, and this process has given back what it did not need
+    _Atomic i64 runs;  // odd: a route runs, and until it ends or waits this process hears nothing. Each time has a number of its own
     _Atomic i64 asked; // of main: how often one of them has asked
+    _Atomic bool asks; // of main: it waits for what the others give back
     _Atomic bool stops; // of main: from here on readers end, and nobody takes their place
     i64 did[DIDS];
 #ifdef ZEPTO_RUNTIME_TESTS
@@ -111,16 +113,13 @@ u64 rt_since_gc(void);
 static u64 others; // so much of rt_held is what the other processes hold
 static void rest(i64 us);
 
-static void say_held(void) { // and what is left is what this process holds
+static void count_all(void) { // rt_held always has the others in it, also while this process asks them
     rt_held -= others, others = 0;
     if ((i64)rt_held < 0) rt_held = 0; // a reader has given back what it had from the fork: that was not counted
     atomic_store_explicit(&words[worker_me].held, rt_held, memory_order_relaxed);
 #ifdef ZEPTO_RUNTIME_TESTS
     if (words[worker_me].most < rt_held) words[worker_me].most = rt_held;
 #endif
-}
-
-static void add_others(void) {
     for (i64 i = 0; i < workers_n; i++)
         if (i != worker_me) others += atomic_load_explicit(&words[i].held, memory_order_relaxed);
     rt_held += others;
@@ -137,30 +136,37 @@ static void tell_readers(i64 no, i64 but) {
         if (i != but && peer_fd(i) >= 0 && holds(i)) peer_send(i, &(Msg){.kind = MSG_ROOM, .who = no}, -1, 0);
 }
 
+// A route of a reader that finds no memory while main asks does not wait: main runs it again, and has the memory of this one for it.
+static bool main_first(void) { return rt_not_here && atomic_load_explicit(&words[0].asks, memory_order_acquire); }
+
 static void ask_others(void) {
-    static i64 not_before;
+    static i64 late[WORKERS_MOST], late_run[WORKERS_MOST]; // who has not answered in time: what he was asked, and which run it was
     i64 want[WORKERS_MOST], n = 0;
-    if (rt_now() < not_before) return;
-    for (i64 i = 0; i < workers_n; i++)
-        if (i != worker_me && holds(i)) want[n++] = i;
+    if (main_first()) return;
+    for (i64 i = 0; i < workers_n; i++) {
+        if (i == worker_me || !holds(i)) continue;
+        if (atomic_load_explicit(&words[i].gave, memory_order_relaxed) < late[i] && atomic_load_explicit(&words[i].runs, memory_order_relaxed) == late_run[i]) continue; // it is a long one
+        want[n++] = i;
+    }
     if (!n) return;
     i64 no = atomic_fetch_add_explicit(&words[0].asked, 1, memory_order_relaxed) + 1;
-    if (!worker_me) tell_readers(no, 0);
+    if (!worker_me) atomic_store_explicit(&words[0].asks, true, memory_order_release), tell_readers(no, 0);
     else peer_send(0, &(Msg){.kind = MSG_ROOM, .who = no}, -1, 0); // main tells the other readers
-    for (i64 k = 0; n && k < (worker_me ? 500 : 100); k++) { // who is in a route does not hear it before that ends
-        rest(100);
+    for (i64 from = rt_now(); n && !main_first();) {
+        i64 i = want[n - 1], run = atomic_load_explicit(&words[i].runs, memory_order_relaxed);
         gave(atomic_load_explicit(&words[0].asked, memory_order_relaxed)); // it has done so before it asked: two that ask do not wait for each other
-        while (n && atomic_load_explicit(&words[want[n - 1]].gave, memory_order_acquire) >= no) n--;
+        if (atomic_load_explicit(&words[i].gave, memory_order_acquire) >= no || !holds(i)) n--; // who has died holds nothing
+        else if (rt_now() - from < (run & 1 ? 100000000 : 1000000000)) rest(100); // without a route it is sure to hear it, as soon as it has a core
+        else late[i] = no, late_run[i] = run, n--;
     }
-    if (n) not_before = rt_now() + 100000000; // it is a long one, and this process does nothing else meanwhile
+    if (!worker_me) atomic_store_explicit(&words[0].asks, false, memory_order_release);
 }
 
 static bool giving; // this process gives back what it does not need, and wants nothing
 static void memory_look(bool ask) {
     if (!workers_n) return;
-    say_held();
-    if (ask && !giving) ask_others();
-    add_others();
+    count_all();
+    if (ask && !giving) ask_others(), count_all();
 }
 
 static void give(void) {
@@ -174,6 +180,16 @@ void memory_asked(i64 no, i64 who) {
     if (!worker_me) tell_readers(no, who);
     if (atomic_load_explicit(&words[worker_me].gave, memory_order_relaxed) < no) give();
     gave(no);
+}
+
+void memory_next(void) {
+    i64 no = atomic_load_explicit(&words[0].asked, memory_order_relaxed);
+    if (atomic_load_explicit(&words[worker_me].gave, memory_order_relaxed) < no) memory_asked(no, worker_me);
+}
+
+void workers_run(bool on) {
+    i64 was = atomic_load_explicit(&words[worker_me].runs, memory_order_relaxed);
+    atomic_store_explicit(&words[worker_me].runs, on ? (was | 1) + 2 : was & ~(i64)1, memory_order_relaxed);
 }
 
 void memory_turn(bool rests) {
@@ -223,21 +239,27 @@ static i64 send_some(i64 s, const u8 *a, i64 an, const u8 *b, i64 bn, i64 fd) {
     return n;
 }
 
+enum { NO_FD = -1, LOST_FD = -2 }; // lost: one came, but this process may not have another one. macOS says so and gives the bytes the next time
 static i64 receive_some(i64 s, u8 *p, i64 n, i64 *fd) { // at most one descriptor comes: the system gives no more than that of one message
     u64 iov[2] = {(u64)p, (u64)n};
     Rights r[2] = {0};
     MsgHdr m = {0, 0, iov, 1, r, sizeof r, 0};
-    *fd = -1;
+    *fd = NO_FD;
     i64 got;
     do got = sys_call(212, 27, s, (i64)&m, rt_os == 0 ? 0x40000000 : 0, 0, 0, 0); // recvmsg, MSG_CMSG_CLOEXEC
     while (got == -E_INTR);
     i32 *w = (i32 *)r;
     if (got > 0 && (rt_os == 0 ? m.controllen >= 20 && w[3] == 1 : (u32)m.controllen >= 16 && w[2] == 1)) *fd = w[rt_os == 0 ? 4 : 3];
     if (*fd >= 0 && rt_os != 0) sys_darwin(92, *fd, 2, 1, 0, 0, 0); // FD_CLOEXEC
+    if (rt_os == 0 ? got > 0 && *fd < 0 && m.flags & 8 : got == -24 || got == -23) *fd = LOST_FD; // MSG_CTRUNC; EMFILE, ENFILE
     return got;
 }
 
 static bool would_wait(i64 e) { return e == (rt_os == 0 ? -11 : -35); } // EAGAIN
+
+// Nothing goes out now, but the other side is there: also no memory in the system, or (Linux) too many descriptors on their way. macOS says that the
+// message is too long when the socket is so full that not even the descriptor fits in.
+static bool must_wait(i64 e) { return would_wait(e) || e == -12 || (rt_os == 0 ? e == -105 || e == -109 : e == -55 || e == -40); }
 
 static void never_wait(i64 fd) {
     i64 fl = sys_call(25, 92, fd, 3, 0, 0, 0, 0);                            // fcntl(F_GETFL)
@@ -284,7 +306,8 @@ static i64 fds_take(Fds *f) {
     return fd;
 }
 static void fds_close(Fds *f) {
-    for (i64 i = 0; i < f->n; i++) sys_close(f->p[i]);
+    for (i64 i = 0; i < f->n; i++)
+        if (f->p[i] >= 0) sys_close(f->p[i]);
     f->n = 0;
 }
 
@@ -325,7 +348,7 @@ void peer_send(i64 i, const Msg *m, i64 fd, const u8 *p) {
     i64 all = (i64)sizeof *m + m->n, n = 0;
     if (q->fd >= 0 && !q->first) n = send_some(q->fd, (const u8 *)m, sizeof *m, p, m->n, fd);
     if (n == all) return has_gone(q, fd);
-    if (q->fd < 0 || (n < 0 && !would_wait(n))) { // nobody is there: peer_read will say so
+    if (q->fd < 0 || (n < 0 && !must_wait(n))) { // nobody is there: peer_read will say so
         if (fd >= 0) sys_close(fd);
         return;
     }
@@ -347,7 +370,7 @@ void peer_flush(i64 i) {
     for (Out *o; (o = q->first);) {
         i64 n = send_some(q->fd, o->b.p + o->at, o->b.n - o->at, 0, 0, o->at ? -1 : o->fd);
         if (n < 0) {
-            if (!would_wait(n)) { // peer_read will say so
+            if (!must_wait(n)) { // peer_read will say so
                 if (o->fd >= 0) sys_close(o->fd);
                 q->first = o->next;
                 if (!q->first) q->last = 0;
@@ -366,8 +389,9 @@ bool peer_read(i64 i) {
     if (!read_here && !(read_here = sys_mmap(READ_ONCE))) failc("out of memory");
     i64 got, fd, took = 0;
     bool was = rt_reserve(true);
-    while ((got = receive_some(q->fd, read_here, READ_ONCE, &fd)) > 0) {
-        if (fd >= 0) fds_add(&q->arrived, fd), took++;
+    while ((got = receive_some(q->fd, read_here, READ_ONCE, &fd)) > 0 || fd == LOST_FD) {
+        if (fd != NO_FD) fds_add(&q->arrived, fd), took++; // a lost one has its place, too, or the next message would get the descriptor of another one
+        if (got < 0) continue;
         if (q->at == q->in.n) q->at = q->in.n = 0;
         buf_add(&q->in, read_here, got);
         if (q->in.n - q->at >= 1 << 20) break; // the rest in the next turn
@@ -459,6 +483,7 @@ static bool fork_reader(i64 i, i64 main_fd) { // true in the reader
         worker_me = i;
         rt_held = others = 0;
         rt_others = memory_look;
+        workers_run(false); // the one before may have died in a route
         peers_make(1), peer_at(0, pair[1]);
         return true;
     }

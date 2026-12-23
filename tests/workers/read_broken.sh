@@ -72,8 +72,8 @@ try "what the others hold does not count" limited workers.c '    rt_held += othe
 '
 try "an answer that waits keeps the memory of its request" limited web.c '                rt_arena_end(arena), arena = -1;
 ' ''
-try "main never asks the others for room" asked workers.c 'if (ask && !giving) ask_others();' 'if (ask && !giving && worker_me) ask_others();'
-try "a reader never asks the others for room" main_gives workers.c 'if (ask && !giving) ask_others();' 'if (ask && !giving && !worker_me) ask_others();'
+try "main never asks the others for room" asked workers.c 'if (ask && !giving) ask_others(), count_all();' 'if (ask && !giving && worker_me) ask_others(), count_all();'
+try "a reader never asks the others for room" main_gives workers.c 'if (ask && !giving) ask_others(), count_all();' 'if (ask && !giving && !worker_me) ask_others(), count_all();'
 try "main does not hear that a reader needs memory" main_gives workers.c '    if (atomic_load_explicit(&words[worker_me].gave, memory_order_relaxed) < no) give();' '    if (worker_me) give();'
 try "a route that found no room goes to a reader again and again" limited webwork.h 'return r->large && rt_held + rt_limit_one > rt_limit;' 'return r->large && false;'
 try "requests take more than they use when the tables are full" streams_hold gc.c 'return store_shared && rt_held > rt_limit_grow;' 'return false;'

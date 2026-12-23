@@ -1383,6 +1383,7 @@ static void hash_slice(void) {
 }
 
 static void coro_enter(Coro *co) {
+    if (workers_n) workers_run(true);
     loop_saved.seen = rt_seen;
     loop_saved.pw_run = pw_run;
     loop_saved.try_top = rt_try_top;
@@ -1457,6 +1458,7 @@ static void coro_enter(Coro *co) {
     rt_arena_cur = loop_saved.arena;
     rt_arena_on = loop_saved.arena_on;
     rt_in_route = loop_saved.in_route;
+    if (workers_n) workers_run(false);
     rt_seen = loop_saved.seen;
     pw_run = loop_saved.pw_run;
 }
@@ -2941,6 +2943,7 @@ static void begin_route(void *x) {
 // Reads one request from the connection's bytes and answers it. Returns false if more bytes are needed.
 static i64 web_rec(Conn *c, Req *q, Route *r, const u8 *p, i64 end, i64 n, i64 clen, bool isch, Body *body, bool *close); // webplay.h
 static bool serve_one(Conn *c) {
+    if (workers_n) memory_next();
     const u8 *p = c->in.p + c->at;
     i64 n = c->in.n - c->at;
     if (c->served > 0 && n < 4) { // net/http waits for 4 bytes of a next request before it reads one

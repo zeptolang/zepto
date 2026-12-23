@@ -163,6 +163,17 @@ try "a long value stays when the new one only equals it" view.c 'return d->kind 
 try "a long value of a lost version is not given back" view.c 'if (v && *v >= l->since) commit_drop(v, *v);' '(void)v;'
 try "a long value of the row before goes with a lost version" view.c 'if (v && *v >= l->since) commit_drop(v, *v);' 'if (v) commit_drop(v, *v);'
 try "a long value is looked for in columns of numbers" view.c 'return t->how[c] == WORD || !is_shared(v)' 'return !t || !is_shared(v)'
+try "a second folder: its rows are read into the trees of the first one" table.c '        ids_free(&t->rows);
+    }
+    view_on = sharing = false;' '    }
+    view_on = sharing = false;'
+try "a second folder: the first one stays in the shared form" table.c '    view_on = sharing = false;' '    sharing = false;'
+try "the next row is looked for in the flat index" index.c '    if (UNLIKELY(view_on)) return vids_after(&x->tree, id);' ''
+try "a row that is given to the shared tables stays in the flat index" view.c '            ids_set(&t->rows, id, 0), ids_trim(&t->rows, id);
+        }
+    }' '            ids_trim(&t->rows, id);
+        }
+    }'
 try "the limit: a long value that goes does not count" view.c 'if (b && (k->deleted || !stays(c))) before += shared_size(b);' '(void)b;'
 seq "$n" | xargs -P "${JOBS:-3}" -n 1 sh "$here/tests/workers/view_broken.sh" "$zc" one "$t" > "$t/found"
 sort "$t/found"; [ $bad = 0 ] && [ "$(grep -c "^caught: " "$t/found")" = "$n" ] && echo "ALL $n CAUGHT" || { echo "SOME NOT CAUGHT"; exit 1; }

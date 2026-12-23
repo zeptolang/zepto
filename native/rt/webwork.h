@@ -27,7 +27,7 @@ static _Noreturn void web_not_here(bool room) {
     leave_route();
 }
 
-static bool always(void) { // in tests: every request that a reader may answer goes to one
+static bool always(void) { // in tests: every request that a reader may answer goes to one, also if others could not answer such a one
 #ifdef ZEPTO_RUNTIME_TESTS
     static i64 on;
     if (!on) on = env_(S("ZEPTO_TEST_PASS")) ? 1 : -1;
@@ -47,7 +47,7 @@ static bool elsewhere(Conn *c, Route *r, bool body) {
     bool reads = r && (r->d->reads & ROUTE_READS) && !body;
     if (worker_me) {
         // A route that has been left three times in a row goes to main at once, but for one try in 64
-        if (reads && !too_large(r) && (r->left < 3 || !(++r->skipped & 63))) return false;
+        if (reads && !too_large(r) && (r->left < 3 || !(++r->skipped & 63) || always())) return false;
         c->pass = 1, c->must = reads;
         return true;
     }
@@ -58,7 +58,7 @@ static bool elsewhere(Conn *c, Route *r, bool body) {
     }
     // main answers itself what is there when it has nothing else to do: that is cheaper than giving it away
     if (!reads || shutting || c->qhead || c->out.n || (turn_events < 2 && !always())) return false;
-    if (r->here) return r->here--, false;
+    if (r->here && !always()) return r->here--, false;
     if (too_large(r)) return false;
     i64 to = workers_reader();
     if (to) c->pass = 1 + to;

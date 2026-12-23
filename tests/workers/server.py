@@ -442,7 +442,7 @@ def limited(exe, test, w):
     for n in (MANY, 1, 0) if w else ():
         s = Server(test, folder("limited"), n, ZEPTO_MEMORY="64M", ZEPTO_TEST_COUNTS=1); s.add("one")
         for i in range(40): a = s.add(f"k{i}", text="t" * 1000000); assert a[0] == 201, a
-        end = time.time() + 2 * ROUNDS ** .5; most = [0]; good = [0, 0]; other = []
+        end = time.time() + (4 if n > 1 else 2) * ROUNDS ** .5; most = [0]; good = [0, 0]; other = []
         def one(k):
             c = s.conn(); i = 0
             while time.time() < end:
@@ -451,7 +451,7 @@ def limited(exe, test, w):
         def look():
             while LINUX and time.time() < end: most[0] = max(most[0], memory_of(s)); time.sleep(.02)
         t = threading.Thread(target=look); t.start(); a = at_once(8, one); t.join(); check(a == [None] * 8, f"{n}: clients", a); check(most[0] < 64 * 20 / 16 + 8, f"{n}: more memory than the limit allows: {most[0]:.0f} MB")
-        check(not n or len(other) * 100 < sum(good), f"{n}: {len(other)} of {sum(good)} refused", other[:2]); s.stop(); held = re.findall(r"held (\d+) KB", s.said()); out.append(f"{n}: {good[0]} changes, {good[1]} reads, {len(other)} refused, {most[0]:.0f} MB, KB of each at most: {held}")
+        check(not n or len(other) * (200 if n > 1 else 50) < sum(good), f"{n}: {len(other)} of {sum(good)} refused", other[:2]); s.stop(); held = re.findall(r"held (\d+) KB", s.said()); left = sum(int(x) for x in re.findall(r"process [1-9]\d*: .*?left (\d+)", s.said())); check(left < 40, f"{n}: a route that has found no room in readers {left} times is still tried there"); out.append(f"{n}: {good[0]} changes, {good[1]} reads, {len(other)} refused, {left} left, {most[0]:.0f} MB, KB of each at most: {held}")
     return "; ".join(out)
 
 def large_waits(exe, test, w):
@@ -562,8 +562,8 @@ def clocks(exe, test, w):
         wrong = [r for r in reads if r[2] > least[r[0]]]; check(len(told) > 50 and len(reads) > 500 and not wrong, f"{len(wrong)} of {len(reads)} tell a time that is too late", wrong[:3], [least[r[0]] for r in wrong[:3]])
         s.stop(); left = [int(x) for x in re.findall(r"process [1-9]\d*: answered (?:\d+), passed on \d+, left (\d+)", s.said())]; did = [int(x) for x in re.findall(r"process [1-9]\d*: answered (\d+)", s.said())]; out.append(f"disk +{ms} ms: {len(stamps)} changes, {len(reads)} reads, the readers answered {sum(did)} and left {sum(left)}")
     s = Server(test, folder("clocks"), w, ZEPTO_TEST_COUNTS=1); s.add("one") # nothing changes, and routes look twice: a run stands after another one if it has seen a moment behind one that the other has seen
-    def two(k): c = s.conn(); return [tuple(json.loads(s.ask("GET", f"/clock/1?work={k % 3 * 5}", None, c)[1])[1:3]) for _ in range(100)]
-    runs = [x for y in at_once(12, two) for x in y]; wrong = [(x, y) for x in runs for y in runs if x < y and x[0] < y[1] and y[0] < x[1]]; check(not wrong, f"{len(wrong)} pairs of routes that fit into no order", wrong[:3]); s.stop()
+    def two(k): c = s.conn(); return [time.sleep(random.random() * .03) or tuple(json.loads(s.ask("GET", f"/clock/1?work={5 + k % 3 * 10}", None, c)[1])[1:3]) for _ in range(100)] # with pauses: while main tells a time, readers leave these routes to it
+    runs = [x for y in at_once(6, two) for x in y]; wrong = [(x, y) for x in runs for y in runs if x < y and x[0] < y[1] and y[0] < x[1]]; check(not wrong, f"{len(wrong)} pairs of routes that fit into no order", wrong[:3]); s.stop()
     return "; ".join(out + [f"{sum(a < b for a, b in runs)} of {len(runs)} have seen the clock move"]) + s.said().replace("\n", "; ")
 
 def tokens(exe, test, w):

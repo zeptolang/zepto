@@ -974,12 +974,11 @@ static size_t main_asan_size;
 static void *main_asan_fake;
 #endif
 
-i64 now_ms_(void);
+i64 now_ms_(void), now_(void), wall_ms(void); // misc.c
 
-static i64 now_s(void) {
-    i64 now_(void);
-    return now_();
-}
+// The clock of the loop. With several processes it is not the one of the routes: that one says to the others what has been told (workers.h).
+static i64 loop_ms(void) { return workers_n ? wall_ms() : now_ms_(); }
+static i64 now_s(void) { return workers_n ? wall_ms() / 1000 : now_(); }
 
 static bool conn_alive(Conn *c, u64 gen) { return c && !c->closed && c->gen == gen; }
 
@@ -3432,7 +3431,7 @@ static bool flush_conn(Conn *c) {
             kev(e, c->fd, -1, 2), kev(e + 4, c->fd, -2, 2); // EV_DELETE
             sc(0, 363, poll_fd, (i64)e, 2, 0, 0, 0);
         }
-        c->linger = now_ms_() + 500, c->reading = false;
+        c->linger = loop_ms() + 500, c->reading = false;
         c->in = c->out = (Buf){0}, c->at = 0, c->body = 0; // many that wait must not take the memory from others
         count_in(c);
         return false;
@@ -3913,7 +3912,7 @@ static bool give_way(void) {
 static void accept_all(void) {
     static bool late;
     if (workers_n && !late && !workers_least()) { // all have been woken: who has fewer connections goes first
-        listen_poll(false), listen_again = now_ms_() + 1, late = true;
+        listen_poll(false), listen_again = loop_ms() + 1, late = true;
         return;
     }
     late = false;
@@ -3922,7 +3921,7 @@ static void accept_all(void) {
         if (fd == -EINTR_) continue;
         if (fd == -24 || fd == -23) { // EMFILE, ENFILE
             if (give_way()) continue;
-            listen_poll(false), listen_again = now_ms_() + 50;
+            listen_poll(false), listen_again = loop_ms() + 50;
         }
         if (fd < 0) return;
         conn_new(fd);
@@ -4138,7 +4137,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
         }
         // Compute earliest wakeup deadline across coroutines, every timers, lingering closes, SIGTERM, and queued answers
         i64 wait_ns = hash_first ? 0 : 1000000000LL;
-        i64 ms_now = now_ms_();
+        i64 ms_now = loop_ms();
         if (listen_again && listen_fd >= 0) {
             if (ms_now >= listen_again) listen_again = 0, listen_poll(true);
             else if (wait_ns > (listen_again - ms_now) * 1000000LL) wait_ns = (listen_again - ms_now) * 1000000LL;
@@ -4311,7 +4310,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
         static u64 made;
         if (rt_made() - made > 1 << 20) made = rt_made(), stack_clear();
         // Check idle/read/linger timeouts (disabled while a route coroutine or queued answer is pending)
-        i64 now = now_s(), ms = now_ms_();
+        i64 now = now_s(), ms = loop_ms();
         for (i64 i = nconns - 1; i >= 0; i--) {
             if (i >= nconns) continue;
             Conn *c = conns[i];

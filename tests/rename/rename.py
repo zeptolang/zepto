@@ -15,6 +15,7 @@ reduced to as few new names as possible.
 usage: rename.py PACKAGE WORKDIR [--seed N] [--minutes M] [--sets tests,own,models,services,visible,errors,zc] [--only WORD] [--part I/N]
                  [--names NAME,NAME | --names first: the names with the most meaning, each in every kind of every program;
                  --names long: names of up to 4,200 characters] [--release] [--trials N] [--join 0.6] [--known FINDS.json,...]
+                 [--old PACKAGE: what this older one runs rightly must not be refused]
                  [--hot 0.7: the share of the names that mean something to the front of the compiler] [--run: compare by running, always] [--off ROLE:NAME,...]
        rename.py PACKAGE WORKDIR --show PROGRAM OLD=NEW [OLD=NEW...]     one trial by hand: writes both programs, prints both results
 PACKAGE is an unpacked Zepto (bin/zepto, lib/zepto). Works on Linux (in the container) and on a Mac. The last line is RENAME OK or
@@ -356,7 +357,7 @@ def put_in(x, back):  # A's result with B's names
 class Trials:
     def __init__(self, r, seed, off):
         self.r, self.rand = r, random.Random(seed)
-        self.off = set(off); self.joins = 0.6; self.changers = {}; self.by_run = self.each = False; self.not_here = set()
+        self.off = set(off); self.joins = 0.6; self.changers = {}; self.by_run = self.each = False; self.not_here = set(); self.old = None
         self.hot, self.cold = list(names.hot()), list(names.cold())
         self.tried = collections.Counter(); self.refused = {}; self.finds = {}; self.count = collections.Counter(); self.per = collections.Counter()
 
@@ -525,6 +526,14 @@ class Trials:
             if len(small) == 1: (o, n), = small.items(); self.refused.setdefault((min(prog.roles[o]), n), (prog.name, o, text))
             if not any(n in text for n in small.values()) or e[0].get("line", 1) <= 0:
                 self.refused[("message does not name it", "+".join(small.values()))] = (prog.name, "+".join(f"{o}({'/'.join(sorted(prog.roles[o]))})={n}" for o, n in small.items()), text[:500])
+        if self.old and e:  # a right program that the older package builds and runs must not be refused now
+            new, self.r = self.r, self.old
+            try: was = self.trial(prog, small, {o: neutral[o] for o in small}, hows=["run"])
+            finally: self.r = new
+            key = "refused now " + " + ".join(sorted("/".join(sorted(prog.roles[o])) + ":" + n for o, n in small.items()))
+            if was is None and key not in self.finds:
+                self.count["finds"] += 1; self.finds[key] = {"times": 1, "program": prog.name, "names": small, "quiet": {o: neutral[o] for o in small}, "what": text}
+                print(f"FIND {key}\n    {prog.name}: {small}\n    {text[:500]}", flush=True)
         self.not_here.update((prog.name, o, n) for o, n in small.items())  # another function of that name may be allowed
         return small
 
@@ -566,12 +575,12 @@ def main():
         return False
     seed, minutes, trials = int(opt("--seed", "1")), float(opt("--minutes", "5")), int(opt("--trials", "1000000000"))
     sets, only, part = opt("--sets", "own,tests,models,services").split(","), opt("--only", ""), opt("--part", "0/1")
-    pool, off, release, show = opt("--names", ""), opt("--off", ""), flag("--release"), flag("--show"); join = float(opt("--join", "0.6")); known = opt("--known", ""); by_run = flag("--run"); share = float(opt("--hot", "0.7"))
+    pool, off, release, show = opt("--names", ""), opt("--off", ""), flag("--release"), flag("--show"); join = float(opt("--join", "0.6")); known = opt("--known", ""); old = opt("--old", ""); by_run = flag("--run"); share = float(opt("--hot", "0.7"))
     if len(a) < 2: sys.exit(__doc__)
     work = os.path.abspath(a[1]); os.makedirs(work, exist_ok=True); r = Runner(a[0], work, release)
     if show: only = a[2]; sets = "own,tests,models,services,visible".split(",")
     ps = [p for p in programs(sets) if only in p.name]; i, n = (int(x) for x in part.split("/")); ps = ps if show else ps[i::n]
-    scanner = os.environ.get("SCANNER", r.zc); good = []; T = Trials(r, seed, [x for x in off.split(",") if x]); T.joins = join; t0 = time.time()
+    scanner = os.environ.get("SCANNER", r.zc); good = []; T = Trials(r, seed, [x for x in off.split(",") if x]); T.joins = join; T.old = Runner(old, work + "/old") if old else None; t0 = time.time()
     if release: r.env.pop("ZEPTO_RT", None)
     for p in ps:
         try: p.scan(scanner, r.work + "/tmp")

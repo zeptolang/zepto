@@ -1,0 +1,7 @@
+# An own Response with parts of the built-in one, and redirect, which answers with a Response. 0.2.7 runs it.
+struct Response { body: str, status: int = 200, headers: {str: str} = {} }
+
+fn main() {
+    let r = redirect("/x")
+    print(r.status, r.headers, Response("a"))
+}

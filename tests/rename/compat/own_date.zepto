@@ -1,0 +1,9 @@
+# An own Date with the parts of the built-in one and a method that shows it in another way, and parse_date. 0.2.7 runs it.
+struct Date { year: int, month: int, day: int
+    fn str(self) -> str { return f"{self.day}.{self.month}.{self.year}" } }
+
+fn main() {
+    let d = parse_date("2026-02-03")
+    if d != none { print(d.year, d.month, d) }
+    print(parse_date("2026-02-30"), Date(2026, 1, 2))
+}

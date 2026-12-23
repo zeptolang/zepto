@@ -77,5 +77,6 @@ try "a route that found no room goes to a reader again and again" limited webwor
 try "main hears signals only after the fork" first_ones web.c '    sigs(); // before the fork: clients can already connect, and who does may also stop the service
     workers_start(beside_main);' '    workers_start(beside_main);
     if (!worker_me) sigs();'
+try "a read without memory for its answer loses the connection" large_waits web.c 'if (msg && !view_direct) fail(msg);' 'if (msg) fail(msg);'
 seq "$n" | xargs -P "${JOBS:-3}" -n 1 sh tests/workers/read_broken.sh "$zc" one "$t" > "$t/found"
 sort "$t/found"; [ $bad = 0 ] && [ "$(grep -c "^caught: " "$t/found")" = "$n" ] && echo "ALL $n CAUGHT" || { echo "SOME NOT CAUGHT"; exit 1; }

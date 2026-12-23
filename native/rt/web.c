@@ -1224,6 +1224,17 @@ static Answer *failed(Coro *co, Req *q, Str *msg) {
     return err;
 }
 
+// The answer to a route that has failed, and a line in the log.
+static Answer *failed_as(Coro *co, Req *q, Str *msg) {
+    rt_reserve(msg->len < LARGE);
+    TryFrame g;
+    Answer *err;
+    if (!rt_try_enter(&g)) err = failed(co, q, msg), rt_try_leave(&g);
+    else err = co->stream_begun ? 0 : plain_500;
+    rt_reserve(false);
+    return err;
+}
+
 static Answer *attempt_once(Coro *co, Route *r, Req *q) {
     volatile Answer *a = 0;
     TryFrame f;
@@ -1264,14 +1275,7 @@ static Answer *attempt_once(Coro *co, Route *r, Req *q) {
     rt_route_frame = saved;
     rt_trace_stop = saved_stop;
     if (rt_tx_undo) rt_tx_undo();
-    if (co->left) return 0;
-    rt_reserve(msg->len < LARGE);
-    TryFrame g;
-    Answer *err;
-    if (!rt_try_enter(&g)) err = failed(co, q, msg), rt_try_leave(&g);
-    else err = co->stream_begun ? 0 : plain_500;
-    rt_reserve(false);
-    return err;
+    return co->left ? 0 : failed_as(co, q, msg);
 }
 
 // --- passwords are hashed beside other requests (password.h) ---
@@ -2565,6 +2569,8 @@ static Answer *answer_lasts(Answer *was) {
     return a;
 }
 
+static void lasts(void *p) { *(Answer **)p = answer_lasts(*(Answer **)p); }
+
 static void route_over(Coro *co, Answer *a, i64 arena) {
     if (co->not_here || (shutting && stop_expired)) {
         rt_arena_on = false;
@@ -2588,7 +2594,8 @@ static void route_over(Coro *co, Answer *a, i64 arena) {
         Conn *c = co->conn;
         c->rec = co->rec;
         bool close = co->req_close || shutting;
-        if ((!rt_data_sync || a->wait <= last_synced) && !c->qhead) {
+        i64 wait = a->wait;
+        if ((!rt_data_sync || wait <= last_synced) && !c->qhead) {
             c->hold_at = c->out.n;
             respond_flags(c, co->req_head, co->req_http10, co->req_keep10, a, close);
             rt_arena_on = false;
@@ -2597,10 +2604,15 @@ static void route_over(Coro *co, Answer *a, i64 arena) {
         } else {
             if (view_on) {
                 rt_arena_on = false;
-                a = answer_lasts(a);
+                rt_route_trace = 0, rt_fail_status = 0;
+                Str *msg = tried(lasts, &a);
+                if (msg && !view_direct) fail(msg); // no memory for a copy, and nobody may say that nothing was changed
+                if (msg) a = failed_as(co, co->req, msg);
                 rt_arena_end(arena), arena = -1;
             }
-            queue_answer(c, a, a->wait, arena, co->req_head, co->req_http10, co->req_keep10, close, false, co->req_waits);
+            bool was = rt_reserve(view_on); // a few bytes
+            queue_answer(c, a, wait, arena, co->req_head, co->req_http10, co->req_keep10, close, false, co->req_waits);
+            rt_reserve(was);
             rt_arena_on = false;
             rt_arena_cur = -1;
         }

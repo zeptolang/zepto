@@ -454,6 +454,19 @@ def limited(exe, test, w):
         check(not n or len(other) * 100 < sum(good), f"{n}: {len(other)} of {sum(good)} refused", other[:2]); s.stop(); held = re.findall(r"held (\d+) KB", s.said()); out.append(f"{n}: {good[0]} changes, {good[1]} reads, {len(other)} refused, {most[0]:.0f} MB, KB of each at most: {held}")
     return "; ".join(out)
 
+def large_waits(exe, test, w):
+    """Large answers that wait for a slow disk while there is little memory: some are refused, but each request has an answer."""
+    out = []
+    for n in (MANY, 1) if w else ():
+        s = Server(test, folder("lw"), n, ZEPTO_MEMORY="64M", ZEPTO_TEST_SYNC_MS=200); at_once(30, lambda i: s.add(f"k{i}", text="t" * 1000000)); end = time.time() + 1.5
+        def one(k):
+            c = s.conn(); got = []
+            while time.time() < end: a = s.ask("POST", "/bump/1", {}, c) if k == 0 else s.ask("GET", f"/whole/{1 + k % 30}", None, c); got.append((k > 0, a[0], a[0] == 200 and k > 0 and a[1] != "t" * 1000000))
+            return got
+        a = at_once(50, one); check(all(isinstance(g, list) for g in a), f"{n}: each request has an answer", [g for g in a if not isinstance(g, list)][:2], sum(not isinstance(g, list) for g in a)); a = [x for g in a if isinstance(g, list) for x in g]
+        check({x[1] for x in a} <= {200, 500} and not any(x[2] for x in a) and sum(x[:2] == (True, 200) for x in a) > 20, f"{n}: the answers", {x[1] for x in a}, len(a)); check(s.ask("GET", "/len/2") == (200, "1000000"), f"{n}: it goes on"); s.stop(); out.append(f"{n}: {sum(x[1] == 200 for x in a)} answers, {sum(x[1] != 200 for x in a)} refused")
+    return "; ".join(out)
+
 def serve_twice(exe, test, w):
     """serve() again with another folder: new processes, that see what main has done in between."""
     cpu = "arm64" if platform.machine() in ("arm64", "aarch64") else "amd64"; two = f"{BOX}/twice"
@@ -564,7 +577,7 @@ try:
     cpu = "arm64" if platform.machine() in ("arm64", "aarch64") else "amd64"; exes = []
     for rt, name in ((RT, "service"), (RT_TEST, "service-test")):
         exes.append(f"{BOX}/{name}"); subprocess.run([ZC, "build", HERE + "/service.zepto", "-o", exes[-1], "--target", f"{'linux' if LINUX else 'darwin'}/{cpu}", "--rt", rt, "--tls", os.path.dirname(RT) + "/tls_arm64.elf"], check=True)
-    for f in (order, failing, once, twice, big_lines, piles, bell, gone, full, closed, mixed, rewritten, stopped, journal_killed, server_killed, in_turn, clocks, tokens, stop_slow, first_ones, limited, serve_twice, slow_holds, held, main_killed, template_killed, readers_killed):
+    for f in (order, failing, once, twice, big_lines, piles, bell, gone, full, closed, mixed, rewritten, stopped, journal_killed, server_killed, in_turn, clocks, tokens, stop_slow, first_ones, limited, large_waits, serve_twice, slow_holds, held, main_killed, template_killed, readers_killed):
         if ONLY and f.__name__ != ONLY: continue
         for w in (MANY, 0):
             t = time.time(); n = len(bad)

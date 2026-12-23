@@ -1,5 +1,5 @@
-# Texts and big integers that do not leave the function that makes them: a step on the module, between lower
-# (lower.zepto) and both code generators, so that every build does the same.
+# Texts, big integers, lists, maps and sets that do not leave the function that makes them: a step on the module,
+# between lower (lower.zepto) and both code generators, so that every build does the same.
 #
 # A place is a piece of the frame, for a text of at most 48 bytes or a big of at most 4 limbs. A call that makes a
 # value (strCat, bigMul, ...: esc_rules) becomes strCat_at(place, ...) of native/rt/escape.c, whose result lies in the
@@ -8,19 +8,27 @@
 # known), text_own or big_own moves it to the heap first. So a value that is kept now and then still gets a place.
 # A function that returns a value it made has one more parameter, `to`: the place in the frame of its caller, or 0.
 #
+# Lists, maps and sets change and have an identity: they are never copied, so one that could be kept anywhere, or that is
+# returned, gets no place. The head and the first 8 words of the elements (4 entries of a map) lie in the place; when it
+# grows, the elements move to the heap as before, and list_drop or map_drop gives them back before the first call
+# after which nobody reads the list any more (esc_ends). In a long function they would else live until it returns.
+#
 # What must hold, and what makes sure of it:
 #   1. No pointer into a frame is stored anywhere but in arrays of the same frame. esc_leaks lists every instruction that
 #      could; a function of the runtime keeps every argument unless esc_rules says otherwise.
-#   2. No value in a place is read after another one was written there. A place is only used again by an instruction
-#      after which no register holds an earlier value of it (esc_live); places are shared by the same rule.
+#   2. No value in a place is read after another one was written there, or after it was given back. A place is only used
+#      again by an instruction after which no register holds an earlier value of it (esc_live); places are shared by the
+#      same rule.
 #   3. A function with `to` never has an argument that lies in the place it gets.
 #   4. A function that catches errors has no places: its registers are read after a jump out of the middle of a call.
+#   5. A drop on a way on which no list was made does nothing: where there is such a way, the function begins by writing 0
+#      into the word `cap` of the place (blank in esc_ends).
 # When in doubt a value gets its block. ZEPTO_ESCAPE=0 switches the step off, ZEPTO_ESCAPE=check spoils every place
-# before it is used again and all of them at every return (tests/native/escape.zepto,
-# native/release_test/escplant.py and escrand.py).
+# before it is used again and all of them at every return (tests/native/escape.zepto and escape_lists.zepto,
+# native/release_test/escplant.py, escrand.py, escrand2.py, escmem.py; stress.py makes a runtime for them).
 
-# How the runtime treats its arguments. First the kind of the result: T a text, B a big (there is a variant with a
-# place), - anything else. Then one sign per argument: . only read, > may be the result, ] an array of texts that are
+# How the runtime treats its arguments. First the kind of the result: T a text, B a big, L a list, M a map or a
+# set (there is a variant with a place), - anything else. Then one sign per argument: . only read, > may be the result, ] an array of texts that are
 # only read, k kept. A function that is not here keeps all.
 let esc_rules_text = """
 strCat T.. | rt_cat T.. | strCatN T]. | strConcatN T]. | showInt T. | fmtInt T..... | fmtStr T..... | strSlice T...... | strSub T...
@@ -105,7 +113,7 @@ struct EscFn {
     kept: [bool] = []      # whether it ever is, if only on a way that ends in an error (keeps is 0 then): enough for a list or a map
     hard: [bool] = []      # a pointer into it is kept: nobody could move it
     back: [bool] = []      # it can be the result
-    may: [int] = []        # a caller gives one that lies in a frame: 1 a text, 2 a big, 3 both
+    may: [int] = []        # a caller gives one that lies in a frame: the kinds, added up (ESC_TEXT, ESC_BIG, ESC_LIST, ESC_MAP)
     kind: int = 0          # what it makes and returns
     to: bool = false       # it has the parameter `to`
     known: bool = false    # only called by name
@@ -228,7 +236,7 @@ fn esc_calls(f: Func, known: {str: int}, taken: {str}) -> EscFn {
     return s
 }
 
-# esc_read takes a function apart that has something to do with texts or bigs.
+# esc_read takes a function apart that has something to do with texts, bigs, lists or maps.
 fn esc_read(s: EscFn) {
     let n = sum([len(b.ins) for b in s.f.blocks])
     s.code = [0] * n
@@ -427,7 +435,7 @@ fn esc_type(t: Type) -> int {
     return if p.k == KStr or p.k == KHtml { ESC_TEXT } elif p.k == KBig { ESC_BIG } elif p.k == KList { ESC_LIST } elif p.k == KMap or p.k == KSet { ESC_MAP } elif p.k == KVar { ESC_TEXT | ESC_BIG | ESC_LIST | ESC_MAP } else { 0 }
 }
 
-# Whether parameter j can be a text or a big. (What is given for another one counts as kept.)
+# Whether parameter j can be a text, a big, a list or a map. (What is given for another one counts as kept.)
 fn esc_takes(s: EscFn, j: int) -> bool {
     return j < s.np and s.used and (not s.typed or s.f.texts[j] != 0)
 }
@@ -600,8 +608,9 @@ fn esc_solve(s: EscFn, fns: [EscFn]) {
 
 let ESC_HEADS = 0x555555555555555  # the lower bits of all objects of a word
 
+# An address inside of all objects of x, whether x points to their heads or into them.
 fn esc_inner(x: int) -> int {
-    return (x | x >> 1) & ESC_HEADS << 1 | (x & ESC_HEADS) << 1
+    return x & ESC_HEADS << 1 | (x & ESC_HEADS) << 1
 }
 
 # Word x of what register r points to, with what an array holds in the place of the array.
@@ -1066,6 +1075,7 @@ fn esc_slots(s: EscFn, alive: [[int]]) {
 struct EscEnds {
     after: {int: [int]} = {}   # the places (numbers in `slots`) that nobody reads after this instruction
     start: {int: [int]} = {}   # nor from the start of this block on, though the block before it had them for another way
+    blank: [bool] = []         # per place: a way leads to where it is given back on which nothing was made there, so it must say so from the first
 }
 
 fn esc_ends(s: EscFn, slots: [int]) -> EscEnds {
@@ -1164,6 +1174,36 @@ fn esc_ends(s: EscFn, slots: [int]) -> EscEnds {
             for p, x in enumerate(last[b]) {
                 if x and filled[b][p] and not first[y][p] and not (p in ends.start.get(y, [])) { ends.start[y] = ends.start.get(y, []) + [p] }
             }
+        }
+    }
+    # A store at the start of a function costs it the quick way out before its frame is made (early in selfnative/arm64.zepto).
+    let makes = [[false] * len(slots) for b in range(nb)]
+    for k, p in made.items() { makes[s.blk[k]][p] = true }
+    let sure = [[b > 0] * len(slots) for b in range(nb)]  # at the start of a block: every way leads here from where something is made there
+    new = true
+    while new {
+        new = false
+        for b in range(nb) {
+            for y in [s.yes[b], s.no[b]] {
+                if y < 0 { continue }
+                for p, x in enumerate(sure[b]) {
+                    if sure[y][p] and not x and not makes[b][p] {
+                        sure[y][p] = false
+                        new = true
+                    }
+                }
+            }
+        }
+    }
+    ends.blank = [false] * len(slots)
+    for b, ps in ends.start.items() {
+        for p in ps {
+            if not sure[b][p] { ends.blank[p] = true }
+        }
+    }
+    for k, ps in ends.after.items() {
+        for p in ps {
+            if not sure[s.blk[k]][p] and not any([m <= k and q == p and s.blk[m] == s.blk[k] for m, q in made.items()]) { ends.blank[p] = true }
         }
     }
     return ends
@@ -1295,7 +1335,9 @@ fn esc_rewrite(s: EscFn, fns: [EscFn], check: bool) {
     for at, b in enumerate(f.blocks) {
         out = []
         if at == 0 {
-            for w in lists { empty(b.ins[0], w) }
+            for p, w in enumerate(lists) {
+                if ends.blank[p] { empty(b.ins[0], w) } elif check { spoil(b.ins[0], w, ESC_WORDS[if drops[p] == "list_drop" { ESC_LIST } else { ESC_MAP }]) }
+            }
         }
         # Given back before the next call, not at once: the instructions between a call and the use of what it gave, or between a check
         # of an index and the load, stay together. And not before a call that ends the program or the function by an error.

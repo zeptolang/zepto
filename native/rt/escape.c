@@ -340,6 +340,7 @@ List *list_new_in(ListPlace *to, i64 len, i64 esz, int kind) {
         return l;
     }
     l->cap = esz == 8 ? PLACE_LIST : PLACE_LIST * 8;
-    for (i64 i = 0; i < need; i += 8) to->words[i / 8] = 0;
+    // All words, not only the first len: the collector would keep alive what earlier calls have left in the others.
+    for (int i = 0; i < PLACE_LIST; i += 4) to->words[i] = to->words[i + 1] = to->words[i + 2] = to->words[i + 3] = 0;
     return l;
 }

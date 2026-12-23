@@ -1603,6 +1603,8 @@ define available_externally hidden void @jproc_leave() #0 {
 17:                                               ; preds = %14, %6, %0
   ret void
 }
+;;@jproc_let_go
+declare hidden void @jproc_let_go() nounwind
 ;;@jproc_news
 declare hidden void @jproc_news() nounwind
 ;;@jproc_not_mine @P @sys_close

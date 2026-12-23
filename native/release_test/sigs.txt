@@ -202,6 +202,7 @@ jproc_fd	i64		nofree norecurse nosync nounwind willreturn memory(read, argmem: n
 jproc_forget	void		nofree norecurse nosync nounwind memory(readwrite, argmem: none, inaccessiblemem: none)
 jproc_go	void	i64	nounwind
 jproc_leave	void		nounwind
+jproc_let_go	void		nounwind
 jproc_news	void		nounwind
 jproc_not_mine	void		nounwind
 jproc_open	void	ptr,i64,i64,i64	nounwind

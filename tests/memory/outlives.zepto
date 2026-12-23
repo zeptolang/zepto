@@ -1,50 +1,116 @@
-# A map, a set or a list that is read out of a struct does not keep the rest of the struct in memory (run by outlives.py).
-struct Loaded {
-    index: {int: int}
-    names: {str}
-    ids: [int]
+# A map or a set that is read out of a struct does not keep the rest of the struct in memory, when nobody holds the struct
+# any more (run by outlives.py). A struct of its own for each case: one such place decides for the field in the whole program.
+struct Ints {
+    inside: {int: int}
     data: [int]
 }
 
-fn load() -> Loaded {
-    let data = [0] * 5000000
-    let index: {int: int} = {}
-    let names: {str} = set()
-    let ids: [int] = []
-    for i in range(10) {
-        index[i] = i * i
-        names.add(f"n{i}")
-        ids.append(i)
-        data[i] = i
-    }
-    return Loaded(index, names, ids, data)
+struct Words {
+    inside: {str}
+    data: [int]
 }
+
+struct Given {
+    inside: {int: int}
+    data: [int]
+}
+
+struct Dir {
+    inside: {str}
+    data: [int]
+}
+
+struct Grown {
+    inside: {int: int}
+    data: [int]
+}
+
+fn ints() -> {int: int} { return {i: i * i for i in range(10)} }
+
+fn words() -> {str} { return {f"n{i}" for i in range(10)} }
 
 fn use(n: int) -> int {
     let rest = [7] * 5000000
     return n + len(rest)
 }
 
+fn load_ints() -> Ints { return Ints(ints(), [1] * 5000000) }
+
 fn with_map() {
-    let index = load().index
+    let index = load_ints().inside
     print(use(len(index)))
     print(use(index[3]), index)
 }
 
+fn load_words() -> Words { return Words(words(), [1] * 5000000) }
+
 fn with_set() {
-    let names = load().names
+    let names = load_words().inside
     print(use(len(names)))
     print(use(1), names)
 }
 
-fn with_list() {
-    let ids = load().ids
-    print(use(len(ids)))
-    print(use(ids[3]), ids)
+# The struct is a parameter, and the caller does not need it any more.
+fn load_given() -> Given { return Given(ints(), [1] * 5000000) }
+
+fn given(d: Given) -> int {
+    let n = 0
+    for k, v in d.inside.items() {
+        if k > 7 { n += use(v) }
+    }
+    return n
+}
+
+fn load_dir() -> Dir { return Dir(words(), [1] * 1500000) }
+
+fn walk(d: Dir, depth: int) -> int {
+    if depth == 0 { return 1 }
+    let n = 0
+    for name in d.inside {
+        if name < "n2" { n += walk(load_dir(), depth - 1) }
+    }
+    return n
+}
+
+# What needs the memory is a list that grows.
+fn load_grown() -> Grown { return Grown(ints(), [1] * 5000000) }
+
+fn growing() -> int {
+    let rows: [int] = []
+    let index = load_grown().inside
+    for i in range(4000000) { rows.append(i) }
+    return len(rows) + len(index)
+}
+
+# The only call of a function that makes several maps: LLVM would write it into this one.
+struct Doc { ids: [int], names: {str}, inside: {str}, data: [int] }
+
+fn load_doc() -> Doc {
+    let data = [1] * 5000000
+    let ids: [int] = []
+    let names: {str} = set()
+    let inside: {str} = set()
+    for i in range(3) {
+        ids.append(i)
+        names.add(str(i))
+        inside.add(str(i))
+    }
+    return Doc(ids, inside, names, data)
+}
+
+fn once() {
+    let names = load_doc().inside
+    print(use(len(names)))
+    print(names)
 }
 
 fn main() {
-    with_map()
-    with_set()
-    with_list()
+    match args()[0] {
+        "map" => { with_map() }
+        "set" => { with_set() }
+        "given" => { print(given(load_given())) }
+        "once" => { once() }
+        "walk" => { print(walk(load_dir(), 8)) }
+        _ => { print(growing()) }
+    }
 }

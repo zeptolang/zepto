@@ -24,6 +24,10 @@ typedef __m128i V16;
 #define DUP16(c) _mm_set1_epi8((char)(c))
 #endif
 
+#ifdef ZEPTO_RT_VISIBLE // tests without core.c: host_init of test_map/host.h sets them. With 0 all above sp is a frame, and nothing in_stack
+__attribute__((weak)) u8 *rt_stack_lo, *rt_stack_hi;
+#endif
+
 // n <= 48 bytes; all are read before one is written
 static inline void move_bytes(u8 *d, const u8 *s, i64 n) {
     if (n >= 16) {
@@ -60,12 +64,10 @@ static inline Str *head(TextPlace *to, const u8 *p, i64 n) {
 
 // A text that may lie in a frame, for who keeps it.
 __attribute__((noinline)) static Str *to_heap(Str *s) {
-    if (s->len > PLACE_TEXT || !in_frame(s->p)) { // only its head is in the frame
-        Str *r = rt_alloc(sizeof(Str), SCAN);
-        r->len = s->len, r->p = s->p;
-        return r;
-    }
-    return str_new(s->p, s->len);
+    if (s->len <= PLACE_TEXT) return str_new(s->p, s->len); // a block without pointers, also if the bytes lie in the heap: a head would keep all of its source
+    Str *r = rt_alloc(sizeof(Str), SCAN); // only its head is in the frame
+    r->len = s->len, r->p = s->p;
+    return r;
 }
 Str *text_own(Str *s) { return in_frame(s) ? to_heap(s) : s; }
 
@@ -168,24 +170,25 @@ Str *fmtInt_at(TextPlace *to, i64 v, Str *pad, i64 flags, i64 width, i64 prec) {
     return head(to, p, end - p);
 }
 
-static inline Str *piece(TextPlace *to, Str *s, i64 a, i64 n) {
-    if (n == s->len) return text_move(to, s);
-    if (n <= 1) return str_new(s->p + a, n);
+// A piece of s. The bytes of nearly every text lie in the heap or in the program: then the piece is a head in its place and
+// nothing else. This path is in line in release programs (release/rt_inline.py), so what it calls is not static.
+__attribute__((noinline)) Str *piece_slow(TextPlace *to, Str *s, i64 a, i64 n) {
+    if (n == s->len) return text_move(to, s); // s itself: who keeps it needs no new head
     if (to) return in_frame(s->p) ? text_put(to, s->p + a, n) : head(to, s->p + a, n);
-    if (n <= PLACE_TEXT && in_frame(s->p)) return str_new(s->p + a, n);
-    return strSub(s, a, n);
+    return n <= 1 || in_frame(s->p) ? str_new(s->p + a, n) : strSub(s, a, n);
+}
+static inline Str *piece(TextPlace *to, Str *s, i64 a, i64 n) {
+    const u8 *p = s->p;
+    if (__builtin_expect(!to || in_stack(p) || n == s->len, 0)) return piece_slow(to, s, a, n);
+    return head(to, p + a, n);
 }
 Str *strSub_at(TextPlace *to, Str *s, i64 i, i64 n) { return piece(to, s, i, n); }
+__attribute__((noinline)) Str *slice_step_at(TextPlace *to, Str *s, i64 a, i64 ka, i64 b, i64 kb, i64 step) {
+    return text_move(to, strSlice(text_own(s), a, ka, b, kb, step));
+}
 Str *strSlice_at(TextPlace *to, Str *s, i64 a, i64 ka, i64 b, i64 kb, i64 step) {
-    if (step != 1) return text_move(to, strSlice(text_own(s), a, ka, b, kb, step));
-    i64 lo, hi;
-    if (ka != FROM_END && kb != FROM_END && (a | b) >= 0) { // the usual ones; an unused bound is 0
-        i64 n = s->len;
-        lo = ka == NO_BOUND ? 0 : a > n ? n : a;
-        hi = kb == NO_BOUND ? n : b > n ? n : b;
-    } else {
-        rt_bounds(s->len, a, ka, b, kb, 1, &lo, &hi);
-    }
+    if (__builtin_expect(step != 1, 0)) return slice_step_at(to, s, a, ka, b, kb, step);
+    i64 n = s->len, lo = bound1(n, a, ka, 0), hi = bound1(n, b, kb, n);
     return piece(to, s, lo, hi <= lo ? 0 : hi - lo);
 }
 static __attribute__((noinline)) Str *strip_slow(TextPlace *to, Str *s) { return text_move(to, str_strip(text_own(s))); }
@@ -324,23 +327,26 @@ Big *bigNeg_at(BigPlace *to, Big *a) {
 // back what it holds; selfgen/escape.zepto calls it where nobody needs the list any more, also if there was none: cap is 0 then.
 typedef struct ListPlace { List l; u64 words[PLACE_LIST]; } ListPlace;
 _Static_assert(sizeof(ListPlace) == 12 * 8, "ESC_WORDS of selfgen/escape.zepto");
-void list_drop(List *l) {
-    if (!l->cap) return;
+__attribute__((noinline)) void list_drop_full(List *l) {
     if (in_place(l)) place_left(l);
     else rt_free(l->data, l->cap * l->esz);
     l->cap = 0, l->data = 0;
 }
+void list_drop(List *l) { // in line in release programs
+    if (l->cap) list_drop_full(l);
+}
+__attribute__((noinline)) List *list_new_far(List *l, i64 len, i64 esz, int kind) { // not static: list_new_in is in line in release programs
+    l->cap = 0; // rt_alloc can fail or collect
+    l->len = len, l->esz = (int)esz, l->kind = kind;
+    l->data = rt_alloc((u64)(len * esz), kind), l->cap = len;
+    return l;
+}
 List *list_new_in(ListPlace *to, i64 len, i64 esz, int kind) {
     List *l = &to->l;
-    i64 need = len * esz;
-    l->len = len, l->esz = esz, l->kind = kind, l->data = to->words;
-    if (__builtin_expect(need > (i64)sizeof to->words, 0)) {
-        l->cap = 0; // rt_alloc can fail or collect
-        l->data = rt_alloc((u64)need, kind), l->cap = len;
-        return l;
-    }
+    if (__builtin_expect(len * esz > (i64)sizeof to->words, 0)) return list_new_far(l, len, esz, kind);
+    l->len = len, l->esz = (int)esz, l->kind = kind, l->data = to->words;
     l->cap = esz == 8 ? PLACE_LIST : PLACE_LIST * 8;
     // All words, not only the first len: the collector would keep alive what earlier calls have left in the others.
-    for (int i = 0; i < PLACE_LIST; i += 4) to->words[i] = to->words[i + 1] = to->words[i + 2] = to->words[i + 3] = 0;
+    __builtin_memset(to->words, 0, sizeof to->words);
     return l;
 }

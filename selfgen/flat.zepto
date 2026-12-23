@@ -478,6 +478,45 @@ fn flat_moves(z: FlatWork) -> int {
     return any_
 }
 
+# flat_short: is every register of class c only read in the block in which it was written before, and does none of the instructions in `takes`
+# and `also` (both in order) lie between the first and the last of these places? Most elements are like that.
+fn flat_short(s: OwnFn, c: int, takes: [int], also: [int]) -> bool {
+    let places: [(int, int, int)] = []  # an instruction, 0 for a register that it reads, 1 for one that it writes, the register
+    let p = s.head[c]
+    while p >= 0 {
+        let i = s.ins[s.at[p]]
+        let slot = s.slot[p]
+        if slot == OWN_DEF {
+            places.append((s.at[p], 1, i.dst))
+        } else {
+            places.append((s.at[p], 0, if slot == OWN_A { i.a } elif slot == OWN_B { i.b } elif slot == OWN_C { i.c } else { i.args[slot - OWN_ARG] }))
+        }
+        p = s.next[p]
+    }
+    places.sort()
+    let first = places[0].0
+    let last = places[-1].0
+    if last >= s.ends[own_block(s, first)] { return false }
+    let written: {int} = set()
+    for n, what, r in places {
+        if what == 1 {
+            written.add(r)
+        } elif r not in written {
+            return false
+        }
+    }
+    for l in [takes, also] {
+        let lo = 0
+        let hi = len(l)
+        while lo < hi {  # the first one behind `first`
+            let mid = (lo + hi) // 2
+            if l[mid] <= first { lo = mid + 1 } else { hi = mid }
+        }
+        if lo < len(l) and l[lo] < last { return false }
+    }
+    return true
+}
+
 # flat_held refuses the types of which function k reads an element after its list may have changed.
 fn flat_held(z: FlatWork, k: int, any_: int) {
     let f = z.fns[k]
@@ -506,13 +545,19 @@ fn flat_held(z: FlatWork, k: int, any_: int) {
             if bits != 0 { at[n] = bits }
         }
     }
+    let moving = sorted(at.items())
+    let taken: {int: [int]} = {}  # by type and where its elements point: the instructions after which these are no longer what they were
     for c, how in f.elems.items() {
         let tid = z.roles[(k << 32 | c) << 2 | FLAT_ELEM]
         if types >> tid & 1 == 0 { continue }
-        let takes: [int] = []
-        if how & FLAT_IN != 0 { takes.extend([n for n, bits in at.items() if bits >> tid & 1 == 1]) }
-        if how & FLAT_OUT != 0 { takes.extend([x.0 for x in f.pops if x.1 == tid]) }
-        if len(takes) == 0 and len(s.enters) == 0 or own_unread(z.o, s, [c], takes, OWN_TWICE) == 0 { continue }
+        if tid << 2 | how not in taken {
+            let l: [int] = []
+            if how & FLAT_IN != 0 { l.extend([n for n, bits in moving if bits >> tid & 1 == 1]) }
+            if how & FLAT_OUT != 0 { l.extend([x.0 for x in f.pops if x.1 == tid]) }
+            taken[tid << 2 | how] = sorted(l)
+        }
+        let takes = taken[tid << 2 | how]
+        if flat_short(s, c, takes, s.enters) or own_unread(z.o, s, [c], takes, OWN_TWICE) == 0 { continue }
         for n in takes + s.enters {
             if n in s.enters or own_unread(z.o, s, [c], [n], OWN_TWICE) != 0 {
                 flat_refuse(z, tid, "an element is read after its list may have changed", k, n)

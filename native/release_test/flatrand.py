@@ -4,6 +4,7 @@ and lists of it that grow, shrink, are sorted, reversed, given to functions, kep
 returned and given on. A part does at most a few of the things that make the rule refuse its type, so that many types are changed.
 usage: flatrand.py ZC [N] [SEED]      builds N programs (default 20) with the compiler ZC (its runtime: ZEPTO_RT) three times:
 ZEPTO_FLAT=0, all and check; output and exit status must be the same. ZEPTO=bin/zepto and RELEASE=1: --release instead.
+       flatrand.py --write DIR [N] [SEED]    only writes the programs, for same.py
 KEEP=DIR keeps the programs that differ, STOP=1 stops at the first. Exit status 1 if one differs, or if no type is changed."""
 import os, random, re, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -83,7 +84,7 @@ class Part:
 
     def bad(g, l):
         """Statements that the rule may have to refuse: something may move or be copied while an element is known by another name."""
-        r = g.r; k = r.randrange(20); p, q, i = g.name('p'), g.name('q'), g.name('i'); mix = lambda: ['    ' + x for _ in range(r.randrange(1, 3)) for x in g.safe(l, 1)]; some = f'if len({l}) > 0 {{'
+        r = g.r; k = r.randrange(26); p, q, i = g.name('p'), g.name('q'), g.name('i'); mix = lambda: ['    ' + x for _ in range(r.randrange(1, 3)) for x in g.safe(l, 1)]; some = f'if len({l}) > 0 {{'
         end = [f'    {g.change(p)}', f'    t += {g.use(p, True)}', '}']
         if k < 4: return [some, f'    let {p} = {g.element(l)}'] + mix() + end
         if k == 4: return [some, f'    let {p} = {l}.pop()'] + mix() + end
@@ -101,6 +102,10 @@ class Part:
         if k == 16: return [f'let {q}: {g.t}? = none', f'for {i} in range(len({l})) {{', f'    if {q} != none {{ t += {g.use(q)} }}', f'    {q} = {l}[{i}]', f'    if {i} < 5 {{ {l}.append({g.new()}) }}', '}']
         if k == 17: return [f'for {p} in {l} {{', f'    if len({l}) < 40 {{ {l}.insert(0, {g.new()}) }}', f'    t = (t + {g.use(p, True)}) % 1000003', '}']
         if k == 18: return [some, f'    let {q}: [{g.t}] = [{g.element(l)}]', f'    {l}.append({g.new()})', f'    {g.change(q + "[0]") if g.what != "pair" else "t += 1"}', f'    show(str({q}))', '}']
+        if k in (19, 20): g.want('both'); return [some, f'    t += both{g.k}({l}, {g.element(l)})', '}']  # an element as an argument, and the function moves the list
+        if k in (21, 22): g.want('grow'); return [some, f'    let {p} = {g.element(l)}', f'    grow{g.k}({l}, 9)'] + end
+        if k in (23, 24):  # read before the next one is loaded
+            return [some, f'    let {p} = {l}[0]', f'    for {i} in range({r.choice([3, 9])}) {{', f'        t = (t * 3 + {g.use(p)}) % 1000003', f'        {r.choice([f"{l}.append({g.new()})", f"{l}.insert(0, {g.new()})", f"{l}[0] = {g.new()}"])}', f'        {p} = {g.element(l)}', '    }'] + end
         return [f'{l} = [{p} for {p} in {l} if {g.use(p)} % 3 != 0]']
 
     def text(g):
@@ -118,6 +123,9 @@ class Part:
             if g.what == 'list': add(f'fn use{k}(x: {g.t}) -> int {{', '    let t = 0', '    for q in x { t += q.v + len(q.w) }', '    return t', '}')
             else: add(f'fn use{k}(x: {g.t}) -> int {{ return {whole} }}')
         if 'at' in g.used: add(f'fn at{k}(ps: [{g.t}], i: int) -> {g.t} {{ return ps[i] }}')
+        if 'both' in g.used:
+            g.want('grow'); x = r.choice([f'ps.append({g.new()})', f'ps.insert(0, {g.new()})', f'ps[0] = {g.new()}', f'grow{k}(ps, 9)', 'ps.reverse()'])
+            add(f'fn both{k}(ps: [{g.t}], x: {g.t}) -> int {{', n, f'    if n < 60 {{ {x} }}', f'    return {whole}', '}')
         if 'grow' in g.used: add(f'fn grow{k}(ps: [{g.t}], more: int) {{', '    for n in range(more) { ps.append(' + g.new() + ') }', '}')
         if 'take' in g.used: add(f'fn take{k}(ps: [{g.t}]) -> int {{', '    let t = 0', f'    let x = ps.pop()', f'    t += {whole}', '    return t', '}')
         if 'back' in g.used: add(f'fn back{k}(ps: [{g.t}]) -> {g.t} {{', '    if len(ps) > 2 { return ps[1] }', n, f'    ps.append({g.new()})', '    return ps[-1]', '}')
@@ -154,6 +162,10 @@ def one(j):
 
 if __name__ == '__main__':
     if len(sys.argv) < 2: sys.exit(__doc__)
+    if sys.argv[1] == '--write':
+        os.makedirs(sys.argv[2], exist_ok=True); n, seed = (sys.argv[3:] + ['20', '1'][len(sys.argv) - 3:])[:2]
+        for k in range(int(n)): open(f'{sys.argv[2]}/flat-{seed}-{k}.zepto', 'w').write(program(random.Random(f'{seed}-{k}')))
+        sys.exit()
     zc = os.path.abspath(sys.argv[1]); count = int(sys.argv[2]) if len(sys.argv) > 2 else 20; seed = sys.argv[3] if len(sys.argv) > 3 else '1'
     tally = {}; keep = os.environ.get('KEEP'); flat = seen = 0
     with tempfile.TemporaryDirectory() as dir, ThreadPoolExecutor(int(os.environ.get('JOBS', '2'))) as ex:

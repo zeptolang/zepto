@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Do the tests notice a list whose elements lie side by side although the program can tell? Plants mistakes in a copy of the compiler, one at
 a time (selfgen/flat.zepto and what it asks owned.zepto), and expects that tests/native/flat.zepto or flat_reader.zepto prints something else
-with each, or that flatcases.py's table is broken. RANDOM=N: says whether N random programs of flatrand.py would have noticed, too.
+with each, or that flatcases.py's table is broken. PROGRAMS=N: says whether N random programs of flatrand.py would have noticed, too.
 usage: flatplant.py ZC [NAME...]      ZC builds the compilers (its runtime: ZEPTO_RT). Exit status 1 if a mistake is not found."""
 import os, re, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 here = os.path.dirname(os.path.abspath(__file__)); root = os.path.dirname(os.path.dirname(here)); sys.path.insert(0, here)
 import flatcases
-RANDOM = os.environ.get('RANDOM', '')
+PROGRAMS = os.environ.get('PROGRAMS', '')
 F, O = 'flat', 'owned'
 PLANTS = {
     'append moves nothing': [(F, 'if i.sym == "list_push" { "put" } else { "call" }, n, true)', 'if i.sym == "list_push" { "put" } else { "call" }, n, i.sym != "list_push")')],
@@ -19,11 +19,14 @@ PLANTS = {
     'a function value moves nothing': [(F, 'at[n] = any_', 'at[n] = 0')],
     'a function that calls a function value moves nothing': [(F, 'callers.extend(list(o.wild))', '')],
     'an element is never read later': [(F, 'or own_unread(z.o, s, [c], takes, OWN_TWICE) == 0 { continue }', 'or true { continue }')],
+    'an element comes from the same round of the loop': [(F, '} elif r not in written {', '} elif false {')],
+    'nothing moves within a block': [(F, 'if lo < len(l) and l[lo] < last { return false }', '')],
+    'what is read last does not count': [(F, 'if lo < len(l) and l[lo] < last { return false }', 'if lo < len(l) and l[lo] + 1 < last { return false }')],
     'a parameter is no element': [(F, '        flat_give(z, to, z.o.m.funcs[to].params[j], FLAT_ELEM, tid, how, 0)\n', '')],
     'a parameter is not live before its first use': [(O, 'if k < 0 { left |= live[0] }', '')],
     'a result is no element': [(F, 'if to != -1 { flat_give(z, x.0, to, FLAT_ELEM, tid, how, x.1) }', '')],
     'what was taken out may be given back': [(F, 'if how & FLAT_OUT != 0 { return', 'if false { return')],
-    'what was taken out lives for ever': [(F, 'if how & FLAT_OUT != 0 { takes.extend([x.0 for x in f.pops if x.1 == tid]) }', '')],
+    'what was taken out lives for ever': [(F, 'if how & FLAT_OUT != 0 { l.extend([x.0 for x in f.pops if x.1 == tid]) }', '')],
     'a field, a list or a function value keeps nothing': [(F, '        if flat_role(z, x.0, own_fn(o, x.0).ins[x.1].a, FLAT_DATA) != x.2 { flat_refuse(z, x.2, x.3, x.0, x.1) }', '        if false { return }')],
     'a global variable keeps nothing': [(F, 'if i.op == "storeg" { "a global variable keeps an element" }', 'if i.op == "storeg" { "" }')],
     'a function value may get an element': [(F, 'return "a function value gets an element"', 'return ""')],
@@ -74,8 +77,8 @@ def one(j):
         q = subprocess.run([sys.executable, here + '/flatcases.py', '--say', d + '/zc', program], capture_output=True, text=True)
         if q.returncode: found.append(f'{program}, the table: {len(q.stdout.splitlines())}')
     what = 'found by ' + '; '.join(found) if found else 'NOT FOUND'
-    if RANDOM:
-        q = subprocess.run([sys.executable, f'{here}/flatrand.py', d + '/zc', RANDOM, 'plant'], capture_output=True, text=True, env={**os.environ, 'JOBS': '1', 'STOP': '1'})
+    if PROGRAMS:
+        q = subprocess.run([sys.executable, f'{here}/flatrand.py', d + '/zc', PROGRAMS, 'plant'], capture_output=True, text=True, env={**os.environ, 'JOBS': '1', 'STOP': '1'})
         what += '; random: ' + ('found' if 'DIFFERS' in q.stdout else 'not found, ' + q.stdout.strip()[-60:])
     shutil.rmtree(d)
     return name, what

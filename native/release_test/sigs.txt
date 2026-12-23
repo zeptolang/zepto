@@ -213,6 +213,7 @@ list_copy	ptr	ptr	nounwind
 list_cut	void	ptr,i64	nofree norecurse nosync nounwind willreturn memory(argmem: write)
 list_dir	ptr	ptr	nounwind
 list_drop	void	ptr	nounwind
+list_drop_full	void	ptr	nounwind
 list_extend	void	ptr,ptr	nounwind
 list_first_room	void	ptr,i64,i64	nounwind
 list_for	ptr	i64,i64,i32,i64	nounwind
@@ -221,6 +222,7 @@ list_insert	void	ptr,i64,i64	nounwind
 list_more	void	ptr,i64,i64	nounwind
 list_new	ptr	i64,i64,i32	nounwind
 list_new_at	void	ptr,i64,i64,i32	nounwind
+list_new_far	ptr	ptr,i64,i64,i32	nounwind
 list_new_in	ptr	ptr,i64,i64,i32	nounwind
 list_pop	i64	ptr	nounwind
 list_popAt	i64	ptr,i64	nounwind
@@ -239,6 +241,7 @@ map_at_fail	void	ptr,i64	noreturn nounwind
 map_clear	void	ptr	nounwind
 map_copy	ptr	ptr	nounwind
 map_drop	void	ptr	nounwind
+map_drop_full	void	ptr	nounwind
 map_find	ptr	ptr,i64	nounwind
 map_find_other	ptr	ptr,i64	nounwind
 map_find_str	ptr	ptr,i64	nounwind
@@ -249,6 +252,7 @@ map_key	i64	ptr,i64	nofree norecurse nosync nounwind willreturn memory(read, ina
 map_keys	ptr	ptr	nounwind
 map_new	ptr	ptr,i64,i64	nounwind
 map_new_at	ptr	ptr,ptr,i64,i64	nounwind
+map_new_rare	ptr	ptr,ptr,i64,i64	nounwind
 map_next	i64	ptr,i64,i64	nounwind
 map_next_live	i64	ptr,i64	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 map_pack	void	ptr,ptr	nounwind
@@ -321,6 +325,7 @@ parts_of	ptr	ptr,i64,ptr	nounwind
 parts_ready	void	ptr,i64,i64	nounwind
 parts_roots	void	ptr	nounwind
 parts_share	ptr	ptr,ptr	nounwind
+piece_slow	ptr	ptr,ptr,i64,i64	nounwind
 play_again	i1		nounwind
 play_next	void	ptr	nounwind
 play_ready	i1	i64	nofree norecurse nosync nounwind willreturn memory(read, inaccessiblemem: none)
@@ -539,6 +544,7 @@ showInt_at	ptr	ptr,i64	nounwind
 sleep_	void	double	nounwind
 slice_cut	ptr	ptr,i64,i64	nounwind
 slice_step	ptr	ptr,i64,i64,i64,i64,i64	nounwind
+slice_step_at	ptr	ptr,ptr,i64,i64,i64,i64,i64	nounwind
 sortByKeys	void	ptr,ptr,ptr,i64	nounwind
 sortList	void	ptr,ptr,i64	nounwind
 sort_by_cols	i1	ptr,ptr,ptr,i64	nounwind

@@ -19,6 +19,7 @@ PROGRAMS = {
     "a map is cleared": f"    let q = {{i: {BIG} for i in range(4)}}\n    q.clear()\n{AFTER}, len(q))",
     "a map with keys of text is cleared": f"    let q = {{str(i): {BIG} for i in range(4)}}\n    q.clear()\n{AFTER}, len(q))",
     "a map is not needed any more": f"    let q = {{str(i): {BIG} for i in range(4)}}\n    print(len(q))\n{AFTER})",
+    "one character of a long text": "\n".join(f"    let c{i} = (str({i} + len(args())) * 6000000)[:1]" for i in range(8)) + f"\n    print(c0 + c1 + c2 + c3 + c4 + c5 + c6 + c7)\n{AFTER})",
 }
 bad = 0
 with tempfile.TemporaryDirectory() as d:
@@ -29,7 +30,7 @@ with tempfile.TemporaryDirectory() as d:
             b = subprocess.run([ZC, "build", f"{d}/p.zepto", "-o", f"{d}/p{mode}"], env={**os.environ, "ZEPTO_ESCAPE": mode, "ZEPTO_RT": RT}, capture_output=True, text=True)
             if b.returncode: sys.exit(f"{name}: {b.stderr}")
             subprocess.run([ZC, "emit-ir", f"{d}/p.zepto", "-o", f"{d}/p.ir"], env={**os.environ, "ZEPTO_ESCAPE": mode, "ZEPTO_RT": RT}, check=True)
-            if any(w in open(f"{d}/p.ir").read() for w in (" list_new_in ", " map_new_at ")) != (mode == "1"): sys.exit(f"{name}: nothing to compare, the list or the map has no place with this compiler")
+            if any(w in open(f"{d}/p.ir").read() for w in (" list_new_in ", " map_new_at ", " strSlice_at ")) != (mode == "1"): sys.exit(f"{name}: nothing to compare, nothing has a place with this compiler")
             r = subprocess.run([f"{d}/p{mode}"], env={**os.environ, "ZEPTO_GC_STATS": "1"}, capture_output=True, text=True, timeout=60)
             out.append(r.stdout); alive.append(int(re.search(r"(\d+) bytes alive at most", r.stderr)[1]) / 1e6)
         ok = out[0] == out[1] and alive[1] <= alive[0] + 6

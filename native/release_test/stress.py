@@ -32,8 +32,8 @@ void *rt_alloc(u64 size, int kind) {
         # what rt_free gives back
         ("        if (off || a->lsize[pg] != size) return;\n", "        if (off || a->lsize[pg] != size) return;\n        memset(p, 0xDD, size);\n"))
     # a place that is given back though nothing was made in it (ZEPTO_ESCAPE=check spoils it at the start)
-    change("escape.c", ("void list_drop(List *l) {\n", 'void list_drop(List *l) {\n    if (l->cap < 0) failc("list_drop: nothing was made here");\n'))
-    change("map.c", ("void map_drop(Map *m) {\n", 'void map_drop(Map *m) {\n    if (m->cap & (m->cap - 1)) failc("map_drop: nothing was made here");\n'))
+    change("escape.c", ("void list_drop_full(List *l) {\n", 'void list_drop_full(List *l) {\n    if (l->cap < 0) failc("list_drop: nothing was made here");\n'))
+    change("map.c", ("void map_drop_full(Map *m) {\n", 'void map_drop_full(Map *m) {\n    if (m->cap & (m->cap - 1)) failc("map_drop: nothing was made here");\n'))
     change("rt.h", ("if (size >= 128) rt_free_block(p, size);", "if (size >= 16) rt_free_block(p, size);"))
     s = open(f"{d}/store.c").read(); open(f"{d}/store.c", "w").write("#define STORE_POISON\n" + s)
     out = os.path.abspath(sys.argv[1])

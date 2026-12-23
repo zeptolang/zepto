@@ -536,20 +536,24 @@ NOINLINE void map_drop_blocks(Map *m) {
     if (m->cap > 4) rt_free(coded(m) ? m->es - m->cap : m->es, room_bytes(m, m->cap));
 }
 // The first four entries lie in the place, and they move away or go: the collector reads the stack, which must keep nothing of them alive.
+// (Entries of a block in the heap right behind their head would be cleared too, if in_frame said yes for it: they are copied or given up already.)
 static void room_left(Map *m) {
     u64 *w = ((MapPlace *)m)->words;
     if (m->es != (coded(m) ? w + 4 : w) || !in_frame(m)) return;
     for (i64 i = 0, n = room_bytes(m, 4) / 8; i < n; i += 4) w[i] = w[i + 1] = w[i + 2] = w[i + 3] = 0; // (nor more: map_copy makes such blocks)
 }
 // Gives back what a map in the frame holds (cap is 0 if there is none), and the stack keeps nothing of it alive.
-void map_drop(Map *m) {
-    if (!m->cap) return;
+__attribute__((noinline)) void map_drop_full(Map *m) {
     if (UNLIKELY(m->cap > 4)) map_drop_blocks(m);
     if (m->cap == 4 && !(m->kkind & m->vkind & ATOMIC)) room_left(m);
     m->cap = 0, m->es = 0, m->idx = 0, m->dead = 0;
 }
+void map_drop(Map *m) { // in line in release programs: most small maps stay empty
+    if (m->cap) map_drop_full(m);
+}
 static const u8 HOW[16] = {[K_INT] = WORD + 1, [K_BOOL] = WORD + 1, [K_ENUM] = WORD + 1, [K_STR] = STR + 1}; // 0: how_of says it
-NOINLINE Map *map_new_rare(MapPlace *to, Desc *kd, i64 kkind, i64 vkind) {
+__attribute__((noinline)) Map *map_new_rare( // not static: map_new_at is in line in release programs
+    MapPlace *to, Desc *kd, i64 kkind, i64 vkind) {
     if (!seed[1]) make_seed();
     Map *m = &to->m;
     memset(m, 0, sizeof *m);
@@ -560,8 +564,10 @@ Map *map_new_at(MapPlace *to, Desc *kd, i64 kkind, i64 vkind) { // often one for
     int how = (u64)kd->kind < sizeof HOW ? HOW[kd->kind] : 0;
     if (UNLIKELY(!seed[1] || !how)) return map_new_rare(to, kd, kkind, vkind);
     Map *m = &to->m;
-    m->count = 0, m->n = m->cap = 0, m->es = to->words, m->idx = 0, m->dead = 0, m->kd = kd, m->tags = 0; // memset would be a call
-    ((u64 *)m)[6] = (u64)(how - 1) << 32 | (u64)kkind << 48 | (u64)vkind << 56; // isize, how, pair, kkind, vkind
+    __builtin_memset(m, 0, 16), m->es = to->words; // count, n, cap; for all of the head it would be a call, and 8 stores make vectors, which
+    __builtin_memset(&m->idx, 0, 16), m->kd = kd, m->tags = 0; // release/rt_inline.py leaves out; idx, dead
+    typedef u64 __attribute__((may_alias)) Word;
+    ((Word *)m)[6] = (u64)(how - 1) << 32 | (u64)kkind << 48 | (u64)vkind << 56; // isize, how, pair, kkind, vkind
     return m;
 }
 _Static_assert(offsetof(Map, isize) == 48 && offsetof(Map, how) == 52 && offsetof(Map, pair) == 53 && offsetof(Map, kkind) == 54 && offsetof(Map, vkind) == 55, "map_new_at");

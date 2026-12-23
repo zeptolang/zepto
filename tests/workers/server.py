@@ -513,6 +513,18 @@ def asked(exe, test, w):
     check(sorted(slowest)[1] < .8, "readers that have nothing to do give back at once, and not after a second", slowest)
     return f"{out} MB held at most, the slowest change took {', '.join(f'{x:.2f}' for x in slowest)} s"
 
+def large_bodies(exe, test, w):
+    """A request of 5 MB beside readers that keep what their routes have left behind. Main asks them for more several times while it comes, for a larger piece each time."""
+    if w < 2: return ""
+    s = Server(test, folder("bodies"), MANY, ZEPTO_MEMORY="64M", ZEPTO_TEST_KEEP=1); s.add("one"); a = [s.add(f"k{k}", text="t" * 500000) for k in range(28)]; check(all_ok(a), "the rows", a[:1]); cs = [s.conn() for _ in range(4 * MANY)]; no = []
+    for i in range(20):
+        a = at_once(len(cs), lambda k: s.ask("GET", "/heap/1?mb=6", None, cs[k])[0]); check(set(a) == {200}, f"{i}: the reads", a)
+        try: a = s.ask("POST", "/items", {"key": f"x{i}", "text": "t" * 5000000}, cs[0])
+        except OSError as e: a = (0, str(e)); cs[0] = s.conn() # refused in the middle of it
+        if a[0] == 201: s.ask("POST", f"/gone/{a[1]}", {}, cs[0])
+        else: no.append(a)
+    s.stop(); check(not no, f"{len(no)} of 20 refused", no[:1]); return "20 of 5 MB"
+
 def main_gives(exe, test, w):
     """What a route of main has left behind is there for the routes of readers: none of them has to be left to main."""
     if not w: return ""
@@ -710,15 +722,16 @@ def rows_with_maps(exe, test, w):
         out.append(f"{n}: {len(got[False])} reads, {len(got[True])} changes")
     return "; ".join(out)
 
-def robbed(exe, test, w):
-    """The same, and main is slow to take the room that the others have made for it, so a reader often is faster. Then main says what it wants, and gets it."""
+def asks_again(exe, test, w):
+    """Changes beside many short routes that need 2 MB each: a reader that has given back what it could holds the memory of the next route at once. Main asks again
+    when that has ended, so nearly no change is refused, and none if there is one process."""
     if w < 2: return
-    s = Server(test, folder("robbed"), w, ZEPTO_MEMORY="64M", ZEPTO_TEST_LATE=1, ZEPTO_TEST_COUNTS=1, ZEPTO_TEST_POS=1); a = [s.ask("POST", f"/docs?name=d{i}&n=2000", {}) for i in range(40)] + [s.add(f"k{i}", text="t" * 1000000) for i in range(40)]; check(all_ok(a), "the rows", a[-1]); end = time.time() + 2 * ROUNDS ** .5; changes = []; reads = []
+    s = Server(test, folder("again"), w, ZEPTO_MEMORY="64M", ZEPTO_TEST_POS=1); a = [s.ask("POST", f"/docs?name=d{i}&n=2000", {}) for i in range(40)] + [s.add(f"k{i}", text="t" * 1000000) for i in range(40)]; check(all_ok(a), "the rows", a[-1]); end = time.time() + 2 * ROUNDS ** .5; changes = []; reads = []
     def one(k):
         c = s.conn(); i = k
-        while time.time() < end: i += 2; changes.append(s.ask("POST", f"/text/{i % 40 + 1}?size={900000 + i}", {}, c)) if k < 2 else reads.append(by(s, "GET", "/docs", c))
-    a = at_once(8, one); check(a == [None] * 8, "clients", [x for x in a if x][:1]); s.stop(); no = [x for x in changes if x[0] != 200]; n = int(re.search(r"robbed (\d+) times", s.said())[1]); share = sum(x[1] > 0 for x in reads) * 100 // len(reads)
-    check(n > 3 and len(no) <= 1 + len(changes) / 200, f"{len(no)} of {len(changes)} changes refused, main was robbed {n} times", no[:1]); return f"{len(changes)} changes, robbed {n} times, readers answered {share}% of {len(reads)} reads"
+        while time.time() < end: i += 2; changes.append(s.ask("POST", f"/text/{i % 40 + 1}?size={900000 + i}", {}, c)) if k < 2 else reads.append(by(s, "GET", "/heap/1?mb=2", c))
+    a = at_once(14, one); check(a == [None] * 14, "clients", [x for x in a if x][:1]); s.stop(); no = [x for x in changes if x[0] != 200]; share = sum(x[1] > 0 for x in reads) * 100 // len(reads)
+    check(len(changes) > 50 and share > 50 and len(no) <= 1 + len(changes) / 200, f"{len(no)} of {len(changes)} changes refused, readers answered {share}% of {len(reads)} reads", no[:1]); return f"{len(changes)} changes, {len(no)} refused, readers answered {share}% of {len(reads)} reads"
 
 def recording_stops(exe, test, w):
     """A recording whose file is full while the program starts: it stops, and the program goes on. Were there readers from here on, they would look at tables that nobody shares."""
@@ -733,13 +746,14 @@ def recording_stops(exe, test, w):
     check({k[1] > 0 for k in seen if k[0]} == {False, True}, "it has stopped before the data was opened, and later", seen); return str(seen)
 
 def together(exe, test, w):
-    """Routes in several processes that hold a large block each, begun one after the other: all together stay within the limit, not each one for itself."""
+    """Routes in several processes that hold a large block each, begun one after the other: all together stay within the limit, not each one for itself. (In main a
+    route that reads may take most of the eighth above it, as without the switch.)"""
     if w < 2: return
     s = Server(test, folder("together"), w, ZEPTO_MEMORY="128M"); s.add("one"); a = [s.add(f"k{i}", text="t" * 1000000) for i in range(75)]; check(all_ok(a), "the rows", a[-1]); before = memory_of(s); work = work_for(s, 1000); done = threading.Event(); most = [0]
     def look():
         while not done.is_set(): most[0] = max(most[0], memory_of(s)); time.sleep(.02)
     t = threading.Thread(target=look); t.start(); a = at_once(w, lambda k: time.sleep(.12 * k) or s.ask("GET", f"/block?mb=30&work={work}")[0]); done.set(); t.join(); s.stop()
-    check(most[0] < 128 + 12 and 200 in a and set(a) <= {200, 500}, f"at most {most[0]:.0f} MB, and the limit is 128 MB", a); return f"{before:.0f} MB before, {most[0]:.0f} at most, {a.count(200)} of {w} answered"
+    check(most[0] < 128 + 16 + 6 and 200 in a and set(a) <= {200, 500}, f"at most {most[0]:.0f} MB, and the limit is 128 MB", a); return f"{before:.0f} MB before, {most[0]:.0f} at most, {a.count(200)} of {w} answered"
 
 def short_once(exe, test, w):
     """Requests of a route for which there was no memory: after one of them the readers go on with this route, after many a moment later."""
@@ -920,7 +934,7 @@ try:
     cpu = "arm64" if platform.machine() in ("arm64", "aarch64") else "amd64"; exes = []
     for rt, name in ((RT, "service"), (RT_TEST, "service-test")):
         exes.append(f"{BOX}/{name}"); subprocess.run([ZC, "build", HERE + "/service.zepto", "-o", exes[-1], "--target", f"{'linux' if LINUX else 'darwin'}/{cpu}", "--rt", rt, "--tls", os.path.dirname(RT) + "/tls_arm64.elf"], check=True)
-    for f in (order, failing, once, twice, big_lines, piles, bell, gone, full, closed, mixed, no_line, rewritten, stopped, journal_killed, server_killed, in_turn, full_pipe, few_files, clocks, tokens, settings, recording_stops, rows_with_maps, robbed, together, short_once, main_is_free, refused_changes, stands_still, reader_writes, main_hears_nothing, days, logged, large_heads, stop_slow, stop_behind, template_first, first_ones, limited, starved, asked, main_gives, emptied, streams_hold, large_waits, serve_twice, slow_holds, held, main_killed, template_killed, readers_killed):
+    for f in (order, failing, once, twice, big_lines, piles, bell, gone, full, closed, mixed, no_line, rewritten, stopped, journal_killed, server_killed, in_turn, full_pipe, few_files, clocks, tokens, settings, recording_stops, rows_with_maps, asks_again, large_bodies, together, short_once, main_is_free, refused_changes, stands_still, reader_writes, main_hears_nothing, days, logged, large_heads, stop_slow, stop_behind, template_first, first_ones, limited, starved, asked, main_gives, emptied, streams_hold, large_waits, serve_twice, slow_holds, held, main_killed, template_killed, readers_killed):
         if ONLY and f.__name__ != ONLY: continue
         for w in (MANY, 0):
             t = time.time(); n = len(bad)

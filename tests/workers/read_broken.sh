@@ -67,7 +67,7 @@ try "a reader tells times that have no moment in common" clocks workers.c 'most 
 try "a reader without memory refuses the request itself" limited gc.c 'if (rt_not_here && !saying) since_gc = rt_limit, rt_not_here(true);' ';'
 try "readers do not hear that main needs memory" asked workers.c '{} // recvfrom, MSG_DONTWAIT
     memory_next();' '{}'
-try "what the others hold does not count" limited workers.c '    rt_held += others;
+try "what the others hold does not count" together workers.c '    rt_held += others;
 ' '    others = 0;
 '
 try "an answer that waits keeps the memory of its request" limited web.c '                rt_arena_end(arena), arena = -1;
@@ -115,7 +115,8 @@ try "a short wait shortens the time that a long one has set" stands_still worker
 try "a reader keeps the lines on their way to the file" reader_writes workers.c 'jproc_let_go(); // the lines' '; // the lines'
 try "what was printed is lost when the number of workers is wrong" settings jproc.c 'flushOut();
             rt_err_str' 'rt_err_str'
-try "main that was robbed of its room does not say what it wants" robbed gc.c 'promised ? wanted : 0' '0'
+try "main asks only once" asks_again workers.c '(r = same_runs(runs)) >= 0' '(r = same_runs(runs)) > 1'
+try "the next piece of a large request does not get what the others still hold" large_bodies web.c 'if (rt_others && found) not_before = 0;' ';'
 try "a recording that has stopped does not count any more" recording_stops jproc.c 'if (rec_on) return wanted = 0;' 'if (rec_on) return 0;'
 seq "$n" | xargs -P "${JOBS:-3}" -n 1 sh tests/workers/read_broken.sh "$zc" one "$t" > "$t/found"
 sort "$t/found"; [ $bad = 0 ] && [ "$(grep -c "^caught: " "$t/found")" = "$n" ] && echo "ALL $n CAUGHT" || { echo "SOME NOT CAUGHT"; exit 1; }

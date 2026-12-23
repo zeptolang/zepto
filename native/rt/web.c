@@ -2169,12 +2169,15 @@ static bool memory_left(i64 more) {
     static i64 not_before;
     rt_limit_look();
     if (rt_held + (u64)more <= rt_limit) return true;
+    if (rt_others) rt_others(0); // other processes have given something back since they were counted
+    if (rt_held + (u64)more <= rt_limit) return true;
     i64 now = rt_now();
     if (now < not_before) return false;
     i64 held = rt_held;
     bool found = rt_room((u64)more + rt_limit / 8); // it counts an eighth above the limit, which is for the server itself
     i64 end = rt_now();
     not_before = end + (held - (i64)rt_held > eighth() / 8 ? 4 : 20) * (end - now); // one that finds much may come again sooner
+    if (rt_others && found) not_before = 0; // the others have given only as much as was asked for, and the next piece of the same body needs more
     return found;
 }
 

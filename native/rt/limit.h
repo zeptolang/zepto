@@ -15,6 +15,7 @@ bool rt_is_no_memory(Str *msg);    // an error of gc.c: then nothing is wrong wi
 
 // gc.c
 extern u64 rt_held;      // what the heap, the requests and the tables have from the system
+extern void (*rt_others)(u64 more); // gc.c: brings what other processes hold in it up to date; 0 if there are none
 bool rt_room(u64 bytes); // room for so much more of the tables? It may run a collection.
 bool rt_room_to_grow(void);
 bool rt_plenty(u64 bytes); // so much that rt_alloc(bytes) succeeds? For what can also do with less, only slower. It may run a collection

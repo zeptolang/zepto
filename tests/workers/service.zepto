@@ -82,10 +82,14 @@ route GET "/said" (what: str, size: int = 0, work: int = 0, fails: bool = false)
     return now_ms() - from + x * 0
 }
 
-// needs so many MB, as long as it works, and leaves them behind
+fn numbers(mb: int, no: int) -> [int] { return [k + no for k in range(mb * 131072)] }
+
+// needs so many MB, as long as it works, and leaves them behind. (Of two lists one is used at the end: the compiler, which gives back at once what
+// nobody has any more, cannot know which one.)
 route GET "/heap/{id}" (id: int, mb: int, work: int = 0) -> int {
     let i = Item.get(id) ?? fail(404, "no such item")
-    let l = [k for k in range(mb * 131072)]
+    let few = [0]
+    let l = if mb >= 0 { numbers(mb, 0) } else { few }
     let x = 0
     for k in range(work * 100000) { x = (x * 31 + k) % 1000003 }
     return len(l) + i.n + x * 0

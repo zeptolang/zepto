@@ -106,10 +106,9 @@ static i64 hint; // where the search for a free page starts
 u64 rt_held, st_most_held;
 // Other processes count in the limit, too (workers.c). rt_others brings what they hold in rt_held up to date. more: what this one is about to
 // take; they see it from now on. rt_ask: they shall give back what they do not need, and it waits a moment until rt_held is down to
-// `enough`. 0: as much as there is. True, only in main: there is so much room now. wish: so much was promised to it like that, and somebody else
-// was faster; now the others see the wish while it waits.
+// `enough`. 0: as much as there is. True, only in main: there is so much room now.
 void (*rt_others)(u64 more);
-bool (*rt_ask)(u64 enough, u64 wish);
+bool (*rt_ask)(u64 enough);
 void (*rt_shrink)(void);
 extern bool rt_in_route;     // web.c: true while a route runs
 static bool saying;          // an error is being written or a change taken back: that may go beyond the limit
@@ -209,10 +208,10 @@ bool rt_reserve(bool on) { // gives what it was
 }
 
 // Is there room for so much more? Whoever takes it says so before looking at the others: of two at the same time none may get it, but never both.
-static u64 enough, wanted;
+static u64 enough;
 static bool promised; // rt_ask has found room, and nobody has looked yet whether it is still there
 static void want(u64 bytes, u64 limit) { // what `release` asks the others for
-    wanted = bytes + rt_limit / 64; // or the next one would have to ask again
+    u64 wanted = bytes + rt_limit / 64; // or the next one would have to ask again
     enough = limit > wanted ? limit - wanted : 0;
 }
 static bool room(u64 bytes, u64 limit) {
@@ -1140,7 +1139,7 @@ static void release(void) {
         }
     store_release();
     if (rt_shrink) rt_shrink();
-    if (rt_ask) promised = rt_ask(enough, promised ? wanted : 0) && !promised; // the second time everybody sees the wish
+    if (rt_ask) promised = rt_ask(enough) && !promised; // somebody else may take the room before this one looks: then it asks once more
 }
 
 static void drain(void) {

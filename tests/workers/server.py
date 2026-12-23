@@ -454,6 +454,14 @@ def limited(exe, test, w):
         check(not n or len(other) * (200 if n > 1 else 50) < sum(good), f"{n}: {len(other)} of {sum(good)} refused", other[:2]); s.stop(); held = re.findall(r"held (\d+) KB", s.said()); left = sum(int(x) for x in re.findall(r"process [1-9]\d*: .*?left (\d+)", s.said())); check(left < 40, f"{n}: a route that has found no room in readers {left} times is still tried there"); out.append(f"{n}: {good[0]} changes, {good[1]} reads, {len(other)} refused, {left} left, {most[0]:.0f} MB, KB of each at most: {held}")
     return "; ".join(out)
 
+def asked(exe, test, w):
+    """Readers that keep what their routes have left behind, until main asks for it: main asks before it refuses a change."""
+    if not w: return ""
+    s = Server(test, folder("asked"), MANY, ZEPTO_MEMORY="64M", ZEPTO_TEST_KEEP=1, ZEPTO_TEST_COUNTS=1); s.add("one"); cs = [s.conn() for _ in range(4 * MANY)]
+    for i in range(5): a = at_once(len(cs), lambda k: s.ask("GET", "/heap/1?mb=6", None, cs[k])[0]); check(set(a) <= {200}, f"round {i}: the reads", a)
+    a = [s.add(f"k{i}", text="t" * 1000000) for i in range(40)]; check(all_ok(a), "40 rows of 1 MB", sum(x[0] != 201 for x in a), a[:1]); s.stop(); held = [int(x) >> 10 for x in re.findall(r"held (\d+) KB", s.said())]
+    check(sum(held) > 64, "the readers held too little for this test", held); return f"{held} MB held at most"
+
 def large_waits(exe, test, w):
     """Large answers that wait for a slow disk while there is little memory: some are refused, but each request has an answer."""
     out = []
@@ -577,7 +585,7 @@ try:
     cpu = "arm64" if platform.machine() in ("arm64", "aarch64") else "amd64"; exes = []
     for rt, name in ((RT, "service"), (RT_TEST, "service-test")):
         exes.append(f"{BOX}/{name}"); subprocess.run([ZC, "build", HERE + "/service.zepto", "-o", exes[-1], "--target", f"{'linux' if LINUX else 'darwin'}/{cpu}", "--rt", rt, "--tls", os.path.dirname(RT) + "/tls_arm64.elf"], check=True)
-    for f in (order, failing, once, twice, big_lines, piles, bell, gone, full, closed, mixed, rewritten, stopped, journal_killed, server_killed, in_turn, clocks, tokens, stop_slow, first_ones, limited, large_waits, serve_twice, slow_holds, held, main_killed, template_killed, readers_killed):
+    for f in (order, failing, once, twice, big_lines, piles, bell, gone, full, closed, mixed, rewritten, stopped, journal_killed, server_killed, in_turn, clocks, tokens, stop_slow, first_ones, limited, asked, large_waits, serve_twice, slow_holds, held, main_killed, template_killed, readers_killed):
         if ONLY and f.__name__ != ONLY: continue
         for w in (MANY, 0):
             t = time.time(); n = len(bad)

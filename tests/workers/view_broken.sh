@@ -46,11 +46,9 @@ try "an own row is not remembered" view.c '            view_remember(t, r), view
 try "own rows that nobody has any more are not forgotten" view.c 'view_forget(t, gone[k]);' '(void)gone;'
 try "own rows are forgotten in the middle of a change of the tree that finds them" index.c 'rt_gc_dead ? store_alloc_now(size) : store_alloc(size)' 'store_alloc(size)'
 try "own rows are forgotten that somebody still has" view.c 'store_dying(r - ROW_HEAD)' '(store_dying(r - ROW_HEAD) || (r[0] & 1))'
-try "a row that was dropped is lost" view.c '    if (old) commit_drop(old - ROW_AT, old[-ROW_AT]);
+try "a row that was dropped is lost" view.c '    if (old) drop_row(t, old, new);
     return sound(s);' '    return sound(s);'
-try "a row does not say which version has made it" view.c '    if (old) commit_drop(old - ROW_AT, old[-ROW_AT]);
-    return sound(s);' '    if (old) commit_drop(old - ROW_AT, w->no - 1);
-    return sound(s);'
+try "a row does not say which version has made it" view.c '    commit_drop(old - ROW_AT, old[-ROW_AT]);' '    commit_drop(old - ROW_AT, at->no);'
 try "the old value stays in the index" view.c 'if (old && sound(s)) index_cut_in(s, &x, old[c], new ? new : old);' ''
 try "a deleted row stays in the index" view.c 'if (old && sound(s)) index_cut_in(s, &x, old[c], new ? new : old);' 'if (old && new && sound(s)) index_cut_in(s, &x, old[c], new);'
 try "the number of rows is not stored" view.c 'p->n = t->n, p->last = t->last;' 'p->last = t->last;'
@@ -96,7 +94,7 @@ try "after a failing disk the own rows stay" view.c '    forget_all();
     view_reset();'
 try "after a failing disk the view stays" view.c '    forget_all();
     view_reset();' '    forget_all();'
-try "after a failing disk lost rows are forgotten" view.c 'if (*b >= *(u64 *)arg) commit_drop(b, *b);' '(void)b, (void)arg;'
+try "after a failing disk lost rows are forgotten" view.c '    if (*b < l->since) return;' '    return;'
 try "after a failing disk the view goes back to where it was heard of last" table.c '    view_synced(stored); // it may' '    (void)stored; // it may'
 try "the rows of a migrate are not own ones" view.c '        view_remember(t, r), view_loosen(t, r);
         ids_set' '        view_loosen(t, r);
@@ -110,7 +108,7 @@ try "own rows are not forgotten before the view is on" view.c 'static void forge
 '
 try "what was deleted while the file is read stays" table.c 'if (!sharing || !view_has(t, id)) return;' 'if (!sharing || view_has(t, id)) return;'
 try "a row that comes again while the file is read counts twice" view.c 'next->n += (new != 0) - (old != 0);' 'next->n += new != 0;'
-try "the row before of one that comes again while the file is read is lost" view.c '            if (old) commit_drop(old - ROW_AT, old[-ROW_AT]);
+try "the row before of one that comes again while the file is read is lost" view.c '            if (old) drop_row(t, old, new);
 ' ''
 try "the note that a row is gone is taken for a row" table.c 'if (!IS_GONE(r)) drop_values' 'drop_values'
 try "a tree is looked at after there was no memory for a node" view.c 'return s->ready(s, TREE_NODES);' 'return s != 0;'
@@ -158,5 +156,13 @@ try "what main has changed after serve() waits for the next disk" journal.c '   
 try "the lines of the folder before count for one without a file" journal.c 'journal.moved = journal.anew = false' 'journal.anew = false'
 try "the journal process takes lines for a folder without a file" jproc.c '    P.pid = 0, P.file = 0;' '    P.pid = 0;'
 try "a folder without a file is as good as none" journal.c '        if (journal.fd < 0) journal.open = true;' '        if (journal.fd < -1) journal.open = true;'
+try "a long value that goes is not given back" view.c 'if (b && !(new && new[c] == old[c])) commit_drop(b, *b);' ';'
+try "a long value that stays goes with the old row" view.c 'if (b && !(new && new[c] == old[c])) commit_drop(b, *b);' 'if (b) commit_drop(b, *b);'
+try "a long value stays when the new one only equals it" view.c 'return d->kind == K_STR && rt_eq(' 'return rt_eq('
+try "a long value of a lost version is not given back" view.c 'if (v && *v >= l->since) commit_drop(v, *v);' ';'
+try "a long value of the row before goes with a lost version" view.c 'if (v && *v >= l->since) commit_drop(v, *v);' 'if (v) commit_drop(v, *v);'
+try "a long value is looked for in columns of numbers" view.c 'return t->how[c] == WORD || !is_shared(v)' 'return !is_shared(v)'
+try "the limit: a long value that goes does not count" view.c 'if (b && (k->deleted || !stays(c))) before += shared_size(b);' ';'
+try "the limit: a long value that stays counts as new" view.c 'store_pack_row(k->t->d->row, k->r, ROW_AT, stays, 0, 0, &after, 0)' '(packing.old = 0, store_pack_row(k->t->d->row, k->r, ROW_AT, stays, 0, 0, &after, 0))'
 seq "$n" | xargs -P "${JOBS:-3}" -n 1 sh "$here/tests/workers/view_broken.sh" "$zc" one "$t" > "$t/found"
 sort "$t/found"; [ $bad = 0 ] && [ "$(grep -c "^caught: " "$t/found")" = "$n" ] && echo "ALL $n CAUGHT" || { echo "SOME NOT CAUGHT"; exit 1; }

@@ -72,7 +72,7 @@ try "what the others hold does not count" limited workers.c '    rt_held += othe
 '
 try "an answer that waits keeps the memory of its request" limited web.c '                rt_arena_end(arena), arena = -1;
 ' ''
-try "main refuses before it asks the others for room" limited gc.c 'if (too_little() && rt_others) rt_others(true);' ';'
+try "main refuses before it asks the others for room" asked gc.c 'if (too_little() && rt_others) rt_others(true);' ';'
 try "a route that found no room goes to a reader again and again" limited webwork.h 'return r->large && rt_held + rt_limit_one > rt_limit;' 'return r->large && false;'
 try "main hears signals only after the fork" first_ones web.c '    sigs(); // before the fork: clients can already connect, and who does may also stop the service
     workers_start(beside_main);' '    workers_start(beside_main);

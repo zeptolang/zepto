@@ -257,26 +257,53 @@ bool store_pack(Desc *d, u64 v, u64 *out) {
     return b != 0;
 }
 
-u64 *store_pack_row(Desc *row, const u64 *r, i64 head, void *(*take_block)(u64 size), i64 shift) {
+// The end of the buffer from `from` on is the value of a column, and `at` the word that leads there. It moves to a block of its own.
+static bool move_out(u64 from, u64 at, u64 first_link, void *(*take_block)(u64 size), i64 shift, u64 *size) {
+    u64 n = image.n - from;
+    u64 *b = take_block ? take_block(8 + n) : 0;
+    if (take_block && !b) return false;
+    *size += 8 + n;
+    if (b) memcpy(b + 1, image.p + from, n); // the first word belongs to who gave the block
+    for (u64 i = first_link; b && i < links.n; i++) {
+        u64 to = *(u64 *)(image.p + links.p[i]) - from + (u64)(b + 1) + (u64)shift;
+        if (links.p[i] == at) *(u64 *)(image.p + at) = to;
+        else *(u64 *)((u8 *)(b + 1) + links.p[i] - from) = to;
+    }
+    image.n = from, links.n = first_link;
+    return true;
+}
+
+bool store_pack_row(Desc *row, const u64 *r, i64 head, const u64 *(*kept)(i64 c), void *(*take_block)(u64 size), i64 shift, u64 *size, u64 **out) {
     i64 ncols = row->n;
     image.n = links.n = jobs.n = 0;
-    u64 at = take(8 * (u64)(head + ncols));
-    bool ok = at == 0;
+    u64 begin = take(8 * (u64)(head + ncols));
+    bool ok = begin == 0;
     if (ok) memset(image.p, 0, 8 * (u64)head), memcpy(image.p + 8 * head, r, 8 * (u64)ncols);
-    for (i64 c = ncols - 1; ok && c >= 0; c--) ok = later(row->args[2 + 2 * c], r[c], 8 * (u64)(head + c));
-    while (ok && jobs.n) {
-        Job j = jobs.p[--jobs.n];
-        ok = put(j.d, j.v, j.at);
+    for (i64 c = 0; ok && c < ncols; c++) {
+        u64 at = 8 * (u64)(head + c), from = image.n, first_link = links.n;
+        const u64 *same = kept(c);
+        if (same) {
+            *(u64 *)(image.p + at) = (u64)same;
+            continue;
+        }
+        ok = later(row->args[2 + 2 * c], r[c], at);
+        while (ok && jobs.n) {
+            Job j = jobs.p[--jobs.n];
+            ok = put(j.d, j.v, j.at);
+        }
+        if (ok && image.n - from > ROW_FAR) ok = move_out(from, at, first_link, take_block, shift, size);
     }
-    u8 *b = ok ? take_block(image.n) : 0;
+    u8 *b = ok && take_block ? take_block(image.n) : 0;
+    if (ok) *size += image.n;
     if (b) {
         u64 first = *(u64 *)b;
         memcpy(b, image.p, image.n);
         *(u64 *)b = first; // it belongs to who gave the block
         for (u64 i = 0; i < links.n; i++) *(u64 *)(b + links.p[i]) += (u64)b + (u64)shift;
+        *out = (u64 *)b;
     }
     shrink((void **)&image.p, &image.cap), shrink((void **)&links.p, &links.cap), shrink((void **)&jobs.p, &jobs.cap);
-    return (u64 *)b;
+    return ok && (b || !take_block);
 }
 
 // --- copies of packed values ---

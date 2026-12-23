@@ -120,6 +120,27 @@ def far_apart(): # own rows whose ids are far from each other come and go, and m
     got = both("ids far apart", d, lambda s: [s.run(*x) for x in ops] + s.rows() + [s.ask("GET", "/seen")] * 2, STRESS=3)
     if [a for a in got if a[0] != 200]: raise Different(f"ids far apart: this is no test: {[a for a in got if a[0] != 200][0]}")
 
+def long_values(): # they have blocks of their own, which stay when a row changes elsewhere
+    d = two("long"); r = random.Random(3); n = 12; plan = []
+    first = [*FIVE, *[o("leaf", 1 + i % 5, i, 3, s="data") for i in range(n)], *[o("big", 1 + i, 100 * i, s="x") for i in range(n)], *[o("memo long", 1 + i, 30 * i, s="key") for i in range(5)]]
+    for i in range(120):
+        some = [o("try big", r.randint(1, n), r.choice([0, 200, 230, 240, 300, 5000, 70000]), s=r.choice("ab")), o("try n", r.randint(1, n), 1000 + i), o("try data", r.randint(1, n), s="d" * r.choice([1, 40, 300])),
+                o("try other", r.randint(1, n), o=r.randint(1, 5)), o("try memo turned", r.randint(1, 5)), o("try qty", r.randint(1, 5), i % 100)]
+        if i % 40 == 39: some = [o("try leaf gone", r.randint(1, n)), o("try leaf", 1, 5000 + i), o("try memo long", 2, 50, s="new")]
+        plan.append((i % 7 == 3, r.sample(some, r.randint(1, len(some))), i % 5 == 0))
+    def steps(s):
+        out = [s.run(*first)]
+        for lose, ops, look in plan:
+            if lose: s.lose()
+            out.append(s.run(*ops))
+            if look: out += s.rows() + [s.ask("GET", "/memos")]
+        return out + s.rows()
+    for stress in ({}, {"STRESS": 9}):
+        ok = [a[0] == 200 for a in both("long values", d, steps, **stress)]
+        if sum(ok) < 100 or not stress and all(ok): raise Different(f"long values: this is no test: {sum(ok)} of {len(ok)} requests did something")
+        first = [o("node", s=f"again {stress}")]
+    both("long values, and a new start", d, Server.rows)
+
 def after_serve(): # what the program changes when serve() has returned lives on in the memory
     d = two("after"); both("after serve()", d, lambda s: [s.run(*FIVE)]); both("after serve(), rows that were read", d, lambda s: s.rows())
     mb = []; both("after serve(), 600 MB of changes", two("much"), lambda s: [s.run(*FIVE), s.ask("POST", "/set?n=-3000"), setattr(s, "end", lambda: mb.append((s.workers, s.mb)))])
@@ -383,7 +404,7 @@ def main():
     text = open(HERE + "/same.zepto").read(); old = "\n".join(l for l in text.split("\n") if not l.startswith("migrate "))
     def build(name, t): os.mkdir(f"{BOX}/{name}.src"); open(f"{BOX}/{name}.src/main.zepto", "w").write(t); subprocess.run([ZC, "build", f"{BOX}/{name}.src", "-o", f"{BOX}/{name}", "--rt", RT, "--tls", TLS], check=True)
     for name, t in (("new", text), ("old", old)): build(name, t)
-    lo, hi = map(int, SEEDS.split("-")); cases = [(f.__name__, f) for f in (first_search, migrated, far_apart, after_serve, second_folder, unwritable, half_stored, far_back, let_go, waits, full_at_once, full_beside, full_lines, refused, tried, moving, anew)] + [(f"full {a}", lambda a=a: full(*a)) for a in ((20, "log", 48), (3000, "log", 48), (10000, "wide", 48), (30, "key", 32))] + [(f"seed {s}", lambda s=s: play(s)) for s in range(lo, hi + 1)]
+    lo, hi = map(int, SEEDS.split("-")); cases = [(f.__name__, f) for f in (first_search, migrated, far_apart, long_values, after_serve, second_folder, unwritable, half_stored, far_back, let_go, waits, full_at_once, full_beside, full_lines, refused, tried, moving, anew)] + [(f"full {a}", lambda a=a: full(*a)) for a in ((20, "log", 48), (3000, "log", 48), (10000, "wide", 48), (30, "key", 32))] + [(f"seed {s}", lambda s=s: play(s)) for s in range(lo, hi + 1)]
     cases = [c for c in cases if ONLY in c[0] and BUT not in c[0]]; bad = []
     def one(c):
         if FIRST and bad: return

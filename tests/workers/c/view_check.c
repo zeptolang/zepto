@@ -99,6 +99,10 @@ static void view_check(void) {
         if (byid_check(&p->rows, &rows, &nodes)) view_wrong(byid_check(&p->rows, &rows, &nodes), t, 0);
         if (rows != p->n || t->n != p->n || t->last != p->last) view_wrong("the number of rows, or the last id", t, rows);
         mine += (u64)(rows + nodes);
+        ByIdScan each;
+        byid_scan(&each, &p->rows, INT64_MIN);
+        for (Row r; (r = (Row)byid_next(&each));)
+            for (i64 c = 1; c < t->d->ncols; c++) mine += far(t, r, c) != 0;
         if (t->rows.top != p->rows.top || t->rows.prefix != p->rows.prefix || t->rows.shift != p->rows.shift) view_wrong("the view is not the version", t, 0);
         for (i64 c = 0; c < t->d->ncols; c++) {
             Index *x = t->index[c];

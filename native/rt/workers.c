@@ -157,6 +157,11 @@ void memory_turn(bool rests) {
     static u64 made; // when it rested last
     memory_look(false);
     if (!worker_me) return;
+#ifdef ZEPTO_RUNTIME_TESTS
+    static i64 keeps;
+    if (!keeps) keeps = env_(S("ZEPTO_TEST_KEEP")) ? 1 : -1;
+    if (keeps > 0) return; // a reader gives back only what main asks for
+#endif
     if (rests ? rt_made() == made : rt_held <= rt_limit_grow || rt_since_gc() < rt_limit / 256) return;
     rt_make_room();
     memory_look(false);

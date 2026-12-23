@@ -116,6 +116,8 @@ fn one(o: Op) -> str {
     if k == "spots hit" { node(o.id).spots[o.n].hit(o.s) }
     if k == "spot name" { node(o.id).spot.hit_and_name(node(o.id), o.s) }
     if k == "memo" { node(o.id).memo[o.s] = o.n }
+    if k == "memo long" { for i in range(o.n) { node(o.id).memo[f"{o.s}{i}"] = i } }
+    if k == "memo turned" { let m: {str: int} = {}; for key in reversed(node(o.id).memo.keys()) { m[key] = node(o.id).memo[key] }; node(o.id).memo = m } # equal, and in another order
     if k == "swap" {
         let a = node(o.id)
         let b = node(o.n)

@@ -203,9 +203,37 @@ static void file(Space *s, Table *t, Part *p, i64 c, Row old, Row new) {
     p->by[c].ids = x.ids, p->by[c].mixed = x.mixed;
 }
 
-static Row pack(Table *t, Row r) {
-    u64 *b = store_pack_row(t->d->row, r, ROW_AT, commit_take, -shared_shift);
-    return b ? (Row)to_read(b) + ROW_AT : 0;
+// A shared row is one block, but for its long values: the block of such a one, or 0.
+static u64 *far(Table *t, Row r, i64 c) {
+    const u64 *b = r - ROW_AT, *v = (const u64 *)r[c];
+    return t->how[c] == WORD || !is_shared(v) || (u64)((const u8 *)v - (const u8 *)b) < shared_size(b) ? 0 : (u64 *)v - 1;
+}
+
+// Long texts that do not change stay where they are. (Other values can be equal and still not look the same: -0.0, or the order in a set.)
+static struct {
+    Table *t;
+    Row old, new;
+} packing;
+static const u64 *stays(i64 c) {
+    Table *t = packing.t;
+    if (!packing.old || !far(t, packing.old, c)) return 0;
+    Desc *d = type_of(t, c);
+    while (d->kind == K_OPT || d->kind == K_LIST) d = d->args[0];
+    return d->kind == K_STR && rt_eq(type_of(t, c), packing.old[c], packing.new[c]) ? (const u64 *)packing.old[c] : 0;
+}
+
+static Row pack(Table *t, Row old, Row r) {
+    u64 *b, size = 0;
+    packing.t = t, packing.old = old, packing.new = r;
+    return store_pack_row(t->d->row, r, ROW_AT, stays, commit_take, -shared_shift, &size, &b) ? (Row)to_read(b) + ROW_AT : 0;
+}
+
+static void drop_row(Table *t, Row old, Row new) { // new: what comes in its place, or 0
+    for (i64 c = 1; c < t->d->ncols; c++) {
+        const u64 *b = far(t, old, c);
+        if (b && !(new && new[c] == old[c])) commit_drop(b, *b);
+    }
+    commit_drop(old - ROW_AT, old[-ROW_AT]);
 }
 
 static bool change(Space *s, Version *w, Rec *k) {
@@ -215,34 +243,29 @@ static bool change(Space *s, Version *w, Rec *k) {
     p->n = t->n, p->last = t->last;
     Row old = (Row)byid_get(&p->rows, k->id), new = 0;
     if (!old && k->deleted) return true;
-    if (!k->deleted && !(new = pack(t, k->r))) return false;
+    if (!k->deleted && !(new = pack(t, old, k->r))) return false;
     for (i64 c = 0; c < t->d->ncols; c++)
         if (p->by[c].there) file(s, t, p, c, old, new);
     if (sound(s)) byid_set(s, &p->rows, k->id, new);
     if (!new && sound(s)) byid_trim(s, &p->rows, k->id);
-    if (old) commit_drop(old - ROW_AT, old[-ROW_AT]);
+    if (old) drop_row(t, old, new);
     return sound(s);
-}
-
-static u64 asked;
-static void *only_asked(u64 size) {
-    asked += size;
-    return 0;
 }
 
 // Do the rows take more room after the transaction than before it?
 static bool grows(Rec *changes) {
-    u64 before = 0;
-    asked = 0;
+    u64 before = 0, after = 0;
     for (Rec *k = changes; k; k = k->next) {
         Row old = (Row)byid_get(&part_of(k->t)->rows, k->id);
+        packing.t = k->t, packing.old = old, packing.new = k->r;
         if (old) before += shared_size(old - ROW_AT);
-        if (k->deleted) continue;
-        u64 had = asked;
-        store_pack_row(k->t->d->row, k->r, ROW_AT, only_asked, 0);
-        if (asked == had) return true; // no memory for that either
+        for (i64 c = 1; old && c < k->t->d->ncols; c++) {
+            const u64 *b = far(k->t, old, c);
+            if (b && (k->deleted || !stays(c))) before += shared_size(b);
+        }
+        if (!k->deleted && !store_pack_row(k->t->d->row, k->r, ROW_AT, stays, 0, 0, &after, 0)) return true; // no memory for that either
     }
-    return asked > before;
+    return after > before;
 }
 
 static Version *commit(Rec *changes) {
@@ -335,15 +358,25 @@ void view_synced(i64 no) {
     if (no != told) versions_synced(SYNCS, (u64)(told = no));
 }
 
+typedef struct LostOf {
+    Table *t;
+    u64 since;
+} LostOf;
 static void lost_row(void *arg, const void *row) {
+    LostOf *l = arg;
     const u64 *b = (const u64 *)row - ROW_AT;
-    if (*b >= *(u64 *)arg) commit_drop(b, *b);
+    if (*b < l->since) return;
+    for (i64 c = 1; c < l->t->d->ncols; c++) { // an older one is of the row before
+        const u64 *v = far(l->t, (Row)row, c);
+        if (v && *v >= l->since) commit_drop(v, *v);
+    }
+    commit_drop(b, *b);
 }
 
 static void lost_part(Space *s, i64 i, const void *part, u64 since, void *arg) {
     (void)arg;
     const Part *p = part;
-    byid_free(s, &p->rows, since, lost_row, &since);
+    byid_free(s, &p->rows, since, lost_row, &(LostOf){tables[i], since});
     for (i64 c = 0; c < tables[i]->d->ncols; c++) byval_free(s, p->by[c].ids, since);
 }
 
@@ -432,17 +465,18 @@ bool view_take(Table *t, void (*done)(Table *t, Row r)) {
         Part *next = w ? commit_part(w, t->v.no, part_size(t)) : 0;
         byid_scan(&c, &t->rows, INT64_MIN);
         n = 0;
+        bool all = true;
         for (Row r; next && n < most && sound(&s) && !shared_busy() && (r = (Row)byid_next(&c)); n++) {
             Row old = (Row)byid_get(&next->rows, (i64)r[0]), new = 0;
-            if (!IS_GONE(r) && !(new = pack(t, r))) break;
+            if (!IS_GONE(r) && !(all = (new = pack(t, old, r)) != 0)) break;
             byid_set(&s, &next->rows, (i64)r[0], new);
             if (!new && sound(&s)) byid_trim(&s, &next->rows, (i64)r[0]);
             next->n += (new != 0) - (old != 0);
-            if (old) commit_drop(old - ROW_AT, old[-ROW_AT]);
+            if (old) drop_row(t, old, new);
         }
-        if (next) next->last = t->last, w->end = (u64)told;
+        if (next && all) next->last = t->last, w->end = (u64)told;
         else if (w) commit_undo();
-        if (!next || !commit_publish(w)) {
+        if (!next || !all || !commit_publish(w)) {
             if (n <= 1 && failed > 2) return false;
             if (failed++) most = n > 1 ? n / 2 : 1; // no room for so many at once
             rt_make_room(); // what reading has left behind counts, too

@@ -762,18 +762,17 @@ static Str *one_of_them(TableDecl *d, Clash *c) {
 }
 
 void data_check(Str *path) {
+    Buf notes = {0}; // said only if the program starts
     for (i64 i = 0; i < program->ntables; i++) {
         TableDecl *d = program->tables[i];
         Clash cs[MAX_CLASHES], *c = cs;
         i64 n = table_collisions(d, cs, true), id;
         if (n > 0) {
-            Buf b = {0};
-            buf_str(&b, rt_sprintf("%s: rows %d and %d of `%s` have the same `%s` (%s), but the column is `unique` (%s): an earlier version of Zepto did not compare such values.\n",
-                                   path, c->a, c->b, d->name, c->col, c->value, d->at));
-            clashes_text(&b, c, n);
-            buf_c(&b, "    the program starts with them, and no other row can get a value that is there; to end this message, ");
-            buf_str(&b, one_of_them(d, c));
-            rt_err_str(buf_done(&b));
+            buf_str(&notes, rt_sprintf("%s: rows %d and %d of `%s` have the same `%s` (%s), but the column is `unique` (%s): an earlier version of Zepto did not compare such values.\n",
+                                       path, c->a, c->b, d->name, c->col, c->value, d->at));
+            clashes_text(&notes, c, n);
+            buf_c(&notes, "    the program starts with them, and no other row can get a value that is there; to end this message, ");
+            buf_str(&notes, one_of_them(d, c));
         }
         n = table_collisions(d, cs, false);
         if (n > 0) {
@@ -791,6 +790,7 @@ void data_check(Str *path) {
             journal_refuse(rt_sprintf("%s: row %d of `%s` breaks a rule of the table (%s): %s.\n"
                                       "    change the rule, or the rows, for example:    %s\n", path, id, d->name, d->at, why, fix));
     }
+    if (notes.n) rt_err_str(buf_done(&notes));
 }
 
 // --- opening the data ---
@@ -892,7 +892,7 @@ static i64 open_journal(Str *dir, Str *path) {
             for (i64 k = 0; k < program->tables[i]->ncols; k++) table_may_double(program->tables[i], k, true);
         e = journal_read(path, -1, load_line, &l, &whole);
         if (e) journal_refuse_damaged(path, dir, e);
-        for (i64 i = 0; i < program->ntables; i++) table_doubles(program->tables[i]);
+        for (i64 i = 0; i < program->ntables; i++) table_doubles(program->tables[i], false);
         data_check(path);
         journal_warn_edited(&c);
         journal.lines = l.lines, journal.migrated = s->migrated;

@@ -676,7 +676,8 @@ table_broken	i1	ptr,ptr,ptr,ptr	nounwind
 table_collisions	i64	ptr,ptr,i1	nounwind
 table_count	i64	ptr,i64,ptr	nounwind
 table_delete	void	ptr,ptr	nounwind
-table_doubles	void	ptr	nounwind
+table_doubles	void	ptr,i1	nounwind
+table_doubles_done	void	ptr	nounwind
 table_drop	void	ptr,i64	nounwind
 table_find	ptr	ptr,i64,ptr	nounwind
 table_get	ptr	ptr,i64	nounwind

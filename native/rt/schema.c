@@ -448,7 +448,7 @@ static void plan_columns(Job *j, From *f, Mine *mine, bool *taken, bool *unfille
             continue;
         }
         cp->from = from;
-        table_may_double(d, i, from->unique);
+        table_may_double(d, i, from->unique || j->c->stored->version == 0);
         for (i64 k = 0; k < f->ncols; k++) taken[k] = taken[k] || f->cols[k] == from;
         // The same name may stand for another struct or enum now, at any depth: wherever a type has a name, the stored
         // values are looked through for an int that becomes a float.
@@ -541,7 +541,7 @@ static void plan_unfilled(Job *j, From *f, Mine *mine, bool *unfilled, bool *off
                 rows_of(f->rows, f->name), have(f->rows), to->name, to->at, with_default(to), to->name, d->name, to->name);
         MigrateDecl *some = any_assigns(mine, d, to->name, false);
         if (some)
-            buf_str(&j->problems, rt_sprintf("    the migrate %s (%s) assigns `%s` only in some cases: assign it on every way, for example also in an `else`\n",
+            buf_str(&j->problems, rt_sprintf("    the migrate %s (%s) assigns `%s`, but not on every way that the compiler can see: add an `else`, or first give every row a value\n",
                                              quoted(some->name), some->at, to->name));
         else if (mine->n > 0)
             buf_str(&j->problems, rt_sprintf("    no migrate that runs now assigns the whole column (`row.%s = ...`): %s\n", to->name, mine->list));
@@ -971,9 +971,10 @@ i64 schema_change(SchemaChange *c) {
     journal_warn_edited(c);
     journal_kill("planned");
     carry_rows(j);
-    for (i64 i = 0; i < j->p->ntables; i++) table_doubles(j->p->tables[i]); // before the migrates: what they do counts
+    for (i64 i = 0; i < j->p->ntables; i++) table_doubles(j->p->tables[i], c->npending > 0);
     run_migrates(j);
     data_check(c->path);
+    for (i64 i = 0; i < j->p->ntables; i++) table_doubles_done(j->p->tables[i]);
     bool keep = false;
     for (i64 i = 0; i < j->nfrom; i++) {
         From *f = j->from[i];

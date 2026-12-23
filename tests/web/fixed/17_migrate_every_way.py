@@ -94,7 +94,7 @@ def main():
         def case(x):
             kind, body, want = x
             rows, said = start(build(SRC % (kind % body)), data([{"id": 1, "prio": 1}, {"id": 2, "prio": 3}]))
-            some = 'the migrate "m" (p.zepto:3) assigns `sec` only in some cases' in said
+            some = 'the migrate "m" (p.zepto:3) assigns `sec`, but not on every way that the compiler can see' in said
             right = "have no value for the new column `sec`" in said and "THE DATA CHANGED" not in said and some == ("sec = " in body)
             return rows == want and (want is not None or right), body, (rows, want, said)
 
@@ -108,6 +108,9 @@ def main():
         c(rows == [], "no rows, nothing to fill", (rows, said))
         rows, said = start(some, data([{"id": 1, "prio": 1, "sec": 7}, {"id": 2, "prio": 3}], version=1))
         c(rows == [7, 5], "a file of Zepto 0.1, where some rows have the value: the migrate may ask which", (rows, said))
+        rows, said = start(build(SRC.replace("prio: int, sec", "prio: str, sec") % 'struct Old { prio: int }\nmigrate "m" (row: Task, old: Old) { if old.prio > 1 { row.prio = "high" } }'),
+                           data([{"id": 1, "prio": 1, "sec": 7}, {"id": 2, "prio": 3, "sec": 7}], sec=True))
+        c(rows is None and "have no value for the new column `prio`" in said and "THE DATA CHANGED" not in said, "a column that gets another type", (rows, said))
         two = build(SRC % ('migrate "a" (row: Task) { if row.prio > 1 { row.sec = 5 } }\nmigrate "b" (row: Task) { row.sec = 6 }'))
         rows, said = start(two, data([{"id": 1, "prio": 1}, {"id": 2, "prio": 3}]))
         c(rows == [6, 6], "one of two migrates fills it", (rows, said))

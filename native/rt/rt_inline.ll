@@ -4708,7 +4708,9 @@ declare hidden i64 @table_count(ptr readonly, i64, ptr readonly) nounwind
 ;;@table_delete
 declare hidden void @table_delete(ptr readonly, ptr) nounwind
 ;;@table_doubles
-declare hidden void @table_doubles(ptr readonly) nounwind
+declare hidden void @table_doubles(ptr readonly, i1 zeroext) nounwind
+;;@table_doubles_done
+declare hidden void @table_doubles_done(ptr readonly) nounwind
 ;;@table_drop
 declare hidden void @table_drop(ptr readonly, i64) nounwind
 ;;@table_find

@@ -40,7 +40,7 @@ fn holds_struct(x: Type, seen: [Type]) -> bool {
 
 fn no_unique(c: Checker, p: Pos, x: Type) {
     if has_equals(x) { return }
-    c.err(p, "it compares int, big, float, bool, str, and tuples and enums of these: add such a column for what must differ", f"a column of type {x.str()} cannot be `unique`")
+    c.err(p, "it compares int, big, float, bool, str, and tuples, enums and `T?` of these: add such a column for what must differ", f"a column of type {x.str()} cannot be `unique`")
 }
 
 # jsonable says what keeps a type out of JSON, or "".

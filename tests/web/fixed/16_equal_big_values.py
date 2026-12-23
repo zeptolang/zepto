@@ -29,10 +29,11 @@ def main():
             assert p.returncode == 0, p.stderr
             return d + "/p"
 
-        def data(values, unique=True, type="big"):
+        def data(values, unique=True, type="big", header=True):
             d = tempfile.mkdtemp(dir=work)
             cols = [["id", "int"], ["n", type] + ["unique"] * unique, ["note", "str"]]
             lines = [["zepto-data", 2, {"file": "0123456789abcdef", "tables": {"T": cols}, "types": {}, "migrated": []}]]
+            if not header: lines = []  # Zepto 0.1
             lines += [[["T", {"id": i + 1, "n": n, "note": "x"}]] for i, n in enumerate(values)]
             Path(d, "tables.jsonl").write_text("".join(json.dumps(l) + "\n" for l in lines))
             return d
@@ -78,12 +79,32 @@ def main():
 
         ok, said = refused(build(TABLE + 'migrate "same" (row: T) { row.n = 1 }\n'), data([5, 6]))
         c(ok and 'the migrate "same" (p.zepto:2) leaves rows 1 and 2 of `T` with the same `n` (1)' in said, "a migrate that makes values equal is refused", said)
+        for name, values, m, says in [
+                ("moves a row to a value that is there", [5, 6, 5], "(row: T) { if row.id == 3 { row.n = 6 } }", "rows 2 and 3 of `T` with the same `n` (6)"),
+                ("moves a row to a pair", [5, 6, 5], "(row: T) { if row.id == 2 { row.n = 5 } }", "rows 1 and 2 of `T` with the same `n` (5)"),
+                ("moves all rows", [5, 5, 6], "(row: T) { row.n = 1 }", "rows 1 and 2 of `T` with the same `n` (1)"),
+                ("moves a pair to a new value", [5, 5, 6], "(row: T) { if row.n == 5 { row.n = 7 } }", "rows 1 and 2 of `T` with the same `n` (7)"),
+                ("adds a row", [5, 5, 7], '{ T.add(n=7, note="z") }', "rows 3 and 4 of `T` with the same `n` (7)")]:
+            ok, said = refused(build(TABLE + 'migrate "m" ' + m + "\n"), data(values))
+            c(ok and f'the migrate "m" (p.zepto:2) leaves {says}, and the column is `unique`' in said, "a pair from before does not let in one of a migrate that " + name, said)
+        got, rows, said = start(build(TABLE + 'migrate "a" (row: T) { if row.id == 3 { row.n = 8 } }\nmigrate "b" (row: T) { row.n = row.n + 0; row.note = "b" }\n'),
+                                data([5, 5, 5, 2**70, 2**70]), [("/add", {"n": 8}), ("/add", {"n": 5})])
+        c(got == [409, 409] and rows == [(1, 5), (2, 5), (3, 8), (4, 2**70), (5, 2**70)] and SAYS in said and "rows 1 and 2" in said and "rows 4 and 5" in said,
+          "a migrate can move one of them away, and write the same value again", (got, rows, said))
+        got, rows, said = start(plain, data([5, 6, 5], header=False), [("/add", {"n": 5}), ("/note/3", {"note": "y"})])
+        c(got == [409, 204] and rows == [(1, 5), (2, 6), (3, 5)] and SAYS in said, "a file of Zepto 0.1, which cannot say what was `unique`", (got, rows, said))
+        ok, said = refused(build(TABLE.replace("str", "str(2..)")), data([5, 5]))
+        c(ok and "breaks a rule" in said and SAYS not in said, "one message, not two, if another rule stops the start", said)
+
         ok, said = refused(plain, data([5, 6, 5], unique=False))
         c(ok and "rows 1 and 3 of `T` have the same `n` (5), and the column is `unique`" in said, "a column that is `unique` only now", said)
         ok, said = refused(build(TABLE.replace("big", "int")), data([5, 5], type="int"))
         c(ok and "rows 1 and 2 of `T` have the same `n` (5), and the column is `unique`" in said, "a type that was always compared", said)
         got, rows, said = start(build("table T { p: (int?, int) unique, n: int = 0, note: str }\n", "p=(n, n)"), data_renamed(data, [[1, 2], [1, 2], [None, 2]], "p", "(int?, int)"))
         c(rows is not None and len(rows) == 3 and "rows 1 and 2 of `T` have the same `p` ((1, 2))" in said and SAYS in said, "a tuple with an optional value", (rows, said))
+        got, rows, said = start(build("table T { p: (str?, big) unique, n: int = 0, note: str }\nmigrate \"m\" (row: T) { if row.id > 2 { row.p = (\"b\", big(row.id)) } else { row.p = (\"a\" + \"b\", big(1)) } }\n", 'p=("a", n)'),
+                                data_renamed(data, [["ab", 1], ["ab", 1], ["ab", 1], ["ab", 1]], "p", "(str?, big)"))
+        c(rows is not None and len(rows) == 4 and "rows 1 and 2 of `T` have the same `p` (('ab', 1))" in said and "rows 1 and 3" not in said, "a value in blocks of its own", (rows, said))
         got, rows, said = start(build("table T { l: [int], n: int = 0, note: str }\n", "l=[n]"), data_renamed(data, [[1], [1]], "l", "[int]"))
         c(rows == [(1, 0), (2, 0)], "a list that was `unique`, which the compiler refuses now, loses the word", (rows, said))
         both = "table T { n: big, note: str, unique(n, note) }\n"

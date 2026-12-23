@@ -643,9 +643,7 @@ fn rules(g: NG, te: TypeExpr, t0: Type, x: NVal, fail_fn: fn(int), inside: [str]
                 if hi_s != "" { hi = g.rt("bigLit", ty_big, [g.str(hi_s)]) }
                 check(g.rt("rule_big", ty_int, [x.r, lo, hi]))
             } else {
-                let n = no_reg
-                n = g.load(x.r, 0, ty_int).r  # loaded also for a list, as in Go
-                if t.k == KList { n = g.list_len(x.r) }
+                let n = if t.k == KList { g.list_len(x.r) } else { g.map_len(x.r) }
                 check(g.rt("rule_size", ty_int, [n, bound(lo_s, "0"), bound(hi_s, "-1"), g.str("element")]))
             }
         }
@@ -689,9 +687,42 @@ fn rules(g: NG, te: TypeExpr, t0: Type, x: NVal, fail_fn: fn(int), inside: [str]
 # --- maps and sets ---
 
 fn new_map(g: NG, t: Type) -> int {
-    let vkind = 1
-    if t.k == KMap { vkind = kind_of(scalar(t.args[1])) }
-    return g.rt("map_new", t, [g.desc(t.args[0]), g.konst(kind_of(scalar(t.args[0]))), g.konst(vkind)])
+    return g.rt("map_empty", t, [g.desc(t.args[0]), g.konst(map_bits(t))])
+}
+
+# map_bits is what the head of a map or a set says of its keys and values (native/rt/map.h: rest): how keys are hashed and
+# compared, as how_of of map.c says it, and which of them hold no addresses. (Tested: native/release_test/mapbits.py.)
+fn map_bits(t: Type) -> int {
+    let word = (k: Kind) => desc_kind(k) in [1, 3, 12]  # an int, a bool or an enum
+    let text = (k: Kind) => desc_kind(k) == 4
+    let key = prune(t.args[0])
+    let how = 2
+    if word(key.k) { how = 0 }
+    if text(key.k) { how = 1 }
+    if key.k == KTuple and len(key.args) <= 7 {
+        let ks = [prune(a).k for a in key.args]
+        if all([word(k) or text(k) for k in ks]) {
+            how = 0x80
+            for i, k in enumerate(ks) {
+                if text(k) { how |= 1 << i }
+            }
+            if len(ks) == 2 and how == 0x80 { how = 4 }
+        }
+    }
+    let pair = if t.k == KMap { 1 } else { 0 }
+    let vkind = if t.k == KMap { kind_of(scalar(t.args[1])) } else { 1 }
+    return how << 48 | pair << 56 | kind_of(scalar(key)) << 57 | vkind << 58
+}
+
+# fill_map puts keys and values into a map, or elements into a set.
+fn fill_map(g: NG, m: int, t: Type, xs: [NVal]) {
+    let n = if t.k == KSet { len(xs) } else { len(xs) // 2 }
+    if n > 1 { g.rt("map_room", none, [m, g.konst(n)]) }
+    if t.k == KSet {
+        for x in xs { g.rt("set_add", none, [m, g.word(x)]) }
+        return
+    }
+    for i in range(0, len(xs), 2) { g.rt("map_set", none, [m, g.word(xs[i]), g.word(xs[i + 1])]) }
 }
 
 # map_get is m.get(k): an optional. flat is for a map of optionals, where missing and none are the same.
@@ -718,7 +749,7 @@ fn map_get(g: NG, m: NVal, k: NVal, flat: bool) -> NVal {
 fn map_loop(g: NG, m: int, bind: fn(int, int), body: fn()) {
     let hold = new_reg(g.f, 0)
     g.mov(hold, m)
-    let n = g.load(hold, 0, ty_int).r
+    let n = g.map_len(hold)
     let i = new_reg(g.f, 0)
     let j = new_reg(g.f, 0)
     g.mov(i, g.konst(0))

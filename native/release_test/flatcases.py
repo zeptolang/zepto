@@ -3,11 +3,12 @@
 `# flat T`) and flat_reader.zepto (the table in flat_reader.md) have a type of their own for each case. The programs must print the same with
 ZEPTO_FLAT=0, =all and =check, and with ZEPTO_ESCAPE=check, in both builds. flat_memory.zepto is like flat.zepto, and must do with little
 memory; flat_waits.zepto has routes, flat_frames.zepto short lists in frames; flat_long.zepto must not take more memory with the elements side by side.
+flat_maps.zepto has maps and sets that lie inside their structs.
 usage: flatcases.py ZEPTO [--release]        ZEPTO: bin/zepto of a package. Exit status 1 if something is wrong.
        flatcases.py --say ZC PROGRAM              only what the compiler ZC decides (flatplant.py)"""
 import os, re, subprocess, sys, tempfile
 here = os.path.dirname(os.path.abspath(__file__)); root = os.path.dirname(os.path.dirname(here))
-PROGRAMS = {'flat': '1g', 'flat_reader': '1g', 'flat_memory': '32m', 'flat_frames': '1g', 'flat_waits': '1g'}
+PROGRAMS = {'flat': '1g', 'flat_reader': '1g', 'flat_memory': '32m', 'flat_frames': '1g', 'flat_waits': '1g', 'flat_maps': '1g'}
 STEP = 40  # the compiler looks at 60 types of a program, so it is told to leave out the first 0, 40, 80, ...
 # Only a condition is named for these ("right if it is copied at once"), and the rule meets it.
 COPY = 'COPY'

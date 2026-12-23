@@ -204,7 +204,7 @@ void rt_bounds(i64 n, i64 a, i64 ka, i64 b, i64 kb, i64 step, i64 *lo, i64 *hi) 
     (void)n; (void)a; (void)ka; (void)b; (void)kb; (void)step; *lo = *hi = 0;
 }
 typedef struct {
-    i64 n; // must be first word (json.c reads *(i64 *)m)
+    i64 n; // must be the first word (map_len of map.h reads its lower half)
     i64 is_int;
     u64 k[16];
     u64 v[16];

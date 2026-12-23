@@ -672,6 +672,10 @@ static bool arena_grow(i64 h, u64 used) {
     return true;
 }
 
+u64 rt_gives(u64 size) {
+    return rt_arena_on ? size : size <= MAX_SMALL ? class_size[class_of[(size + 7) >> 3]] : (size + PAGE - 1) & ~(u64)(PAGE - 1);
+}
+
 static void *alloc_heap(u64 size, int kind) {
     if (size > MAX_SMALL) return large(size, kind);
     u64 c = class_of[(size + 7) >> 3];

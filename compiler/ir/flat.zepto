@@ -792,7 +792,7 @@ fn flat_need(z: FlatWork, s: OwnFn, x: int, calls: [int], needs: {int: FlatNeed}
 
 # What can take much memory anywhere, and what does if it stands in a loop.
 let flat_makes = {"list_for", "listRepeat", "listConcat", "listSlice", "list_copy", "reversed", "sorted"}
-let flat_takes = {"rt_alloc", "list_new", "list_push", "list_insert", "list_extend", "map_new", "map_set", "map_setdefault", "set_add", "strCat", "rt_cat", "strCatN", "strConcatN", "strSlice", "str_join", "grow_new"}
+let flat_takes = {"rt_alloc", "list_new", "list_push", "list_insert", "list_extend", "map_empty", "map_empty_in", "map_set", "map_setdefault", "set_add", "strCat", "rt_cat", "strCatN", "strConcatN", "strSlice", "str_join", "grow_new"}
 
 fn flat_loops(s: OwnFn, b: int) -> bool {
     let i = s.ins[s.ends[b] - 1]

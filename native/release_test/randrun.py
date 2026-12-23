@@ -38,7 +38,7 @@ def main(program, mark, what):
             for f in ('rt_arm64.elf', 'tls_arm64.elf', 'rt_inline.ll'): os.symlink(f'{rt}/{f}', f'{tmp}/lib/{f}')
             os.symlink(zc, tmp + '/lib/zc'); os.symlink(f'{here}/../../release/llvm.sh', tmp + '/lib/llvm.sh')
         bad = places = some = 0
-        with ThreadPoolExecutor(3) as ex:
+        with ThreadPoolExecutor(int(os.environ.get('JOBS', '3'))) as ex:
             for s, why, n in ex.map(run, range(seed, seed + count)):
                 places += n; some += n > 0
                 if why:

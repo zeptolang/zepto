@@ -1,0 +1,115 @@
+# Maps, sets and lists that lie inside their structs (embed.zepto) together with lists whose elements lie side by side (flat.zepto).
+# refuse Tag: a set lies in this struct
+# refuse Wide: a map and a list lie in this struct
+# flat Plain
+# flat (int, int)
+# flat (int, Holder)
+
+struct One { m: {str: int} = {} }
+struct Tag { name: str, seen: {int} = set() }
+struct Small { a: int, b: str }
+struct Holder { rows: [Small] = [], index: {str: int} = {}, pairs: [(int, str)] = [] }
+struct Wide { index: {int: (int, str)} = {}, rows: [(int, int)] = [], n: int = 0 }
+struct Plain { m: {str: int}, k: int }
+
+fn add(h: Holder, name: str, n: int) {
+    h.index[name] = len(h.rows)
+    h.rows.append(Small(n, name))
+    h.pairs.append((n, name + "!"))
+}
+
+fn fill(n: int) -> Holder {
+    let h = Holder()
+    for i in range(n) { add(h, f"k{i}", i * i) }
+    return h
+}
+
+fn ones(n: int) -> [One] {
+    let out: [One] = []
+    for i in range(n) {
+        let o = One()
+        for j in range(i % 4) { o.m[f"{i}-{j}"] = j }
+        out.append(o)
+    }
+    return out
+}
+
+fn tags(n: int) -> [Tag] {
+    let out: [Tag] = []
+    for i in range(n) { out.append(Tag(f"t{i}", {i, i + 1, i % 3})) }
+    return out
+}
+
+fn plains(n: int) -> [Plain] {
+    let shared = {"all": 1}
+    let out: [Plain] = []
+    for i in range(n) { out.append(Plain(if i % 2 == 0 { shared } else { {"own": i} }, i)) }
+    out[0].m["changed"] = 7
+    return out
+}
+
+fn main() {
+    let h = fill(40)
+    print(h.rows[3], h.pairs[5], h.index["k7"], len(h.index))
+    let total = 0
+    for name in list(h.index) {
+        let at = h.index[name]
+        if at % 9 == 0 { add(h, name + "x", at) }
+        total += h.rows[at].a
+        if len(h.index) > 60 { break }
+    }
+    print(total, len(h.rows), len(h.index), h.rows[-1], h.pairs[-1])
+    h.rows.sort(key=(r) => -r.a)
+    print(h.rows[0], h.rows[:3])
+    let top = h.rows.pop()
+    h.index[top.b] = -1
+    print(top, h.index[top.b])
+
+    let os = ones(20)
+    for o in os { o.m["z"] = len(o.m) }
+    print(os[3], os[7].m, len(os), sum([len(o.m) for o in os]))
+    let last = os.pop()
+    last.m["after"] = 1
+    os.append(last)
+    os.append(One({"x": 1}))
+    print(os[-2:], os[1] == os[5], os[-1] == One({"x": 1}))
+    os.reverse()
+    print(os[0], os[0].m.get("x") ?? 5)
+
+    let ts = tags(30)
+    for t in ts {
+        t.seen.add(99)
+        t.seen.discard(1)
+    }
+    print(ts[4], ts[29].seen, sorted(ts, key=(t) => (len(t.seen), t.name))[0])
+
+    let w = Wide()
+    for i in range(50) {
+        w.index[i] = (i, f"v{i}")
+        w.rows.append((i, i + 1))
+        w.n += 1
+    }
+    let sums = 0
+    for k, v in w.index.items() { sums += v.0 * w.rows[k].1 }
+    print(sums, w.index[49], w.rows[-1], w.n)
+    let ws = [Wide(n=i) for i in range(5)]
+    for x in ws { x.rows.append((x.n, 0)) }
+    for x in ws { x.index[x.n] = (x.n, "w") }
+    print(ws)
+
+    let ps = plains(9)
+    print(ps[2], ps[3], ps[8].m == ps[0].m)
+    ps[4].m["more"] = 2
+    print(ps[6].m, ps[5].m)
+    let groups: {int: [(int, Holder)]} = {}
+    for i in range(12) { groups.setdefault(i % 3, []).append((i, fill(i))) }
+    for g, xs in groups.items() {
+        for x in xs { add(x.1, "late", g) }
+        print(g, [(x.0, len(x.1.rows), x.1.index.get("late") ?? -5) for x in xs])
+    }
+    let byname = {r.b: r for r in fill(6).rows}
+    print(byname["k5"], to_json(fill(3)))
+    let back: Holder = parse_json(to_json(fill(4)))
+    add(back, "new", 3)
+    print(back)
+}

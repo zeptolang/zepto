@@ -1,0 +1,220 @@
+# A constructor gets a parameter that may have become a new, empty map (set, list) before: what the caller gave must not be lost.
+
+struct Map {
+    x: {int: int}
+    n: int = 0
+
+    fn again(self, x: {int: int}, fresh: bool) -> Map {
+        if fresh { x = {} }
+        return Map(n=1, x=x)
+    }
+}
+
+fn map_param(x: {int: int}, fresh: bool) -> Map {
+    if fresh { x = {} }
+    return Map(x)
+}
+
+fn map_local(x: {int: int}, fresh: bool) -> Map {
+    let y = x
+    if fresh { y = {} }
+    return Map(y)
+}
+
+fn map_default(x: {int: int} = {5: 6}, fresh: bool = false) -> Map {
+    if fresh { x = {} }
+    return Map(x)
+}
+
+fn map_match(x: {int: int}, k: int) -> Map {
+    match k {
+        0 => { x = {} }
+        1 => { x = {5: 6} }
+        _ => {}
+    }
+    return Map(x)
+}
+
+fn map_two(x: {int: int}, y: {int: int}, swap: bool) -> Map {
+    if swap {
+        x = y
+        y = {}
+    }
+    return Map(if swap { y } else { x })
+}
+
+fn map_loop(x: {int: int}, n: int) -> [Map] {
+    let all: [Map] = []
+    for i in range(n) {
+        if i % 2 == 1 { x = {} }
+        let s = Map(x)
+        s.x[7] = 8
+        all.append(s)
+    }
+    return all
+}
+
+fn map_once(n: int) -> [Map] {
+    let x: {int: int} = {}
+    let all: [Map] = []
+    for i in range(n) {
+        all.append(Map(x))
+    }
+    x[7] = 8
+    return all
+}
+
+struct Set {
+    x: {int}
+    n: int = 0
+
+    fn again(self, x: {int}, fresh: bool) -> Set {
+        if fresh { x = set() }
+        return Set(n=1, x=x)
+    }
+}
+
+fn set_param(x: {int}, fresh: bool) -> Set {
+    if fresh { x = set() }
+    return Set(x)
+}
+
+fn set_local(x: {int}, fresh: bool) -> Set {
+    let y = x
+    if fresh { y = set() }
+    return Set(y)
+}
+
+fn set_default(x: {int} = {3}, fresh: bool = false) -> Set {
+    if fresh { x = set() }
+    return Set(x)
+}
+
+fn set_match(x: {int}, k: int) -> Set {
+    match k {
+        0 => { x = set() }
+        1 => { x = {3} }
+        _ => {}
+    }
+    return Set(x)
+}
+
+fn set_two(x: {int}, y: {int}, swap: bool) -> Set {
+    if swap {
+        x = y
+        y = set()
+    }
+    return Set(if swap { y } else { x })
+}
+
+fn set_loop(x: {int}, n: int) -> [Set] {
+    let all: [Set] = []
+    for i in range(n) {
+        if i % 2 == 1 { x = set() }
+        let s = Set(x)
+        s.x.add(7)
+        all.append(s)
+    }
+    return all
+}
+
+fn set_once(n: int) -> [Set] {
+    let x: {int} = set()
+    let all: [Set] = []
+    for i in range(n) {
+        all.append(Set(x))
+    }
+    x.add(7)
+    return all
+}
+
+struct List {
+    x: [int]
+    n: int = 0
+
+    fn again(self, x: [int], fresh: bool) -> List {
+        if fresh { x = [] }
+        return List(n=1, x=x)
+    }
+}
+
+fn list_param(x: [int], fresh: bool) -> List {
+    if fresh { x = [] }
+    return List(x)
+}
+
+fn list_local(x: [int], fresh: bool) -> List {
+    let y = x
+    if fresh { y = [] }
+    return List(y)
+}
+
+fn list_default(x: [int] = [4], fresh: bool = false) -> List {
+    if fresh { x = [] }
+    return List(x)
+}
+
+fn list_match(x: [int], k: int) -> List {
+    match k {
+        0 => { x = [] }
+        1 => { x = [4] }
+        _ => {}
+    }
+    return List(x)
+}
+
+fn list_two(x: [int], y: [int], swap: bool) -> List {
+    if swap {
+        x = y
+        y = []
+    }
+    return List(if swap { y } else { x })
+}
+
+fn list_loop(x: [int], n: int) -> [List] {
+    let all: [List] = []
+    for i in range(n) {
+        if i % 2 == 1 { x = [] }
+        let s = List(x)
+        s.x.append(7)
+        all.append(s)
+    }
+    return all
+}
+
+fn list_once(n: int) -> [List] {
+    let x: [int] = []
+    let all: [List] = []
+    for i in range(n) {
+        all.append(List(x))
+    }
+    x.append(7)
+    return all
+}
+
+fn main() {
+    print(map_param({1: 2, 3: 4}, false), map_param({1: 2, 3: 4}, true))
+    print(map_local({1: 2, 3: 4}, false), map_local({1: 2, 3: 4}, true))
+    print(map_default(), map_default({1: 2, 3: 4}), map_default(fresh=true))
+    print(map_match({1: 2, 3: 4}, 0), map_match({1: 2, 3: 4}, 1), map_match({1: 2, 3: 4}, 2))
+    print(map_two({1: 2, 3: 4}, {5: 6}, false), map_two({1: 2, 3: 4}, {5: 6}, true))
+    print(map_loop({1: 2, 3: 4}, 1), map_loop({1: 2, 3: 4}, 4))
+    print(map_once(1), map_once(3))
+    print(Map({1: 2, 3: 4}).again({5: 6}, false), Map({1: 2, 3: 4}).again({5: 6}, true))
+    print(set_param({1, 2}, false), set_param({1, 2}, true))
+    print(set_local({1, 2}, false), set_local({1, 2}, true))
+    print(set_default(), set_default({1, 2}), set_default(fresh=true))
+    print(set_match({1, 2}, 0), set_match({1, 2}, 1), set_match({1, 2}, 2))
+    print(set_two({1, 2}, {3}, false), set_two({1, 2}, {3}, true))
+    print(set_loop({1, 2}, 1), set_loop({1, 2}, 4))
+    print(set_once(1), set_once(3))
+    print(Set({1, 2}).again({3}, false), Set({1, 2}).again({3}, true))
+    print(list_param([1, 2, 3], false), list_param([1, 2, 3], true))
+    print(list_local([1, 2, 3], false), list_local([1, 2, 3], true))
+    print(list_default(), list_default([1, 2, 3]), list_default(fresh=true))
+    print(list_match([1, 2, 3], 0), list_match([1, 2, 3], 1), list_match([1, 2, 3], 2))
+    print(list_two([1, 2, 3], [4], false), list_two([1, 2, 3], [4], true))
+    print(list_loop([1, 2, 3], 1), list_loop([1, 2, 3], 4))
+    print(list_once(1), list_once(3))
+    print(List([1, 2, 3]).again([4], false), List([1, 2, 3]).again([4], true))
+}

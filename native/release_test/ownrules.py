@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Does the table of compiler/ir/owned.zepto say of a runtime function that it does not keep a list, although it does, or that its
-result is a new list, although it is not? Compiles the runtime with clang, which finds out itself what a function does with a
+"""Does the table of compiler/ir/owned.zepto say of a runtime function that it does not keep a list, a map or a set, although it does, or that
+its result is a new one, although it is not? Compiles the runtime with clang, which finds out itself what a function does with a
 pointer (captures(...)) and whether a result is new (noalias), and compares. Where clang cannot tell, somebody has read the
 function: READ. A new entry needs the same.     usage: ownrules.py [DIR]     DIR: the runtime as .o files that are text for LLVM"""
 import glob, os, re, subprocess, sys, tempfile
@@ -12,6 +12,10 @@ READ = {
                                     'reversed', 'sorted', 'strChars', 'str_bytes', 'str_split', 'str_split_', 'str_split__', 'str_splitlines', 'zip2', 'zip3')},
     **{f'{n} 0': 'calls itself, or another one that gives the elements more room; only the header is written' for n in ('heappush', 'list_push')},
     **{f'{n} 0': 'its own address is only compared with that of its data: in_place of escape.h' for n in ('list_clear', 'list_extend', 'list_insert', 'list_more')},
+    **{f'{n} result': 'every way out returns a head made there: by rt_alloc, map_copy or map_new' for n in ('map_copy', 'map_empty', 'setFrom', 'set_copy', 'set_difference', 'set_intersection', 'set_symmetric', 'set_union')},
+    **{f'{n} 0': 'its own address is only compared with that of its entries (in_its_place of map.c); no function there stores the address of a map' for n in
+       ('map_clear', 'map_copy', 'map_find', 'map_keys', 'map_pop', 'map_popOr', 'map_set', 'map_setdefault', 'map_update', 'map_values', 'set_add', 'set_copy', 'set_discard', 'set_pop', 'set_remove', 'set_union', 'set_update')},
+    'map_empty 1': 'the bits for the head', 'map_empty_in 2': 'the bits for the head',
     'list_popFront 0': 'only the header is read and written; clang takes a volatile access (LONE) for a place that keeps the address',
     **{f'{n}': 'a number, only used to compute sizes' for n in ('list_for 0', 'list_for 3', 'list_more 1', 'list_more 2')},
     'sortList 0': 'its elements are copied and written back', 'sortByKeys 0': 'as sortList', 'sortByKeys 1': 'the keys are copied; the compiler made this list for the sort',

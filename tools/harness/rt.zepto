@@ -69,8 +69,8 @@ fn zx_on_listHas(l: int, x: int, d: int) -> bool {
 
 fn zx_keys(m: int, k: int) {
     let z = zx_state()
-    if not z.busy or len(z.compared) >= 60 or zx_peek(zx_peek(m + 40)) != 4 { return }
-    let n = zx_peek(m)
+    if not z.busy or len(z.compared) >= 60 or zx_peek(zx_peek(m + 24) & 0xfffffffffff8) != 4 { return }  # native/rt/map.h
+    let n = zx_peek(m) & 0xffffffff
     let i = zx_rt_map_next(m, 0, n)
     let c = 0
     while i >= 0 and c < 8 {

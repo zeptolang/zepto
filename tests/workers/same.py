@@ -5,6 +5,7 @@ what it prints, the exit code and the data file must be the same. On macOS and L
 RT_TEST is the runtime built with HOOKS=RT_TEST sh native/rt/build.sh, or that of view.sh. The random requests start the program again and
 again, so that the first search in a column, which makes its index, often comes in the middle of a transaction."""
 import http.client, json, os, random, re, resource, shutil, signal, socket, subprocess, sys, tempfile, threading, time
+import ends
 from concurrent.futures import Future, ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__)); ARGS = sys.argv[1:]
@@ -14,7 +15,7 @@ def option(name, default):
 SEEDS, ONLY, BUT, JOBS, MANY, FIRST = option("--seeds", "1-6"), option("--only", ""), option("--but", "?"), int(option("--jobs", 2)), option("--workers", "1"), "--first" in ARGS
 ARGS = [a for a in ARGS if a != "--first"]
 ZC, RT = (os.path.abspath(a) for a in ARGS)
-BOX = tempfile.mkdtemp(prefix="same-"); running = set(); resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+BOX = ends.temp("same-"); running = set(); resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 class Different(Exception): pass
 

@@ -3,6 +3,7 @@
   requests.py LOAD DATA ROWS NAME=PROGRAM[:WORKERS]... [--seconds 2] [--rounds 3]     LOAD, DATA: ../memory/load.c and data.c, built
 A closed loop of 16 connections, one kind of request at a time; the smallest of the rounds; the last column: the last one / the first one."""
 import argparse, ctypes, json, os, re, shutil, subprocess, sys, tempfile, time, urllib.request
+import ends
 ap = argparse.ArgumentParser(); ap.add_argument("load"); ap.add_argument("data"); ap.add_argument("rows", type=int); ap.add_argument("what", nargs="+"); ap.add_argument("--seconds", type=int, default=2); ap.add_argument("--rounds", type=int, default=3); ap.add_argument("--port", type=int, default=8790)
 a = ap.parse_args(); lib = ctypes.CDLL("/usr/lib/libproc.dylib"); KINDS = {"one row": "100,0,0,0,0,0", "by unique value": "0,100,0,0,0,0", "rows of one owner": "0,0,100,0,0,0", "change": "0,0,0,100,0,0", "add": "0,0,0,0,100,0", "mixed": "60,15,5,12,4,4"}
 def spent(pid):
@@ -11,7 +12,7 @@ def spent(pid):
 def all_of(p): return [sum(x) for x in zip(*[spent(q) for q in [p.pid] + [int(x) for x in subprocess.run(["pgrep", "-P", str(p.pid)], capture_output=True, text=True).stdout.split()]])]
 def mb(pid): m = re.search(r"Footprint:\s*([\d.]+)\s*(KB|MB|GB)", subprocess.run(["footprint", "-p", str(pid)], capture_output=True, text=True).stdout); return float(m[1]) * {"KB": 1 / 1024, "MB": 1, "GB": 1024}[m[2]]
 def one(program, workers, rows, mix):
-    d = tempfile.mkdtemp(); shutil.copy(rows, d + "/tables.jsonl"); t = time.time()
+    d = ends.temp("requests-"); shutil.copy(rows, d + "/tables.jsonl"); t = time.time()
     p = subprocess.Popen([os.path.abspath(program), str(a.port), d], env={**os.environ, "ZEPTO_WORKERS": workers}, stderr=subprocess.DEVNULL)
     try:
         while True:

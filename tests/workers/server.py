@@ -2,6 +2,7 @@
      server.py ZC RT RT_TEST [--rounds N] [--only NAME] [--workers N]    N: one process that changes data and N - 1 that only read
 RT_TEST is the runtime built with HOOKS=RT_TEST sh native/rt/build.sh: there the disk can be made slow or fail."""
 import ctypes, http.client, http.server, json, os, platform, random, re, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
+import ends
 
 HERE = os.path.dirname(os.path.abspath(__file__)); LINUX = sys.platform == "linux"
 ARGS = sys.argv[1:]
@@ -10,7 +11,7 @@ def option(name, default):
     i = ARGS.index(name); v = ARGS[i + 1]; del ARGS[i:i + 2]; return v
 ROUNDS, ONLY, MANY = int(option("--rounds", 4)), option("--only", ""), int(option("--workers", 1))
 ZC, RT, RT_TEST = (os.path.abspath(a) for a in ARGS)
-BOX = tempfile.mkdtemp(prefix="workers-"); servers = []; bad = []; checks = [0]
+BOX = ends.temp("workers-"); servers = []; bad = []; checks = [0]
 
 def check(ok, what, *more):
     checks[0] += 1

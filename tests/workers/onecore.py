@@ -3,6 +3,7 @@
   onecore.py A=PROGRAM B=PROGRAM... [--rows 1000,100000,1000000] [--rounds 3]
 Prints instructions for each operation (the smallest of the rounds; a row for kind and scan) and B / A. Build with a runtime without fsync."""
 import argparse, ctypes, http.client, os, re, shutil, socket, subprocess, sys, tempfile, time
+import ends
 lib = ctypes.CDLL("/usr/lib/libproc.dylib")
 
 def spent(pid):
@@ -15,7 +16,7 @@ def footprint(pid):
     return float(m[1]) * {"KB": 1 / 1024, "MB": 1, "GB": 1024}[m[2]]
 
 def one(program, rows, seed):
-    folder = tempfile.mkdtemp(); s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
+    folder = ends.temp("onecore-"); s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
     p = subprocess.Popen([os.path.abspath(program), str(port), folder], stderr=subprocess.DEVNULL, stdout=subprocess.DEVNULL); got, said = {}, []
     try:
         for _ in range(400):

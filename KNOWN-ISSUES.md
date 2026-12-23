@@ -23,6 +23,7 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 
 - Every row is in memory. If the tables have reached the limit for memory and rows at random places are deleted, a part of the room comes back only with a restart.
 - A start that changes the tables needs more memory than any other start.
+- **Do not name a type of your own `int`, `float`, `big`, `bool` or `str` if tables store it.** The file notes it like the built-in type of that name. So if you change its fields later, the program starts without asking for a `migrate`, and the next change of a row drops what the new version does not have.
 - `none` counts as a value for `unique`.
 - A rule, also a named one, is checked when a request or JSON is read and for the rows of tables, not for variables or structs that the program makes itself.
 - A `migrate` that has run can stop the program from compiling after a later change of the table. It can then be deleted, but the message does not say so.
@@ -42,5 +43,7 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 
 ## Compiler
 
+- A struct or variant that has the name of a built-in function, such as `gcd`, and holds a function is refused in the first value of a global variable if that function reads the variable: "global `menu` needs its own value for its first value". Give the type another name.
+- Global variables whose first values need each other, as in `let a = [b[0]]` and `let b = [a[0]]`, pass `zepto check` and end the build with "native: ... is not supported yet", without a line. Fill one of them in a function.
 - A change of a copy of a part of a row is refused if nobody can see it. If the copy was also put somewhere else, for example into a list, the compiler says nothing.
 - x86-64 is younger than ARM64: the tests of the language and of services pass on a real processor, the long tests ran on emulated ones only.

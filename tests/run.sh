@@ -144,6 +144,10 @@ if part fuzz; then
 python3 fuzz/zfuzz.py "$zepto" --quick --out "$tmp/fuzz" > "$tmp/fuzz.log" 2>&1 || { echo "FAIL fuzz: the programs are kept in tests/fuzz/last-failure (see tests/fuzz/README.md)"; rm -rf fuzz/last-failure; cp -r "$tmp/fuzz" fuzz/last-failure; cp "$tmp/fuzz.log" fuzz/last-failure/; tail -15 "$tmp/fuzz.log"; bad=1; }
 mark fuzzer
 
+# what a program calls its own things must not matter: names that mean something inside the compiler, and neutral ones
+try 40 sh rename/short.sh "$(python3 -c 'import os, sys; print(os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1]))))' "$zepto")"
+mark "names (rename)"
+
 fi
 if part tools; then
 

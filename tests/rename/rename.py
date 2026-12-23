@@ -12,7 +12,7 @@ If something else differs, both are run: what B prints, writes and answers must 
 Where the checker refuses a name, that is fine, and noted; a crash, an internal error or another result is a find, and is
 reduced to as few new names as possible.
 
-usage: rename.py PACKAGE WORKDIR [--seed N] [--minutes M] [--sets tests,own,models,services,visible,errors,zc] [--only WORD] [--part I/N]
+usage: rename.py PACKAGE WORKDIR [--seed N] [--minutes M] [--sets tests,own,models,services,visible,errors,cases,zc] [--only WORD] [--part I/N]
                  [--names NAME,NAME | --names first: the names with the most meaning, each in every kind of every program;
                  --names long: names of up to 4,200 characters] [--release] [--trials N] [--join 0.6] [--known FINDS.json,...]
                  [--old PACKAGE: what this older one runs rightly must not be refused]
@@ -201,6 +201,8 @@ def programs(sets):
             single("visible/" + os.path.basename(f)[:-6], "run", f, [open(i, "rb").read()] if os.path.exists(i) else [])
     if "errors" in sets:
         for f in sorted(glob.glob(ROOT + "/tests/errors/*.zepto")): single("errors/" + os.path.basename(f)[:-6], "errors", f)
+    if "cases" in sets:
+        for f in sorted(glob.glob(os.environ.get("CASES", "/nowhere") + "/*.zepto")): single("cases/" + os.path.basename(f)[:-6], "test" if re.search(rb"(?m)^test ", open(f, "rb").read()) else "run", f)
     if "zc" in sets and os.environ.get("ZC_SRC"): out.append(Program("zc", "build", folder(os.environ["ZC_SRC"])))
     if "services" in sets:
         for d in sorted(glob.glob(os.environ.get("SERVICES", WT + "/bench/bench/services") + "/*/")):

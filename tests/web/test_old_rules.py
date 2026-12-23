@@ -20,7 +20,7 @@ struct Box { roles: {Role}, at: (Small, str) = (0, "") }
 struct Shelf { boxes: [Box] = [], kind: Kind = Plain }
 
 table User {
-    name: str
+    name: str(1..20)
     roles: {Role} = {}
     at: (Small, str) = (1, "")
     kind: Kind = Plain
@@ -37,6 +37,13 @@ route POST "/users" (body: NewUser) -> 201 int {
     return User.add(name=body.name, roles=body.roles, at=body.at, kind=body.kind, boxes=body.boxes, shelf=body.shelf).id
 }
 route POST "/read" (body: Box) -> int { return body.at[0] }
+struct Late { n: int = bump(), roles: {Role} }
+fn bump() -> int {  # a default value that changes a row, is refused and goes on
+    let u = User.all()[0]
+    try { u.name = "x" * 21 } catch e { return 7 }
+    return 8
+}
+route POST "/late" (body: Late) -> int { return body.n }
 route POST "/seen/{id}" (id: int) -> int {
     let u = User.get(id)!
     u.seen += 1
@@ -75,6 +82,8 @@ MIGRATE
 fn main() { serve(port=int(args()[0]), data=args()[1]) }
 '''
 MIGRATE = '''
+struct Opts { dark: bool = false, size: int = 3 }
+fn made_opts() -> Opts { return parse_json("{\\"dark\\": true}") }  # reads JSON while the stored rows are read
 struct Read { roles: {Role} }
 migrate "read something wrong and go on" (row: User) {
     try {
@@ -131,6 +140,9 @@ for name, (part, message) in WRONG.items():
     r = s.request("POST", "/users", json=RIGHT | part)
     check(r.status == 400 and error(r) == message, f"from outside: {name}", r.text)
 check(s.request("POST", "/read", json={"roles": []}).text == "0", "a default that breaks its own rule is taken, as in a list")
+r = s.request("POST", "/late", json={"roles": ["boss"]})
+check(r.status == 400 and error(r) == WRONG["set"][1].replace("[1]", "[0]"), "after a default value that changes a row", r.text)
+check(s.request("POST", "/late", json={"roles": ["admin"]}).text == "7", "a default value that changes a row")
 last = len(rows)
 made = {"roles": "roles [1] must be one of: admin, member", "at": "at [0] must be from 1 to 3", "kind": "kind Both.r Level.n must be from 1 to 3",
         "boxes": "boxes[1].roles [0] must be one of: admin, member", "shelf": "shelf.kind(Held).0.at [0] must be from 1 to 3"}
@@ -147,17 +159,18 @@ check(s.request("POST", "/seen/2").text == "2", "and it can be changed again")
 
 # a start that changes the tables, with migrates that check and store something themselves
 s.stop()
-s.cmd = build("wider", ', email: str = "none"', MIGRATE)
+s.cmd = build("wider", ', email: str = "none", opts: Opts = made_opts()', MIGRATE)
 s.start()
 got = s.request("GET", "/users").json()
 check(len(got) == last + 2 and got[-1]["name"] == "migrated" and got[1]["roles"] == ["admin", "boss"], "the start with migrates", [len(got), got[-1]])
+check(all(u["opts"] == {"dark": True, "size": 3} for u in got), "a new column whose default value reads JSON", got[1])
 check(got[0]["email"] == "JSON: .roles [0] must be one of: admin, member", "parse_json in a migrate checks", got[0]["email"])
 s.restart()
 
 # a rule that was always checked still stops the start, and nothing in the file changes
 s.stop()
 before = text(s)
-plain = build("plain", new=', email: str(1..30) = "none"')  # the migrate wrote a longer one
+plain = build("plain", ', email: str(1..30) = "none", opts: Opts = made_opts()', MIGRATE)  # the migrate wrote a longer one
 r = subprocess.run([*plain, "0", s.dir], capture_output=True, text=True, timeout=20)
 check(r.returncode == 1 and "email must have 1 to 30 characters" in r.stderr and text(s) == before, "a plain rule stops the start", [r.returncode, r.stderr])
 s.start()

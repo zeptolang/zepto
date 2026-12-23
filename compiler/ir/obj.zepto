@@ -518,13 +518,17 @@ fn default_fn(g: NG, s: StructDecl, f: Param) -> str {
         g.later.append(() => {
             g.captured = captured_in(g, (w: Walk) => w.expr(f.def!))
             g.start(name, [], ty_int)
+            let what = if g.lenient < 0 { no_reg } else { loadg(g, g.lenient) }
             let v = g.expr(f.def!)
             if v.r == no_reg {
                 g.rt("rt_unreachable", none, [])
                 g.dead()
                 return
             }
-            g.emit(Ins("ret", a=g.word(v)))
+            let x = g.word(v)
+            # its code may have read JSON or changed a row, and the value that it stands in goes on being checked
+            if what != no_reg { g.emit(Ins("storeg", a=what, sym="bss", imm=g.lenient)) }
+            g.emit(Ins("ret", a=x))
         })
     }
     return name
@@ -671,7 +675,6 @@ fn row_before(g: NG, s: StructDecl, row: int) {
 fn row_after(g: NG, s: StructDecl, row: int) {
     rules_for(g, "change")
     g.rt("table_after", none, [table_addr(g, s), row])
-    rules_for(g, "new")  # a default value may change a row while JSON is read
 }
 
 fn alias_of(g: NG, name: str) -> TypeExpr? {

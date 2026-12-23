@@ -508,7 +508,7 @@ struct Checker {
         return match te {
             RuleT(p, base, lo, hi, pattern, format, values) => {
                 let t = self.rule_type(p, base, lo, hi, pattern, format, values)
-                if t.k == KErr { t } else { Type(t.k, t.args, rule=te) }
+                if t.k in [KStr, KInt, KFloat, KBig, KList, KSet, KMap] { Type(t.k, t.args, rule=te) } else { t }
             }
             PartialT(p, of) => {
                 let t = prune(self.typ(of))

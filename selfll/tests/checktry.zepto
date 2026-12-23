@@ -597,11 +597,11 @@ b2: maybe 1 / leave 13 / leave 11 / ret
 b3: leave 11 / ret
 b4: ret"""),
     ("the frame of a try goes beyond that of the function", false, """
-b0: const 0 2 / frame 10 99 / frame 11 139 / enter 11 12 / br 12 1 2 1
+b0: const 0 2 / frame 10 99 / frame 11 149 / enter 11 12 / br 12 1 2 1
 b1: maybe 1 / leave 11 / ret
 b2: ret"""),
     ("the frame of a try begins before that of the function", false, """
-b0: const 0 2 / frame 10 99 / frame 11 -1 / enter 11 12 / br 12 1 2 1
+b0: const 0 2 / frame 10 99 / frame 11 -3 / enter 11 12 / br 12 1 2 1
 b1: maybe 1 / leave 11 / ret
 b2: ret"""),
     ("a block with different tries open opens one", false, """
@@ -660,12 +660,31 @@ b2: ret"""),
 b0: const 0 2 / frame 10 99 / frame 11 102 / enter 11 12 / br 0 1 2 1
 b1: maybe 1 / fail
 b2: maybe 1 / fail"""),
+    ("the frame of a try lies on something whose address was stored and read again", false, """
+b0: const 0 2 / frame 10 99 / frame 14 104 / store 10 14 0 / load 3 10 0 / load 1 3 0 / frame 11 102 / enter 11 12 / br 12 1 2 1
+b1: maybe 1 / leave 11 / ret
+b2: ret"""),
+    ("two tries with one word: the first is not open on this way, but its body is that of the second", true, """
+b0: const 0 2 / const 2 0 / frame 10 99 / frame 11 102 / frame 13 124 / frame 15 146 / maybe 1 / br 1 0 1 2
+b1: enter 11 12 / br 12 1 3 4
+b2: enter 13 14 / br 14 1 5 4
+b3: ret
+b4: fail
+b5: enter 15 16 / br 16 1 6 7
+b6: ret
+b7: enter 11 17 / br 17 1 8 9
+b8: leave 15 / ret
+b9: leave 11 / const 2 1 / maybe 1 / leave 15 / ret"""),
+    ("a list goes that begins in another one", true, """
+b0: const 0 2 / frame 10 99 / frame 14 0 / own_at 3 14 0 / store 10 3 0 / load 1 3 0 / load 9 3 16 / frame 13 6 / drop 13 / const 0 1 / ret"""),
+    ("a list goes that runs into another one", true, """
+b0: const 0 2 / frame 10 99 / frame 14 6 / own_at 3 14 0 / store 10 3 0 / load 1 3 0 / load 9 3 16 / frame 13 0 / drop 13 / const 0 1 / ret"""),
     ("a list goes whose place nobody knows", true, """
 b0: const 0 2 / frame 10 99 / frame 14 0 / own_at 3 14 0 / load 1 3 0 / load 9 3 16 / place 13 / drop 13 / maybe 1 / ret"""),
 ]
 
 fn fixed(text: str) -> Func {
-    let f = Func("f", [], [], [0] * 16, 160, true)
+    let f = Func("f", [], [], [0] * 18, 170, true)
     f.where_name = "loose"
     for line in text.strip().splitlines() {
         let b = IrBlock(len(f.blocks))
@@ -683,6 +702,7 @@ fn fixed(text: str) -> Func {
                 "own_at" => Ins("call", n[0], sym="list_for_at", args=[n[1], n[2]])
                 "new" => Ins("call", n[0], sym="any_list", args=[])
                 "give" => Ins("call", sym="any_function", args=[n[0]])
+                "store" => Ins("store", -1, n[0], c=n[1], imm=n[2], size=8)
                 "drop" => Ins("call", sym="list_drop", args=[n[0]])
                 "place" => Ins("call", n[0], sym="any_place")
                 "maybe" => Ins("callr", n[0], 10, args=[0])

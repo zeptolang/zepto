@@ -364,7 +364,12 @@ PLANTED = [
     ("{ have[to] & got }", "{ have[to] | got }"),
     ("                leads.add(bi)", "                if bi in self.leave { leads.add(bi) }"),
     ("if len(self.leave) > 0 { return self.atom_sum(self.atom(\"reg\", r, 0)) }", ""),
-    ("t=tests, e=turn,", "t=tests + 4, e=turn,"),
+    ("t=tests, e=turn,", "t=tests + 2, e=turn,"),
+    ("cond=1, t=tests, e=self.head))", "cond=1, t=tests + 2, e=self.head))"),
+    ("cond=1, t=tests, e=self.head))", "cond=1, t=tests, e=self.end))"),
+    ("if t < self.head or t >= self.end { return t }", "if t < self.head or t > self.end { return t }"),
+    ("c.args = [name(r) for r in c.args]\n                c.t = place(c.t)", "c.t = place(c.t)"),
+    ("if here.get(r, 0) == everywhere[r] { new_reg(self.f, self.f.cls[r]) } else { r }", "new_reg(self.f, self.f.cls[r])"),
 ]
 
 

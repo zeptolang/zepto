@@ -253,6 +253,20 @@ fn inner_loop(xs: [int], seen: [int]) -> int {  # a loop inside that not every r
     return t
 }
 
+fn inner_shrinks(xs: [int], n: int) -> int {  # what the tests proved is wrong after a round with a loop inside
+    let t = 0
+    for i in range(n) {
+        if xs[i] % 7 == 3 {
+            for j in range(i % 3) {
+                t += say("n", j)
+            }
+            shrink(xs)
+        }
+        t += xs[i]
+    }
+    return t
+}
+
 fn inner_calls(g: [[int]], k: int) -> int {  # both: calls in the inner loop, and an inner loop in some rounds
     let t = 0
     for i in range(len(g)) {
@@ -384,6 +398,8 @@ fn main() {
             }
             let ws = some(n, a, m)
             attempt("inner", ws, () => str(inner_loop(ys, ws)))
+            let vs = some(n, a, m)
+            attempt("inner shrinks", vs, () => str(inner_shrinks(vs, n)))
             let rs = [some(k % 7 + 1, a + k, 53) for k in range(n)]
             attempt("inner calls", ws, () => str(inner_calls(rs, 3)) + str(rs))
             attempt("store or call", ws, () => str(store_or_call(ys, ws)))

@@ -1,4 +1,4 @@
-# Native test lowering and `call(...)` (nativetest.go): compiles test blocks into the Tests
+# Native test lowering and `call(...)`: compiles test blocks into the Tests
 # descriptor table with test_noop_init + test_main -> rt_run_tests, and lowers in-process call().
 
 fn runtime_tests() -> bool {

@@ -1,4 +1,4 @@
-# Structs, enums and match, function values, maps and sets (nativeobj.go). A struct is a pointer to its
+# Structs, enums and match, function values, maps and sets. A struct is a pointer to its
 # fields, one word each. An enum value is a pointer to {number of the variant, values...}; a variant
 # without values is one object in the data. A function value is a pointer to {code, cells...}: every
 # variable that a function value uses lives in a cell on the heap, and the function gets its own pointer
@@ -551,7 +551,7 @@ fn default_fn(g: NG, s: StructDecl, f: Param) -> str {
 }
 
 # check_fn is a function of one word, the value of a struct field that parse_json has read, that returns
-# the message of the first rule of the field the value breaks, or 0 (gen.rules of web.go).
+# the message of the first rule of the field the value breaks, or 0.
 fn check_fn(g: NG, s: StructDecl, f: Param) -> str {
     let name = "check." + s.name + "." + f.name
     if g.strs.get("fn " + name, "") == "" {

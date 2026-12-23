@@ -2,8 +2,8 @@
 // core.c, gc.c and web.c. It holds fetch.c itself (#include), so that its inner functions can be called.
 //
 //   harness cases                    requests from stdin (see prog.zepto), one answer per line
-//   harness answers < FILE           HTTP answers as bytes, through a connection in memory (answers.go)
-//   harness urls < FILE              what is made of addresses (answers.go urls)
+//   harness answers < FILE           HTTP answers as bytes, through a connection in memory (answers.in.gz)
+//   harness urls < FILE              what is made of addresses (urls.in.gz)
 //   harness dns RESOLV HOSTS NAME..  the addresses of names; -t SECONDS before the names
 //   harness many PORT,.. SLOW QUICK    routes as a service runs them: a stack and an arena each, one loop
 //   harness fakes                    fake_fetch: the lines of fakes.zepto

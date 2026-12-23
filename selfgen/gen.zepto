@@ -1,6 +1,6 @@
-# The checked program becomes the intermediate representation (a Module of selfnative/ir.zepto): the
-# generator of nativegen.go, nativedata.go and nativeobj.go, step by step, so that the text of the module
-# is the same as the compiler in Go wrote (0.2.6). It reads the tree of self/ and what the checker
+# The checked program becomes the intermediate representation (a Module of selfnative/ir.zepto). This was
+# written after the generator of version 0.2.6, which was in Go, step by step, so that both gave the same
+# text of a module. It reads the tree of self/ and what the checker
 # noted next to it (types, conversions, the arguments of calls; see BIG-self.md). What the generator in Go
 # refuses is refused with the same message: "native: X is not supported yet".
 
@@ -745,8 +745,8 @@ struct NG {
         return conv_data(self, kind, t, x)
     }
 
-    # gck is goConstKind of nativegen.go for e with n of its conversions: 0 not a constant, 1 a
-    # constant that Go folds, 2 a value that gen.go writes as a call (inf, NaN, -0.0).
+    # gck folds the float e with n of its conversions: its value, and 0 if it is not a constant, 1 if it
+    # is one (a zero has no sign then), 2 if it is inf, NaN or -0.0 or computed from one of them.
     fn gck(self, e: Expr, n: int) -> (float, int) {
         if n > 0 {
             let cs = self.convs_of(e)!
@@ -826,7 +826,7 @@ struct NG {
         return (0.0, 0)
     }
 
-    # const_float is constFloat of gen.go: the value of an expression of literals.
+    # const_float is the value of an expression of literals, none if e is not one.
     fn const_float(self, e: Expr) -> float? {
         return self.cf(e, 0)
     }
@@ -1292,7 +1292,7 @@ struct NG {
         return self.bare(e) and is_none(e)
     }
 
-    # --- words in memory (nativedata.go) ---
+    # --- words in memory ---
 
     fn desc(self, t: Type) -> int {
         let i = Ins("addr", new_reg(self.f, 0), sym=desc_sym(self, t))
@@ -1433,14 +1433,14 @@ fn is_int64(v: big) -> bool {
     return v >= big(min_int) and v <= big(9223372036854775807)
 }
 
-# go_where is the name rt.go's trace gives a function of the Go build: f_name, m_Type_name with the prefix cut off.
+# go_where is the name of a function in the lines "at file:line in fn": f_name, m_Type_name with the prefix cut off.
 fn go_where(name: str) -> str {
     let i = name.find("_")
     if i >= 0 and i < 3 { return name[i + 1:] }
     return name
 }
 
-# hashable and direct are those of types.go and gen.go: values compared as one word.
+# n_hashable: may a value of the type be a key? direct: are two of them compared as one word (floats, texts and tuples come before)?
 fn n_hashable(x: Type) -> bool {
     let t = prune(x)
     if t.k == KInt or t.k == KFloat or t.k == KBool or t.k == KStr or t.k == KVar or t.k == KErr {

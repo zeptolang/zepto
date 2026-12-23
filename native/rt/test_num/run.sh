@@ -1,7 +1,7 @@
 #!/bin/sh
 # Tests native/rt/big.c and native/rt/float.c against Go (math/big, strconv, and the runtime of Zepto 0.2.6), on Linux
 # ARM64 with GCC:   sh native/rt/test_num/run.sh
-# cases.gz has the answers of Go 1.27 to cases of the old generator (test_num/gen.go in the history, -scale 0.01). In 39
+# cases.gz has the answers of Go 1.27 to cases of the generator in this folder of version 0.2.7 (-scale 0.01). In 39
 # of them, at the end, the message of an error is Zepto's own (pow with three arguments, big of a text): the 31 that a
 # program can ask are the same in Zepto 0.2.6.
 # NUM_COVER=1 also lists the lines of big.c and float.c that no case reaches (gcov).

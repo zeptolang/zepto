@@ -1,11 +1,11 @@
-// hash_password and check_password of runtime/web.go: PBKDF2 with HMAC-SHA256 and one block of
+// hash_password and check_password: PBKDF2 with HMAC-SHA256 and one block of
 // output. One round is two blocks of SHA-256 whose second half never changes. ARM64 and most x86-64 processors
 // have instructions for SHA-256; the plain version beside them runs everywhere and gives the same bytes.
 #include "password.h"
 #include "record.h"
 #include "sys.h"
 
-enum { ROUNDS = 600000 }; // passwordRounds of runtime/web.go. Hashes keep their number of rounds.
+enum { ROUNDS = 600000 }; // of a new hash. Hashes keep their number of rounds.
 
 struct PwJob {
     u32 inner[8], outer[8]; // SHA-256 after the first block of the two hashes of HMAC

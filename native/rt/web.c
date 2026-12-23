@@ -1,5 +1,5 @@
-// The web server of serve(): HTTP/1.1 as Go's net/http server answers it, and the routes as
-// runtime/web.go runs them. One thread, one loop of events (epoll on Linux, kqueue on macOS); a
+// The web server of serve(): HTTP/1.1 as Go's net/http server answers it, and the running of the
+// routes. One thread, one loop of events (epoll on Linux, kqueue on macOS); a
 // request is read whole before its route runs, and routes run one after the other, as the Go build
 // runs those that change something. Responses are written as net/http writes them: the headers of
 // the route sorted, then Date, Content-Length or chunks of 2,048 bytes, Connection.
@@ -197,7 +197,7 @@ static bool conn_token(Req *q, const char *tok) {
     return false;
 }
 
-// shouldClose of net/http transfer.go (r.Close / body.closing)
+// shouldClose of Go's net/http (r.Close / body.closing)
 static bool req_close(Req *q) {
     return q->major < 1 || conn_token(q, "close") || (q->major == 1 && q->minor == 0 && !conn_token(q, "keep-alive"));
 }
@@ -437,7 +437,7 @@ static bool parse_query(Req *q) {
     return ok;
 }
 
-// --- failing with a status (runtime/web.go's failStatus) ---
+// --- failing with a status ---
 
 _Noreturn void failStatus(i64 status, Str *msg) {
     rt_fail_status = status, rt_fail_has = 1;
@@ -949,7 +949,7 @@ typedef struct LoopSaved {
     PwRun *pw_run;
 } LoopSaved;
 
-bool rt_in_route; // runtime/web.go's inRoutes: true while a route runs (checked by files.c)
+bool rt_in_route; // true while a route runs (checked by files.c)
 
 static Conn **conns;
 static i64 nconns, capconns;
@@ -1624,7 +1624,7 @@ static i64 web_wait(FdWait *w, i64 n, i64 ms) {
     return k;
 }
 
-// --- `-> Events`, send(), sleep() (runtime/stream.go) ---
+// --- `-> Events`, send(), sleep() ---
 
 i64 web_events_begin(Req *q) {
     if (coro_cur) coro_cur->is_events = true;
@@ -1675,7 +1675,7 @@ static bool stream_flush(Coro *co) {
         poll_conn(c, c->poll_r, true, false);
         co->wait_write = true;
         co->wait_res = 0;
-        co->until_ns = rt_now() + 30000000000LL; // 30 s WriteDeadline (runtime/stream.go)
+        co->until_ns = rt_now() + 30000000000LL; // 30 s for a client that does not read
         co->wake_now = false;
         coro_yield(co);
         co->wait_write = false;
@@ -1803,7 +1803,7 @@ static void stream_step(Coro *co, const char *what, Str *payload, i64 sleep_ns) 
     } else {
         i64 now = rt_now();
         i64 end_ns = now + sleep_ns;
-        i64 hb_ns = now + 15000000000LL; // 15 s heartbeat (runtime/stream.go)
+        i64 hb_ns = now + 15000000000LL; // 15 s heartbeat
         if (sleep_ns <= 0) {
             if (rt_wait(0, 0, 0) < 0 || !stream_alive(co)) stream_end(co);
         } else {
@@ -4235,7 +4235,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
                     if (rec_on) rec_stop();
                     stop_at_ns = rt_now() + 1000000000LL;
                     if (listen_fd >= 0) sclose(listen_fd), listen_fd = -1;
-                    // End `-> Events` streams immediately on SIGTERM (runtime/web.go's closeStream)
+                    // End `-> Events` streams immediately on SIGTERM
                     for (Coro *co = coro_all; co; co = co->next)
                         if (co->is_events) co->wake_now = true;
                     for (i64 i = nconns - 1; i >= 0; i--)

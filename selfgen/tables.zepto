@@ -1,4 +1,4 @@
-# Tables, schema, migrates and row-part ownership (nativeobj.go, native/rt/table.h).
+# Tables, schema, migrates and row-part ownership (native/rt/table.h).
 
 fn has_tables(g: NG) -> bool {
     return any([s.table for s in g.c.prog.structs])
@@ -329,7 +329,7 @@ fn n_table_call(g: NG, fname: str, named: [NamedArg], argv: [Expr], s: StructDec
     fail(refuse(f"table `{s.name}.{fname}`"))
 }
 
-# in_row_call lowers a method called on a part of a table row (builtins.go's Call.inRow).
+# in_row_call lowers a method called on a part of a table row.
 fn in_row_call(g: NG, e: Expr, t: Type) -> NVal {
     match e {
         Call(p, callee, args, _) => {
@@ -479,7 +479,7 @@ fn call_callee(g: NG, p: Pos, callee: Expr, args: [Expr]) -> FnDecl? {
     return none
 }
 
-# migrate_touches mirrors nativeobj.go's migrateTouches, returning unquoted strings.
+# migrate_touches gives the tables that a migrate names, and what it changes: "Task.title", "Task.*", "+Task".
 fn migrate_touches(g: NG, m: MigrateDecl) -> ([str], [str]) {
     let names: [str] = []
     let changes: [str] = []

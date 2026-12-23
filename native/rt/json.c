@@ -1,6 +1,6 @@
-// JSON as runtime/json.go: the same parser (same errors at the same line and column), the same
-// conversion into the type that is asked for, by its type description, and the same writer.
-// Where json.go generates a function per type (json.go of the compiler), this walks the description.
+// JSON: the parser, whose errors name the line and the column, the conversion into the type that is
+// asked for, and the writer. Errors and texts are those of version 0.2.7 and before; BIG_DIGITS is newer.
+// No type has a function of its own: the conversion and the writer walk its description (Desc).
 #include "desc.h"
 #include "json.h"
 #include "rt.h"
@@ -566,7 +566,7 @@ static inline Default struct_default(Desc *d, i64 i) { return (Default)d->args[1
 typedef Str *(*Check)(u64);
 static inline Check struct_check(Desc *d, i64 i) { return (Check)d->args[1 + 3 * d->n + i]; }
 
-// json.go's broken: a value that does not follow a rule such as str(1..200)
+// broken: a value that does not follow a rule such as str(1..200)
 static _Noreturn void broken(JNode *n, Str *m) { failf("JSON: %s %s", path(n), m); }
 
 static u64 conv(JNode *n, Desc *d) {
@@ -1764,7 +1764,7 @@ static bool fp_parse_into(FastParser *fp, Desc *d, u64 *out) {
     return false;
 }
 
-// rt.go's parseFloat: TrimSpace, ParseFloat (inf counts), no _ x X p P
+// The float in a text without white space around it, as ParseFloat of Go reads it (inf counts), but no _ x X p P
 static bool rt_float_text(Str *s, f64 *f) {
     Str *t = str_strip(s);
     if (rt_parse_float(t->p, t->len, f) == 2) return false;
@@ -1773,7 +1773,7 @@ static bool rt_float_text(Str *s, f64 *f) {
     return true;
 }
 
-// --- the body of a request (runtime/web.go's q.json) ---
+// --- the body of a request ---
 
 // json_request: the JSON body as a tree, an object without fields for no body (body 0), or the
 // fields of a form: keys in order, values a list of the values of each.
@@ -2709,7 +2709,7 @@ void json_add_str(Buf *b, Str *s) {
     jbuf_str(b, s, false);
 }
 
-// --- the rules of fields (runtime/web.go): a message, or 0 when the value follows the rule ---
+// --- the rules of fields: a message, or 0 when the value follows the rule ---
 
 static Str *plural(i64 n, Str *what) { return n == 1 ? rt_sprintf("1 %s", what) : rt_sprintf("%d %ss", n, what); }
 

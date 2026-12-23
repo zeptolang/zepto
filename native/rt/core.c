@@ -1,4 +1,4 @@
-// Start-up, system calls, errors, output, and the int and float helpers of runtime/rt.go.
+// Start-up, system calls, errors, output, and the helpers for int and float.
 #include "desc.h"
 #include "fetch.h"
 #include "copy.h"
@@ -226,7 +226,7 @@ void __bzero(void *d, size_t n) { memset_impl(d, 0, n); }
 
 #endif
 
-// --- output: stdout is buffered like bufio in rt.go ---
+// --- output: stdout is buffered ---
 
 static u8 out_buf[1 << 16];
 static i64 out_n;
@@ -758,7 +758,7 @@ f64 fdiv(f64 a, f64 b) {
 static f64 copysign_(f64 x, f64 s) { return __builtin_copysign(x, s); }
 static bool isinf_(f64 f) { return f - f != f - f && !isnan_(f); }
 
-// fdivmod is a // b and a % b as Python computes them (rt.go).
+// fdivmod is a // b and a % b as Python computes them.
 static f64 fdivmod(f64 a, f64 b, f64 *mod) {
     if (b == 0) failc("division by zero");
     f64 m = math_Mod(a, b);
@@ -799,8 +799,8 @@ f64 fpow(f64 a, f64 b) {
     return r;
 }
 
-// mathResult is rt.go's: a result that is not a number, or infinite, is an error unless an argument
-// already was. n is the number of arguments (1 or 2).
+// mathResult checks the result of a function: one that is not a number, or infinite, is an error unless
+// an argument already was. n is the number of arguments (1 or 2).
 f64 mathResult(f64 r, Str *name, i64 n, f64 x, f64 y) {
     if (!isnan_(r) && !isinf_(r)) return r;
     f64 xs[2] = {x, y};
@@ -811,7 +811,7 @@ f64 mathResult(f64 r, Str *name, i64 n, f64 x, f64 y) {
     failf("%s(%s) is too large for a float", name, shown);
 }
 
-// listAtCheck is the check of rt.go's listAt: an index that Go could compute when it compiles.
+// listAtCheck checks an index that is made of literals only (computed_index in selfgen/data.zepto).
 i64 listAtCheck(i64 i, i64 n) {
     if (i < 0 || i >= n) failf("index out of range [%d] with length %d", i, n);
     return i;
@@ -838,7 +838,7 @@ typedef struct ProgInfo {
     u8 *rtdata, *rtdata_end;
     i64 os;
     u8 *text;  // the code of the program
-    u8 *lines; // the table of places of calls (native/link.go, lineTable)
+    u8 *lines; // the table of places of calls (line_table in selfnative/link.zepto)
 } ProgInfo;
 
 static ProgInfo prog;
@@ -880,9 +880,9 @@ static const u32 *line_of(u64 lr, i64 *count) {
     return es + 4 * first;
 }
 
-// trace gives "    at file:line in fn" for the calls that lead to the error, innermost first, as
-// rt.go does: the return addresses on the chain of frame records that the table knows, at most 8.
-// Without names it is runtime/web.go's zeptoTrace ("    at file:line"), up to the frame stop.
+// trace gives "    at file:line in fn" for the calls that lead to the error, innermost first: the
+// return addresses on the chain of frame records that the table knows, at most 8.
+// Without names, for an error in a route, it gives "    at file:line", up to the frame stop.
 static Str *trace(bool names, u64 *stop) {
     Buf b = {0};
     if (!prog.lines) return buf_done(&b);
@@ -909,7 +909,7 @@ void rt_gc_init(u8 *globals, u8 *globals_end, u8 *rtdata, u8 *rtdata_end, void *
 // The program runs on a stack of its own (rt_start): a guard of GUARD bytes at the bottom that no one
 // may touch, then a reserve of RESERVE bytes, then the stack proper. Every function of the program
 // that calls something compares sp with rt_stack_limit (the top of the reserve) in its prologue and
-// calls rt_stack_overflow below it (native/arm64.go). That happens at a call, where nothing of the
+// calls rt_stack_overflow below it (arm64.zepto, amd64.zepto). That happens at a call, where nothing of the
 // runtime is half done, so it can unwind: the runtime code it calls from then on has the reserve.
 // Only runtime code that recurses by itself (printing a chain of a million enum values) can still
 // reach the guard; the signal handler (overflow_signal, on a stack of its own) unwinds only that

@@ -1,5 +1,5 @@
-// html"..." as runtime/web.go makes it: escapeHTML (html.EscapeString of the valid UTF-8 text), joinHtml,
-// and address, which looks at an address the way a browser does after html.UnescapeString.
+// For html"...": escapeHTML (html.EscapeString of Go, of the valid UTF-8 text), joinHtml,
+// and address, which looks at an address the way a browser does after Go's html.UnescapeString.
 #include "desc.h"
 #include "entity.h"
 #include "rt.h"
@@ -106,7 +106,7 @@ static inline void put_addr_byte(u8 *out, i64 *out_n, u8 c) {
 
 static bool alnum(u8 c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'); }
 
-// unescapeEntity of html/escape.go at s[0] == '&': appends filtered address bytes to out, returns bytes used.
+// unescapeEntity of Go's html at s[0] == '&': appends filtered address bytes to out, returns bytes used.
 // Always appends at most the number of bytes consumed.
 static i64 unescape_entity_addr(const u8 *s, i64 n, u8 *out, i64 *out_n) {
     i64 i = 1;
@@ -180,7 +180,7 @@ static i64 unescape_entity_addr(const u8 *s, i64 n, u8 *out, i64 *out_n) {
     return i;
 }
 
-// address of runtime/web.go: "#" in place of an address a browser could run as code
+// address gives s, or "#" in place of an address a browser could run as code
 Str *address(i64 list, Str *s) {
     const u8 *sp = s->p;
     i64 sn = s->len;

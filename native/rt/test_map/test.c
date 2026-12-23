@@ -1,6 +1,6 @@
 // map.c against a model, with random operations.   usage: test [operations of each kind of key=1000000] [seed=1]
 //
-// The model is the code of runtime/rt.go without its hash table: the keys of a test are numbered, and pos says
+// The model is a list of entries without a hash table: the keys of a test are numbered, and pos says
 // where the entry of each number is. So it also knows the number of every entry, which a loop that removes
 // and adds keys can see. Every key and every string value is a new object each time it is used, and every answer
 // is compared: values, order, entry numbers, errors, texts.

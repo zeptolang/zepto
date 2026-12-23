@@ -1,5 +1,5 @@
 // The TLS blob of fetch in the release build. The own linker maps its two parts from the file of the program
-// (native/link.go); a program of llgen.go carries them as constants instead, and main calls this before rt_start to
+// (link.zepto); a program of llgen.zepto carries them as constants instead, and main calls this before rt_start to
 // put them into memory in the same shape: the code at offset 0, readable and executable, the data at `at`, writable.
 // tls.c then works on it as on the blob of the own build. rt.sh adds this file to the runtime; rt_os is not set yet,
 // so is_linux says which system it is.

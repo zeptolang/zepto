@@ -1,4 +1,4 @@
-// What a program written by the C trial (native/cgen.go on the branch release) needs besides the runtime, for the tests.
+// What a program that another linker joins (native/release_test/ll.sh) needs besides the runtime, for the tests.
 #ifdef __APPLE__
 // get_etext and get_end of macOS do not add the slide of the program, so the collector would read another place.
 // The programs are compiled with -Dget_etext=x86_data_start -Dget_end=x86_data_end.

@@ -10,7 +10,7 @@ fn usage() {
     exit(2)
 }
 
-# zepto_usage is the usage of Zepto 0.2.6 (main.go), which `self check` answers like.
+# zepto_usage is the usage of Zepto 0.2.6, which `self check` answers like.
 let zepto_usage = """usage:
   zepto build PATH [-o PROGRAM]   compile to a native program
   zepto run PATH [ARGS]           compile and run

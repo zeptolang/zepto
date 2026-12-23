@@ -1,4 +1,4 @@
-// Input, arguments and the environment, as in runtime/rt.go and runtime/files.go.
+// Input, arguments and the environment.
 #include "files.h"
 #include "record.h"
 #include "rt.h"

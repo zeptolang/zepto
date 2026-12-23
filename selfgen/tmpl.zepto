@@ -1,5 +1,5 @@
-# Built-ins: the Go code each one becomes (the templates of builtins.go, $0, $1, ... for the operands),
-# parsed as nativegen.go parses it, and translated to calls of the runtime (tnode, tmethod, tcall).
+# Built-ins: the template of each one (builtin_code; $0, $1, ... stand for the operands), which looks like Go,
+# is parsed (TParser), and translated to calls of the runtime (tnode, tmethod, tcall).
 
 let math_titles = {"sqrt": "Sqrt", "sin": "Sin", "cos": "Cos", "tan": "Tan", "asin": "Asin", "acos": "Acos", "atan": "Atan", "exp": "Exp", "log2": "Log2", "log10": "Log10", "atan2": "Atan2", "floor": "Floor", "ceil": "Ceil"}
 

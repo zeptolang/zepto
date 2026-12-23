@@ -895,7 +895,7 @@ static void disposition(Part *p, Str **name, Str **file) {
 
 bool valid_utf8_str(Str *s);
 
-// Upload of runtime/web.go's readUpload: {filename, type, data}
+// The Upload of a program: {filename, type, data}
 static u64 *upload_of(Str *filename, Hdr *h, Str *data) {
     u8 *b;
     Str *f = str_buf(filename->len, &b);
@@ -1020,7 +1020,7 @@ bad:
     return false;
 }
 
-// cookie_(headers, name) of runtime/web.go: the first cookie of that name, or none
+// cookie_(headers, name): the first cookie of that name, or none
 Str *cookie_(void *headers, Str *name) {
     u64 *got = map_find(headers, (u64)S("cookie"));
     Str *line = got ? (Str *)*got : S("");

@@ -17,14 +17,14 @@ static inline bool rune_isprint(i32 r) {
     return false;
 }
 
-// The value of a decimal digit of another script as rt.go's plainDigits computes it, or -1.
+// The value of a decimal digit of another script, or -1.
 static inline i32 rune_digit(i32 r) {
     for (u64 i = 0; i < sizeof uni_nd / sizeof uni_nd[0]; i++)
         if (r >= uni_nd[i][0] && r <= uni_nd[i][1]) return (r - uni_nd[i][0]) % 10;
     return -1;
 }
 
-// The escape rt.go's quote writes for a rune that is not printable (from 0x80 on): its length, and
+// The escape that quote writes for a rune that is not printable (from 0x80 on): its length, and
 // the text in b (at least 10 bytes) when b is not NULL.
 static inline i64 rune_escape(i32 r, u8 *b) {
     static const char hx[] = "0123456789abcdef";
@@ -65,8 +65,8 @@ static inline i64 uni_decode(const u8 *p, i64 n, i32 *r) {
 // unicode.IsDigit
 static inline bool uni_isdigit(i32 r) { return r < 0x80 ? r >= '0' && r <= '9' : rune_digit(r) >= 0; }
 
-// rt.go's plainDigits: a single _ between two digits goes, and the decimal digits of other scripts
-// become ASCII digits. (An invalid byte stays; Go makes it U+FFFD: either way it is no number.)
+// uni_plain_digits: a single _ between two digits goes, and the decimal digits of other scripts
+// become ASCII digits. (An invalid byte stays, so the text is no number.)
 static inline Str *uni_plain_digits(Str *s) {
     bool special = false;
     for (i64 i = 0; i < s->len; i++)

@@ -1,5 +1,5 @@
-# The runtime image, the machine code of a module, its addresses, and the executable for Linux:
-# native/link.go step by step.
+# The linker: the runtime image, the machine code of a module, its addresses, and the executable
+# for Linux (macho.zepto writes the one for macOS).
 
 # TlsImage is the TLS blob for fetch (native/tls/build.sh): an image of the same shape, with
 # relocations of its own that the runtime applies at the first https request (rt/tls.c).
@@ -11,7 +11,7 @@ struct TlsImage {
     machine: int = 183  # e_machine of the ELF file: 183 is ARM64, 62 x86-64
 }
 
-# load_tls reads the ELF file of the TLS blob, as loadTLS in native/link.go.
+# load_tls reads the ELF file of the TLS blob.
 fn load_tls(file: str) -> TlsImage {
     let img = file[:64].bytes()
     if len(img) < 64 or img[0] != 0x7f or bytes(img[1:4]) != "ELF" or img[4] != 2 or img[5] != 1 {
@@ -84,7 +84,7 @@ fn c_name(b: [int], at: int) -> str {
     return bytes(b[at:e])
 }
 
-# load_rt reads the ELF file of the runtime, as Go's debug/elf reads it in native/link.go. The file is most of a
+# load_rt reads the ELF file of the runtime. The file is most of a
 # program and stays the text it is; only its tables become lists.
 fn load_rt(file: str) -> RtImage {
     let img = file[:64].bytes()

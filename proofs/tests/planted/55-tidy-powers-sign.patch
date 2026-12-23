@@ -1,0 +1,11 @@
+--- a/compiler/native/tidy.zepto
++++ b/compiler/native/tidy.zepto
+@@ -46,7 +46,7 @@
+         let s = ins[k + 3]
+         let last = ins[k + 4]
+         if q.dst == q.a or not once(m, "mul", 1) or m.a != q.dst or m.b != -1 or m.imm != q.imm { continue }
+-        if r.op != "sub" or r.a != q.a or r.b != m.dst or r.dst == q.a or s.op != "sar" or s.a != r.dst or s.b != -1 or s.imm != 63 { continue }
++        if r.op != "sub" or r.a != q.a or r.b != m.dst or r.dst == q.a or s.op != "sar" or s.a != r.dst or s.b != -1 { continue }
+         if once(q, "sdiv", 2) and once(r, "sub", 1) and once(s, "sar", 1) and last.op == "add" and last.a == q.dst and last.b == s.dst {
+             let n = 0
+             while 1 << n != q.imm {

@@ -21,6 +21,7 @@
 #define MIN_HEAP (16ull << 20)
 #define LEAST_MADE (8ull << 20)
 #define MADE_PER_CYCLE 16
+#define GROWING (64ull << 20) // how much later at most, while the heap is being filled
 #define SLOT_SHIFT 21 // 2 MB slots relative to heap_lo; every arena is > 2 MB so at most 2 overlap any slot
 #define SLOT_N 8192   // covers 16 GB of virtual address span in O(1)
 #define SCAN_CHUNK_WORDS 512ull
@@ -87,6 +88,7 @@ static u64 *runs[NCLS][2];
 static Bump bump[NCLS][2] = {OF(16), OF(16), OF(24), OF(32), OF(40), OF(48), OF(56), OF(64), OF(80), OF(96), OF(112), OF(128), OF(160), OF(192), OF(224), OF(256), OF(320), OF(384), OF(448), OF(512), OF(640), OF(768), OF(1024), OF(1360), OF(2048), OF(2720), OF(4096), OF(5456), OF(8192)};
 #undef OF
 static u64 since_gc, threshold = LEAST_MADE, live_bytes;
+static u64 ready; // bytes in free pages that have not gone back to the system
 static u64 work, roots_read; // about how many cycles it takes to mark what is alive; bytes of stacks, globals and requests to read
 static u64 st_collections, st_allocated, st_mapped, st_max_live;
 static u32 st_pauses[40 * 8]; // how many collections took so long: 8 steps for each power of two of nanoseconds
@@ -209,23 +211,43 @@ bool rt_reserve(bool on) { // gives what it was
 // Is there room for so much more? Whoever takes it says so before looking at the others: of two at the same time none may get it, but never both.
 static u64 enough, wanted;
 static bool promised; // rt_ask has found room, and nobody has looked yet whether it is still there
-static bool within(u64 bytes, u64 limit) {
+static void want(u64 bytes, u64 limit) { // what `release` asks the others for
+    wanted = bytes + rt_limit / 64; // or the next one would have to ask again
+    enough = limit > wanted ? limit - wanted : 0;
+}
+static bool room(u64 bytes, u64 limit) {
     if (rt_others) rt_others(bytes);
     if (rt_held + bytes <= limit) return promised = false, true;
     if (rt_others) rt_others(0); // it takes nothing
-    wanted = bytes + rt_limit / 64; // or the next one would have to ask again
-    enough = limit > wanted ? limit - wanted : 0;
+    want(bytes, limit);
     return false;
 }
 
-// May the heap and the requests have so much more from the system? The server itself may use an eighth more than a route.
-static bool fits(u64 bytes) {
-    if (saying) return true;
+// Who asks for memory. The server and the program itself may have an eighth more than the limit. A route that reads may go on until
+// close to that: the last MB, one page for each size of small blocks, and a 64th are for the server. But not in another process: main
+// runs it again if it needs so much, and what it holds there above the limit would be missing for the changes.
+static int who = RT_PROGRAM;
+static bool went_on = true;
+void rt_gc_for(int w) { who = w, went_on = w != RT_READS; } // web.c, at each switch
+static u64 bound(void) {
+    u64 most = rt_limit + rt_limit / 8;
+    return !rt_in_route ? most : who == RT_READS && !rt_not_here ? most - rt_limit / 64 - (1 << 20) : rt_limit;
+}
+
+// An answer that is ready may go beyond the limit as well, but not all answers together, to clients that do not read them.
+bool rt_room_to_answer(void) {
+    if (rt_others) rt_others(0);
+    return rt_held <= rt_limit + rt_limit / 8 + ARENA_BYTES;
+}
+
+// May the heap and the requests have so much more from the system?
+static bool within(u64 bytes) {
     do {
-        if (within(bytes, rt_in_route ? rt_limit : rt_limit + rt_limit / 8)) return true;
+        if (room(bytes, bound())) return true;
     } while (rt_limit_look());
     return false;
 }
+static bool fits(u64 bytes) { return saying || within(bytes); }
 
 static u64 given_in(Arena *a, u64 first, u64 n) {
     u64 k = 0;
@@ -252,7 +274,7 @@ static bool worn(void) { return since_gc < rt_limit / 32 && gc_debt - (rt_now() 
 static bool below(const u64 *limit, u64 over, u64 bytes) { // for the tables
     if (saying) return true;
     for (int tried = 0;;) {
-        if (within(bytes, *limit + *limit / 8 * over)) return true;
+        if (room(bytes, *limit + *limit / 8 * over)) return true;
         if (rt_limit_look()) continue;
         if (tried > 1 && !promised) return false;
         if (tried++) release();
@@ -281,12 +303,24 @@ void rt_make_room(void) {
 }
 u64 rt_made(void) { return st_allocated + since_gc; }
 
-// How much a route could still have, in pages that are free or not made yet: very little of it does not last.
-static bool too_little(void) {
-    u64 all = rt_limit + (rt_in_route ? 0 : rt_limit / 8), left = all > rt_held ? all - rt_held : 0;
-    for (i64 i = 0; i < narenas; i++)
-        if (arenas[i]->npages == ARENA_PAGES) left += (arenas[i]->free_pages - given_in(arenas[i], 0, ARENA_PAGES)) * PAGE;
-    return left < rt_limit / 64;
+// What the one who asks can still have, in pages that are free or not made yet. A route that stores opens no arena above the limit,
+// but what others opened there it may use until all that is in use comes to half the eighth: that stays, and may not take all.
+// Pages that have gone back to the system count as not made.
+static u64 left(void) {
+    u64 used = rt_held - ready, b = bound(), most = rt_in_route && who == RT_STORES ? rt_limit + rt_limit / 16 : b, have = ready + (rt_held < b ? b - rt_held : 0);
+    return used >= most ? 0 : most - used < have ? most - used : have;
+}
+static bool not_for_route(u64 bytes) { return rt_in_route && !saying && rt_held > rt_limit && left() < bytes; }
+
+// Who finds no free page collects. If little is left after that a route or the program fails, or it would collect again for every
+// few blocks, and what comes after a caught error would have nothing. But most routes that read need only a few pages, so each of
+// them may go on once with what the collection has found, and once more each time that it has waited.
+// Those that store may not: they would keep the last free blocks, and nothing would be left for the others.
+static bool poor(void) {
+    if (!(rt_in_route || who == RT_PROGRAM) || left() >= rt_limit / 64) return false;
+    bool was = went_on;
+    went_on = true;
+    return was;
 }
 
 u64 rt_since_gc(void) { return since_gc; }
@@ -297,7 +331,8 @@ static void collect(u64 size) { // before a block of this size is made
     if (own + size > rt_limit_one && !saying && rt_in_route) oom_one(); // own is 0 outside of a route
 }
 
-static Arena *new_arena(u64 npages) {
+// thin: its pages count when they are taken. The system gives them only then.
+static Arena *new_arena(u64 npages, bool thin) {
     if (narenas == MAX_ARENAS) oom(false);
     u64 size = npages * PAGE;
     Arena *a = sys_mmap(size);
@@ -309,13 +344,16 @@ static Arena *new_arena(u64 npages) {
     }
     if (!a) oom(false);
     st_mapped += npages * PAGE;
-    hold(npages * PAGE);
+    hold((thin ? HEAD_PAGES : npages) * PAGE);
     a->base = (u8 *)a;
     a->npages = npages;
     for (int i = 0; i < HEAD_PAGES; i++) a->state[i] = P_HEAD;
     if (npages == ARENA_PAGES) {
         a->free_pages = ARENA_PAGES - HEAD_PAGES;
         a->first_free = HEAD_PAGES;
+        if (!thin) ready += (ARENA_PAGES - HEAD_PAGES) * PAGE;
+        else
+            for (u64 p = HEAD_PAGES; p < ARENA_PAGES; p++) a->given[p >> 6] |= 1ull << (p & 63);
     }
     i64 i = narenas++;
     for (; i > 0 && arenas[i - 1]->base > a->base; i--) arenas[i] = arenas[i - 1];
@@ -324,24 +362,28 @@ static Arena *new_arena(u64 npages) {
     return a;
 }
 
-// take finds n free pages in a row and returns the first (zeroed).
+// take finds n free pages in a row and returns the first (zeroed); 0 if a collection has found free blocks of this small size.
 static u8 *take(u64 n, int state, int cls, int kind, Arena **out, u64 *page) {
     int tried = 0;
     for (i64 k = 0; k <= narenas; k++) {
         Arena *a;
-        if (k == narenas) {
-            if (!fits(ARENA_BYTES)) { // look again after a collection, and after free pages have gone back to the system
+        if (k == narenas || not_for_route(n * PAGE)) {
+            // Look again after a collection, and after free pages have gone back to the system. If there is room then, but not for
+            // a whole arena or not in a row, a thin one has it. So what an error says takes a few pages and no more.
+            bool whole = k == narenas && within(ARENA_BYTES);
+            if (!whole && (tried < 2 || (promised && !saying))) {
+                if (k < narenas) want(n * PAGE, rt_limit);
                 if (tried == 0 && !worn()) {
                     collect(0);
-                    if (too_little() && (rt_shrink || rt_others)) release(); // before anything is refused, all give back what they do not need
-                    if (too_little()) oom(true);
-                } else if (tried <= 1) release(), tried = 1;
-                else if (promised) release();
-                else oom(true);
+                    if (!saying && (rt_shrink || rt_others) && left() < rt_limit / 64) release(); // before anything is refused, all give back what they do not need
+                    if (!saying && poor()) oom(true);
+                    if (state == P_SMALL && runs[cls][kind]) return 0;
+                } else if (!saying) release(), tried = 1;
                 tried++, k = -1;
                 continue;
             }
-            a = new_arena(ARENA_PAGES);
+            if (!whole && !fits((n + HEAD_PAGES) * PAGE)) oom(true);
+            a = new_arena(ARENA_PAGES, !whole);
         } else {
             a = arenas[(hint + k) % narenas];
             if (a->npages != ARENA_PAGES || a->free_pages < n) continue;
@@ -369,7 +411,7 @@ static u8 *take(u64 n, int state, int cls, int kind, Arena **out, u64 *page) {
                     a->cls[q] = (u8)cls, a->atomic[q] = (u8)kind;
                     a->pinfo[q] = q == first ? head_info : 1;
                 }
-                a->free_pages -= (u16)n;
+                a->free_pages -= (u16)n, ready -= (n - back) * PAGE;
                 if (first == a->first_free) {
                     u64 nxt = p + 1;
                     while (nxt < ARENA_PAGES && a->state[nxt] != P_FREE) nxt++;
@@ -384,6 +426,11 @@ static u8 *take(u64 n, int state, int cls, int kind, Arena **out, u64 *page) {
     oom(false);
 }
 
+// A block that was counted, but has found its place only after a collection, is neither in live_bytes nor made since.
+static void made_after(u64 collections, u64 size) {
+    if (st_collections != collections) since_gc += size, st_allocated -= size;
+}
+
 static __attribute__((noinline)) void *large(u64 size, int kind) {
     kind = kind != 0;
     if (__builtin_expect(size > rt_limit_one, 0)) { // no collection can help
@@ -393,12 +440,13 @@ static __attribute__((noinline)) void *large(u64 size, int kind) {
     }
     if (since_gc + size >= threshold) collect(size);
     since_gc += size;
-    u64 n = (size + PAGE - 1) >> PAGE_SHIFT;
+    u64 n = (size + PAGE - 1) >> PAGE_SHIFT, before = st_collections;
     Arena *a;
     u64 page;
     if (n <= ARENA_PAGES / 2) {
         u8 *p = take(n, P_LARGE, 0, kind, &a, &page);
         a->lsize[page] = size;
+        made_after(before, size);
         return p;
     }
     n += HEAD_PAGES + (n + HEAD_PAGES == ARENA_PAGES);
@@ -408,9 +456,10 @@ static __attribute__((noinline)) void *large(u64 size, int kind) {
         if (!fits(n * PAGE) && promised) release();
         if (!fits(n * PAGE)) oom(true);
     }
-    a = new_arena(n); // a mapping of its own, given back when the block dies
+    a = new_arena(n, false); // a mapping of its own, given back when the block dies
     a->state[HEAD_PAGES] = P_LARGE, a->atomic[HEAD_PAGES] = (u8)kind, a->lsize[HEAD_PAGES] = size;
     a->pinfo[HEAD_PAGES] = (u8)(2 + kind);
+    made_after(before, size);
     return a->base + HEAD_PAGES * PAGE;
 }
 
@@ -433,6 +482,7 @@ __attribute__((noinline)) void *refill(int c, int kind) {
     Arena *a;
     u64 page;
     u8 *p = take(1, P_SMALL, c, kind, &a, &page);
+    if (!p) return next_run((u64)c, (u64)kind);
     u64 sz = class_size[c];
     u64 bytes = (u64)class_cnt[c] * sz;
     since_gc += bytes;
@@ -484,7 +534,7 @@ void rt_free_block(void *p, u64 size) {
             a->state[q] = P_FREE;
             a->pinfo[q] = 0;
         }
-        a->free_pages += (u16)n;
+        a->free_pages += (u16)n, ready += n * PAGE;
         if (pg < a->first_free) a->first_free = (u16)pg;
     } else {
         if (a->state[pg] != P_SMALL || size > MAX_SMALL || a->cls[pg] != class_of[(size + 7) >> 3]) return;
@@ -548,6 +598,30 @@ void rt_arena_end(i64 h) {
     }
     ar_used[h] = 0, ar_held[h] = false;
     if (rt_arena_cur == h) rt_arena_cur = -1;
+}
+
+// May this request hold so much more? Only a collection looks at that (collect). Where one is due with a block of this size, and what
+// is alive in the whole program does not answer it, it runs here instead of there: it measures what is held by this request alone.
+static bool share_has(u64 bytes) {
+    if (bytes > rt_limit_one) return false;
+    if (since_gc + bytes < threshold) return true;
+    i64 cur = rt_arena_on ? rt_arena_cur : -1;
+    if (live_bytes + since_gc + (cur < 0 ? 0 : ar_used[cur]) + bytes <= rt_limit_one) return true;
+    coming = bytes;
+    rt_gc();
+    coming = 0;
+    return own + bytes <= rt_limit_one; // own is 0 if nobody holds so much
+}
+
+// For a block that only makes something faster: would rt_alloc(bytes) succeed? It asks for a little more than that, so it says no
+// before the memory is really full. A block below 1 MB is not worth the question.
+bool rt_plenty(u64 bytes) {
+    if (bytes < 1 << 20) return true;
+    if (rt_others) rt_others(0);
+    do {
+        if (rt_held + bytes + ARENA_BYTES + rt_limit / 32 <= bound() && (!rt_in_route || share_has(bytes))) return true;
+    } while (rt_limit_look());
+    return false;
 }
 
 // The current request goes on beyond what its arena ever had: the system is asked in steps of 1 MB. An arena frees nothing,
@@ -1031,7 +1105,9 @@ static void sweep(void) {
         }
         narenas = out2;
     }
-    hint = 0;
+    hint = 0, ready = 0;
+    for (i64 k = 0; k < narenas; k++)
+        if (arenas[k]->npages == ARENA_PAGES) ready += (arenas[k]->free_pages - given_in(arenas[k], 0, ARENA_PAGES)) * PAGE;
 }
 
 // Gives back to the system what lies free since the last collection: there is no room, and something else needs it.
@@ -1056,7 +1132,7 @@ static void release(void) {
             for (u64 q = p; q < p + n; q++) a->given[q >> 6] |= 1ull << (q & 63); // still dirty: macOS and QEMU keep what was there
         }
     }
-    narenas = out, hint = 0;
+    narenas = out, hint = 0, ready = 0;
     for (i64 h = 0; h < AR_N; h++)
         if (!ar_held[h] && ar_top[h]) {
             sys_call(233, 75, (i64)(ar_base + h * AR_SIZE), (i64)ar_top[h], 4, 0, 0, 0);
@@ -1120,6 +1196,7 @@ __attribute__((used)) void rt_gc_from(u8 *sp) {
         }
     }
     st_allocated += since_gc;
+    u64 made = since_gc, before = live_bytes;
     build_slot_table();
     roots_read = 0;
     // If the route that runs could hold more than one request may, everything else is marked first: what its stack and its
@@ -1157,6 +1234,10 @@ __attribute__((used)) void rt_gc_from(u8 *sp) {
     if (live_bytes > st_max_live) st_max_live = live_bytes;
     threshold = live_bytes > MIN_HEAP ? live_bytes : MIN_HEAP;
     if (threshold > work * MADE_PER_CYCLE) threshold = work * MADE_PER_CYCLE > LEAST_MADE ? work * MADE_PER_CYCLE : LEAST_MADE;
+    // Where more than half of what was made is still alive, the heap is being filled, and the next collection would find little to
+    // free as well: it comes later, but after GROWING more at most, so that a large heap does not take much more memory. A small
+    // one would only take more: marking it costs nothing.
+    if (live_bytes > 2 * MIN_HEAP && live_bytes > before && live_bytes - before > made / 2) threshold += threshold < GROWING ? threshold : GROWING;
     // What the request may still take, so that it is stopped in time, but at least an eighth of its share. If nobody has
     // measured what it holds, it can be all that is alive.
     u64 holds = one || !rt_in_route ? own : live_bytes, left = holds < rt_limit_one / 8 * 7 ? rt_limit_one - holds : rt_limit_one / 8;

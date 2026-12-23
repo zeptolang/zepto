@@ -8,7 +8,7 @@ instance {n} : Ord (BitVec n) := ⟨fun a b => compare a.toNat b.toNat⟩
 /-- A set of the four ways in which floats compare (`FRel.bit`). -/
 abbrev Mask := BitVec 4
 
-/-- The conditions of `selfnative/ir.zepto` (`cond_numbers`). -/
+/-- The conditions of `compiler/native/ir.zepto` (`cond_numbers`). -/
 inductive Cond | eq | ne | lt | le | gt | ge | ult | uge
 deriving DecidableEq, Repr, Inhabited, Hashable, Ord
 
@@ -107,7 +107,7 @@ def Outcome.dropped {World : Type} : Outcome World → Outcome World | .ret _ w 
 
 def Outcome.returns {World : Type} : Outcome World → Bool | .ret .. => true | _ => false
 
-/-- Runtime functions that never return (`selfnative/arm64.zepto` lets the code behind their calls run on into the next one). -/
+/-- Runtime functions that never return (`compiler/native/arm64.zepto` lets the code behind their calls run on into the next one). -/
 def noret (s : String) : Bool := s == "overflow" || s == "badIndex"
 
 /-- Everything the proofs know nothing about: the world outside a function (memory, files, output, the other functions), floats

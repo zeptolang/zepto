@@ -1,0 +1,11 @@
+--- a/compiler/native/tidy.zepto
++++ b/compiler/native/tidy.zepto
+@@ -288,7 +288,7 @@
+         some = false
+         for b in ends {
+             let br = b.ins[-1]
+-            if uses[br.a] != 0 {
++            if uses[br.a] > 1 {
+                 still.append(br.a)
+                 continue
+             }

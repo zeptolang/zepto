@@ -1,12 +1,13 @@
-// Time, dates, CSV, sha256, quote_url and random_token, as runtime/misc.go and the parts of
-// runtime/web.go that programs without routes use. Dates follow Go's time package: the proleptic
-// Gregorian calendar, UTC, and time.Unix's arithmetic, which wraps around for huge numbers.
+// Time, dates, CSV, sha256, quote_url and random_token: built-ins that need no routes.
+// Dates follow Go's time package: the proleptic Gregorian calendar, UTC, and time.Unix's
+// arithmetic, which wraps around for huge numbers.
 #include "desc.h"
 #include "password.h"
 #include "record.h"
 #include "rt.h"
 #include "strings.h"
 #include "sys.h"
+#include "wait.h"
 #include "workers.h"
 
 List *list_new(i64 len, i64 esz, int kind);
@@ -19,7 +20,7 @@ i64 rt_parse_float(const u8 *s, i64 n, f64 *out);
 static void wall(i64 *sec, i64 *nsec) {
     if (rt_os == 0) {
         i64 ts[2];
-        sys_call(113, 0, 0, (i64)ts, 0, 0, 0, 0); // clock_gettime(CLOCK_REALTIME)
+        rt_clock_linux(0, ts); // CLOCK_REALTIME
         *sec = ts[0], *nsec = ts[1];
         return;
     }
@@ -112,9 +113,22 @@ static void put_num(Buf *b, i64 v, i64 width) { // Go's appendInt: a sign, then 
     while (n > 0) buf_add(b, (const u8 *)&t[--n], 1);
 }
 
+static u8 *pair(u8 *q, i64 v, u8 after) {
+    q[0] = (u8)('0' + v / 10), q[1] = (u8)('0' + v % 10), q[2] = after;
+    return q + 3;
+}
+
 Str *iso_time_(i64 s) {
     i64 y, mo, d, h, mi, sec;
     unix_split(s, &y, &mo, &d, &h, &mi, &sec);
+    if (__builtin_expect(y >= 0 && y <= 9999, 1)) {
+        u8 *q, t[24];
+        pair(t, y / 100, 0), pair(t + 2, y % 100, '-');
+        pair(pair(pair(pair(pair(t + 5, mo, '-'), d, 'T'), h, ':'), mi, ':'), sec, 'Z');
+        Str *r = str_buf(20, &q);
+        memcpy(q, t, 20);
+        return r;
+    }
     Buf b = {0};
     put_num(&b, y, 4);
     buf_c(&b, "-");
@@ -141,15 +155,18 @@ static Str *date_text(i64 y, i64 m, i64 d) {
     return buf_done(&b);
 }
 
-// The Date header of net/http: "Sun, 20 Dec 2026 13:24:03 GMT"
+// The Date header of net/http: "Sun, 20 Dec 2026 13:24:03 GMT". The clock is asked again when the second has ended.
 Str *rt_http_date(void) {
     static const char days[] = "ThuFriSatSunMonTueWed", months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
     static bool cached;
     static i64 cached_s;
     static Str cached_str;
     static u8 cached_buf[48];
+    static i64 cached_until;
+    if (cached && !rec_on && rt_now() < cached_until) return &cached_str;
     i64 s, ns;
     wall(&s, &ns);
+    cached_until = rt_now() + 1000000000 - ns;
     if (rec_on) rec_date(&s);
     if (__builtin_expect(cached && s == cached_s, 1)) return &cached_str;
     i64 y, mo, d, h, mi, sec;
@@ -230,7 +247,7 @@ typedef struct {
     i64 y, m, d, h, mi, s;
 } When;
 
-// misc.go's parseTime: a date 2026-05-01, or a time 2026-05-01T12:30 with optional seconds and Z.
+// parse_time reads a date 2026-05-01, or a time 2026-05-01T12:30 with optional seconds and Z.
 static bool parse_time(Str *str, bool datetime, When *w) {
     const u8 *p = str->p;
     i64 n = str->len;
@@ -331,7 +348,7 @@ List *csv_rows_(Str *str) {
     return rows;
 }
 
-// rt.go's parseFloat: strings.TrimSpace, strconv.ParseFloat (inf is a number), no _ x X p P.
+// is_float tells whether ParseFloat of Go accepts the text without white space around it (inf is a number), but no _ x X p P.
 static bool is_float(Str *c) {
     Str *t = str_strip(c);
     f64 f;

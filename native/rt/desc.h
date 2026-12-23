@@ -24,6 +24,10 @@ typedef struct Variant {
                   // none), and for a variant without values its single object
 } Variant;
 
+// The block of a value of an enum: the number of the variant, then its values. The low 3 bits of the value may hold the number
+// too (compiler/ir/embed.zepto), but never for an enum of a row, of a request or of parse_json.
+static inline u64 *enum_block(u64 v) { return (u64 *)(v & ~(u64)7); }
+
 i64 rt_eq(Desc *d, u64 a, u64 b);  // a == b
 i64 rt_cmp(Desc *d, u64 a, u64 b); // -1, 0, 1
 Str *rt_show(Desc *d, u64 v);      // as inside a list: strings in quotes
@@ -54,4 +58,43 @@ static inline u64 float_bits(f64 f) {
     __builtin_memcpy(&w, &f, 8);
     return w;
 }
+// few_runs: numbers with `down` steps down in their row are so many sorted runs. Is it less work to merge these than to sort by
+// every byte in which the numbers can differ? A round of merges costs about as much as three bytes: the runs do not end where the
+// merge sort cuts.
+static inline bool few_runs(i64 down, u64 range) { return (64 - __builtin_clzll(down)) * 24 <= 64 - __builtin_clzll(range | 1); }
+
+// float_order gives the bits of a float as an int that keeps the order: NaN is below everything, -0.0 is 0.0.
+static inline i64 float_order(u64 w) {
+    if (w << 1 > (u64)0x7ff << 53) return INT64_MIN;
+    return w >> 63 ? -(i64)(w << 1 >> 1) : (i64)w;
+}
+
+// Two texts: the same one, or the same bytes.
+static inline i64 eq_str(const Str *a, const Str *b) {
+    if (a == b) return 1;
+    i64 n = a->len;
+    if (n != b->len) return 0;
+    const u8 *ap = a->p, *bp = b->p;
+    if (n >= 8) {
+        u64 p, q;
+        __builtin_memcpy(&p, ap, 8);
+        __builtin_memcpy(&q, bp, 8);
+        if (p != q) return 0;
+        if (n == 8) return 1;
+        return memcmp(ap + 8, bp + 8, (size_t)(n - 8)) == 0;
+    }
+    if (n >= 4) {
+        u32 p, q;
+        __builtin_memcpy(&p, ap, 4);
+        __builtin_memcpy(&q, bp, 4);
+        if (p != q) return 0;
+        __builtin_memcpy(&p, ap + n - 4, 4);
+        __builtin_memcpy(&q, bp + n - 4, 4);
+        return p == q;
+    }
+    for (i64 i = 0; i < n; i++)
+        if (ap[i] != bp[i]) return 0;
+    return 1;
+}
+
 #endif

@@ -133,7 +133,7 @@ Best of seven runs, seconds, the same algorithms in three languages (Go 1.27, GC
 | counting in a map | 0.05 | 0.04 | 0.34 | 0.04 (hand-written table) |
 | longest common subsequence | 0.27 | 0.16 | 0.32 | 0.09 |
 
-`tests/perf` has the programs. Integer overflow and list indexes are checked in both kinds of build, and both give the same results and the same errors. Four small kernels say little about other programs: on programs that nobody tuned Zepto for, Go is ahead so far.
+`tests/perf` has the programs. Integer overflow and list indexes are checked in both kinds of build, and both give the same results and the same errors, except right at the limit for memory: it can run out one step earlier in one of them, and a program that catches "out of memory" with `try` and goes on can end with a wrong result, in either build (see [KNOWN-ISSUES.md](KNOWN-ISSUES.md)). Four small kernels say little about other programs: on programs that nobody tuned Zepto for, Go is ahead so far.
 
 ## Examples
 
@@ -155,17 +155,17 @@ Best of seven runs, seconds, the same algorithms in three languages (Go 1.27, GC
 
 | folder | |
 |---|---|
-| `self/` | reading, checking and formatting a program |
-| `selfgen/` | the checked program becomes an intermediate representation; `backup` and `repair` |
-| `selfnative/`, `selfx86/` | from there to a program for ARM64 and for x86-64, with its own linker |
-| `selfll/` | from there to LLVM, for `--release` |
-| `selftools/` | `explore`, `test --hostile`, `spec`, `context`, `mcp` |
-| `selfreplay/` | `replay`, `diff`; the runtime's part is `native/rt/record.c` |
+| `compiler/front/` | reading, checking and formatting a program |
+| `compiler/ir/` | the checked program becomes an intermediate representation; `backup` and `repair` |
+| `compiler/native/`, `compiler/x86/` | from there to a program for ARM64 and for x86-64, with its own linker |
+| `compiler/llvm/` | from there to LLVM, for `--release` |
+| `tools/` | `explore`, `test --hostile`, `spec`, `context`, `mcp` |
+| `replay/` | `replay`, `diff`; the runtime's part is `native/rt/record.c` |
 | `native/rt/` | the runtime, C without a libc: memory, text, tables, HTTP; `native/tls/`: https for `fetch`, rustls |
 | `release/` | the command `zepto`, and how a release is made |
 | [SPEC-ops.md](SPEC-ops.md), [SPEC-python.md](SPEC-python.md) | running a service; known differences from Python |
 
-Zepto was first written in Go. That source is in the history of this repository, last in version 0.2.7; comments that name files such as `runtime/web.go` mean it, and so do the headers of the tables `native/rt/unitab.h`, `unicase.h` and `errno.h`, which programs of that time made. Some tests compare with it: they take the last compiler of that kind, 0.2.6, from the variable `ZEPTO_REF`, and are not part of `tests/run.sh`.
+Zepto was first written in Go. That source is in the history of this repository, last in version 0.2.7. Some tests compare with it: they take the last compiler of that kind, 0.2.6, from the variable `ZEPTO_REF`, and are not part of `tests/run.sh`.
 
 The compiler is built by an earlier Zepto. `release/bootstrap.sh` downloads the published one that `release/SEED` names, checks its SHA-256 sum, and builds this source with it, then with the result, until two in a row are the same bytes. It needs Python 3, curl and patch:
 

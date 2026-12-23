@@ -1,5 +1,5 @@
-// The texts of syscall.Errno as Go has them on Linux and on macOS, made by test_files/errno.go.
-// An empty text means Go writes "errno N".
+// The texts of errno as Go has them on Linux and on macOS. An empty text means "errno N".
+// Made by a program that is in the history of this repository, version 0.2.7.
 
 static const char errno_linux[134][50] = {
     "",

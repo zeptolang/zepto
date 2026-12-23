@@ -1,0 +1,8 @@
+fetch('http://127.0.0.1:9/') parse_date('2026-01-02') len(3) wait
+[Request(1), Response(2, 'b'), Response(3, 'c'), Date(2026, 1, 2), Upload, redirect]
+request 1
+response 2 b
+date 2026
+upload
+redirect
+fetch('x') a

@@ -87,12 +87,7 @@ static bool elsewhere(Conn *c, Route *r, bool body) {
 static void pass_on(Conn *c) {
     Msg m = {.kind = MSG_CONN, .n = c->in.n - c->at, .served = c->served, .t0 = c->t0,
              .flags = (c->last_post ? CONN_POSTED : 0) | (c->must ? CONN_MUST : 0) | (c->no_room ? CONN_ROOM : 0)};
-    if (L) sc(21, 0, poll_fd, 2, c->fd, 0, 0, 0); // EPOLL_CTL_DEL
-    else {
-        i64 e[8];
-        kev(e, c->fd, -1, 2), kev(e + 4, c->fd, -2, 2); // EV_DELETE
-        sc(0, 363, poll_fd, (i64)e, 2, 0, 0, 0);
-    }
+    unpoll(c);
     i64 fd = c->fd, to = c->pass - 1;
     workers_did(DID_PASS);
     c->fd = -1; // it belongs to the message

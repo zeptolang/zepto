@@ -3,7 +3,7 @@
 // It is freestanding: no libc, no dynamic linking, and it must link with zero relocations (no
 // static tables of pointers), so the same position-independent code serves Linux and macOS.
 // Every Zepto value is one 64-bit word: an int, the bits of a float, 0/1 for a bool, or a pointer.
-// Functions named like those of runtime/rt.go behave like them, down to the error messages.
+// The functions that a program calls give the results and the error messages of version 0.2.7 and before.
 #ifndef ZEPTO_RT_H
 #define ZEPTO_RT_H
 #include <stdarg.h>
@@ -37,8 +37,8 @@ typedef struct Str {
 typedef struct List {
     i64 len, cap;
     void *data;
-    i64 esz;  // bytes per element: 8, or 1 for bool
-    i64 kind; // of the data: SCAN or ATOMIC
+    int esz;  // bytes per element: 8, or 1 for bool
+    int kind; // of the data: SCAN or ATOMIC
 } List;
 
 // Reads a word with a load of its own. Compilers join the loads of two neighbours into one of 16 bytes (ldp). If one of the two
@@ -199,6 +199,7 @@ Str *bigText(Big *a, i64 base); // digits of |a| in lower case, like new(Big).Ab
 Str *formatFloat(f64 f, i64 fmt, i64 prec);
 // rt_parse_float is strconv.ParseFloat(s, 64): it returns 0 for a correct number, 1 for one out of range (*out is then +-inf), 2 for bad syntax.
 i64 rt_parse_float(const u8 *s, i64 n, f64 *out);
+bool rt_short_float(const u8 *p, i64 n, f64 *out); // the same for most numbers; false: ask rt_parse_float
 Str *showFloat(f64 f);
 f64 roundTo(f64 f, i64 n);
 u64 bigHash(Big *a);

@@ -1,0 +1,11 @@
+--- a/compiler/native/arm64.zepto
++++ b/compiler/native/arm64.zepto
+@@ -123,7 +123,7 @@
+         }
+         if left == before {  # only rings are left: the value of one place waits in a scratch register
+             let d = dst[stuck]
+-            let spare = if float { 31 } else { 8 }
++            let spare = if float { 31 } else { 16 }
+             emit(c, if float { x_fmov(spare, d) } else { x_mov(spare, d) })
+             for j in range(n) {
+                 if src[j] == d { src[j] = spare }

@@ -5,7 +5,7 @@
   both.py compare A.gz B.gz ...         every result must be in all of these files, and the same; ends with SAME OK
 
 Groups: files (the programs of this repository, with their inputs, each built with and without --release), random (2,000
-programs of tests/native/rand.py), ir (300 modules of selfx86/tests/irrand.py for the generator alone), tls (a server of
+programs of tests/native/rand.py), ir (300 modules of compiler/x86/tests/irrand.py for the generator alone), tls (a server of
 Python with every kind of key and cipher), c (fma and rounding of the runtime in C). files and c need clang, files lld too.
 Continuous integration runs it on real processors of both kinds and compares. Here a Mac and an emulator have to do:
 EMULATED=1 repeats a build or a program once that ends with signal 11 and no output, as the emulator does with 5 of 1,000.
@@ -94,7 +94,7 @@ def program(zepto, work, name, path, inputs, releases):
 
 def files(zepto, work, pool, target):
     jobs = []
-    for d in ("tests/native", "tests", "tests/both", "examples", "native/release_test", "selfnative/tests/_cases", "selfx86/tests"):
+    for d in ("tests/native", "tests", "tests/both", "examples", "native/release_test", "compiler/native/tests/_cases", "compiler/x86/tests"):
         for f in sorted(glob.glob(f"{root}/{d}/*.zepto")):
             if os.path.basename(f) in ("test_events.zepto", "test_web.zepto", "tls.zepto"):  # they wait for somebody, or never compiled
                 continue
@@ -106,12 +106,12 @@ def files(zepto, work, pool, target):
 
 def random(zepto, work, pool, target):
     d = work + "/random"
-    subprocess.run([sys.executable, root + "/selfx86/tests/random_programs.py", d, "2000", "1"], check=True)
+    subprocess.run([sys.executable, root + "/compiler/x86/tests/random_programs.py", d, "2000", "1"], check=True)
     return sum(pool.map(lambda f: program(zepto, work, "random/" + os.path.basename(f), f, ["/dev/null"], False), sorted(glob.glob(d + "/*.zepto"))), [])
 
 
 def ir(zepto, work, pool, target):
-    spec = importlib.util.spec_from_file_location("irrand", root + "/selfx86/tests/irrand.py")
+    spec = importlib.util.spec_from_file_location("irrand", root + "/compiler/x86/tests/irrand.py")
     irrand = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(irrand)
     lib = os.path.dirname(os.path.dirname(os.path.realpath(zepto))) + "/lib/zepto"

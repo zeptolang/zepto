@@ -1,0 +1,225 @@
+# Lists that lie with their header inside the struct that holds them.
+#
+# A list is a header (length, room, address of the elements) and a block with the elements. In `struct Client { ts: [int] = [] }`
+# the header of `ts` lies behind the fields of the struct if that is right for the whole program: `c.ts` is then an address
+# inside the struct, without a load. The word of the field holds this address too, so for the runtime nothing is different.
+#
+# The constructor copies the header, so nobody else may have the list that it is given: two names for one list see each
+# other's changes. find_embedded leaves out what the program says about a field in its text; lower then takes the others for
+# lists inside, and settle (owned.zepto) decides on the instructions which of them really are.
+#
+# A value of an enum is the address of a block: the number of the variant, then its values. Blocks lie on 8 bytes, so for an
+# enum with at most 8 variants the low 3 bits of the value hold the number too: `match` tests them and loads nothing. The
+# runtime takes them away before it reads such a block (desc.h: enum_block), and makes none (made_by_rt).
+
+let max_words = 12  # of a struct with its headers: larger ones are slower to go through, and 16 gains nothing more
+let header_words = 4  # rt.h: struct List
+
+struct Embedded {
+    at: {str: int} = {}  # "Struct.field": where the header lies in the struct, in bytes
+    words: {str: int} = {}  # the size of the structs that hold headers
+    uses: [ListUse] = []  # the instructions that settle may still change
+    puts: [ListPut] = []
+    sizes: [(str, Ins)] = []
+    by_rt: {str} = set()  # what the runtime makes or copies: names of structs, "enum " and names of enums
+}
+
+# i is the address of the list of a field, `add`, in f.
+struct ListUse { key: str, f: Func, i: Ins }
+
+# A constructor: `at` is the address of the header, call fills it, and kept writes it into the word of the field.
+struct ListPut { key: str, f: Func, block: IrBlock, at: Ins, call: Ins, kept: Ins, again: bool = false }
+
+fn field_key(s: StructDecl, i: int) -> str { return s.name + "." + s.fields[i].name }
+
+# structs_in adds the names of all structs that a value of type t can hold.
+fn structs_in(t0: Type, seen: {str}) {
+    let t = prune(t0)
+    for a in t.args { structs_in(a, seen) }
+    if t.ret != none { structs_in(t.ret!, seen) }
+    if t.k == KStruct {
+        let s = t.sdecl!
+        if s.name not in seen {
+            seen.add(s.name)
+            for f in s.fields { structs_in(f.t!, seen) }
+        }
+    } elif t.k == KEnum and "enum " + t.edecl!.name not in seen {
+        seen.add("enum " + t.edecl!.name)
+        for v in t.edecl!.variants {
+            for f in v.fields { structs_in(f.t!, seen) }
+        }
+    }
+}
+
+fn find_embedded(g: NG) -> Embedded {
+    let p = g.c.prog
+    let out = Embedded()
+    let cand = {field_key(s, i) for s in p.structs if s.pos.line > 0 and not s.table for i, f in enumerate(s.fields) if prune(f.t!).k == KList}
+    if len(cand) == 0 and all([e.builtin for e in p.enums]) { return out }
+    let by_rt = out.by_rt
+    let copied: {str} = set()  # structs that are copied word by word, or whose fields `apply` sets: their lists lie outside
+    for s in p.structs {
+        if s.table { structs_in(s.t!, by_rt) }
+    }
+    for r in p.routes {
+        for q in r.params { structs_in(q.t!, by_rt) }
+    }
+    for m in p.migrates {
+        for q in [m.row, m.old] {
+            if q != none { structs_in(q.t!, by_rt) }
+        }
+    }
+    walk_all(g, Walk((s: Stmt) => {
+        match s {
+            AssignS(_, targets, op, _) => {
+                for t in targets {
+                    match t {
+                        Field(_, x, name, _) => {
+                            let st = g.vty(x)
+                            if st.k == KStruct and op != "+" { cand.discard(st.sdecl!.name + "." + name) }  # += makes the list longer
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        return true
+    }, (e: Expr) => {
+        match e {
+            Call(_, callee, args, _) => {
+                match callee {
+                    Field(_, x, "apply", _) if is_partial(g, x) => copied.add(g.vty(args[0]).sdecl!.name)
+                    Field(_, _, "copy", _) if call_form(g, e) == "copy" => {
+                        let t = g.tyof(e)  # not vty: `let q: P? = p.copy()` copies too
+                        if t.k == KStruct { copied.add(t.sdecl!.name) }
+                    }
+                    Ident(_, "parse_json") if call_form(g, e) == "builtin" => structs_in(g.tyof(e), by_rt)
+                    _ => {}
+                }
+                # what a method of a part of a row gives is copied
+                if len(g.c.in_row_calls) > 0 and expr_key(e) in g.c.in_row_calls { structs_in(g.tyof(e), by_rt) }
+            }
+            Ident(p, "parse_json") if expr_key(e) in g.c.fn_values and g.c.is_lang(p, "parse_json") => structs_in(g.tyof(e), by_rt)
+            _ => {}
+        }
+        return true
+    }))
+    for s in p.structs {
+        let words = max(len(s.fields), 1)
+        for i in range(len(s.fields)) {
+            if field_key(s, i) in cand and s.name not in by_rt and s.name not in copied {
+                out.at[field_key(s, i)] = 8 * words
+                words += header_words
+                out.words[s.name] = words
+            }
+        }
+    }
+    return out
+}
+
+# made_by_rt is the description of a type for a call that makes values of it: the runtime knows nothing of headers in structs
+# and of numbers in addresses.
+fn made_by_rt(g: NG, t: Type) -> int {
+    let seen: {str} = set()
+    structs_in(t, seen)
+    for s in seen {
+        if s in g.embedded.words {
+            fail(f"native: internal error: the runtime makes values of {s}, which holds lists")
+        }
+    }
+    for e in g.c.prog.enums {
+        if "enum " + e.name in seen and numbered(g, e) {
+            fail(f"native: internal error: the runtime makes values of the enum {e.name}")
+        }
+    }
+    return g.desc(t)
+}
+
+# word_by_word stops a program whose struct is copied word by word although lists lie in it: find_embedded should have seen it.
+fn word_by_word(g: NG, s: StructDecl) {
+    if s.name in g.embedded.words { fail(f"native: internal error: {s.name} is copied, and holds lists") }
+}
+
+# numbered says whether the values of an enum hold the number of the variant in their low 3 bits.
+fn numbered(g: NG, e: EnumDecl) -> bool {
+    return not e.builtin and len(e.variants) <= 8 and "enum " + e.name not in g.embedded.by_rt
+}
+
+# variant_bits are the low bits of a value of the variant v.
+fn variant_bits(g: NG, v: Variant) -> int {
+    return if numbered(g, v.edecl!) { variant_index(v) } else { 0 }
+}
+
+# load_payload is value i of x, which is of the variant v.
+fn load_payload(g: NG, x: int, v: Variant, i: int) -> NVal {
+    return g.load(x, 8 * (i + 1) - variant_bits(g, v), prune(v.fields[i].t!))
+}
+
+fn last_ins(g: NG) -> Ins { return g.made[g.b].ins[-1] }
+
+# lies_inside says whether the list of field i lies in the struct, as far as is known before settle.
+fn lies_inside(g: NG, s: StructDecl, i: int) -> bool {
+    return prune(s.fields[i].t!).k == KList and s.name in g.embedded.words and field_key(s, i) in g.embedded.at
+}
+
+# load_field is field i of the struct at x.
+fn load_field(g: NG, x: int, s: StructDecl, i: int) -> NVal {
+    let t = prune(s.fields[i].t!)
+    if not lies_inside(g, s, i) { return g.field(x, i, t) }
+    let r = g.opi("add", x, 0)  # settle knows where
+    g.known.obj.append(r)
+    g.embedded.uses.append(ListUse(field_key(s, i), g.f, last_ins(g)))
+    return NVal(r, t)
+}
+
+# list_items are the elements of a list that is written out in a constructor: it is made in its place.
+fn list_items(g: NG, e: Expr) -> [Expr]? {
+    return match e {
+        ListLit(_, xs) if g.bare(e) and len(xs) <= 16 => xs
+        _ => none
+    }
+}
+
+# make_struct makes a struct of the values of its fields.
+fn make_struct(g: NG, t: Type, argv: [Expr]) -> NVal {
+    let s = t.sdecl!
+    let inside = [lies_inside(g, s, i) for i in range(len(argv))]
+    let items = [if inside[i] { list_items(g, x) } else { none } for i, x in enumerate(argv)]
+    let given: [Expr] = []
+    for i, x in enumerate(argv) {
+        if items[i] != none { given.extend(items[i]!) } else { given.append(x) }
+    }
+    let v = g.operands(given)
+    let size = g.konst(8 * max(len(argv), 1))
+    if s.name in g.embedded.words { g.embedded.sizes.append((s.name, last_ins(g))) }
+    let p = g.rt("rt_alloc", t, [size, g.konst(kind_of(all([scalar(f.t!) for f in s.fields])))])
+    let n = 0
+    for i in range(len(argv)) {
+        if not inside[i] {
+            g.store(p, 8 * i, v[n].r)
+            n += 1
+            continue
+        }
+        let l = g.opi("add", p, 0)
+        let at = last_ins(g)
+        let call = at
+        if items[i] != none {
+            let et = prune(s.fields[i].t!).elem()
+            let count = len(items[i]!)
+            let len_ = g.konst(count)
+            let esz = g.konst(elem_size(et))
+            g.rt("list_new_at", none, [l, len_, esz, g.konst(kind_of(scalar(et)))])
+            call = last_ins(g)
+            if count > 0 { store_items(g, l, et, v[n:n + count]) }
+            n += count
+        } else {
+            g.rt("list_put", none, [l, v[n].r])
+            call = last_ins(g)
+            n += 1
+        }
+        g.store(p, 8 * i, l)
+        g.embedded.puts.append(ListPut(field_key(s, i), g.f, g.made[g.b], at, call, last_ins(g)))
+    }
+    return NVal(p, t)
+}

@@ -1,5 +1,5 @@
-// f-string formats: the "--- f-string formats ---" part of runtime/rt.go (spec.number, padFill,
-// fmtInt, fmtBig, fmtFloat, general, fmtStr), with the spec passed as fill, flags, width and prec.
+// f-string formats: an int, a big, a float or a str as the text that a spec such as `>10.2f` asks for.
+// The spec is passed as fill, flags, width and prec; strings.h says what the flags hold.
 #include "rt.h"
 #include "strings.h"
 

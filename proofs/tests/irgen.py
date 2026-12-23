@@ -1,5 +1,5 @@
 """Random modules of the IR: every operation in every shape of operands, many live values, calls of up to 24 arguments, tries whose bodies
-change values and fail. Taken from selfx86/tests/irrand.py (which compares the two processors), but all results are printed as whole numbers.
+change values and fail. Taken from compiler/x86/tests/irrand.py (which compares the two processors), but all results are printed as whole numbers.
 `module(seed)` is one of them; `table()` calls every operation with every pair of awkward values. `wild(seed)` cannot be run: it is
 full of what the optimizer looks for (headers of lists, bounds, maps, loops with and without calls, failing blocks, closures) in every order.
 `numbers()` has every number at which a generator could choose another instruction.
@@ -157,9 +157,12 @@ class Fn:
         if r.random() < .5:
             x = self.reg('i'); self.ins('and', x, self.i(), imm=127 if byte else 15); at = dict(b=x)
         else: at = dict(imm=r.randint(0, 127) if byte else 8 * r.randint(0, 15))
+        base = self.base
+        if 'imm' in at and r.random() < .4:  # an address with a number in its low bits, which the offset takes out again: the values of enums
+            k = r.randint(1, 7); base = self.reg('i'); self.ins(['add', 'or'][k & 1], base, self.base, imm=k); at['imm'] = (at['imm'] % 8 if byte else at['imm']) - k  # `or` is the same here, but no pass puts it into the offset
         if clean >= 0 and not byte: v = clean  # memory is read as ints too, which would show the sign of a NaN
-        if clean < 0 and r.random() < .5 or float and clean < 0: self.ins('load', v, self.base, size=size, **at)
-        else: self.ins('store', a=self.base, c=v, size=size, **at)
+        if clean < 0 and r.random() < .5 or float and clean < 0: self.ins('load', v, base, size=size, **at)
+        else: self.ins('store', a=base, c=v, size=size, **at)
 
     def floats(self):
         r = self.r; k = r.random(); d = self.f()

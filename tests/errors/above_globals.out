@@ -1,0 +1,24 @@
+above_globals.zepto:2:18: error: the global `pi` cannot be used above its declaration
+    let area = 2.0 * pi
+                     ^
+    help: above the global `pi` (line 8) the name means the built-in number: rename the global, or move its declaration up if it does not need this variable
+above_globals.zepto:3:17: error: the global `pi` cannot be used above its declaration
+    let far = () => pi
+                    ^
+    help: above the global `pi` (line 8) the name means the built-in number: rename the global, or move its declaration up if it does not need this variable
+above_globals.zepto:4:14: error: the global `abs` cannot be used above its declaration
+    let least = [abs(x) for x in [-3]]
+                 ^
+    help: above the global `abs` (line 10) the name means the built-in function: rename the global, or move its declaration up if it does not need this variable
+above_globals.zepto:5:32: error: the global `abs` cannot be used above its declaration
+    let near = sorted([-1, 2], key=abs)
+                                   ^
+    help: above the global `abs` (line 10) the name means the built-in function: rename the global, or move its declaration up if it does not need this variable
+above_globals.zepto:6:12: error: the global `inf` cannot be used above its declaration
+    let low = -inf
+               ^
+    help: above the global `inf` (line 9) the name means the built-in number: rename the global, or move its declaration up if it does not need this variable
+above_globals.zepto:7:17: error: the global `abs` cannot be used above its declaration
+    let word: str = abs(-2)
+                    ^
+    help: above the global `abs` (line 10) the name means the built-in function: rename the global, or move its declaration up if it does not need this variable

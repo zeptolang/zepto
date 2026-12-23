@@ -1,0 +1,259 @@
+# The syntax tree. Expressions, statements and types are enums; the parts that the parser fills in
+# step by step are structs.
+
+enum Expr {
+    IntLit(pos: Pos, v: big)
+    FloatLit(pos: Pos, text: str)
+    StrLit(pos: Pos, v: str)
+    BoolLit(pos: Pos, v: bool)
+    NoneLit(pos: Pos)
+    FStr(pos: Pos, html: bool, parts: [FmtPart])
+    Ident(pos: Pos, name: str)
+    ListLit(pos: Pos, xs: [Expr])
+    TupleLit(pos: Pos, xs: [Expr])
+    SetLit(pos: Pos, xs: [Expr])
+    MapLit(pos: Pos, keys: [Expr], vals: [Expr])
+    Unary(pos: Pos, op: str, x: Expr)
+    Binary(pos: Pos, op: str, l: Expr, r: Expr)
+    Logic(pos: Pos, op: str, l: Expr, r: Expr)  # and, or
+    Compare(pos: Pos, xs: [Expr], ops: [str])  # a chain: xs[0] ops[0] xs[1] ops[1] xs[2] ...
+    Coalesce(pos: Pos, x: Expr, d: Expr)
+    Unwrap(pos: Pos, x: Expr)
+    Index(pos: Pos, x: Expr, i: Expr)
+    Slice(pos: Pos, x: Expr, a: Expr?, b: Expr?, step: Expr?)
+    Field(pos: Pos, x: Expr, name: str, name_pos: Pos)
+    Call(pos: Pos, callee: Expr, args: [Expr], named: [NamedArg])
+    Lambda(pos: Pos, params: [Param], ret: TypeExpr?, body: Block)
+    If(pos: Pos, cond: Expr, then: Block, els: Block?)
+    Match(pos: Pos, x: Expr, arms: [Arm])
+    Comp(pos: Pos, kind: str, key: Expr?, val: Expr, clauses: [CompClause])  # kind: l s m
+
+    fn pos(self) -> Pos {
+        return match self {
+            IntLit(p, _) => p
+            FloatLit(p, _) => p
+            StrLit(p, _) => p
+            BoolLit(p, _) => p
+            NoneLit(p) => p
+            FStr(p, _, _) => p
+            Ident(p, _) => p
+            ListLit(p, _) => p
+            TupleLit(p, _) => p
+            SetLit(p, _) => p
+            MapLit(p, _, _) => p
+            Unary(p, _, _) => p
+            Binary(p, _, _, _) => p
+            Logic(p, _, _, _) => p
+            Compare(p, _, _) => p
+            Coalesce(p, _, _) => p
+            Unwrap(p, _) => p
+            Index(p, _, _) => p
+            Slice(p, _, _, _, _) => p
+            Field(p, _, _, _) => p
+            Call(p, _, _, _) => p
+            Lambda(p, _, _, _) => p
+            If(p, _, _, _) => p
+            Match(p, _, _) => p
+            Comp(p, _, _, _, _) => p
+        }
+    }
+}
+
+struct NamedArg { name: str, pos: Pos, x: Expr }
+
+struct FmtPart {
+    lit: str = ""
+    x: Expr? = none
+    spec: [FmtPart] = []
+    fmt: bool = false
+    fs: str = "-"  # the format spec as the checker read it (see typed.zepto)
+}
+
+struct CompClause { names: LetPat, source: Expr, ifs: [Expr] }
+
+struct Arm { pats: [Pattern], guard: Expr?, body: Block, pos: Pos }
+
+struct Pattern {
+    kind: str  # wild bind lit variant tuple none or
+    pos: Pos
+    name: str = ""
+    enum_name: str = ""  # qualified variant: Shape.Circle
+    parens: bool = false
+    subs: [Pattern] = []
+    lit: Expr? = none
+    t: Type? = none  # the rest is filled in by the checker
+    variant: Variant? = none
+    opt: bool = false  # matches inside an optional
+    some: bool = false  # binds the value inside an optional that is known not to be none
+    sym: Sym? = none
+}
+
+# RouteArg is what fills one parameter of a function that computes a route parameter: the request (req), an
+# earlier parameter of the route (param, with the conversions of its value), a part of the path, or the
+# default value.
+struct RouteArg { p: Param, kind: str, from: str = "", convs: [str] = [] }
+
+struct Param {
+    name: str
+    pos: Pos
+    te: TypeExpr? = none  # none if inferred
+    def: Expr? = none
+    unique: bool = false  # table columns only
+    was: str = ""  # table columns only: the name the column had in stored data
+    was_pos: Pos = Pos(0, 0)
+    t: Type? = none
+    sym: Sym? = none
+    call_fn: FnDecl? = none  # route parameters: the function that computes the value
+    fills: [RouteArg] = []  # and what fills its parameters
+    ref: str = ""  # table columns only: the table whose rows the column names, in `poll_id: Poll.id`
+    cascade: bool = false  # and the row goes when that one is deleted
+    ref_pos: Pos = Pos(0, 0)
+}
+
+# A name or a tuple of patterns on the left of let and for.
+struct LetPat {
+    pos: Pos
+    name: str = ""
+    subs: [LetPat] = []
+    t: Type? = none
+    sym: Sym? = none
+}
+
+struct Block { pos: Pos, end: Pos, stmts: [Stmt], val_t: Type? = none }  # val_t: the type of its value, set by the checker
+
+enum Stmt {
+    LetS(pos: Pos, pat: LetPat, te: TypeExpr?, x: Expr)
+    AssignS(pos: Pos, targets: [Expr], op: str, x: Expr)  # op is "=" or the operator of +=, -=, ...
+    ExprS(pos: Pos, x: Expr)
+    WhileS(pos: Pos, cond: Expr, body: Block)
+    ForS(pos: Pos, pat: LetPat, source: Expr, body: Block)
+    ReturnS(pos: Pos, x: Expr?)
+    BreakS(pos: Pos)
+    ContinueS(pos: Pos)
+    TryS(pos: Pos, body: Block, name: str, handler: Block)
+    BlockS(pos: Pos, b: Block)
+    FnS(pos: Pos, f: FnDecl)
+    # `assert x, "message"`. Before `(` it may also be a call of the program's own `assert`: then call is
+    # that statement (and x is none if only the call makes sense), and the checker decides.
+    AssertS(pos: Pos, x: Expr?, msg: Expr?, call: Stmt?, text: str)
+
+    fn pos(self) -> Pos {
+        return match self {
+            LetS(p, _, _, _) => p
+            AssignS(p, _, _, _) => p
+            ExprS(p, _) => p
+            WhileS(p, _, _) => p
+            ForS(p, _, _, _) => p
+            ReturnS(p, _) => p
+            BreakS(p) => p
+            ContinueS(p) => p
+            TryS(p, _, _, _) => p
+            BlockS(p, _) => p
+            FnS(p, _) => p
+            AssertS(p, _, _, _, _) => p
+        }
+    }
+}
+
+enum TypeExpr {
+    NameT(pos: Pos, name: str)
+    GenT(pos: Pos, kind: str, args: [TypeExpr])  # list map set tuple opt
+    FnT(pos: Pos, params: [TypeExpr], ret: TypeExpr?)
+    RuleT(pos: Pos, base: TypeExpr, min: str, max: str, pattern: str, format: str, values: [str])  # str(1..200)
+    PartialT(pos: Pos, of: TypeExpr)
+}
+
+struct FnDecl {
+    pos: Pos
+    name: str
+    has_self: bool
+    params: [Param]
+    ret: TypeExpr?
+    body: Block
+    t: Type? = none
+    owner: Type? = none
+    prelude: bool = false
+    route: bool = false  # the body of a route
+    self_sym: Sym? = none
+}
+
+# SrcRange is a declaration as it was written: tokens lo to hi of the file the parser read.
+struct SrcRange { p: Parser, lo: int, hi: int }
+
+struct StructDecl {
+    pos: Pos
+    name: str
+    table: bool = false  # rows are stored; the first field is the id
+    was: str = ""
+    was_pos: Pos = Pos(0, 0)
+    fields: [Param] = []
+    methods: [FnDecl] = []
+    t: Type? = none
+    src: SrcRange? = none  # structs only, for the hash of a migrate
+    uniques: [UniqueDecl] = []  # tables only: unique(a, b)
+}
+
+# UniqueDecl is `unique(poll_id, user_id)` in a table: no two rows have all of these values in common.
+struct UniqueDecl { pos: Pos, cols: [(str, Pos)] = [] }
+
+struct Variant { pos: Pos, name: str, fields: [Param] = [], edecl: EnumDecl? = none }
+
+struct EnumDecl {
+    pos: Pos
+    name: str
+    variants: [Variant] = []
+    methods: [FnDecl] = []
+    t: Type? = none
+    builtin: bool = false
+}
+
+struct TestDecl { pos: Pos, name: str, body: Block }
+
+struct TypeDecl { pos: Pos, name: str, te: TypeExpr }
+
+struct RouteDecl {
+    pos: Pos
+    method: str
+    path: str
+    params: [Param]
+    status: int  # 0: 200, or 204 without a result
+    ret: TypeExpr?
+    body: Block
+    events: bool = false  # the result is Events: the answer is sent bit by bit (set by the checker)
+}
+
+struct DropDecl {
+    pos: Pos
+    table: str
+    table_pos: Pos
+    col: str = ""
+    col_pos: Pos = Pos(0, 0)
+}
+
+struct MigrateDecl {
+    pos: Pos
+    name: str
+    name_pos: Pos
+    row: Param?  # none if it runs one time, with all tables
+    old: Param?
+    body: Block
+    src: SrcRange? = none
+}
+
+# `every SECONDS { ... }`: work on a schedule while serve runs.
+struct EveryDecl { pos: Pos, x: Expr, body: Block }
+
+struct Program {
+    words: {str} = set()  # the names that stand in it: they decide which built-in text it gets
+    fns: [FnDecl] = []
+    structs: [StructDecl] = []
+    enums: [EnumDecl] = []
+    types: [TypeDecl] = []
+    lets: [Stmt] = []
+    routes: [RouteDecl] = []
+    drops: [DropDecl] = []
+    migrates: [MigrateDecl] = []
+    tests: [TestDecl] = []
+    everys: [EveryDecl] = []
+    left_out: {str: str} = {}  # functions of the prelude that the program does without, and the type of its own that is the reason
+}

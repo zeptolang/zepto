@@ -1,0 +1,500 @@
+# The formatter gives every program one look; it writes the tokens again, with the layout the parser
+# recorded. No options:
+# - four spaces, one statement per line, blocks opened on the same line;
+# - an `if` without `else` around one simple statement stays on one line if it fits, and so do
+# short values and function values; every other block is spread out;
+# - where a construct has two spellings, one is used: elif, "double quotes", # comments,
+# and if c { a } else { b } for a conditional value.
+# Line breaks inside brackets are the author's.
+
+let max_line = 100
+
+fn indent(n: int) -> str {
+    return "    " * n
+}
+
+fn comment_text(c: Comment) -> str {
+    return ("# " + c.text).rstrip(" ")
+}
+
+fn chars(s: str) -> int {
+    let n = 0
+    for _ in s {
+        n += 1
+    }
+    return n
+}
+
+# format_source returns src in the standard style. A syntax error fails, with syntax_error set.
+fn format_source(src: str) -> str {
+    let lx = lex(src, Pos(1, 1))
+    let p = parse_tokens(lx.toks)
+    let prog = p.program()
+    if len(p.errs) > 0 {
+        syntax_error = p.errs[0]
+        fail(p.errs[0].msg)
+    }
+    if "assert" in declared_names(prog) {  # the file has its own assert: `assert (x)` is a call of it
+        for i in p.lay.calls {
+            p.lay.spaced.discard(i)
+        }
+    }
+    let f = Formatter(src, lx.toks, p.lay)
+    for c in lx.comments {
+        let i = c.tok  # a comment belongs to the next token that is not a line end
+        while lx.toks[i].kind == TNL {
+            i += 1
+        }
+        f.comments.setdefault(i, []).append(c)
+    }
+    return f.body(0, len(lx.toks) - 1, 0, "top")
+}
+
+struct Formatter {
+    src: str
+    toks: [Token]
+    lay: Layout
+    comments: {int: [Comment]} = {}
+    short: bool = false  # put blocks that may be short on one line
+
+    # skip returns the next token at or after i that is not a line end.
+    fn skip(self, at: int) -> int {
+        let i = at
+        while i < len(self.toks) and self.toks[i].kind == TNL {
+            i += 1
+        }
+        return i
+    }
+
+    fn comments_at(self, i: int) -> [Comment] {
+        return self.comments.get(i, [])
+    }
+
+    # body writes the statements between tokens lo and hi, each on its own line. hi is the closing
+    # brace, or the end of the file.
+    fn body(self, lo: int, hi: int, ind: int, kind: str) -> str {
+        let b: [str] = []
+        let i = self.skip(lo)
+        let prev_end = 0  # line of the previous statement's end
+        let prev_big = false  # it was several lines long
+        let blank = (line: int, big: bool) => {
+            if len(b) > 0 and prev_end != 0 and (big or prev_big or line > prev_end + 1) {
+                b.append("\n")
+            }
+        }
+        while true {
+            let last = i >= hi
+            let own: [Comment] = []
+            for c in self.comments_at(i) {
+                if c.own_line or len(b) == 0 and kind == "top" {
+                    own.append(c)
+                } elif len(b) == 0 {  # after the previous statement, on its line
+                    b.append("  " + comment_text(c) + "\n")
+                } else {
+                    b[-1] = b[-1].removesuffix("\n") + "  " + comment_text(c) + "\n"
+                }
+            }
+            let end = hi
+            let text = ""
+            let big = false
+            if not last {
+                end = i + 1
+                if i in self.lay.blocks { end = self.lay.blocks[i] + 1 }  # a block that is a statement by itself: { ... }
+                while end < hi and end not in self.lay.starts {
+                    if end in self.lay.blocks { end = self.lay.blocks[end] }
+                    end += 1
+                }
+                text = self.statement(i, end, ind)
+                let t = self.toks[i]
+                if kind == "top" or kind == "members" and t.is("fn") { big = "\n" in text }
+            }
+            for k, c in enumerate(own) {
+                blank(c.line, big and k == 0)
+                prev_big = false
+                b.append(indent(ind) + comment_text(c) + "\n")
+                prev_end = c.line
+            }
+            if last { return "".join(b) }
+            blank(self.toks[i].pos.line, big and len(own) == 0)
+            b.append(indent(ind) + text + "\n")
+            let e = end - 1
+            while self.toks[e].kind == TNL {
+                e -= 1
+            }
+            prev_end = self.toks[e].end.line
+            prev_big = big
+            i = self.skip(end)
+        }
+        return "".join(b)
+    }
+
+    # statement writes tokens lo to hi, on one line if the blocks in it allow that and it fits.
+    fn statement(self, lo: int, hi: int, ind: int) -> str {
+        let saved = self.short
+        self.short = true
+        let s = self.run(lo, hi, ind)
+        for l in s.split("\n") {
+            if chars(l) + 4 * ind > max_line {
+                self.short = false
+                s = self.run(lo, hi, ind)
+                break
+            }
+        }
+        self.short = saved
+        return s
+    }
+
+    # content counts the statements of a block, and finds the first.
+    fn content(self, open: int) -> (int, int) {
+        let first = 0
+        let n = 0
+        let i = open + 1
+        while i < self.lay.blocks[open] {
+            if i in self.lay.blocks and i not in self.lay.starts {
+                i = self.lay.blocks[i] + 1
+                continue
+            }
+            if i in self.lay.starts {
+                n += 1
+                if n == 1 { first = i }
+                if i in self.lay.blocks { i = self.lay.blocks[i] }
+            }
+            i += 1
+        }
+        return (first, n)
+    }
+
+    fn commented(self, lo: int, hi: int) -> bool {
+        return any([i in self.comments for i in range(lo, hi + 1)])
+    }
+
+    # block writes "{ ... }". value says that it belongs to an expression, inside that this expression
+    # is inside brackets, where a short value is never spread out, and lone_if that it is the only block
+    # of an if statement.
+    fn block(self, open: int, ind: int, value: bool, inside: bool, lone_if: bool) -> str {
+        let end = self.lay.blocks[open]
+        let kind = self.lay.kinds[open]
+        let first, n = self.content(open)
+        let no_comment = not self.commented(open + 1, end)
+        if n == 0 and no_comment { return "{}" }
+        if (self.short or inside and kind == "if") and no_comment {
+            if kind == "members" {
+                let s = self.short_members(open, end)
+                if s != none { return s }
+            } elif kind == "lambda" or kind == "arm" or kind == "if" {
+                let t = self.toks[first]
+                let simple = not t.is("while") and not t.is("for") and not t.is("try") and not t.is("let") and not t.is("fn") and not t.is("match")
+                if n == 1 and simple and (kind != "if" or value or lone_if and not t.is("if")) {
+                    let s = self.run(first, end, ind)
+                    if "\n" not in s { return "{ " + s + " }" }
+                }
+            }
+        }
+        let s = self.body(open + 1, end, ind + 1, kind)
+        let head = ""
+        let c = self.comments_at(self.skip(open + 1))
+        if len(c) > 0 and not c[0].own_line {  # a comment right after the brace: body put it first, without a line of its own
+            let nl = s.find("\n")
+            head = s[:nl]
+            s = s[nl + 1:]
+        }
+        return "{" + head + "\n" + s + indent(ind) + "}"
+    }
+
+    # short_members writes a struct or enum without methods on one line, if it fits.
+    fn short_members(self, open: int, end: int) -> str? {
+        let parts: [str] = []
+        let i = self.skip(open + 1)
+        while i < end {
+            if self.toks[i].is(",") {
+                i = self.skip(i + 1)
+                continue
+            }
+            if self.toks[i].is("fn") { return none }
+            let j = i + 1
+            while j < end and j not in self.lay.starts {
+                j += 1
+            }
+            parts.append(self.run(i, j, 0))
+            i = self.skip(j)
+        }
+        let s = "{ " + ", ".join(parts) + " }"
+        if "\n" in s or len(s) > 70 { return none }
+        return s
+    }
+
+    fn opener(self, i: int) -> bool {
+        let t = self.toks[i]
+        return t.is("(") or t.is("[") or t.is("{")
+    }
+
+    fn closer(self, i: int) -> bool {
+        let t = self.toks[i]
+        return t.is(")") or t.is("]") or t.is("}")
+    }
+
+    # run writes the tokens of one statement or a part of one.
+    fn run(self, lo: int, hi: int, ind: int) -> str {
+        let b: [str] = []
+        let open: [bool] = []  # the brackets around this point: true if the content starts on a new line
+        let depth = () => len([o for o in open if o])
+        let prev = -1
+        let blocks = 0  # of this statement, to recognise an if without else
+        let k = lo
+        while k < hi {
+            if k in self.lay.blocks {
+                blocks += 1
+                k = self.lay.blocks[k]
+            }
+            k += 1
+        }
+        let lone_if = self.toks[lo].is("if") and blocks == 1
+        let value_if = not self.toks[lo].is("if")  # an if that starts a statement is not a value
+        let i = self.skip(lo)
+        while i < hi {
+            let t = self.toks[i]
+            let c = self.lay.conds.get(i)
+            if c != none and c.end <= hi {  # a if c else b
+                let s = self.conditional(i, c, ind + depth(), len(open) > 0)
+                if prev >= 0 and self.space(prev, i) { b.append(" ") }
+                b.append(s)
+                prev = c.end - 1
+                while self.toks[prev].kind == TNL {
+                    prev -= 1
+                }
+                i = self.skip(prev + 1)
+                continue
+            }
+            if t.is("(") and i + 3 < hi and (prev < 0 or not self.operand(prev)) and self.toks[i + 1].kind == TIdent and self.toks[i + 2].is(")") and self.toks[i + 3].is("=>") {
+                if prev >= 0 and self.space(prev, i) { b.append(" ") }  # (x) => ... becomes x => ...
+                b.append(self.toks[i + 1].text)
+                prev = i + 2
+                i = self.skip(i + 3)
+                continue
+            }
+            let closer = self.closer(i)
+            if t.is(",") {  # no comma before a closing bracket on the same line, or at the end of a member
+                let n = self.skip(i + 1)
+                if n >= hi or self.closer(n) and self.toks[n].pos.line == t.end.line {
+                    i = self.skip(i + 1)
+                    continue
+                }
+            }
+            # line breaks and comments the author put here
+            let brk = prev >= 0 and self.toks[i - 1].kind == TNL and self.toks[i - 1].text == "\n" and not t.is("else") and not t.is("elif") and not t.is("catch")
+            for cm in self.comments_at(i) {
+                if prev < 0 { continue }  # written by body
+                if cm.own_line {
+                    b.append("\n" + indent(ind + depth()) + comment_text(cm))
+                } else {
+                    b.append("  " + comment_text(cm))
+                }
+                brk = true
+            }
+            if closer and len(open) > 0 { open.pop() }
+            if brk {
+                if not closer and self.opener(prev) { open[-1] = true }
+                let d = depth()
+                if not closer and (len(open) == 0 or not open[-1]) { d += 1 }  # the rest of a longer line
+                b.append("\n" + indent(ind + d))
+            } elif prev >= 0 and self.space(prev, i) {
+                b.append(" ")
+            }
+            if i in self.lay.blocks {
+                b.append(self.block(i, ind + depth(), value_if or len(open) > 0, len(open) > 0, lone_if))
+                prev = self.lay.blocks[i]
+                i = self.skip(prev + 1)
+                continue
+            }
+            if t.is("else") and self.toks[self.skip(i + 1)].is("if") and i + 1 < hi {  # else if
+                b.append("elif")
+                prev = self.skip(i + 1)
+                i = self.skip(prev + 1)
+                continue
+            }
+            b.append(self.text(t))
+            if i in self.lay.no_params { b.append(" ()") }
+            if self.opener(i) { open.append(false) }
+            prev = i
+            i = self.skip(i + 1)
+        }
+        return "".join(b)
+    }
+
+    # conditional writes a if c else b as if c { a } else { b }.
+    fn conditional(self, i: int, c: Cond, ind: int, inside: bool) -> str {
+        let one_line = self.short or inside
+        let part = (x: str) => if one_line {
+            "{ " + x + " }"
+        } else {
+            "{\n" + indent(ind + 1) + x + "\n" + indent(ind) + "}"
+        }
+        let inner = if one_line { ind } else { ind + 1 }
+        self.lay.conds.pop(i)  # take the entry out while its own first part is written
+        let a = self.run(i, c.if_tok, inner)
+        self.lay.conds[i] = c
+        let s = "if " + self.run(c.if_tok + 1, c.else_tok, ind) + " " + part(a)
+        let e = self.skip(c.else_tok + 1)
+        let c2 = self.lay.conds.get(e)
+        if c2 != none and c2.end == c.end {
+            return s + " el" + self.conditional(e, c2, ind, inside)
+        }
+        return s + " else " + part(self.run(c.else_tok + 1, c.end, inner))
+    }
+
+    fn text(self, t: Token) -> str {
+        let s = self.src[t.off:t.end_off]
+        if t.kind == TStr or t.kind == TFStr {
+            let q = if s[0] == "f" or s[0] == "r" { 1 } else { 0 }
+            let inner = s[q + 1:len(s) - 1]
+            if s[q] == "'" and not s[q:].startswith("'''") and "\"" not in inner and "\\" not in inner {
+                return s[:q] + "\"" + inner + "\""
+            }
+        }
+        return s
+    }
+
+    # operand reports whether a token ends a value, so that a following ( or [ belongs to it
+    # and a following - is a subtraction.
+    fn operand(self, i: int) -> bool {
+        let t = self.toks[i]
+        return match t.kind {
+            TIdent => not (t.text == "assert" and i + 1 in self.lay.spaced)  # the word of the statement is no value
+            TInt | TFloat | TStr | TFStr => true
+            TKeyword => t.text == "true" or t.text == "false" or t.text == "none"
+            _ => self.closer(i) or t.is("!") or t.is("?")
+        }
+    }
+
+    # space says whether a space goes between two neighbouring tokens.
+    fn space(self, p: int, i: int) -> bool {
+        let a = self.toks[p]
+        let b = self.toks[i]
+        if p in self.lay.tight or i in self.lay.tight { return false }
+        if i in self.lay.spaced { return true }
+        if p in self.lay.blocks or i in self.lay.blocks { return true }
+        if a.is("(") or a.is("[") or a.is("{") or a.is(".") or a.is("~") { return false }
+        if b.is(".") and (a.kind == TInt or a.kind == TFloat) { return true }  # 2 .0 is a field of 2, and must not become 2.0
+        if b.is(")") or b.is("]") or b.is("}") or b.is(",") or b.is(".") or b.is(":") or b.is("!") or b.is("?") {
+            return false
+        }
+        if b.is("(") or b.is("[") { return not self.operand(p) and not a.is("fn") }
+        if (a.is("-") or a.is("+")) and b.kind == TOp and b.text == a.text { return true }  # - -x must not become --x
+        if a.is("-") or a.is("+") {  # a sign is written without a space
+            let q = p - 1
+            while q >= 0 and self.toks[q].kind == TNL {
+                q -= 1
+            }
+            return q >= 0 and self.operand(q) and p not in self.lay.starts
+        }
+        return true
+    }
+}
+
+# --- the text of a declaration, for the hash of a migrate ---
+
+# src_text is the declaration as `zepto fmt` prints it, made independent of everything that does not change
+# its meaning: no comments, any white space is one space, strings are written by their value, a statement
+# after another starts with `;`, and no comma stands before a closing bracket or a new member. A migrate is
+# known by the hash of this text in the data file, so it must stay the text of version 0.2.7 and before.
+fn src_text(r: SrcRange?) -> str {
+    if r == none { return "" }
+    let p = r.p
+    let toks = [Token(t.kind, t.text, t.pos, t.end, t.off, t.end_off, t.parts, t.err) for t in p.toks]
+    let src: [str] = []
+    let n = 0
+    for i in range(r.lo, r.hi) {
+        let t = toks[i]
+        if t.kind != TNL and t.kind != TEOF {
+            let s = token_text(t)
+            if i in p.lay.starts and i > r.lo { s = ";" + s }
+            t.off = n
+            src.append(s)
+            n += len(s)
+            t.end_off = n
+        }
+    }
+    let f = Formatter("".join(src), toks, p.lay)
+    let words = f.statement(r.lo, r.hi, 0).split()
+    for i in range(1, len(words)) {
+        if words[i - 1].endswith(",") and words[i][:1] in [")", "]", "}", ";"] { words[i - 1] = words[i - 1].removesuffix(",") }
+        if words[i - 1].endswith("{") { words[i] = words[i].removeprefix(";") }  # the first statement of a block needs no mark
+    }
+    return " ".join(words)
+}
+
+# token_text writes a token without white space; a string by its value, whatever its quotes were.
+fn token_text(t: Token) -> str {
+    let s = t.text
+    if t.kind == TStr {
+        s = quote_ascii(t.text)
+    } elif t.kind == TFStr {
+        s = "f" + t.text + "(" + fparts_text(t.parts) + ")"
+    }
+    return s.replace(" ", "\\x20")
+}
+
+fn fparts_text(ps: [FPart]) -> str {
+    let s = ""
+    for q in ps {
+        if not q.hole {
+            s += quote_ascii(q.lit)
+            continue
+        }
+        s += "{"
+        for t in q.toks {
+            if t.kind != TNL and t.kind != TEOF { s += token_text(t) + "\x1f" }
+        }
+        if q.has_fmt { s += ":" + fparts_text(q.spec) }
+        s += "}"
+    }
+    return s
+}
+
+# quote_ascii quotes a string as Go's strconv.QuoteToASCII does.
+fn quote_ascii(s: str) -> str {
+    let named = {7: "\\a", 8: "\\b", 12: "\\f", 10: "\\n", 13: "\\r", 9: "\\t", 11: "\\v", 34: "\\\"", 92: "\\\\"}
+    let out = ["\""]
+    let b = s.bytes()
+    let i = 0
+    while i < len(b) {
+        let c = b[i]
+        if c < 128 {
+            if c in named {
+                out.append(named[c])
+            } elif c < 32 or c == 127 {
+                out.append(f"\\x{c:02x}")
+            } else {
+                out.append(chr(c))
+            }
+            i += 1
+            continue
+        }
+        let r, w = decode_rune(b, i)
+        if r < 0 {
+            out.append(f"\\x{c:02x}")
+        } elif r < 65536 {
+            out.append(f"\\u{r:04x}")
+        } else {
+            out.append(f"\\U{r:08x}")
+        }
+        i += w
+    }
+    out.append("\"")
+    return "".join(out)
+}
+
+# decode_rune reads the UTF-8 sequence at b[i]: the code point and its length, or -1 and 1 for a bad one.
+fn decode_rune(b: [int], i: int) -> (int, int) {
+    let c = b[i]
+    let n = if c >= 240 and c < 245 { 4 } elif c >= 224 and c < 240 { 3 } elif c >= 194 and c < 224 { 2 } else { 0 }
+    if n == 0 or i + n > len(b) { return (-1, 1) }
+    let r = c & (if n == 2 { 31 } elif n == 3 { 15 } else { 7 })
+    for k in range(1, n) {
+        let d = b[i + k]
+        if d < 128 or d > 191 { return (-1, 1) }
+        r = r * 64 + (d & 63)
+    }
+    if n == 3 and (r < 2048 or 55296 <= r and r < 57344) or n == 4 and (r < 65536 or r > 1114111) { return (-1, 1) }
+    return (r, n)
+}

@@ -1,0 +1,179 @@
+# Comprehensions that know their length before the loop (comp_sized in compiler/ir/data.zepto): the result must be what
+# appending gave, also when the elements change the source, fail half way, or are too many for the first piece of memory.
+struct Box { n: int, tags: [str] = [] }
+
+enum Kind {
+    Empty
+    Full(n: int)
+}
+
+let calls = 0
+
+fn count(x: int) -> int {
+    calls += 1
+    return x
+}
+
+fn grow(xs: [int], x: int, most: int) -> int {
+    if len(xs) < most { xs.append(x + 10) }
+    return x
+}
+
+fn shrink(xs: [int], x: int) -> int {
+    if len(xs) > 3 { xs.pop() }
+    return x
+}
+
+fn empty(xs: [int], x: int) -> int {
+    if x == 3 { xs.clear() }
+    return x
+}
+
+fn swap(xs: [int], x: int) -> int {
+    if x == 2 {
+        xs.clear()
+        for k in range(20) { xs.append(100 + k) }
+    }
+    return x
+}
+
+fn bad(i: int) -> int {
+    if i == 5 { fail(f"no {i}") }
+    return i * i
+}
+
+fn depth(n: int) -> [int] {
+    if n == 0 { return [] }
+    return [x + 1 for x in depth(n - 1)] + [n]
+}
+
+fn ranges() {
+    print([i for i in range(0)], [i for i in range(1)], [i for i in range(-3)], [i * 2 for i in range(7)])
+    print([i for i in range(3, 8)], [i for i in range(8, 3)], [i for i in range(-2, 2)])
+    print([i for i in range(0, 10, 3)], [i for i in range(10, 0, -3)], [i for i in range(5, 0, -1)], [i for i in range(0, 5, -1)])
+    for step in [1, 2, -1, -2, 7] { print([i for i in range(-4, 9, step)], [i for i in range(9, -4, step)]) }
+    try { print([i for i in range(0, 3, len(""))]) } catch e { print(e) }
+    let top = 9223372036854775807
+    print([i for i in range(top - 3, top)], [i for i in range(-top, -top + 3)], [i for i in range(top - 5, top, 2)])
+    print([i for i in range(-top, top, top)])
+}
+
+fn elements() {
+    print([i % 3 == 0 for i in range(10)], [float(i) / 4.0 for i in range(6)], [f"<{i}>" for i in range(4)])
+    print([(i, str(i)) for i in range(3)], [[k for k in range(i)] for i in range(5)])
+    print([if i % 2 == 0 { i } else { none } for i in range(5)])
+    print([Box(i, [str(i)]) for i in range(3)], [if i == 0 { Empty } else { Full(i) } for i in range(3)])
+    print([{i: i * i} for i in range(3)], [x => x + i for i in range(3)][2](40))
+    let flags = [i < 2 for i in range(5)]
+    flags.append(true)
+    print(flags, [not f for f in flags])
+    let made = [i for i in range(3)]
+    made.append(7)
+    made.insert(0, -1)
+    print(made, len(made), made.pop(), made.pop(0), made)
+}
+
+fn sources() {
+    let words = ["b", "a", "c"]
+    print([w + w for w in words], [f"{i}{w}" for i, w in enumerate(words)], [i for i, _ in enumerate(words, 5)])
+    print([a * b for a, b in [(1, 2), (3, 4)]], [i + a + b for i, (a, b) in enumerate([(1, 2), (3, 4)])])
+    print([c for c in "héé"], [k for k in {"x": 1, "y": 2}], [v for _, v in {"x": 1, "y": 2}.items()], [x for x in sorted({3, 1, 2})])
+    print([x for x in words if x != "a"], [x + y for x in words for y in words if x < y])
+    let boxes = [Box(1), Box(2)]
+    for b in [b for b in boxes] { b.n += 10 }
+    print([b.n for b in boxes])
+}
+
+fn changing() {
+    let a = [1, 2, 3]
+    print([grow(a, x, 9) for x in a], a)
+    let b = [1, 2, 3, 4, 5, 6, 7]
+    print([shrink(b, x) for x in b], b)
+    let c = [1, 2, 3, 4, 5]
+    print([empty(c, x) for x in c], c)
+    let d = [1, 2, 3]
+    print([swap(d, x) for x in d], d)
+    let e = [1, 2, 3]
+    print([(i, grow(e, x, 6)) for i, x in enumerate(e)], e)
+    let f = [1, 2, 3]
+    let g = [shrink(f, grow(f, x, 5)) for x in f]
+    g.append(0)
+    print(g, f)
+}
+
+fn failing() {
+    calls = 0
+    try { print([bad(count(i)) for i in range(1000000000000)]) } catch e { print(e, calls) }
+    try { print([bad(count(x)) for x in [1, 2, 5, 6]]) } catch e { print(e, calls) }
+    let kept = [0]
+    try { kept = [bad(i) for i in range(10)] } catch e { print(e, kept) }
+    for i in range(3) {
+        try { kept = [bad(i + k * 2) for k in range(3)] } catch e { print(e) }
+        print(kept)
+    }
+}
+
+fn many() {
+    for n in [131071, 131072, 131073, 262144, 262145, 700001] {
+        let xs = [i * 3 for i in range(n)]
+        let ys = [x + 1 for x in xs]
+        let zs = [x % 2 == 0 for x in ys]
+        let texts = [str(x) for x in ys]
+        print(len(xs), len(ys), len(zs), xs[n - 1], ys[n - 1], sum(xs), sum(ys), len([z for z in zs if z]), texts[n - 1], len(texts), sum([len(t) for t in texts]))
+    }
+    let bits = [i % 5 == 0 for i in range(1048577)]
+    bits.append(true)
+    print(len(bits), bits[1048575], bits[1048576], bits[1048577], sum([1 for b in bits if b]))
+    let long = [i for i in range(131073)]
+    let last = [if x == 131000 and len(long) < 140000 { grow(long, x, 131074) } else { x } for x in long]
+    print(len(last), len(long), last[-1])
+}
+
+# `break` and `continue` in the value are about the elements of the list, not about the loop around it; a `try` in it
+fn leaving() {
+    for k in range(4) {
+        try {
+            let a = [if x == 2 { break } else { x } for x in [k, k + 1, k + 2]]
+            let b = [if x == 2 { continue } else { x } for x in range(k, k + 3)]
+            let c = [if x == 2 { continue } else { i } for i, x in enumerate([k, k + 1, k + 2])]
+            let d = {x: if x == 2 { continue } else { x } for x in [k, k + 1, k + 2]}
+            print(k, a, b, c, d)
+            if k == 3 { fail("three") }
+        } catch e { print("caught", e) }
+    }
+    print([(if x > 1 {
+        let y = x
+        try { y = 10 // (x - 2) } catch e { y = -1 }
+        y
+    } else { x }) for x in [1, 2, 3]])
+}
+
+# the sizes at which the list gets more room
+fn steps() {
+    for n in [31, 32, 33, 255, 256, 257, 511, 512, 513, 4095, 4096, 4097, 8191, 8192, 8193, 32767, 32768, 32769, 65536, 65537, 262144, 262145] {
+        let xs = [i * 3 for i in range(n)]
+        let bits = [x % 2 == 0 for x in xs]
+        let short = [i for i in range(n)]
+        let less = [if x == 0 { cut(short, n - 1) } else { x } for x in short]
+        let long = [i for i in range(n)]
+        let more = [if x == n - 1 and len(long) == n { grow(long, x, n + 3) } else { x } for x in long]
+        print(len(xs), xs[n - 1], sum(xs), len(bits), bits[n - 1], sum([1 for b in bits if b]), len(less), sum(less), len(more), sum(more))
+    }
+}
+
+fn cut(xs: [int], n: int) -> int {
+    while len(xs) > n { xs.pop() }
+    return 7
+}
+
+fn main() {
+    ranges()
+    elements()
+    sources()
+    changing()
+    failing()
+    leaving()
+    steps()
+    many()
+    print(depth(12))
+}

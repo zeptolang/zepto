@@ -158,7 +158,7 @@ LOCK, COUNT = threading.Lock(), [0]
 
 
 # A default value of a field that changes a global: no route of such a program is one that only reads
-# (ReadCheck of selfgen/web.zepto looks at all defaults), and each runs once per request.
+# (ReadCheck of compiler/ir/web.zepto looks at all defaults), and each runs once per request.
 TICKETS = r'''
 table Note { text: str }
 

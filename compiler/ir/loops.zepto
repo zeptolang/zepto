@@ -1,0 +1,1308 @@
+# Index loops without checks. An innermost loop that calls nothing (but see lp_quiet) and reads or writes lists by an index
+# gets a second, fast copy of its blocks. Code before the loop tests once that every index stays inside its list in every
+# round; then the copy runs, which has no checks for these indexes and no overflow checks in their sums. If a test fails, the
+# loop runs as it was written: what it prints, where it fails and with which line is the same by construction.
+#
+#     pre:   ... the tests, each with a jump to slow ...     (loops.zepto)
+#     fast:  the loop without the checks that the tests prove
+#     slow:  the loop as it is
+#
+# The proof. Values are sums of products of atoms (LpSum). An atom is a number that does not change in the loop (a
+# register, a global, a field, a length) or a counter: a register that the loop changes in one place, at its end, by an amount
+# that does not change. The tests make sure that each atom they rely on lies in 0 .. 2^30 - 1; so a sum of a
+# few products of two of them cannot leave 64 bits, and its sign is known if all its factors have the same one.
+# A counter that grows is never below its first value, and where a comparison such as i < n has just held, not above
+# n - 1. Put into the sum of an index, that gives its greatest and its smallest value.
+#
+# What it relies on: only calls change the length and the place of the data of a list (loads marked hdr); memory of
+# elements, of fields and of globals does not overlap; a list or struct in a register, field or element that is not optional
+# is never 0, one in a global is 0 only before it is initialised.
+
+let lp_small = 1073741824  # 2^30: every atom that a test has seen is below
+let lp_most_ins = 300  # longer loops stay as they are
+let lp_most_fn = 8000  # and all loops of longer functions: what comes after this takes more than twice as long for twice as much
+let lp_quiet = {"strEq", "strCmp"}  # calls that change nothing and take no memory
+let lp_wrong_index = 987654321
+
+# What the generator knows about the registers of a function and its instructions do not say.
+struct LpFacts {
+    obj: [int] = []  # loaded from a field of a struct, or the address of a list that lies in one (embed.zepto)
+    ptr: [int] = []  # an element that is a list, a text or a struct
+    flat: [int] = []  # the data pointer for the store of a number
+}
+
+enum LpKind { LpAny, LpObj, LpPtr, LpFlat }
+
+# LpSum: a sum of products. t maps a product to its factor: 0 is the constant, a + 1 the atom a, (a + 1) * 1024 + b + 1 the
+# product of two atoms, a <= b. deps are the atoms that had a part in it, also those that cancelled out.
+struct LpSum {
+    t: {int: int}
+    deps: {int}
+}
+
+enum LpVal {
+    LpNone
+    LpReg(r: int)  # a register that the loop does not change
+    LpNum(s: LpSum)
+    LpGlob(off: int)
+    LpField(n: int, off: int)
+    LpNode(n: int)
+    LpData(n: int, off: int)
+    LpCmp(op: int, a: LpSum, b: LpSum)
+}
+
+# A list, text or struct that is the same in every round.
+struct LpPlace {
+    kind: str  # reg, glob, field (off of a), inner (a list in the struct a, at off), elem (idx of a), some (a, tested against none)
+    a: int
+    off: int = 0
+    idx: LpSum? = none
+    reg: int = -1  # where the tests have put it
+    len: int = -1
+    data: {int: int} = {}
+}
+
+struct LpAtom {
+    kind: str  # iv, reg, glob, field, len
+    a: int
+    off: int = 0
+    reg: int = -1
+    small: bool = false  # tested
+}
+
+struct LpIv {
+    r: int
+    atom: int
+    start: LpSum
+    step: LpSum
+    up: bool
+}
+
+struct LpEdge {
+    facts: {int}
+    src: int
+    reg: int = -1  # the edge is taken only if this register is truth
+    truth: bool = false
+}
+
+# A check of the loop that the tests can prove: low >= 0 and high < limit (empty if that needs no test).
+struct LpProof {
+    block: int
+    ins: int
+    low: [LpSum]
+    high: [LpSum]
+    limit: LpSum
+    deps: {int}
+}
+
+fn lp_const(c: int) -> LpSum {
+    if c == 0 { return LpSum({}, set()) }
+    return LpSum({0: c}, set())
+}
+
+# lp_add is a + k * b, none if a factor becomes too large.
+fn lp_add(a: LpSum, b: LpSum, k: int) -> LpSum? {
+    let t = a.t.copy()
+    for m, c in b.t.items() {
+        let x = t.get(m, 0) + k * c
+        if abs(x) >= lp_small { return none }
+        if x == 0 {
+            t.pop(m)
+        } else {
+            t[m] = x
+        }
+    }
+    return LpSum(t, a.deps | b.deps)
+}
+
+fn lp_mul(a: LpSum, b: LpSum) -> LpSum? {
+    let t: {int: int} = {}
+    for m, c in a.t.items() {
+        for n, d in b.t.items() {
+            let p = if m == 0 {
+                n
+            } elif n == 0 {
+                m
+            } elif m > 1023 or n > 1023 {
+                return none
+            } else {
+                min(m, n) * 1024 + max(m, n)
+            }
+            let x = t.get(p, 0) + c * d
+            if abs(x) >= lp_small { return none }
+            t[p] = x
+        }
+    }
+    for p in [p for p, x in t.items() if x == 0] {
+        t.pop(p)
+    }
+    return LpSum(t, a.deps | b.deps)
+}
+
+# lp_sign is 1 if every factor is positive, -1 if every one is negative, 0 for none, 2 for both. See LpLoop.sign.
+fn lp_sign(s: LpSum) -> int {
+    let r = 0
+    for c in s.t.values() {
+        let k = if c > 0 { 1 } else { -1 }
+        if r == 0 {
+            r = k
+        } elif r != k {
+            return 2
+        }
+    }
+    return r
+}
+
+fn lp_is_const(s: LpSum) -> bool {
+    return len(s.t) == 0 or len(s.t) == 1 and 0 in s.t
+}
+
+fn lp_key(s: LpSum) -> str {
+    return " ".join([f"{m}:{s.t[m]}" for m in sorted(s.t.keys())])
+}
+
+# lp_full_key also tells what the sum rests on.
+fn lp_full_key(s: LpSum) -> str {
+    return f"{lp_key(s)} if {" ".join([str(d) for d in sorted(list(s.deps))])}"
+}
+
+struct LpLoop {
+    f: Func
+    known: [LpKind]
+    keep: bool  # see fast_loops
+    defs: [int]
+    def_of: [Ins?]
+    head: int
+    end: int
+    pre: IrBlock
+    inside: {int: int} = {}  # register -> how often the loop assigns it
+    vals: {int: LpVal} = {}
+    atoms: [LpAtom] = []
+    atom_ids: {str: int} = {}
+    places: [LpPlace] = []
+    place_ids: {str: int} = {}
+    ivs: [LpIv] = []
+    iv_of: {int: int} = {}  # register -> its place in ivs
+    iv_atom: {int: int} = {}
+    facts: [LpSum] = []  # each is >= 0 where it holds
+    fact_ids: {str: int} = {}
+    at: {int: {int}} = {}  # block -> the facts that hold in it
+    out_vals: {(int, int): LpVal} = {}  # (block, register) -> the last value the block gave it
+    stored: {int} = set()  # offsets of the fields that the loop stores
+    stored_globals: {int} = set()
+    stores_pointers: bool = false
+    proofs: [LpProof] = []
+    need: {int} = set()
+    # the tests
+    blocks: [IrBlock] = []
+    cur: IrBlock
+    slow: int = -1
+    next_id: int = 0
+    line: int = 0
+    file: int = 0
+    products: {int: int} = {}
+
+    fn atom(self, kind: str, a: int, off: int) -> int {
+        let k = f"{kind} {a} {off}"
+        let i = self.atom_ids.get(k, -1)
+        if i < 0 {
+            i = len(self.atoms)
+            self.atom_ids[k] = i
+            self.atoms.append(LpAtom(kind, a, off))
+        }
+        return i
+    }
+
+    fn atom_sum(self, i: int) -> LpSum {
+        return LpSum({i + 1: 1}, {i})
+    }
+
+    fn place(self, kind: str, a: int, off: int, idx: LpSum?) -> int {
+        let k = f"{kind} {a} {off} {if idx == none { "" } else { lp_full_key(idx!) }}"
+        let i = self.place_ids.get(k, -1)
+        if i < 0 {
+            i = len(self.places)
+            self.place_ids[k] = i
+            self.places.append(LpPlace(kind, a, off, idx))
+        }
+        return i
+    }
+
+    # def is the only instruction that assigns r, if there is one.
+    fn def(self, r: int) -> Ins? {
+        return if self.defs[r] == 1 { self.def_of[r] } else { none }
+    }
+
+    # root is the register that r is a copy of, if neither ever changes.
+    fn root(self, r: int) -> int {
+        let x = r
+        while true {
+            let d = self.def(x)
+            if d == none or d.op != "mov" or d.hdr or self.defs[d.a] != 1 or self.f.cls[d.a] != self.f.cls[x] { break }
+            x = d.a
+        }
+        return x
+    }
+
+    fn look(self, r: int) -> LpVal {
+        let i = self.iv_of.get(r, -1)
+        if i >= 0 { return LpNum(self.atom_sum(self.ivs[i].atom)) }
+        if r in self.inside { return self.vals.get(r, LpNone) }
+        return LpReg(self.root(r))
+    }
+
+    fn num_of(self, v: LpVal) -> LpSum? {
+        return match v {
+            LpNum(s) => s
+            LpReg(r) => {
+                let d = self.def(r)
+                if d != none and d.op == "const" {
+                    if abs(d.imm // 2) < lp_small // 2 { lp_const(d.imm) } else { none }
+                } else {
+                    self.atom_sum(self.atom("reg", r, 0))
+                }
+            }
+            LpGlob(off) => self.atom_sum(self.atom("glob", 0, off))
+            LpField(n, off) => self.atom_sum(self.atom("field", n, off))
+            _ => none
+        }
+    }
+
+    fn num(self, r: int) -> LpSum? {
+        if self.f.cls[r] != 0 { return none }
+        return self.num_of(self.look(r))
+    }
+
+    fn node(self, r: int) -> int {
+        return match self.look(r) {
+            LpReg(x) => self.place("reg", x, 0, none)
+            LpGlob(off) => self.place("glob", 0, off, none)
+            LpField(n, off) => self.place("field", n, off, none)
+            LpNode(n) => n
+            _ => -1
+        }
+    }
+
+    fn operand(self, i: Ins) -> LpSum? {
+        if i.b != -1 { return self.num(i.b) }
+        if abs(i.imm // 2) >= lp_small // 2 { return none }
+        return lp_const(i.imm)
+    }
+
+    # --- counters ---
+
+    # chase follows copies inside the loop.
+    fn chase(self, r: int) -> int {
+        let x = r
+        while x in self.inside {
+            let d = self.def(x)
+            if d == none or d.op != "mov" or d.hdr { break }
+            x = d.a
+        }
+        return x
+    }
+
+    # tail are the blocks at the end that every round passes: the last one, and what only jumps there.
+    fn tail(self) -> [int] {
+        let from: {int: [int]} = {}
+        for bi in range(self.head, self.end) {
+            let t = self.f.blocks[bi].ins[-1]
+            for to in [t.t, t.e] {
+                from.setdefault(to, []).append(bi)
+            }
+        }
+        let out = [self.end - 1]
+        while out[0] != self.head {
+            let before = from.get(out[0], [])
+            if len(before) != 1 or before[0] >= out[0] or self.f.blocks[before[0]].ins[-1].op != "jmp" { break }
+            out = before + out
+        }
+        return out
+    }
+
+    # counters finds the registers that the end of the loop changes by a fixed amount, and nothing else in the loop.
+    fn counters(self) {
+        for i in [i for bi in self.tail() for i in self.f.blocks[bi].ins] {
+            let r = i.dst
+            if r == -1 or self.inside.get(r, 0) != 1 or self.defs[r] < 2 or self.f.cls[r] != 0 or r in self.iv_of { continue }
+            let u = i
+            if i.op == "mov" and not i.hdr {
+                let s = self.chase(i.a)
+                let d = self.def(s)
+                if s not in self.inside or d == none { continue }
+                u = d!
+            }
+            if u.op != "add" and u.op != "addv" and u.op != "sub" and u.op != "subv" { continue }
+            let by = u.b
+            if self.chase(u.a) != r {
+                if u.b == -1 or u.op == "sub" or u.op == "subv" or self.chase(u.b) != r { continue }
+                by = u.a
+            }
+            let step: LpSum? = none
+            if by == -1 {
+                if abs(u.imm // 2) < lp_small // 2 { step = lp_const(u.imm) }
+            } else {
+                let x = self.chase(by)
+                if x not in self.inside {
+                    step = self.num_of(LpReg(self.root(x)))
+                } else {
+                    let d = self.def(x)
+                    if d != none and d.op == "const" and abs(d.imm // 2) < lp_small // 2 { step = lp_const(d.imm) }
+                }
+            }
+            if step == none { continue }
+            if u.op == "sub" or u.op == "subv" { step = lp_add(lp_const(0), step!, -1) }
+            let sign = self.sign(step!)
+            if sign != 1 and sign != -1 { continue }
+            self.iv_of[r] = len(self.ivs)
+            let a = self.atom("iv", r, 0)
+            self.iv_atom[a] = len(self.ivs)
+            self.ivs.append(LpIv(r, a, self.start_of(r), step!, sign == 1))
+        }
+    }
+
+    # start_of is the value of r before the loop: a constant if the block before gives it one.
+    fn start_of(self, r: int) -> LpSum {
+        for i in self.pre.ins[::-1] {
+            if i.dst != r { continue }
+            if i.op == "mov" and not i.hdr and self.defs[i.a] == 1 {
+                let s = self.num_of(LpReg(self.root(i.a)))
+                if s != none { return s }
+            }
+            break
+        }
+        return self.atom_sum(self.atom("reg", r, 0))
+    }
+
+    # sign is the sign of s, 0 if s is 0, 2 if it is not known: every atom that has been tested is >= 0, but a counter need not be.
+    fn sign(self, s: LpSum) -> int {
+        return if len(self.counters_in(s)) > 0 { 2 } else { lp_sign(s) }
+    }
+
+    fn not_negative(self, s: LpSum) -> bool {
+        let k = self.sign(s)
+        return k == 0 or k == 1
+    }
+
+    # --- what holds where ---
+
+    fn fact(self, s: LpSum) -> int {
+        let k = lp_full_key(s)
+        let i = self.fact_ids.get(k, -1)
+        if i < 0 {
+            i = len(self.facts)
+            self.fact_ids[k] = i
+            self.facts.append(s)
+        }
+        return i
+    }
+
+    # when are the facts that follow from a comparison; b - a - 1 >= 0 from a < b. ends: if it does not hold, the loop ends.
+    fn when(self, op: int, a: LpSum, b: LpSum, ends: bool) -> [int] {
+        let out: [int] = []
+        let add = (x: LpSum, y: LpSum, less: int) => {  # x - y - less >= 0
+            let d = lp_add(x, y, -1)
+            if d != none { d = lp_add(d!, lp_const(less), -1) }
+            if d != none { out.append(self.fact(d!)) }
+        }
+        if op == 0 {
+            add(a, b, 0)
+            add(b, a, 0)
+        } elif op == 1 {
+            if ends and len(b.t) == 0 and self.counts_down(a) { add(a, b, 1) }
+        } elif op == 2 {
+            add(b, a, 1)
+        } elif op == 3 {
+            add(b, a, 0)
+        } elif op == 4 {
+            add(a, b, 1)
+        } elif op == 5 {
+            add(a, b, 0)
+        } elif op == 6 and self.not_negative(b) {
+            add(b, a, 1)
+            add(a, LpSum({}, b.deps), 0)
+        }
+        return out
+    }
+
+    # counts_down: the counter of a range with a step, which goes down by 1 from a number that is not negative until it is 0.
+    fn counts_down(self, a: LpSum) -> bool {
+        for v in self.ivs {
+            if lp_key(a) == f"{v.atom + 1}:1" { return lp_key(v.step) == "0:-1" and self.not_negative(v.start) }
+        }
+        return false
+    }
+
+    fn true_when(self, v: LpVal, yes: bool, ends: bool) -> [int] {
+        return match v {
+            LpCmp(op, a, b) => self.when(if yes { op } else { cond_not(op) }, a, b, ends)
+            _ => []
+        }
+    }
+
+    # known_truth is 1 or 0 for a value that is always so, else -1.
+    fn known_truth(self, v: LpVal) -> int {
+        let s = self.num_of(v)
+        if s == none or not lp_is_const(s) { return -1 }
+        return if len(s.t) == 0 { 0 } else { 1 }
+    }
+
+    # branch gives the facts of both ways of a br at the end of block b. A register that `and` or `or` has put together is
+    # looked at where it comes from.
+    fn branch(self, i: Ins, here: {int}, into: [LpEdge], bi: int) -> ({int}, {int}) {
+        let v = LpNone
+        let turn = false
+        if i.b == -1 and i.imm == 0 and i.cond < 2 {
+            turn = i.cond == 0
+            v = self.out_vals.get((bi, i.a), self.look(i.a))
+            match v {
+                LpCmp(_, _, _) => {}
+                _ => {
+                    if self.inside.get(i.a, 0) > 1 and (bi, i.a) not in self.out_vals {
+                        let ways = [here, here]
+                        for yes in range(2) {
+                            let all_: {int}? = none
+                            for e in into {
+                                let have = e.facts
+                                if e.reg == i.a {
+                                    if e.truth != (yes == 1) { continue }
+                                } else {
+                                    let from = self.out_vals.get((e.src, i.a), LpNone)
+                                    let t = self.known_truth(from)
+                                    if t >= 0 and t != yes { continue }
+                                    have = have | set(self.true_when(from, yes == 1, false))
+                                }
+                                all_ = if all_ == none { have } else { all_! & have }
+                            }
+                            if all_ != none { ways[yes] = all_! | here }
+                        }
+                        if turn { return (ways[0], ways[1]) }
+                        return (ways[1], ways[0])
+                    }
+                    v = LpNone
+                }
+            }
+        }
+        match v {
+            LpCmp(_, _, _) => {}
+            _ => {
+                let a = self.num(i.a)
+                let b = self.operand(i)
+                turn = false
+                if a != none and b != none { v = LpCmp(i.cond, a!, b!) }
+            }
+        }
+        let leaves = (to: int) => bi == self.head and (to < self.head or to >= self.end)
+        return (here | set(self.true_when(v, not turn, leaves(i.e))), here | set(self.true_when(v, turn, leaves(i.t))))
+    }
+
+    # --- limits ---
+
+    # without splits s into the factor of the atom a, the rest; none if a is multiplied by itself.
+    fn without(self, s: LpSum, a: int) -> (LpSum, LpSum)? {
+        let f: {int: int} = {}
+        let rest: {int: int} = {}
+        for m, c in s.t.items() {
+            if m == a + 1 {
+                f[0] = c
+            } elif m > 1023 and (m // 1024 == a + 1 or m % 1024 == a + 1) {
+                let o = if m // 1024 == a + 1 { m % 1024 } else { m // 1024 }
+                if o == a + 1 { return none }
+                f[o] = c
+            } else {
+                rest[m] = c
+            }
+        }
+        return (LpSum(f, s.deps), LpSum(rest, s.deps))
+    }
+
+    fn counters_in(self, s: LpSum) -> [int] {
+        let out: [int] = []
+        for k, v in enumerate(self.ivs) {
+            let n = v.atom + 1
+            for m in s.t.keys() {
+                if m == n or m > 1023 and (m // 1024 == n or m % 1024 == n) {
+                    out.append(k)
+                    break
+                }
+            }
+        }
+        return out
+    }
+
+    # plain replaces every counter in s by its first value, if that makes s greater and nothing else is known; so s <= the result.
+    fn plain(self, s: LpSum) -> LpSum? {
+        let x = s
+        for k in self.counters_in(s) {
+            let v = self.ivs[k]
+            let p = self.without(x, v.atom)
+            if p == none { return none }
+            let f, rest = p!
+            let sign = self.sign(f)
+            if sign != (if v.up { -1 } else { 1 }) { return none }
+            let y = lp_mul(f, v.start)
+            if y == none { return none }
+            let z = lp_add(rest, y!, 1)
+            if z == none { return none }
+            x = z!
+        }
+        return x
+    }
+
+    # direct are the limits of the counter k that the facts give by themselves.
+    fn direct(self, k: int, facts: {int}, upper: bool) -> [LpSum] {
+        let out: [LpSum] = []
+        let v = self.ivs[k]
+        for i in facts {
+            let p = self.without(self.facts[i], v.atom)
+            if p == none { continue }
+            let f, rest = p!
+            if len(f.t) != 1 or f.t.get(0, 0) != (if upper { -1 } else { 1 }) { continue }
+            let r = self.plain(rest)  # counter <= rest <= r, or counter >= -rest >= -r
+            if r == none { continue }
+            if upper {
+                out.append(r!)
+            } else {
+                let n = lp_add(lp_const(0), r!, -1)
+                if n != none { out.append(n!) }
+            }
+        }
+        return out
+    }
+
+    fn limits(self, k: int, facts: {int}, upper: bool) -> [LpSum] {
+        let v = self.ivs[k]
+        let out: [LpSum] = []
+        if v.up != upper { out.append(v.start) }
+        out.extend(self.direct(k, facts, upper))
+        if len(out) == 0 {  # by the number of rounds, which another counter tells
+            for j, w in enumerate(self.ivs) {
+                if j == k or lp_key(w.step) != (if w.up { "0:1" } else { "0:-1" }) { continue }
+                for d in self.direct(j, facts, w.up) {
+                    let n = if w.up { lp_add(d, w.start, -1) } else { lp_add(w.start, d, -1) }
+                    if n == none { continue }
+                    let far = lp_mul(v.step, n!)
+                    if far == none { continue }
+                    let s = lp_add(v.start, far!, 1)
+                    if s != none {
+                        s!.deps = s!.deps | {w.atom}
+                        out.append(s!)
+                    }
+                }
+            }
+        }
+        return out[:4]
+    }
+
+    # extreme are values that s never exceeds (upper), or never falls below, where the facts hold.
+    fn extreme(self, s: LpSum, facts: {int}, upper: bool) -> [LpSum] {
+        let all_ = [s]
+        let ks = self.counters_in(s)
+        for k in ks {
+            let v = self.ivs[k]
+            let next: [LpSum] = []
+            for x in all_ {
+                let p = self.without(x, v.atom)
+                if p == none { return [] }
+                let f, rest = p!
+                let sign = self.sign(f)
+                if sign == 2 { return [] }
+                for l in self.limits(k, facts, upper == (sign >= 0)) {
+                    let y = lp_mul(f, l)
+                    if y == none { continue }
+                    let z = lp_add(rest, y!, 1)
+                    if z != none { next.append(z!) }
+                }
+            }
+            all_ = next[:4]
+        }
+        let out: [LpSum] = []
+        let seen: {str} = set()
+        for x in all_ {
+            let key = lp_key(x)
+            if key not in seen and self.size(x, facts) < 4e18 {
+                seen.add(key)
+                out.append(x)
+            }
+        }
+        return out
+    }
+
+    # size is a number that s is never above and -s neither, where the facts hold; inf if that is not known.
+    fn size(self, s: LpSum, facts: {int}) -> float {
+        let big_: {int: float} = {}
+        for k in self.counters_in(s) {
+            let v = self.ivs[k]
+            let m = self.size(v.start, facts)
+            let l = self.limits(k, facts, v.up)
+            if len(l) == 0 { return inf }
+            let least = inf
+            for x in l {
+                if len(self.counters_in(x)) == 0 { least = min(least, self.size(x, facts)) }
+            }
+            big_[v.atom + 1] = max(m, least)
+        }
+        let total = 0.0
+        for m, c in s.t.items() {
+            let x = abs(float(c))
+            if m > 1023 {
+                x = x * big_.get(m // 1024, 1073741824.0) * big_.get(m % 1024, 1073741824.0)
+            } elif m > 0 {
+                x = x * big_.get(m, 1073741824.0)
+            }
+            total += x
+        }
+        return total
+    }
+
+    # rests_on are the atoms behind deps that must have been tested: a counter stands for its first value and its step.
+    fn rests_on(self, deps: {int}) -> {int} {
+        let out: {int} = set()
+        for d in deps {
+            let k = self.iv_atom.get(d, -1)
+            if k < 0 {
+                out.add(d)
+            } else {
+                for x in self.ivs[k].start.deps | self.ivs[k].step.deps {
+                    out.add(x)
+                }
+            }
+        }
+        return out
+    }
+
+    # size_rests are the atoms that size relies on for the counters in s.
+    fn size_rests(self, s: LpSum, facts: {int}) -> {int} {
+        let out: {int} = set()
+        for k in self.counters_in(s) {
+            let v = self.ivs[k]
+            for x in self.limits(k, facts, v.up) {
+                out = out | self.rests_on(x.deps)
+            }
+        }
+        return out
+    }
+
+    # --- the walk through the loop ---
+
+    fn instruction(self, i: Ins, facts: {int}) -> LpVal {
+        if i.dst == -1 or self.f.cls[i.dst] != 0 { return LpNone }
+        let op = i.op
+        if op == "const" {
+            return if abs(i.imm // 2) < lp_small // 2 { LpNum(lp_const(i.imm)) } else { LpNone }
+        }
+        if op == "mov" {
+            if self.f.cls[i.a] != 0 { return LpNone }
+            if not i.hdr { return self.look(i.a) }
+            let n = self.node(i.a)
+            return if n < 0 { LpNone } else { LpNode(self.place("some", n, 0, none)) }
+        }
+        if op == "add" and self.known[i.dst] == LpObj {  # nothing changes where it lies
+            let n = self.node(i.a)
+            return if n < 0 { LpNone } else { LpNode(self.place("inner", n, i.imm, none)) }
+        }
+        if op == "add" or op == "addv" or op == "sub" or op == "subv" or op == "mul" or op == "mulv" {
+            let a = self.num(i.a)
+            let b = self.operand(i)
+            if a == none or b == none { return LpNone }
+            let s = if op == "mul" or op == "mulv" { lp_mul(a!, b!) } else { lp_add(a!, b!, if op == "add" or op == "addv" { 1 } else { -1 }) }
+            if s == none { return LpNone }
+            if not op.endswith("v") {  # without a check it is this sum only if that fits
+                if self.size(s!, facts) >= 9e18 { return LpNone }
+                s!.deps = s!.deps | self.size_rests(s!, facts)
+            }
+            return LpNum(s!)
+        }
+        if op == "set" and i.cond < 6 {
+            let a = self.num(i.a)
+            let b = self.operand(i)
+            return if a == none or b == none { LpNone } else { LpCmp(i.cond, a!, b!) }
+        }
+        if op == "loadg" and i.sym == "bss" and i.imm not in self.stored_globals { return LpGlob(i.imm) }
+        if op == "load" and i.hdr {
+            let n = self.node(i.a)
+            if n < 0 { return LpNone }
+            return if i.imm == 0 { LpNum(self.atom_sum(self.atom("len", n, 0))) } else { LpData(n, i.imm) }
+        }
+        if op == "load" and i.size == 8 and i.b != -1 and self.known[i.dst] == LpPtr and not self.stores_pointers {
+            match self.look(i.a) {
+                LpData(n, _) => {
+                    let idx = self.num(i.b)
+                    if idx != none and len(self.counters_in(idx)) == 0 and self.size(idx, facts) < 4e18 { return LpNode(self.place("elem", n, 0, idx)) }
+                }
+                _ => {}
+            }
+            return LpNone
+        }
+        if op == "load" and i.size == 8 and i.b == -1 and self.known[i.dst] == LpObj and i.imm not in self.stored {
+            let n = self.node(i.a)
+            return if n < 0 { LpNone } else { LpField(n, i.imm) }
+        }
+        return LpNone
+    }
+
+    # survey notes what the loop assigns and stores; false if it is not a loop that this file understands.
+    fn survey(self) -> bool {
+        let data: {int} = set()
+        for b in self.f.blocks[self.head:self.end] {
+            for i in b.ins {
+                if i.dst != -1 { self.inside[i.dst] = self.inside.get(i.dst, 0) + 1 }
+                if i.op == "load" and i.hdr and i.imm > 0 {
+                    data.add(i.dst)
+                } elif i.op == "storeg" {
+                    self.stored_globals.add(i.imm)
+                } elif i.op == "store" {
+                    if i.a in data {
+                        if i.size == 8 and self.known[i.a] != LpFlat { self.stores_pointers = true }
+                    } elif i.b != -1 {
+                        return false
+                    } else {
+                        self.stored.add(i.imm)
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    fn walk(self) -> bool {
+        let into: {int: [LpEdge]} = {self.head: [LpEdge(set(), self.head - 1)]}
+        for bi in range(self.head, self.end) {
+            let edges = into.get(bi)
+            if edges == none { continue }  # nothing comes here
+            if len(self.atoms) > 400 { return false }  # so that a product is never taken for an atom (LpSum)
+            let here = edges[0].facts
+            for e in edges[1:] {
+                here = here & e.facts
+            }
+            self.at[bi] = here
+            let b = self.f.blocks[bi]
+            for k, i in enumerate(b.ins) {
+                if i.op == "bound" { self.check(bi, k, i, here) }
+                if i.dst != -1 {
+                    if i.dst in self.iv_of {
+                        self.iv_of.pop(i.dst)  # what reads it after this is not looked at
+                        continue
+                    }
+                    let v = self.instruction(i, here)
+                    if self.defs[i.dst] == 1 {
+                        self.vals[i.dst] = v
+                    } else {
+                        self.out_vals[(bi, i.dst)] = v
+                    }
+                }
+            }
+            let t = b.ins[-1]
+            let ways: [(int, LpEdge)] = []
+            if t.op == "jmp" {
+                ways.append((t.t, LpEdge(here, bi)))
+            } elif t.op == "br" {
+                if t.cond == 6 { self.check(bi, len(b.ins) - 1, t, here) }
+                let yes, no = self.branch(t, here, edges!, bi)
+                let r = if t.b == -1 and t.imm == 0 and t.cond < 2 { t.a } else { -1 }
+                ways.append((t.t, LpEdge(yes, bi, r, t.cond == 1)))
+                ways.append((t.e, LpEdge(no, bi, r, t.cond == 0)))
+            } elif t.op == "fbr" {
+                ways.append((t.t, LpEdge(here, bi)))
+                ways.append((t.e, LpEdge(here, bi)))
+            } elif t.op != "dead" and t.op != "ret" {
+                return false
+            }
+            for w in ways {
+                if w.0 <= self.head or w.0 >= self.end { continue }
+                if w.0 <= bi { return false }
+                into.setdefault(w.0, []).append(w.1)
+            }
+        }
+        return true
+    }
+
+    # check notes a bound, or the br before a text is read, if tests before the loop can prove it.
+    fn check(self, bi: int, k: int, i: Ins, facts: {int}) {
+        let idx = self.num(i.a)
+        let limit = self.operand(i)
+        if idx == none or limit == none or len(self.counters_in(limit!)) > 0 { return }
+        let p = LpProof(bi, k, [], [], limit!, idx!.deps | limit!.deps)
+        for upper in [false, true] {
+            let found: [LpSum] = []
+            let sure = false
+            for x in self.extreme(idx!, facts, upper) {
+                let room = if upper { lp_add(limit!, x, -1) } else { x }
+                if upper and room != none { room = lp_add(room!, lp_const(1), -1) }
+                if room != none and self.not_negative(room!) {
+                    p.deps = p.deps | x.deps
+                    sure = true
+                    break
+                }
+                if room != none and lp_is_const(room!) { continue }  # never true
+                found.append(x)
+            }
+            if sure { continue }
+            if len(found) == 0 { return }
+            for x in found {
+                p.deps = p.deps | x.deps
+            }
+            if upper {
+                p.high = found
+            } else {
+                p.low = found
+            }
+        }
+        self.proofs.append(p)
+    }
+
+    # --- the tests before the loop ---
+
+    fn emit(self, i: Ins) -> int {
+        i.line = self.line
+        i.file = self.file
+        self.cur.ins.append(i)
+        return i.dst
+    }
+
+    fn fresh(self) -> int {
+        return new_reg(self.f, 0)
+    }
+
+    fn konst(self, c: int) -> int {
+        return self.emit(Ins("const", self.fresh(), imm=c))
+    }
+
+    fn op(self, op: str, a: int, b: int) -> int {
+        return self.emit(Ins(op, self.fresh(), a, b))
+    }
+
+    # test goes on only if a holds against b (-1: against 0); else the loop runs as it is.
+    fn test(self, cond: int, a: int, b: int) {
+        let id = self.next_id
+        self.next_id += 1
+        self.emit(Ins("br", a=a, b=b, cond=cond, t=id, e=self.slow))
+        self.cur = IrBlock(id)
+        self.blocks.append(self.cur)
+    }
+
+    fn put_place(self, n: int) -> int {
+        let p = self.places[n]
+        if p.reg >= 0 { return p.reg }
+        if p.kind == "reg" {
+            p.reg = p.a
+        } elif p.kind == "glob" {
+            let g = self.emit(Ins("loadg", self.fresh(), imm=p.off, sym="bss"))
+            self.test(1, g, -1)
+            p.reg = self.emit(Ins("mov", self.fresh(), g, hdr=true))
+        } elif p.kind == "some" {
+            let g = self.put_place(p.a)
+            self.test(1, g, -1)
+            p.reg = self.emit(Ins("mov", self.fresh(), g, hdr=true))
+        } elif p.kind == "field" {
+            let base = self.put_place(p.a)
+            p.reg = self.emit(Ins("load", self.fresh(), base, imm=p.off, size=8))
+        } elif p.kind == "inner" {
+            p.reg = self.emit(Ins("add", self.fresh(), self.put_place(p.a), imm=p.off))
+        } else {
+            let n = self.put_len(p.a)
+            self.make_small(self.rests_on(p.idx!.deps))
+            let i = self.put_sum(p.idx!)
+            self.test(6, i, n)
+            p.reg = self.emit(Ins("load", self.fresh(), self.put_data(p.a, list_data_off), i, size=8))
+        }
+        return p.reg
+    }
+
+    fn put_len(self, n: int) -> int {
+        let base = self.put_place(n)
+        let p = self.places[n]
+        if p.len < 0 { p.len = self.emit(Ins("load", self.fresh(), base, size=8, hdr=true)) }
+        return p.len
+    }
+
+    fn put_data(self, n: int, off: int) -> int {
+        let base = self.put_place(n)
+        let p = self.places[n]
+        if off not in p.data { p.data[off] = self.emit(Ins("load", self.fresh(), base, imm=off, size=8, hdr=true)) }
+        return p.data[off]
+    }
+
+    fn put_atom(self, i: int) -> int {
+        let a = self.atoms[i]
+        if a.reg < 0 {
+            if a.kind == "reg" {
+                a.reg = a.a
+            } elif a.kind == "glob" {
+                a.reg = self.emit(Ins("loadg", self.fresh(), imm=a.off, sym="bss"))
+            } elif a.kind == "field" {
+                a.reg = self.emit(Ins("load", self.fresh(), self.put_place(a.a), imm=a.off, size=8))
+            } elif a.kind == "len" {
+                a.reg = self.put_len(a.a)
+            } else {
+                fail("native: internal error: a counter before its loop")
+            }
+        }
+        return a.reg
+    }
+
+    # make_small tests that the atoms lie in 0 .. 2^30 - 1, all at once.
+    fn make_small(self, deps: {int}) {
+        let all_ = -1
+        for i in sorted(list(deps)) {
+            if self.atoms[i].small { continue }
+            self.atoms[i].small = true
+            let r = self.put_atom(i)
+            all_ = if all_ < 0 { r } else { self.op("or", all_, r) }
+        }
+        if all_ >= 0 { self.test(6, all_, self.konst(lp_small)) }
+    }
+
+    # put_sum computes a sum; its atoms have been tested, so nothing overflows.
+    fn put_sum(self, s: LpSum) -> int {
+        let r = -1
+        for m in sorted(s.t.keys(), reverse=true) {
+            let c = s.t[m]
+            if m == 0 {
+                r = if r < 0 { self.konst(c) } else { self.op("add", r, self.konst(c)) }
+                continue
+            }
+            let x = -1
+            if m > 1023 {
+                x = self.products.get(m, -1)
+                if x < 0 {
+                    x = self.op("mul", self.put_atom(m // 1024 - 1), self.put_atom(m % 1024 - 1))
+                    self.products[m] = x
+                }
+            } else {
+                x = self.put_atom(m - 1)
+            }
+            if c != 1 and not (c == -1 and r >= 0) { x = self.op("mul", x, self.konst(c)) }
+            r = if r < 0 { x } else { self.op(if c == -1 { "sub" } else { "add" }, r, x) }
+        }
+        if r < 0 { r = self.konst(0) }
+        return r
+    }
+
+    fn put_tests(self) {
+        self.make_small(self.need)
+        let seen: {str} = set()
+        for p in self.proofs {
+            for upper in [false, true] {
+                let xs = if upper { p.high } else { p.low }
+                if len(xs) == 0 { continue }
+                let key = " | ".join([lp_key(x) for x in xs]) + (if upper { " < " + lp_key(p.limit) } else { "" })
+                if key in seen { continue }
+                seen.add(key)
+                if upper and len(xs) == 1 and lp_is_const(xs[0]) {
+                    self.test(4, self.put_sum(p.limit), self.konst(xs[0].t.get(0, 0)))
+                    continue
+                }
+                let r = self.put_sum(xs[0])
+                for x in xs[1:] {
+                    r = self.op(if upper { "min" } else { "max" }, r, self.put_sum(x))
+                }
+                if upper {
+                    self.test(2, r, self.put_sum(p.limit))
+                } else {
+                    self.test(5, r, -1)
+                }
+            }
+        }
+    }
+
+    # --- the copy ---
+
+    # again tells what the tests have already loaded: the register, or -1.
+    fn again(self, i: Ins, v: LpVal) -> int {
+        return match v {
+            LpNum(s) => {
+                let r = -1
+                if i.op == "load" and i.hdr and len(s.deps) == 1 { r = self.places[self.atoms[list(s.deps)[0]].a].len }
+                r
+            }
+            LpData(n, off) => if self.places[n].reg >= 0 { self.put_data(n, off) } else { -1 }
+            LpNode(n) => if i.op == "load" or i.op == "add" { self.places[n].reg } else { -1 }
+            LpGlob(off) => if i.op == "loadg" { self.loaded("glob", 0, off) } else { -1 }
+            LpField(n, off) => if i.op == "load" { self.loaded("field", n, off) } else { -1 }
+            _ => -1
+        }
+    }
+
+    fn loaded(self, kind: str, a: int, off: int) -> int {
+        let i = self.atom_ids.get(f"{kind} {a} {off}", -1)
+        if i >= 0 and self.atoms[i].reg >= 0 { return self.atoms[i].reg }
+        let n = self.place_ids.get(f"{kind} {a} {off} ", -1)
+        return if n >= 0 { self.places[n].reg } else { -1 }
+    }
+
+    # wrong ends the program with a message of its own if bad is 1.
+    fn wrong(self, b: IrBlock, bad: int, at: Ins) {
+        let put = (i: Ins) => {
+            i.line = at.line
+            i.file = at.file
+            b.ins.append(i)
+            return i.dst
+        }
+        let k = put(Ins("const", self.fresh(), imm=lp_wrong_index))
+        let one = put(Ins("const", self.fresh(), imm=1))
+        put(Ins("bound", a=put(Ins("mul", self.fresh(), bad, k)), b=one))
+    }
+
+    # look_again looks whether the sum or product c fits in 64 bits.
+    fn look_again(self, b: IrBlock, c: Ins) {
+        let put = (op: str, x: int, y: int, imm: int, cond: int) => {
+            b.ins.append(Ins(op, self.fresh(), x, y, imm=imm, cond=cond, line=c.line, file=c.file))
+            return b.ins[-1].dst
+        }
+        let y = if c.b != -1 { c.b } else { put("const", -1, -1, c.imm, 0) }
+        let r = put(c.op, c.a, y, 0, 0)
+        let zero = put("const", -1, -1, 0, 0)
+        if c.op == "mul" {  # r / a is b again, unless a is 0
+            let none_ = put("set", c.a, zero, 0, 0)
+            let back = put("sdiv", r, put("add", c.a, none_, 0, 0), 0, 0)
+            self.wrong(b, put("and", put("set", back, y, 0, 1), put("set", c.a, zero, 0, 1), 0, 0), c)
+            return
+        }
+        # a sum is wrong if both numbers have the sign that it has not; a - b = r is a = r + b
+        let u = if c.op == "add" { c.a } else { r }
+        let sum_ = if c.op == "add" { r } else { c.a }
+        self.wrong(b, put("set", put("and", put("xor", u, sum_, 0, 0), put("xor", y, sum_, 0, 0), 0, 0), zero, 0, 2), c)
+    }
+
+    # copy_loop writes the fast copy. Registers that only the loop knows get new names there, so that each still has one place
+    # that assigns it: the optimizer behind this depends on that.
+    fn copy_loop(self, everywhere: [int]) {
+        let proven = {(p.block, p.ins) for p in self.proofs}
+        let here: {int: int} = {}
+        for b in self.f.blocks[self.head:self.end] {
+            for i in b.ins {
+                if i.dst != -1 { here[i.dst] = here.get(i.dst, 0) + 1 }
+                for r in ins_uses(i) {
+                    here[r] = here.get(r, 0) + 1
+                }
+            }
+        }
+        let names: {int: int} = {}
+        let name = (r: int) => {
+            if r == -1 { return -1 }
+            let n = names.get(r, -1)
+            if n < 0 {
+                n = if here.get(r, 0) == everywhere[r] { new_reg(self.f, self.f.cls[r]) } else { r }
+                names[r] = n
+            }
+            return n
+        }
+        let before = self.cur
+        let ids: {int: int} = {}
+        for bi in range(self.head, self.end) {
+            ids[bi] = self.next_id
+            self.next_id += 1
+        }
+        let made: {int: IrBlock} = {}
+        let reached = {self.head}
+        for bi in range(self.head, self.end) {
+            if bi not in reached or bi not in self.at { continue }
+            let nb = IrBlock(ids[bi])
+            made[bi] = nb
+            let facts = self.at[bi]
+            for k, i in enumerate(self.f.blocks[bi].ins) {
+                let sure = (bi, k) in proven
+                if sure and i.op == "bound" and not self.keep { continue }
+                let c = copy_ins(i)
+                let fits = false
+                if sure and self.keep {  # i stays behind it: llcheck.zepto wants to see a comparison
+                    let bad = new_reg(self.f, 0)
+                    nb.ins.append(Ins("set", bad, name(i.a), name(i.b), imm=i.imm, cond=7))
+                    self.wrong(nb, bad, i)
+                } elif sure {
+                    c = Ins("jmp", t=i.t, line=i.line, file=i.file)
+                } elif i.dst != -1 and i.dst in self.vals {
+                    let v = self.vals[i.dst]
+                    if i.op == "load" or i.op == "loadg" or i.op == "add" and self.known[i.dst] == LpObj {
+                        let r = self.again(i, v)
+                        if r >= 0 { c = Ins("mov", i.dst, r, line=i.line, file=i.file) }
+                        c.dst = name(i.dst)
+                        if c.dst == i.dst { self.defs[c.dst] += 1 }
+                        if r < 0 { c.a = name(i.a) }
+                        if r < 0 { c.b = name(i.b) }
+                        nb.ins.append(c)
+                        continue
+                    }
+                    if i.op == "addv" or i.op == "subv" or i.op == "mulv" {
+                        match v {
+                            LpNum(s) => {
+                                if self.size(s, facts) < 9e18 and len((self.rests_on(s.deps) | self.size_rests(s, facts)) - self.need) == 0 {
+                                    c.op = i.op[:3]
+                                    fits = true
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                c.dst = name(c.dst)
+                if c.dst == i.dst and c.dst != -1 { self.defs[c.dst] += 1 }
+                c.a = name(c.a)
+                c.b = name(c.b)
+                c.c = name(c.c)
+                c.args = [name(r) for r in c.args]
+                if c.t >= self.head and c.t < self.end { reached.add(c.t) }
+                if c.e >= self.head and c.e < self.end { reached.add(c.e) }
+                if fits and self.keep { self.look_again(nb, c) }
+                nb.ins.append(c)
+            }
+            for i in nb.ins {
+                i.t = ids.get(i.t, i.t)
+                i.e = ids.get(i.e, i.e)
+            }
+        }
+        before.ins.append(Ins("jmp", t=ids[self.head], line=self.line, file=self.file))
+        for bi in range(self.head, self.end) {
+            if bi in made { self.blocks.append(made[bi]) }
+        }
+    }
+}
+
+# lp_may tells whether a loop is worth a look: short, with an index, without calls that come back.
+fn lp_may(f: Func, head: int, end: int) -> bool {
+    let count = 0
+    let index = false
+    for j in range(head, end) {
+        let b = f.blocks[j].ins
+        count += len(b)
+        if len(b) == 0 or count > lp_most_ins { return false }
+        for k, i in enumerate(b) {
+            if i.op == "bound" or i.op == "br" and i.cond == 6 {
+                index = true
+            } elif i.op == "callr" or i.op == "call" and i.sym not in lp_quiet {
+                if k + 1 >= len(b) or b[k + 1].op != "dead" { return false }
+            }
+        }
+    }
+    return index
+}
+
+# lp_loops are the innermost loops worth a look that are entered in one place, as (first block, block behind the last).
+fn lp_loops(f: Func) -> [(int, int)] {
+    let last: {int: int} = {}
+    let back: {int: int} = {}
+    for j, b in enumerate(f.blocks) {
+        if len(b.ins) == 0 { continue }
+        let t = b.ins[-1]
+        for to in [t.t, t.e] {
+            if to != -1 and to <= j {
+                last[to] = max(last.get(to, 0), j + 1)
+                back[to] = back.get(to, 0) + 1
+            }
+        }
+    }
+    let out: [(int, int)] = []
+    let heads = sorted(last.keys())
+    for k, h in enumerate(heads) {
+        let end = last[h]
+        if h == 0 or back[h] != 1 or k + 1 < len(heads) and heads[k + 1] < end { continue }
+        if f.blocks[end - 1].ins[-1].op != "jmp" { continue }
+        let p = f.blocks[h - 1].ins
+        if len(p) == 0 or p[-1].op != "jmp" or p[-1].t != h or not lp_may(f, h, end) { continue }
+        out.append((h, end))
+    }
+    if len(out) == 0 { return out }
+    let loop = [-1] * len(f.blocks)
+    for h, end in out {
+        for j in range(h, end) {
+            loop[j] = h
+        }
+    }
+    let entered: {int} = set()
+    for j, b in enumerate(f.blocks) {
+        if len(b.ins) == 0 { continue }
+        let t = b.ins[-1]
+        for to in [t.t, t.e] {
+            if to != -1 and loop[to] != -1 and loop[to] != loop[j] and not (to == loop[to] and j == to - 1) { entered.add(loop[to]) }
+        }
+    }
+    return [l for l in out if l.0 not in entered]
+}
+
+# fast_loops gives the loops of the program their fast copies. ZEPTO_LOOPS=0 leaves that out. ZEPTO_LOOPS=check is for tests:
+# the copy looks whether what has been proven is so, and if not, ends with an index that no program has (see wrong). The
+# check mode of the release build (ZEPTO_LL_CHECK=1) does the same.
+fn fast_loops(m: Module, facts: {str: LpFacts}) {
+    let how = env("ZEPTO_LOOPS") ?? ""
+    if how == "0" or (env("ZEPTO_NATIVE_OPT") ?? "") == "0" { return }
+    let keep = how == "check" or (env("ZEPTO_LL_CHECK") ?? "") == "1"
+    for f in m.funcs {
+        let known = facts.get(f.name)
+        if known != none and not f.noregs { loops_of(f, known, keep) }
+    }
+}
+
+fn loops_of(f: Func, known: LpFacts, keep: bool) {
+    let size = 0
+    for b in f.blocks {
+        size += len(b.ins)
+    }
+    if size > lp_most_fn { return }
+    let loops = lp_loops(f)
+    if len(loops) == 0 { return }
+    let defs = count_defs(f)
+    let everywhere = count_uses(f)
+    let def_of: [Ins?] = [none] * len(f.cls)
+    let kinds = [LpAny] * len(f.cls)
+    for r in range(len(f.cls)) {
+        everywhere[r] += defs[r]
+    }
+    for b in f.blocks {
+        for i in b.ins {
+            if i.dst != -1 { def_of[i.dst] = i }
+        }
+    }
+    for r in known.obj {
+        kinds[r] = LpObj
+    }
+    for r in known.ptr {
+        kinds[r] = LpPtr
+    }
+    for r in known.flat {
+        kinds[r] = LpFlat
+    }
+    let next_id = len(f.blocks)
+    let added: {int: [IrBlock]} = {}
+    for h, end in loops {
+        let pre = f.blocks[h - 1]
+        let lp = LpLoop(f, kinds, keep, defs, def_of, h, end, pre, cur=pre)
+        if not lp.survey() { continue }
+        lp.counters()
+        if len(lp.ivs) == 0 or not lp.walk() or len(lp.proofs) == 0 { continue }
+        lp.iv_of = {v.r: k for k, v in enumerate(lp.ivs)}
+        for p in lp.proofs {
+            lp.need = lp.need | lp.rests_on(p.deps)
+        }
+        let jump = pre.ins.pop()
+        lp.line = jump.line
+        lp.file = jump.file
+        lp.slow = next_id
+        lp.next_id = next_id + 1
+        lp.put_tests()
+        lp.copy_loop(everywhere)
+        let slow = IrBlock(lp.slow, [Ins("jmp", t=h, line=jump.line, file=jump.file)])
+        lp.blocks.append(slow)
+        added[h] = lp.blocks
+        next_id = lp.next_id
+    }
+    if len(added) == 0 { return }
+    let blocks: [IrBlock] = []
+    let where_: {int: int} = {}
+    for j, b in enumerate(f.blocks) {
+        for x in added.get(j, []) {
+            where_[x.id] = len(blocks)
+            blocks.append(x)
+        }
+        where_[j] = len(blocks)
+        blocks.append(b)
+    }
+    for j, b in enumerate(blocks) {
+        b.id = j
+        for i in b.ins {
+            if i.t >= 0 { i.t = where_[i.t] }
+            if i.e >= 0 { i.e = where_[i.e] }
+        }
+    }
+    f.blocks = blocks
+}

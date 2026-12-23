@@ -1,0 +1,11 @@
+--- a/compiler/native/tidy.zepto
++++ b/compiler/native/tidy.zepto
+@@ -551,7 +551,7 @@
+                     if x == end { r.at = k }
+                 }
+                 if d.dst >= 0 { new[d.dst] = true }
+-                if (is_call(d.op) or d.op == "frame") and ins[-1].op != "dead" { inner = false }
++                if d.op == "frame" and ins[-1].op != "dead" { inner = false }
+             }
+         }
+         if changes != 1 or r.at < 0 or r.n in new { continue }

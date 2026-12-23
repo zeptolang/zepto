@@ -1,4 +1,4 @@
-"""Changes of a copy of a part of a row: those that nobody sees must be refused, all others must compile (lost.go).
+"""Changes of a copy of a part of a row: those that nobody sees must be refused, all others must compile (compiler/front/lost.zepto).
 
     python3 tests/lost.py build/zepto
 """

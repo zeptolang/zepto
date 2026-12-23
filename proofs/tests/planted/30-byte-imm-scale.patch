@@ -1,5 +1,5 @@
---- a/selfnative/arm64.zepto
-+++ b/selfnative/arm64.zepto
+--- a/compiler/native/arm64.zepto
++++ b/compiler/native/arm64.zepto
 @@ -593,7 +593,7 @@
              let idx = ru(c, i.b, 17)
              emit(c, x_memr(reg, rt, base, idx, i.size != 1))

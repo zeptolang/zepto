@@ -1,4 +1,4 @@
-/* The layout of native/rt/rt_amd64.elf, as load_rt (selfnative/link.zepto) expects it: [0, text_end) to read and run, at
+/* The layout of native/rt/rt_amd64.elf, as load_rt (compiler/native/link.zepto) expects it: [0, text_end) to read and run, at
    the same place in the file, its first 1 KB left free for the headers of the program; then [data, data_end) to
    read and write. 64 KB lie between the two, so that they share no page of any size. */
 PHDRS

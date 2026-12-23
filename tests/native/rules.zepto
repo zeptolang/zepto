@@ -1,4 +1,4 @@
-# Field rules checked by parse_json, and the other built-ins of misc.go: CSV, sha256, quote_url, time.
+# Field rules checked by parse_json, and built-ins that need no routes: CSV, sha256, quote_url, time.
 type Role = str("admin" | "member")
 
 struct Item { name: str(1..5), qty: int(1..) = 1 }

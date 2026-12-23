@@ -1,0 +1,60 @@
+# Calls in a chain with an index, `!`, `??`, `if`, f-strings, defaults and named arguments: each call is one of its own.
+struct S {
+    n: int
+    f: fn(int) -> fn(int) -> int = tens
+
+    fn make(self, a: int) -> fn(int) -> int {
+        return (b: int) => self.n * 100 + a * 10 + b
+    }
+
+    fn next(self, a: int) -> S {
+        return S(self.n + a)
+    }
+
+    fn list(self, a: int) -> [fn(int) -> int] {
+        return [(b: int) => a + b, (b: int) => a - b]
+    }
+
+    fn map(self, a: int) -> {str: fn(int) -> int} {
+        return {"x": (b: int) => a * b}
+    }
+
+    fn maybe(self, a: int) -> (fn(int) -> int)? {
+        return if a > 0 { (b: int) => a * b } else { none }
+    }
+
+    fn with(self, a: int, b: int = 2) -> fn(int) -> int {
+        return (c: int) => a * 100 + b * 10 + c
+    }
+}
+
+fn tens(a: int) -> fn(int) -> int {
+    return (b: int) => a * 10 + b
+}
+
+fn plus(a: int) -> fn(int) -> int {
+    return (b: int) => a + b
+}
+
+fn two() -> fn() -> fn() -> int {
+    return () => () => 42
+}
+
+let held = S(2).make(3)(4)
+
+fn dflt(a: int = S(1).make(2)(3)) -> int {
+    return a
+}
+
+fn main() {
+    let s = S(1)
+    print(s.next(1).make(2)(3), s.next(1).next(1).make(2)(3), S(1).f(4)(5), s.next(3).f(4)(5))
+    print(s.list(4)[0](5), s.list(4)[1](5), s.map(3)["x"](5))
+    print((s.maybe(3) ?? plus(1))(5), (s.maybe(0) ?? plus(1))(5), s.maybe(3)!(5), (s.maybe(0) ?? s.make(1))(5))
+    print(f"{s.make(1)(2)} {s.make(1)(2) + s.make(3)(4)} {plus(1)(2):>4} {S(5).next(1).make(2)(3)}")
+    print((if s.n > 0 { s.make(1) } else { s.make(2) })(3), two()()(), held, dflt())
+    print([s.make(i)(j) for i in range(2) for j in range(2)], sorted([3, 1, 2], key=(x: int) => s.make(x)(-x)))
+    let g = (k: int) => s.make(k)(k)
+    print(g(3), s.with(1)(3), s.with(a=1)(3), s.with(b=1, a=2)(3), {s.make(1)(1): s.make(2)(2)})
+    print(s.make(2)(3) == s.make(2)(3), s.make(2)(3) + s.make(2)(4), -s.make(2)(3), [s.make(2)(3), s.make(3)(2)][1])
+}

@@ -1,0 +1,19 @@
+--- a/compiler/native/arm64.zepto
++++ b/compiler/native/arm64.zepto
+@@ -655,7 +655,6 @@
+     } elif op == "call" or op == "callr" {
+         # The registers of arguments hold values too, so what is not in its place moves there all at once; before that,
+         # arguments past the eighth of a class go to the bottom of the frame, and behind it come those from the frame.
+-        if op == "callr" { mov(c, 16, ru(c, i.a, 16)) }
+         let on_stack: [int] = if len(i.args) > 8 { stack_args(c.cls, i.args) } else { [] }
+         for k, at in enumerate(on_stack) {
+             let r = i.args[at]
+@@ -708,7 +707,7 @@
+         if op == "call" {
+             call_sym(c, i.sym)
+         } else {
+-            emit(c, x_blr(16))
++            emit(c, x_blr(ru(c, i.a, 16)))
+         }
+         where_at(c, i.line, i.file)
+         if i.dst != -1 {

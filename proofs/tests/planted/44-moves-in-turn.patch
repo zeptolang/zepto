@@ -1,0 +1,11 @@
+--- a/compiler/native/arm64.zepto
++++ b/compiler/native/arm64.zepto
+@@ -111,7 +111,7 @@
+             if d == src[k] { continue }  # done
+             let free = true
+             for j in range(n) {
+-                if src[j] == d and dst[j] != d { free = false }
++                if src[j] == d and dst[j] != d and j < k { free = false }
+             }
+             if free {
+                 emit(c, if float { x_fmov(d, src[k]) } else { x_mov(d, src[k]) })

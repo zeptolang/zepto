@@ -1,5 +1,5 @@
-// Tables in memory: the rows, the checks of a change, and undoing. It behaves as runtime/table.go. What rows and their
-// values lie in is in store.c, how they are found in index.c, what is written to the disk in journal.c.
+// Tables in memory: the rows, the checks of a change, and undoing. What rows and their values lie in is in store.c,
+// how they are found in index.c, what is written to the disk in journal.c.
 #include "table.h"
 #include "gc.h"
 #include "index.h"
@@ -22,14 +22,17 @@ extern i64 rt_caught_status, rt_caught_has;
 _Noreturn void failStatus(i64 status, Str *msg);
 List *list_copy(List *l);
 void *map_copy(void *m);
-typedef struct Map { // the beginning of the struct in map.c
-    i64 count, n, cap;
-    void *es;
-    i64 *idx;
-    i64 isize, used;
+typedef struct Map { // the struct in map.c
+    i64 count;
+    u32 n, cap;
+    void *es, *idx, *dead;
     Desc *kd;
-    i64 kkind, vkind;
+    u32 isize;
+    u8 how, pair, kkind, vkind;
+    u64 used;
 } Map;
+_Static_assert(__builtin_offsetof(Map, n) == 8 && __builtin_offsetof(Map, es) == 16 && __builtin_offsetof(Map, idx) == 24 && __builtin_offsetof(Map, dead) == 32 && __builtin_offsetof(Map, kd) == 40
+               && __builtin_offsetof(Map, isize) == 48 && __builtin_offsetof(Map, how) == 52 && __builtin_offsetof(Map, used) == 56 && sizeof(Map) == 64, "map.c");
 void *map_new(Desc *kd, i64 kkind, i64 vkind);
 i64 map_next(void *m, i64 i, i64 n);
 u64 map_key(void *m, i64 i);
@@ -665,8 +668,8 @@ static i64 dangling(Table *t, Row r) {
 static Str *dangling_text(Table *t, i64 c, i64 id) { return rt_sprintf("%s: there is no %s %d", t->d->cols[c].name, t->d->cols[c].ref->name, id); }
 
 // The rules of the fields of structs inside a value (row.addr.floor = 99), which loading the row checks too.
-// rules_in matches deepRules in web.go: each top-level type uses a fresh seen set so mutual recursion is never
-// mis-cached, and only top-level results are cached in rule_cache.
+// In rules_in each top-level type uses a fresh seen set, so mutual recursion is never mis-cached,
+// and only top-level results are cached in rule_cache.
 static bool needs_rules(Desc *d, DescSet *seen) {
     switch (d->kind) {
     case K_STRUCT:
@@ -1121,6 +1124,8 @@ void table_before(TableDecl *d, Row r) {
 // The change inside of another one is refused: the row is as it was before it, or after the last one that ended inside of it.
 // k->spare has the values that are refused. The lists, maps and structs of the row are the same as before, with the same in
 // them, and not copies, because a method of one of them goes on. (If there was no memory to remember them: copies.)
+// If there is no memory now, the row keeps all that the change has stored, as after any other failure in the middle of a
+// change, and the end of the one around it checks that. It never gets a part of its values back.
 static void take_back(Table *t, Rec *k) {
     rt_reserve(true);
     for (i64 c = 1; c < t->d->ncols; c++) {
@@ -1130,16 +1135,21 @@ static void take_back(Table *t, Rec *k) {
         k->spare[c] = same;
     }
     for (i64 c = 1; c < t->d->ncols; c++) {
+        if (t->how[c] != OWN || k->spare[c]) continue;
+        Desc *d = field_desc(t->d->row, c);
+        u64 v;
+        if (!store_clone(d, k->was[c], &v)) rt_no_memory();
+        void *b = store_block(d, v);
+        if (b) store_retire(b); // the block is the program's, as at the beginning of a change
+        k->gave[c] = v; // the collector finds it there
+        if (k->parts) parts_ready(k->parts, c, v);
+    }
+    for (i64 c = 1; c < t->d->ncols; c++) { // nothing here can fail
         if (t->how[c] != OWN) k->r[c] = k->was[c];
-        else if (!k->spare[c]) { // the block is the program's, as at the beginning of a change
-            Desc *d = field_desc(t->d->row, c);
-            u64 v;
-            if (!store_clone(d, k->was[c], &v)) rt_no_memory();
-            void *b = store_block(d, v);
-            if (b) store_retire(b);
-            k->r[c] = v;
-            if (k->parts) k->r[c] = parts_back(k->parts, c, v);
-            k->gave[c] = k->r[c] == v ? v : 0;
+        else if (!k->spare[c]) {
+            u64 v = k->gave[c];
+            k->r[c] = k->parts ? parts_back(k->parts, c, v) : v;
+            if (k->r[c] != v) k->gave[c] = 0;
         }
     }
     rt_reserve(false);
@@ -1608,7 +1618,45 @@ i64 tables_sync(void) {
 
 // --- the start ---
 
+extern void (*rt_data_open)(Str *dir);
+extern void (*rt_data_close)(void);
+extern i64 (*rt_tx_commit)(void);
+extern void (*rt_tx_undo)(void);
+extern bool (*rt_tx_changed)(void);
+extern i64 (*rt_data_sync)(void);
+extern bool (*rt_data_lost)(i64 no);
+extern bool (*rt_data_in_doubt)(void);
+extern i64 (*rt_data_losses)(void);
+extern i64 (*rt_data_fd)(void);
+extern bool (*rt_data_rest)(void);
+extern void (*rt_data_news)(void), (*rt_data_settle)(void), (*rt_data_not_mine)(void);
+extern i64 (*rt_tables_changing)(void);
+
+// The server, tests and the log call the tables only through these, so that a release program without them does without
+// their code: it takes from the runtime what it can reach (compiler/native/shrink.zepto).
+static void be_called(void) {
+    rt_data_open = data_open;
+    rt_data_close = data_close;
+    rt_tx_commit = tx_commit;
+    rt_tx_undo = tx_undo;
+    rt_tx_changed = tx_changed;
+    rt_data_sync = tables_sync;
+    rt_data_lost = data_lost;
+    rt_data_in_doubt = data_in_doubt;
+    rt_data_losses = data_losses;
+    rt_data_fd = data_fd, rt_data_rest = data_rest, rt_data_news = data_news, rt_data_settle = data_settle, rt_data_not_mine = data_not_mine;
+    rt_tables_changing = tables_changing;
+    rt_tables_reset = tables_reset;
+    rt_journal_compact = journal_compact;
+}
+
+void tables_start(void) {
+    static ProgramDecl none;
+    if (!program) tables_init(&none);
+}
+
 void tables_init(ProgramDecl *p) {
+    be_called();
     bool arena = rt_arena_on;
     rt_arena_on = false;
     TryFrame f;

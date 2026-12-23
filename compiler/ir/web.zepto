@@ -1,0 +1,849 @@
+# Web services: route_N and bind_N for every route, the table of routes
+# that web_serve takes, partial bodies, and html"..." strings.
+
+# --- routes ---
+
+# routes_table writes route_N and bind_N for every route, and the table of routes that web_serve takes
+# (native/rt/web.c): {n, n * {method, path, bind_N, flags}}.
+fn routes_table(g: NG) -> str {
+    let rs = g.c.prog.routes
+    let b = [0] * (8 + 32 * len(rs))
+    put_word(b, 0, 8, len(rs))
+    let rc = ReadCheck(g, constant_globals(g))
+    for i, r in enumerate(rs) {
+        let flags = 0
+        if r.events {
+            flags = 2  # ROUTE_EVENTS
+        } elif rc.route(r) {
+            flags = 1  # ROUTE_READS
+        }
+        if flags != 0 { put_word(b, 8 + 32 * i + 24, 8, flags) }
+    }
+    let sym = g.add_data(b)
+    for i, r in enumerate(rs) {
+        let name = f"route_{i}"
+        let f = g.c.route_fns[pos_key(r.pos)]
+        g.fnames[fn_key(f)] = name
+        g.function(name, f)
+        bind_route(g, i, r, f)
+        let at = g.m.data_sym[sym] + 8 + 32 * i
+        let ms = g.str_data(r.method)
+        let ps = g.str_data(r.path)
+        g.m.data_rel.append(DataRel(at, ms, 0))
+        g.m.data_rel.append(DataRel(at + 8, ps, 0))
+        g.m.data_rel.append(DataRel(at + 16, f"bind_{i}", 0))
+    }
+    return sym
+}
+
+# everys_table writes every_N and everyPeriod_N for every `every` block, and the table that web_serve takes
+# (native/rt/web.c): {n, n * {at, period_fn, run_fn}}.
+fn everys_table(g: NG) -> str {
+    let es = g.c.prog.everys
+    let b = [0] * (8 + 24 * len(es))
+    put_word(b, 0, 8, len(es))
+    let sym = g.add_data(b)
+    for i, d in enumerate(es) {
+        let run = f"every_{i}"
+        let period = f"everyPeriod_{i}"
+        let run_fn = FnDecl(d.pos, "every", false, [], none, d.body, route=true)
+        run_fn.t = fn_of(ty_void, [])
+        let xp = d.x.pos()
+        let period_fn = FnDecl(d.pos, "every", false, [], none, Block(xp, xp, [ReturnS(xp, d.x)]))
+        period_fn.t = fn_of(ty_float, [])
+        g.function(run, run_fn)
+        g.function(period, period_fn)
+        let at_str = f"{g.m.files[d.pos.file]}:{d.pos.line}"
+        let at = g.m.data_sym[sym] + 8 + 24 * i
+        let ats = g.str_data(at_str)
+        g.m.data_rel.append(DataRel(at, ats, 0))
+        g.m.data_rel.append(DataRel(at + 8, period, 0))
+        g.m.data_rel.append(DataRel(at + 16, run, 0))
+    }
+    return sym
+}
+
+# n_immutable tells whether a value of the type cannot change in place.
+fn n_immutable(x: Type) -> bool {
+    let t = prune(x)
+    if t.k in [KInt, KFloat, KBool, KStr, KBig, KHtml] { return true }
+    if t.k == KTuple or t.k == KOpt { return all([n_immutable(a) for a in t.args]) }
+    return false
+}
+
+fn let_syms(q: LetPat, out: [Sym]) {
+    if q.sym != none { out.append(q.sym!) }
+    for s in q.subs {
+        let_syms(s, out)
+    }
+}
+
+# constant_globals are the ids of the global variables that never change after the start: of a type that cannot change in
+# place, and never assigned anywhere.
+fn constant_globals(g: NG) -> {str} {
+    let syms: [Sym] = []
+    for l in g.c.prog.lets {
+        let_syms(let_pat(l), syms)
+    }
+    return {s.id for s in syms if n_immutable(s.t) and s.id not in g.c.reassigned}
+}
+
+# fixed_globals finds the global variables that are one number from start to end: their first value is an int or a bool
+# that is written down (`let day = 24 * 60 * 60`), no code assigns to them, and none can use them earlier. Where they are
+# used stands that number itself, so a division by one is as fast as by a literal.
+fn fixed_globals(g: NG, lets: [Stmt]) {
+    let found: {str: int} = {}
+    for l in lets {
+        match l {
+            LetS(_, pat, _, x) => {
+                if len(pat.subs) > 0 or pat.sym == none or pat.name == "_" { continue }
+                let s = pat.sym!
+                if s.id in g.c.early_globals or prune(s.t).k not in [KInt, KBool] { continue }
+                let v = written_number(g, x)
+                if v != none { found[s.id] = v }
+            }
+            _ => {}
+        }
+    }
+    if len(found) == 0 { return }
+    let constant = constant_globals(g)
+    g.fixed = {id: v for id, v in found.items() if id in constant}
+}
+
+# written_number is the value of a literal int or bool, or of + - * between such ints.
+fn written_number(g: NG, x: Expr) -> int? {
+    if not g.bare(x) { return none }
+    let v = big(0)
+    match x {
+        IntLit(_, n) => { v = n }
+        BoolLit(_, b) => { v = big(if b { 1 } else { 0 }) }
+        Unary(_, op, y) => {
+            let a = written_number(g, y)
+            if op != "-" or a == none { return none }
+            v = -big(a)
+        }
+        Binary(_, op, l, r) => {
+            let a = written_number(g, l)
+            let b = written_number(g, r)
+            if a == none or b == none { return none }
+            if op == "+" { v = big(a) + big(b) } elif op == "-" { v = big(a) - big(b) } elif op == "*" { v = big(a) * big(b) } else { return none }
+        }
+        _ => { return none }
+    }
+    return if is_int64(v) { int(v) } else { none }
+}
+
+# walk_all goes through all the code of the program.
+fn walk_all(g: NG, w: Walk) {
+    let p = g.c.prog
+    for f in p.fns {
+        w.fn_decl(f)
+    }
+    for m in methods_of_program(g.c) {
+        w.fn_decl(m)
+    }
+    for l in p.lets {
+        w.stmt(l)
+    }
+    for r in p.routes {
+        w.fn_decl(g.c.route_fns[pos_key(r.pos)])
+    }
+    for ev in p.everys {
+        w.expr(ev.x)
+        w.block(ev.body)
+    }
+    for m in p.migrates {
+        w.block(m.body)
+    }
+    for t in p.tests {
+        w.block(t.body)
+    }
+    for d in field_defaults(g) {
+        w.expr(d)
+    }
+}
+
+# A route that hashes a password is run again from its start when the hash is known (native/rt/password.h). That
+# is only right for a run that has changed nothing but tables: before a global variable may change, the program
+# calls rt_mark, and then the runtime hashes in place. Programs without routes that hash do not need it.
+fn marks_globals(g: NG) -> bool {
+    if len(g.c.prog.routes) == 0 or len(g.gids) == 0 { return false }
+    let found = false
+    walk_all(g, Walk((s: Stmt) => not found, (e: Expr) => {
+        match e {
+            Ident(p, n) => { if (n == "hash_password" or n == "check_password") and g.c.is_lang(p, n) { found = true } }
+            _ => {}
+        }
+        return not found
+    }))
+    return found
+}
+
+# global_reads are the places of variables of which only a value that cannot change is taken: x[i], x.f, x.get(k),
+# len(x), k in x. Everywhere else a list, map or struct in a global variable may be changed, or get another name.
+fn global_reads(g: NG) -> {str} {
+    let reads: {str} = set()
+    let targets: {str} = set()
+    let add = (e: Expr) => {
+        let at = root_of(e)
+        if at != none { reads.add(pos_key(at!)) }
+    }
+    let plain = (e: Expr) => {
+        let t = g.c.types_at.get(expr_key(e))
+        return t != none and n_immutable(t!)
+    }
+    walk_all(g, Walk((s: Stmt) => {
+        match s {
+            AssignS(_, xs, _, _) => {
+                for x in xs {
+                    targets.add(expr_key(x))
+                }
+            }
+            _ => {}
+        }
+        return true
+    }, (e: Expr) => {
+        match e {
+            Field(_, x, _, _) => { if plain(e) and expr_key(e) not in targets { add(x) } }
+            Index(_, x, _) => { if plain(e) and expr_key(e) not in targets { add(x) } }
+            Compare(_, xs, ops) => {
+                for i, op in enumerate(ops) {
+                    if op == "in" or op == "not in" { add(xs[i + 1]) }
+                }
+            }
+            Call(_, Ident(p, "len"), args, _) => { if len(args) == 1 and g.c.is_lang(p, "len") { add(args[0]) } }
+            Call(_, Field(_, x, "get", _), _, _) => { if plain(e) and prune(g.c.types_at.get(expr_key(x)) ?? ty_void).k == KMap { add(x) } }
+            _ => {}
+        }
+        return true
+    }))
+    return reads
+}
+
+fn root_of(e: Expr) -> Pos? {
+    return match e {
+        Ident(p, _) => p
+        Field(_, x, _, _) => root_of(x)
+        Index(_, x, _) => root_of(x)
+        Unwrap(_, x) => root_of(x)
+        _ => none
+    }
+}
+
+# field_defaults are the default values of the fields of structs and variants.
+fn field_defaults(g: NG) -> [Expr] {
+    let ds: [Expr] = []
+    for s in g.c.prog.structs {
+        for f in s.fields {
+            if f.def != none { ds.append(f.def!) }
+        }
+    }
+    for e in g.c.prog.enums {
+        for v in e.variants {
+            for f in v.fields {
+                if f.def != none { ds.append(f.def!) }
+            }
+        }
+    }
+    return ds
+}
+
+# ReadCheck finds the routes that only read what other requests see (no global variable that changes, no call that
+# changes something): what such a route allocates lies in an arena (ROUTE_READS in native/rt/web.c).
+struct ReadCheck {
+    g: NG
+    consts: {str}
+    ok: bool = true
+    seen: {str} = set()
+
+    fn route(self, r: RouteDecl) -> bool {
+        self.ok = true
+        self.seen = set()
+        self.visit_fn(self.g.c.route_fns[pos_key(r.pos)])
+        let binds = self.g.c.route_binds.get(pos_key(r.pos), [])
+        for j, q in enumerate(r.params) {
+            if j < len(binds) and binds[j] == "call" {
+                let f = q.call_fn
+                if f != none { self.visit_fn(f!) }
+            }
+        }
+        for d in field_defaults(self.g) {
+            self.walk().expr(d)
+        }
+        return self.ok
+    }
+
+    fn visit_fn(self, f: FnDecl) {
+        let k = fn_key(f)
+        if k in self.seen or not self.ok { return }
+        self.seen.add(k)
+        self.walk().fn_decl(f)
+    }
+
+    # changing is a global variable that may change.
+    fn changing(self, x: Expr) -> bool {
+        match x {
+            Ident(p, name) => {
+                let s = self.g.sym_at(p, name)
+                return s != none and s.id in self.g.gids and s.decl == none and s.id not in self.consts
+            }
+            _ => return false
+        }
+    }
+
+    fn walk(self) -> Walk {
+        return Walk((s: Stmt) => {
+            match s {
+                AssignS(_, targets, _, _) => {
+                    for t in targets {
+                        if row_field_info(self.g, t) != none { self.ok = false }
+                    }
+                }
+                _ => {}
+            }
+            return self.ok
+        }, (e: Expr) => {
+            let g = self.g
+            match e {
+                Ident(p, name) => {
+                    let s = g.sym_at(p, name)
+                    if self.changing(e) { self.ok = false }
+                    if s != none and s.decl != none { self.visit_fn(s.decl!) }
+                    if s == none and expr_key(e) in g.c.fn_values { self.ok = false }
+                }
+                Call(p, callee, args, _) => {
+                    let info = g.c.calls.get(call_key(p, callee, len(args)))
+                    if info != none and info.method != none { self.visit_fn(info.method!) }
+                    if "C" in g.c.call_flags.get(expr_key(e), "") { self.ok = false }
+                    if info != none {
+                        for x in info.argv {
+                            if self.changing(x) { self.ok = false }
+                        }
+                    }
+                }
+                Field(_, _, _, _) => { if expr_key(e) in g.c.fn_values { self.ok = false } }
+                FStr(_, _, parts) => {
+                    for q in parts {
+                        if q.x != none { self.shown(q.x!) }
+                    }
+                }
+                _ => {}
+            }
+            match e {
+                Call(_, Ident(p, name), args, _) => {
+                    if name in ["str", "print", "eprint"] and g.c.is_lang(p, name) {
+                        for x in args {
+                            self.shown(x)
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return self.ok
+        })
+    }
+
+    # shown looks at the method `str` that turns the value of x into text (see to_str).
+    fn shown(self, x: Expr) {
+        let m = str_method_of(self.g.vty(x))
+        if m != none { self.visit_fn(m) }
+    }
+}
+
+# path_part reads the part of the path that fills a parameter and checks its rules.
+fn path_part(g: NG, q: int, p: Param) -> int {
+    let t = prune(p.t!)
+    let name = g.str(p.name)
+    let bad_param = (m: int) => {
+        g.rt("web_bad_param", none, [name, m])
+        g.dead()
+    }
+    let v = g.reg(t)
+    if t.k == KInt {
+        g.mov(v, g.rt("web_path_int", ty_int, [q, name]))
+    } else {
+        g.mov(v, g.rt("web_path_str", ty_str, [q, name]))
+    }
+    if p.te != none { rules(g, p.te!, t, NVal(v, t), bad_param) }
+    return v
+}
+
+# route_param_arg turns an earlier route parameter into the type a `= f` function expects.
+fn route_param_arg(g: NG, a: RouteArg, args: [int], params: [Param]) -> NVal {
+    let idx = -1
+    for j in range(len(args)) {
+        if idx < 0 and params[j].name == a.from { idx = j }
+    }
+    if idx < 0 { fail(refuse("a route parameter argument")) }
+    let x = NVal(args[idx], prune(params[idx].t!))
+    for kind, ct in conv_types(x.t, prune(a.p.t!)) {
+        let t = prune(ct)
+        if kind == "float" {
+            x = NVal(g.op("itof", 1, x.r, no_reg), t)
+        } elif kind == "big" {
+            x = NVal(g.rt("bigOf", t, [x.r]), t)
+        } elif kind == "bigfloat" {
+            x = NVal(g.rt("bigToFloat", t, [x.r]), t)
+        } else {
+            x = conv_data(g, kind, t, x)
+        }
+    }
+    return x
+}
+
+fn is_request_expr(g: NG, x: Expr) -> bool {
+    let k = expr_key(x)
+    if k not in g.syn and k not in g.c.types_at and g.convs_of(x) == none { return false }
+    return is_own(g.vty(x), "Request")
+}
+
+# reads_body reports whether f or anything it calls reads req.body.
+fn reads_body(g: NG, start: FnDecl) -> bool {
+    let yes = false
+    let seen: {str} = set()
+    fn visit_f(f: FnDecl) {
+        let k = fn_key(f)
+        if k in seen or yes { return }
+        seen.add(k)
+        let w = Walk((s: Stmt) => not yes, (e: Expr) => {
+            match e {
+                Ident(p, name) => {
+                    let s = g.sym_at(p, name)
+                    if s != none and s.decl != none { visit_f(s.decl!) }
+                }
+                Call(p, callee, args, _) => {
+                    let info = g.c.calls.get(call_key(p, callee, len(args)))
+                    if info != none and info.method != none { visit_f(info.method!) }
+                }
+                Field(_, x, name, _) => {
+                    if name == "body" and is_request_expr(g, x) { yes = true }
+                }
+                _ => {}
+            }
+            return not yes
+        })
+        w.block(f.body)
+    }
+    visit_f(start)
+    return yes
+}
+
+# bind_route reads the parameters of route i from the request, calls the route and makes its answer, as
+# bind_N of the Go build does: in the same order, with the same errors.
+fn bind_route(g: NG, i: int, r: RouteDecl, rf: FnDecl) {
+    g.captured = set()
+    g.chars = set()
+    g.growing = set()
+    g.start(f"bind_{i}", [("q bind", ty_int)], ty_int)
+    g.quiet = true  # the Go build writes it without lines of the program
+    let q = g.vars["q bind"]
+    let binds = g.c.route_binds.get(pos_key(r.pos), [])
+    let args: [int] = []
+    for j, p in enumerate(r.params) {
+        let t = prune(p.t!)
+        let name = g.str(p.name)
+        let bad_param = (m: int) => {
+            g.rt("web_bad_param", none, [name, m])
+            g.dead()
+        }
+        let v = g.reg(t)
+        let how = binds[j]
+        if how == "path" {
+            g.mov(v, path_part(g, q, p))
+        } elif how == "req" {
+            g.rt("web_check_size", none, [q])
+            g.mov(v, g.rt("web_request", t, [q, g.desc(ty_str)]))
+        } elif how == "call" {
+            let f = p.call_fn
+            let fname = if f != none { g.fnames.get(fn_key(f!)) } else { none }
+            if fname == none { fail(refuse(f"the function `{p.name}` of a parameter")) }
+            # The order decides which error comes first: path parts are read and validated (inside == false), then 413
+            # if the function reads the body, then inside = true before default expressions and the call.
+            let path_regs = [no_reg] * len(p.fills)
+            for k, a in enumerate(p.fills) {
+                if a.kind == "path" { path_regs[k] = path_part(g, q, a.p) }
+            }
+            if reads_body(g, f!) { g.rt("web_check_size", none, [q]) }
+            g.rt("web_inside", none, [q, g.konst(1)])
+            let call_args = [no_reg] * len(p.fills)
+            for k, a in enumerate(p.fills) {
+                if a.kind == "req" {
+                    call_args[k] = g.rt("web_request", ty_int, [q, g.desc(ty_str)])
+                } elif a.kind == "param" {
+                    call_args[k] = route_param_arg(g, a, args, r.params).r
+                } elif a.kind == "path" {
+                    call_args[k] = path_regs[k]
+                } elif a.kind == "default" {
+                    let d = g.expr(a.p.def!)
+                    let dr = d.r
+                    if dr == no_reg {
+                        dr = if cls_of(prune(a.p.t!)) == 1 { g.fconst(0.0) } else { g.konst(0) }
+                    }
+                    call_args[k] = dr
+                } else {
+                    fail(refuse(f"a route parameter `= {f!.name}`"))
+                }
+            }
+            let given = g.call(fname!, t, call_args)
+            g.mov(v, if given != no_reg { given } else { g.konst(0) })  # it gives nothing: `k: void = staff`
+            g.rt("web_inside", none, [q, g.konst(0)])
+        } elif how == "upload" {
+            let opt = if t.k == KOpt { 1 } else { 0 }
+            g.mov(v, g.rt("web_upload", t, [q, name, g.konst(opt)]))
+        } elif how == "body" {
+            if t.k == KStr {
+                g.mov(v, g.rt("web_body", ty_str, [q]))
+            } elif t.k == KPartial {
+                g.mov(v, partial_body(g, q, t))
+            } else {
+                let node = g.rt("web_json", ty_int, [q])
+                g.mov(v, g.unword(g.rt("json_conv", ty_int, [node, made_by_rt(g, t)]), t).r)
+            }
+            if t.k != KPartial and p.te != none { rules(g, p.te!, t, NVal(v, t), bad_param) }
+        } elif how == "field" {
+            let obj = g.rt("web_object", ty_int, [q])
+            let c = new_reg(g.f, 0)
+            g.mov(c, g.rt("json_field", ty_int, [obj, name]))
+            let has = g.new_block()
+            let nb = g.new_block()
+            let done = g.new_block()
+            g.br(c, has, nb)
+            g.enter(has)
+            g.mov(v, g.unword(g.rt("json_conv", ty_int, [c, made_by_rt(g, t)]), t).r)
+            if p.te != none {
+                rules(g, p.te!, t, NVal(v, t), (m: int) => {
+                    g.rt("json_broken", none, [c, m])
+                    g.dead()
+                })
+            }
+            g.jmp(done)
+            g.enter(nb)
+            if t.k != KOpt {
+                g.rt("json_missing", none, [g.rt("web_object", ty_int, [q]), name])
+                g.dead()
+            } else {
+                g.mov(v, g.konst(0))
+                g.jmp(done)
+            }
+            g.enter(done)
+        } else {  # the query string
+            let inner = if t.k == KOpt { prune(t.elem()) } else { t }
+            let s = new_reg(g.f, 0)
+            g.mov(s, g.rt("web_param", ty_int, [q, name]))
+            let has = g.new_block()
+            let nb = g.new_block()
+            let done = g.new_block()
+            g.br(s, has, nb)
+            g.enter(has)
+            let x = NVal(s, inner)
+            if inner.k == KInt {
+                x = NVal(g.rt("web_query_int", ty_int, [name, s]), inner)
+            } elif inner.k == KBool {
+                x = NVal(g.rt("web_query_bool", ty_bool, [name, s]), inner)
+            } elif inner.k == KFloat {
+                x = g.unword(g.rt("web_query_float", ty_int, [name, s]), inner)
+            }
+            if t.k == KOpt { x = NVal(g.wrap_opt(x), t) }
+            g.mov(v, x.r)
+            if p.te != none { rules(g, p.te!, t, NVal(v, t), bad_param) }
+            g.jmp(done)
+            g.enter(nb)
+            if p.def != none {
+                let d = g.expr(p.def!)
+                if d.r != no_reg { g.mov(v, d.r) }
+            } elif t.k != KOpt and "upload" in binds {
+                g.rt("web_missing_form_param", none, [name])
+                g.dead()
+            } elif t.k != KOpt {
+                g.rt("web_missing_param", none, [name])
+                g.dead()
+            } else {
+                g.mov(v, g.konst(0))
+            }
+            g.jmp(done)
+            g.enter(done)
+        }
+        args.append(v)
+    }
+    g.rt("web_check_query", none, [q])
+    g.rt("web_inside", none, [q, g.konst(1)])
+    if r.events {
+        let is_head = g.rt("web_events_begin", ty_int, [q])
+        let run = g.new_block()
+        let done = g.new_block()
+        g.br(is_head, done, run)
+        g.enter(run)
+        g.call(g.fnames[fn_key(rf)], ty_void, args)
+        g.jmp(done)
+        g.enter(done)
+        let a = g.rt("web_answer", ty_int, [g.konst(200), g.str("text/event-stream"), g.str(""), g.konst(0)])
+        g.emit(Ins("ret", a=a))
+        g.finish()
+        g.quiet = false
+        return
+    }
+    let ret = prune(prune(rf.t!).ret!)
+    let res = g.call(g.fnames[fn_key(rf)], ret, args)
+    let status = r.status
+    if status == 0 { status = if ret.k == KVoid { 204 } else { 200 } }
+    let a = no_reg
+    if ret.k == KVoid {
+        a = g.rt("web_answer", ty_int, [g.konst(status), g.str(""), g.str(""), g.konst(0)])
+    } elif ret.k == KHtml {
+        a = g.rt("web_answer", ty_int, [g.konst(status), g.str("text/html; charset=utf-8"), res, g.konst(0)])
+    } elif ret.k == KStr {
+        a = g.rt("web_answer", ty_int, [g.konst(status), g.str("text/plain; charset=utf-8"), res, g.konst(0)])
+    } elif is_own(ret, "Response") {
+        let sd = ret.sdecl!
+        let fld = (n: str) => g.load(res, 8 * field_index(sd, n), ty_int).r
+        a = g.rt("web_answer", ty_int, [fld("status"), fld("type"), fld("body"), fld("headers")])
+    } else {
+        let body = g.rt("json_write", ty_str, [g.desc(ret), g.word(NVal(res, ret)), g.konst(0)])
+        a = g.rt("web_answer", ty_int, [g.konst(status), g.str("application/json"), body, g.konst(0)])
+    }
+    g.emit(Ins("ret", a=a))
+    g.finish()
+    g.quiet = false
+}
+
+# --- partial bodies: {the struct, a word 0 or 1 per field: was it sent} ---
+
+fn partial_body(g: NG, q: int, t: Type) -> int {
+    let s = prune(t.args[0]).sdecl!
+    let obj = g.rt("json_object", ty_int, [g.rt("web_json", ty_int, [q])])
+    let n = 8 * max(1, len(s.fields))
+    let val = g.rt("rt_alloc", ty_int, [g.konst(n), g.konst(0)])
+    let has = g.rt("rt_alloc", ty_int, [g.konst(n), g.konst(1)])
+    for i, f in enumerate(s.fields) {
+        let c = new_reg(g.f, 0)
+        g.mov(c, g.rt("json_field", ty_int, [obj, g.str(f.name)]))
+        let sent = g.new_block()
+        let done = g.new_block()
+        g.br(c, sent, done)
+        g.enter(sent)
+        g.store(has, 8 * i, g.konst(1))
+        let x = g.unword(g.rt("json_conv", ty_int, [c, made_by_rt(g, f.t!)]), prune(f.t!))
+        if f.te != none {
+            rules(g, f.te!, f.t!, x, (m: int) => {
+                g.rt("json_broken", none, [c, m])
+                g.dead()
+            })
+        }
+        g.store(val, 8 * i, x.r)
+        g.jmp(done)
+        g.enter(done)
+    }
+    let p = g.rt("rt_alloc", ty_int, [g.konst(16), g.konst(0)])
+    g.store(p, 0, val)
+    g.store(p, 8, has)
+    return p
+}
+
+# n_partial_field is body.title: the value if it was sent, else none.
+fn n_partial_field(g: NG, e: Expr, x: Expr, name: str) -> NVal {
+    let s = prune(g.vty(x).args[0]).sdecl!
+    let i = field_index(s, name)
+    let ft = prune(s.fields[i].t!)
+    let p = g.expr(x).r
+    let res = new_reg(g.f, 0)
+    let sent = g.new_block()
+    let nb = g.new_block()
+    let done = g.new_block()
+    g.br(g.load(g.load(p, 8, ty_int).r, 8 * i, ty_int).r, sent, nb)
+    g.enter(sent)
+    let v = g.load(g.load(p, 0, ty_int).r, 8 * i, ft)
+    if ft.k == KOpt {
+        g.mov(res, v.r)
+    } else {
+        g.mov(res, g.wrap_opt(v))
+    }
+    g.jmp(done)
+    g.enter(nb)
+    g.mov(res, g.konst(0))
+    g.jmp(done)
+    g.enter(done)
+    let out = NVal(res, if ft.k == KOpt { ft } else { opt_of(ft) })
+    if g.c.unwraps.get(expr_key(e), false) { return g.unwrap(out) }
+    return out
+}
+
+# is_partial tells whether x has a type, and it is a partial value (V.A, a variant, has none).
+fn is_partial(g: NG, x: Expr) -> bool {
+    let k = expr_key(x)
+    if k not in g.syn and k not in g.c.types_at and g.convs_of(x) == none { return false }
+    return g.vty(x).k == KPartial
+}
+
+# partial_call is body.has(name) or body.apply(target).
+fn partial_call(g: NG, x: Expr, name: str, args: [Expr]) -> NVal {
+    let s = prune(g.vty(x).args[0]).sdecl!
+    let argv = [x] + args
+    let a = g.operands(argv)
+    let val = g.load(a[0].r, 0, ty_int).r
+    let has = g.load(a[0].r, 8, ty_int).r
+    if name == "has" {
+        let res = new_reg(g.f, 0)
+        g.mov(res, g.konst(0))
+        let done = g.new_block()
+        for i, fd in enumerate(s.fields) {
+            let yes = g.new_block()
+            let next = g.new_block()
+            g.br(g.rt("strEq", ty_bool, [a[1].r, g.str(fd.name)]), yes, next)
+            g.enter(yes)
+            g.mov(res, g.load(has, 8 * i, ty_int).r)
+            g.jmp(done)
+            g.enter(next)
+        }
+        g.jmp(done)
+        g.enter(done)
+        return NVal(res, ty_bool)
+    }
+    if name == "apply" {
+        let to = g.vty(argv[1]).sdecl!
+        word_by_word(g, to)
+        if to.table { g.rt("table_before", none, [table_addr(g, to), a[1].r]) }
+        for i, fd in enumerate(s.fields) {
+            let j = field_index(to, fd.name)
+            let at = prune(fd.t!)
+            let bt = prune(to.fields[j].t!)
+            let yes = g.new_block()
+            let next = g.new_block()
+            g.br(g.load(has, 8 * i, ty_int).r, yes, next)
+            g.enter(yes)
+            if to.table { note_move(g, a[1].r, to, j, none, bt) }
+            let v = g.load(val, 8 * i, at)
+            if bt.k == KOpt and at.k != KOpt {
+                g.store(a[1].r, 8 * j, g.wrap_opt(v))
+            } else {
+                g.store(a[1].r, 8 * j, v.r)
+            }
+            g.jmp(next)
+            g.enter(next)
+        }
+        if to.table { g.rt("table_after", none, [table_addr(g, to), a[1].r]) }
+        return NVal(no_reg, ty_void)
+    }
+    fail(refuse(f"`.{name}` of a partial value"))
+}
+
+# --- html"..." ---
+
+fn is_html_t(t: Type) -> bool {
+    return t.k == KHtml or t.k == KList and prune(t.args[0]).k == KHtml
+}
+
+struct HSpan { from_part: int, from_at: int, to_part: int, to_at: int, list: bool }
+
+# html_span reads a span the checker wrote: "PART.AT-PART.AT", with "L" for a list of addresses.
+fn html_span(s: str) -> HSpan {
+    let list = s.endswith("L")
+    let t = s.removesuffix("L")
+    let ends = t.split("-")
+    let a = ends[0].split(".")
+    let b = ends[1].split(".")
+    return HSpan(int(a[0]), int(a[1]), int(b[0]), int(b[1]), list)
+}
+
+# html_safe_text tells whether formatting q produces only valid ASCII free of & ' < > ".
+fn html_safe_text(q: FmtPart, t: Type) -> bool {
+    if t.k != KInt and t.k != KFloat and t.k != KBool and t.k != KBig { return false }
+    if q.fs == "-" { return true }
+    let fill, at = unquote_fill(q.fs)
+    let p = q.fs[at + 1:].split("|")
+    if (t.k == KInt or t.k == KBig) and p[7] == "c" { return false }
+    for b in fill.bytes() {
+        if b >= 128 or b == 38 or b == 39 or b == 60 or b == 62 or b == 34 { return false }
+    }
+    return true
+}
+
+# html_str makes the text of an html string: values escaped unless they are Html (or guaranteed
+# HTML-safe numbers/bools outside URL spans), addresses with values checked as a whole by address().
+# Repeated escapeHTML(r) on the same SSA register and identical address() spans within the same
+# template are reused without re-allocating or rescanning.
+fn html_str(g: NG, at: Pos, parts: [FmtPart]) -> NVal {
+    let xs: [Expr] = []
+    for q in parts {
+        if q.x == none { continue }
+        if is_html_t(g.vty(q.x!)) {
+            xs.append(q.x!)
+        } else {
+            xs.append(g.mk(FStr(g.syn_pos(), false, [q]), ty_str))
+        }
+    }
+    let a = g.operands(xs)
+    let k = 0
+    let out: [int] = []
+    let addr: [(int, str)] = []
+    let esc_cache: {int: int} = {}
+    let addr_cache: {str: int} = {}
+    let spans = [html_span(s) for s in g.c.html_urls.get("fstr" + pos_key(at), [])]
+    let inside = false
+    let put_reg = (r: int) => {
+        if inside {
+            addr.append((r, ""))
+        } else {
+            out.append(r)
+        }
+    }
+    let put_lit = (s: str) => {
+        if inside {
+            addr.append((no_reg, s))
+        } else {
+            out.append(g.str(s))
+        }
+    }
+    for i, q in enumerate(parts) {
+        if q.x != none {
+            let v = a[k]
+            k += 1
+            let t = g.vty(q.x!)
+            if t.k == KHtml {
+                put_reg(v.r)
+            } elif is_html_t(t) {
+                put_reg(g.rt("joinHtml", ty_str, [v.r]))
+            } elif not inside and html_safe_text(q, t) {
+                put_reg(v.r)
+            } else {
+                let er = esc_cache.get(v.r)
+                if er == none {
+                    er = g.rt("escapeHTML", ty_str, [v.r])
+                    esc_cache[v.r] = er!
+                }
+                put_reg(er!)
+            }
+            continue
+        }
+        let done = 0
+        let up_to = (to: int) => {
+            if to > done {
+                put_lit(q.lit[done:to])
+                done = to
+            }
+        }
+        while true {
+            if not inside and len(spans) > 0 and spans[0].from_part == i {
+                up_to(spans[0].from_at)
+                inside = true
+            } elif inside and spans[0].to_part == i {
+                up_to(spans[0].to_at)
+                inside = false
+                let list_flag = if spans[0].list { 1 } else { 0 }
+                let key = f"{list_flag}|" + "|".join([if p.0 != no_reg { f"r{p.0}" } else { f"s{len(p.1)}:{p.1}" } for p in addr])
+                let ar = addr_cache.get(key)
+                if ar == none {
+                    let addr_regs = [if p.0 != no_reg { p.0 } else { g.str(p.1) } for p in addr]
+                    ar = g.rt("address", ty_str, [g.konst(list_flag), concat(g, addr_regs)])
+                    addr_cache[key] = ar!
+                }
+                out.append(ar!)
+                addr = []
+                spans = spans[1:]
+            } else {
+                up_to(len(q.lit))
+                break
+            }
+        }
+    }
+    return NVal(concat(g, out), ty_html)
+}

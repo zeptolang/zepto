@@ -80,6 +80,7 @@ u64 rt_made(void) { return 0; }
 void rt_gc_scan(void *from, void *to) { (void)from, (void)to; }
 bool rt_room(u64 bytes) { return (void)bytes, true; }
 bool rt_room_to_grow(void) { return true; }
+bool rt_plenty(u64 bytes) { return (void)bytes, true; }
 _Noreturn void rt_no_memory(void) { host_bug("no memory for a table"); }
 void rt_gc_stats(void) {}
 void rt_gc_init(u8 *a, u8 *b, u8 *c, u8 *d, void *top) { (void)a, (void)b, (void)c, (void)d, (void)top; }

@@ -1,0 +1,11 @@
+--- a/compiler/native/arm64.zepto
++++ b/compiler/native/arm64.zepto
+@@ -607,7 +607,7 @@
+     let same = c.x17_at >= 0 and c.x17 == i.imm and n - c.x17_at < 32
+     for k in range(if same { c.x17_at } else { n }, n) {
+         let w = c.w[k]  # nothing since then wrote to x17 (the lowest bits), and nothing was called
+-        if w & 31 == 17 or w >> 26 == 37 or w >> 10 == 0x358FC0 { same = false }
++        if w & 31 == 17 { same = false }
+     }
+     if same { return 17 }
+     mov_imm(c, 17, i.imm)

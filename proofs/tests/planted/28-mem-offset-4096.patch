@@ -1,5 +1,5 @@
---- a/selfnative/arm64.zepto
-+++ b/selfnative/arm64.zepto
+--- a/compiler/native/arm64.zepto
++++ b/compiler/native/arm64.zepto
 @@ -115,7 +115,7 @@
  
  # mem loads or stores 8 bytes (or one byte) at base + off; op is the opcode of the scaled unsigned form.

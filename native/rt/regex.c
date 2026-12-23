@@ -1,7 +1,7 @@
 // The regular expressions in rules of fields: does a pattern match the whole text?
 //
 // The compiler parses the pattern and writes a program, a string constant of little-endian 32-bit words;
-// nothing here knows the syntax, the Unicode tables or case folding (test_regex/program.go writes it).
+// nothing here knows the syntax, the Unicode tables or case folding (compiler/ir/regex.zepto writes it).
 //
 //	word 0: n, the number of instructions    word 1: the first instruction    word 2: 1 if one of them is LOOK
 //	words 3 + 2i and 4 + 2i, instruction i: op | arg << 3, and the instruction that follows

@@ -1,0 +1,46 @@
+# Requests to others, cookies, uploads, pages, events and csv, with names of the program's own around them.
+struct Quote { symbol_of: str, price: float }
+struct Visit { page_name: str, seen: int = 0 }
+table Guest { nick: str unique, visits: [str] = [], joined: int = 0 }
+let base = "http://example.org"
+let hits = 0
+
+fn guest(req: Request) -> Guest { return Guest.find(nick=req.cookie("who") ?? "") ?? fail(401, "who are you") }
+fn price_of(symbol_of: str) -> Quote {
+    let reply = fetch(base + "/quote?s=" + quote_url(symbol_of), headers={"X-From": "test"})
+    if reply.status != 200 { fail(502, f"no price: {reply.status}") }
+    let found: Quote = parse_json(reply.body)
+    return found
+}
+fn row_html(nick: str, count: int) -> Html { return html"<li class=\"{nick}\">{nick}: {count}</li>" }
+
+route GET "/price/{symbol_of}" (symbol_of: str) -> Quote { return price_of(symbol_of) }
+route POST "/enter" (nick: str(2..8) = body) -> Response { hits += 1
+    if Guest.find(nick=nick) == none { Guest.add(nick=nick, joined=hits) }
+    let reply = redirect("/me"); reply.set_cookie("who", nick, max_age=60); return reply }
+route GET "/me" (who: Guest = guest, req: Request, page_name: str = "home") -> Html { who.visits.append(page_name)
+    let lines = [row_html(visit, position) for position, visit in enumerate(who.visits)]
+    return html"<!doctype html><title>{who.nick}</title><a href=\"/x?q={page_name}\">{req.path}</a><ul>{lines}</ul>" }
+route GET "/table.csv" () -> Response { return Response(csv_text([["nick", "joined"]] + [[guest_row.nick, str(guest_row.joined)] for guest_row in Guest]), type="text/csv", headers={"X-Count": str(len(Guest))}) }
+route POST "/photo" (photo: Upload, note: str = body) -> {str: str} { return {"name_of": photo.filename, "kind": photo.type, "size_of": str(len(photo.data)), "note": note} }
+route GET "/stream" (count: int(1..5) = 2) -> Events { for step in range(count) { send(Visit("p" + str(step), step), event="visit") }
+    send("done") }
+route GET "/raw" (req: Request) -> str { return req.header("X-One") ?? req.bearer() + "|" + req.url + "|" + req.text() }
+
+test "prices" {
+    fake_fetch(base + "/quote?s=A%20B", Response("{\"symbol_of\": \"A B\", \"price\": 2.5}", type="application/json")); fake_fetch(base + "/quote?s=bad", Response("nothing", status=500))
+    for symbol_of in ["A%20B", "bad"] { let reply = call("GET", "/price/" + symbol_of); print(reply.status, reply.body) }
+}
+test "guests" {
+    let entered = call("POST", "/enter", body={"nick": "ann"}); print(entered.status, entered.headers, entered.body)
+    print(call("POST", "/enter", body={"nick": "x"}).body, call("GET", "/me").status)
+    for page_name in ["home", "a&b", "<c>"] { let reply = call("GET", "/me?page_name=" + quote_url(page_name), headers={"Cookie": "a=b; who=ann"}); print(reply.status, reply.type, reply.body) }
+    let sheet = call("GET", "/table.csv"); print(sheet.type, sheet.headers, sheet.body)
+    print(call("GET", "/stream?count=3").body); print(call("GET", "/stream?count=9").body)
+    print(call("GET", "/raw?z=1", token="tok").body, call("GET", "/raw", headers={"X-One": "1"}).body)
+    let edge = "XX"; let form = f"--{edge}\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\nhello\r\n--{edge}\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"p.png\"\r\nContent-Type: image/png\r\n\r\nDATA\r\n--{edge}--\r\n"
+    let sent = call("POST", "/photo", body=form, headers={"Content-Type": f"multipart/form-data; boundary={edge}"}); print(sent.status, sent.body)
+    print(to_json(Guest.all()), csv_rows("a,b\n\"c,d\",e"))
+}
+
+fn main() { serve(port=int(args()[0]), data=args()[1]) }

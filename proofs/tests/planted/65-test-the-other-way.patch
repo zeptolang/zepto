@@ -1,0 +1,11 @@
+--- a/compiler/native/tidy.zepto
++++ b/compiler/native/tidy.zepto
+@@ -271,7 +271,7 @@
+             }
+             if len(b.ins) > 1 and asks(last) {
+                 last.t = to(last.t, last.a, last.cond == 1)
+-                last.e = to(last.e, last.a, last.cond == 0)
++                last.e = to(last.e, last.a, last.cond == 1)
+             }
+         }
+         tidy_blocks(f, false)

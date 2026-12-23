@@ -1,0 +1,54 @@
+struct Out { id: int, title: str }
+
+struct Input { title: str }
+
+table Note { title: str }
+
+struct Holder {
+    note: Note
+
+    fn put(self, body: partial Out) {
+        body.apply(self.note)
+    }
+}
+
+fn put(n: Note, body: partial Out) {
+    body.apply(n)
+}
+
+route PATCH "/one/{id}" (id: int, body: partial Out) -> Note {
+    let n = Note.get(id) ?? fail(404, "no such note")
+    body.apply(n)
+    return n
+}
+
+route PATCH "/found/{id}" (id: int, body: partial Out) {
+    let n = Note.get(id)
+    if n != none { body.apply(n) }
+    body.apply(Note.get(id)!)
+}
+
+route PATCH "/all" (body: partial Out) {
+    for n in Note {
+        body.apply(n)
+    }
+    body.apply(Note.all()[0])
+    let f: fn(Note) = n => body.apply(n)
+    f(Note.get(1)!)
+}
+
+route PATCH "/fine/{id}" (id: int, body: partial Out, part: str = "") -> Out {
+    let copy = Out(id, part)
+    body.apply(copy)
+    return copy
+}
+
+route PATCH "/title/{id}" (id: int, body: partial Input) -> Note {
+    let n = Note.get(id) ?? fail(404, "no such note")
+    body.apply(n)
+    return n
+}
+
+fn main() {
+    serve(port=8080, data="data")
+}

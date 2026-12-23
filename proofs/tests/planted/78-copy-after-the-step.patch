@@ -1,0 +1,12 @@
+--- a/compiler/native/tidy.zepto
++++ b/compiler/native/tidy.zepto
+@@ -576,8 +576,7 @@
+         let n = 0
+         for x in range(r.first, r.end + 1) {
+             for k, i in enumerate(f.blocks[x].ins) {
+-                if x == r.end and k > r.at { break }
+-                let here = reads_of(i, t)
++                                let here = reads_of(i, t)
+                 if here == 0 { continue }
+                 n += here
+                 if to >= 0 {

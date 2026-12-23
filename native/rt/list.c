@@ -1,5 +1,7 @@
-// Lists, as in runtime/rt.go. Elements are 8-byte words, or single bytes in a list of bool.
+// Lists. Elements are 8-byte words, or single bytes in a list of bool.
 #include "desc.h"
+#include "escape.h"
+#include "limit.h"
 #include "strings.h"
 
 _Noreturn void badIndex(i64 i, i64 n);
@@ -11,12 +13,20 @@ void *rt_box(u64 word) {
     return p;
 }
 
-List *list_new(i64 len, i64 esz, int kind) {
-    List *l = rt_alloc(sizeof(List), SCAN);
+// The header lies inside a new struct (compiler/ir/embed.zepto), whose block is zeroed.
+void list_new_at(List *l, i64 len, i64 esz, int kind) {
     l->len = l->cap = len, l->esz = esz, l->kind = kind;
     if (len > 0) l->data = rt_alloc(len * esz, kind);
+}
+
+List *list_new(i64 len, i64 esz, int kind) {
+    List *l = rt_alloc(sizeof(List), SCAN);
+    list_new_at(l, len, esz, kind);
     return l;
 }
+
+// The same for a list that exists: nobody uses `from` afterwards.
+void list_put(List *at, List *from) { *at = *from; }
 
 static __attribute__((noinline)) void grow(List *l, i64 need) {
     if (need <= l->cap) return;
@@ -24,9 +34,53 @@ static __attribute__((noinline)) void grow(List *l, i64 need) {
     if (cap < need) cap = need;
     void *d = rt_alloc(cap * l->esz, l->kind);
     if (l->len > 0) memcpy(d, l->data, l->len * l->esz);
-    if (l->cap) rt_free(l->data, l->cap * l->esz);
+    if (in_place(l)) place_left(l);
+    else if (l->cap) rt_free(l->data, l->cap * l->esz);
     l->data = d, l->cap = cap;
 }
+
+// The room that a list of n elements would have after n times append, if that is at most a third more than n; else n. A list
+// made with exactly 30 elements would have room for 60 after the first append, and one of 4,000,000 for twice as many.
+// (grow() must double, not go to the next power of two: pop(0) makes the room smaller, too, and a queue of 65,535 elements would
+// be copied at every append.)
+static inline u64 room_for(u64 n) {
+    u64 p = (u64)2 << (63 - __builtin_clzll((n - 1) | 7)); // the power of two from n on, at least 8; 0 for 0
+    return n < p - p / 4 ? n : p;
+}
+
+// A comprehension that knows how many elements it makes, n: its list has room for them, and its length, from the start,
+// since nobody sees it before it is full. If there are more than `first`, that is its first room, and it grows to so many
+// times its size when the elements have come so far (list_more). list_cut: fewer came than expected.
+List *list_for(u64 n, i64 esz, int kind, u64 first) {
+    List *l = rt_alloc(sizeof(List), SCAN);
+    l->esz = esz, l->kind = kind;
+    list_first_room(l, n, first);
+    return l;
+}
+
+void list_first_room(List *l, u64 n, u64 first) {
+    u64 cap = n < first ? room_for(n) : first;
+    if (n > 0) l->data = rt_alloc(cap * l->esz, l->kind);
+    l->len = n < first ? n : first, l->cap = cap;
+}
+
+// The source of the elements may have become longer, by one element each time: then only the length changes, until the room is full.
+void list_more(List *l, u64 n, u64 times) {
+    u64 old = l->len, len = old * times;
+    if (len == 0 || len > n) len = n;
+    if (len > (u64)l->cap) {
+        u64 cap = len < n ? len : room_for(n);
+        if (cap < old + old / 2) cap = old + old / 2;
+        void *d = rt_alloc(cap * l->esz, l->kind);
+        if (old > 0) memcpy(d, l->data, old * l->esz);
+        if (in_place(l)) place_left(l);
+        else if (l->cap) rt_free(l->data, l->cap * l->esz);
+        l->data = d, l->cap = cap;
+    }
+    l->len = len;
+}
+
+void list_cut(List *l, i64 n) { l->len = n; }
 
 // not static: list_push is inlined into programs too (release/rt_inline.sh)
 __attribute__((noinline)) void list_push_grow(List *l, u64 w) {
@@ -83,7 +137,10 @@ void list_reverse(List *l) {
     }
 }
 
-void list_clear(List *l) { l->len = l->cap = 0, l->data = 0; }
+void list_clear(List *l) {
+    if (in_place(l)) place_left(l);
+    l->len = l->cap = 0, l->data = 0;
+}
 
 void list_insert(List *l, i64 i, u64 x) {
     if (i < 0) {
@@ -98,19 +155,36 @@ void list_insert(List *l, i64 i, u64 x) {
     list_set(l, i, x);
 }
 
-u64 list_pop(List *l) {
-    if (l->len == 0) failc("pop from an empty list");
-    u64 x = list_get(l, l->len - 1);
-    list_set(l, l->len - 1, 0);
-    l->len--;
+u64 list_pop(List *l) { // short enough to be put into programs (release/rt_inline.py)
+    i64 n = l->len - 1;
+    if (__builtin_expect(n < 0, 0)) failc("pop from an empty list");
+    u64 x;
+    if (__builtin_expect(l->esz == 8, 1)) {
+        u64 *p = (u64 *)l->data + n;
+        x = *p, *p = 0;  // so that the list keeps nothing alive
+    } else {
+        u8 *p = (u8 *)l->data + n;
+        x = *p, *p = 0;
+    }
+    l->len = n;
     return x;
 }
 
 u64 list_popFront(List *l) {
-    if (l->len == 0) failc("pop from an empty list");
-    u64 x = list_get(l, 0);
-    list_set(l, 0, 0);
-    l->data = (u8 *)l->data + l->esz, l->len--, l->cap--;
+    i64 n = l->len - 1;
+    if (__builtin_expect(n < 0, 0)) failc("pop from an empty list");
+    u64 x;
+    if (__builtin_expect(l->esz == 8, 1)) {
+        u64 *p = LONE(l->data);
+        x = *p, *p = 0;
+        LONE(l->data) = p + 1;
+    } else {
+        u8 *p = LONE(l->data);
+        x = *p, *p = 0;
+        LONE(l->data) = p + 1;
+    }
+    LONE(l->len) = n;
+    LONE(l->cap)--;
     return x;
 }
 
@@ -128,7 +202,7 @@ u64 list_popAt(List *l, i64 i) {
     return x;
 }
 
-i64 listFind(List *l, u64 x, Desc *d) {
+static inline __attribute__((always_inline)) i64 find(List *l, u64 x, Desc *d) {
     i64 n = l->len;
     if (d->kind == K_INT || d->kind == K_STRUCT) {
         const u64 *a = (const u64 *)l->data;
@@ -143,15 +217,22 @@ i64 listFind(List *l, u64 x, Desc *d) {
             if (a[i] == b) return i;
         return -1;
     }
+    if (d->kind == K_STR) {
+        Str *const *a = l->data;
+        for (i64 i = 0; i < n; i++)
+            if (eq_str(a[i], (Str *)x)) return i;
+        return -1;
+    }
     for (i64 i = 0; i < n; i++)
         if (rt_eq(d, list_get(l, i), x)) return i;
     return -1;
 }
 
-i64 listHas(List *l, u64 x, Desc *d) { return listFind(l, x, d) >= 0; }
+i64 listFind(List *l, u64 x, Desc *d) { return find(l, x, d); }
+i64 listHas(List *l, u64 x, Desc *d) { return find(l, x, d) >= 0; }
 
 i64 listIndex(List *l, u64 x, Desc *d) {
-    i64 i = listFind(l, x, d);
+    i64 i = find(l, x, d);
     if (i < 0) failc("the value is not in the list");
     return i;
 }
@@ -169,6 +250,11 @@ i64 listCount(List *l, u64 x, Desc *d) {
         const u8 *a = (const u8 *)l->data;
         u8 b = (u8)x;
         for (i64 i = 0; i < n; i++) c += (a[i] == b);
+        return c;
+    }
+    if (d->kind == K_STR) {
+        Str *const *a = l->data;
+        for (i64 i = 0; i < n; i++) c += eq_str(a[i], (Str *)x);
         return c;
     }
     for (i64 i = 0; i < n; i++) c += rt_eq(d, list_get(l, i), x) != 0;
@@ -197,7 +283,7 @@ List *listRepeat(List *a, i64 n) {
     return r;
 }
 
-// rangeCount is how many numbers range(lo, hi, step) has (rt.go's rangeOf): counting them ends it also
+// rangeCount is how many numbers range(lo, hi, step) has: counting them ends it also
 // next to the largest and the smallest int.
 u64 rangeCount(i64 lo, i64 hi, i64 step) {
     if (step > 0 && lo < hi) return ((u64)hi - (u64)lo - 1) / (u64)step + 1;
@@ -288,7 +374,6 @@ static inline i64 cmp_f64(f64 a, f64 b) { // NaN < everything, NaN == NaN, -0.0 
     return a != a ? (b != b ? 0 : -1) : 1;
 }
 
-// cmp_f64(a, b) < 0 without making the -1, 0 or 1 first, which LLVM does not see through
 static inline bool less_f64(f64 a, f64 b) { return a < b || (a != a && b == b); }
 
 static inline bool lt_f64(u64 a, u64 b, i64 rev) {
@@ -345,43 +430,52 @@ static void msort_i64(i64 *dst, i64 *src, i64 n, i64 rev) {
     else if (j < n) memcpy(dst + k, src + j, (size_t)(n - j) * 8);
 }
 
-static void sort_int_list(i64 *a, i64 n, i64 rev) {
+// int_room is how many bytes it takes to sort n > 24 numbers: 8 for each to merge them, or 16 to sort them byte by byte, which is
+// faster and only done if there is plenty of memory. Equal numbers have equal bits, so nobody sees which way it was.
+static u64 int_room(i64 n) {
+    u64 fast = (u64)n * 16;
+    return n >= 256 && n <= 0x7fffffff && rt_plenty(fast) ? fast : (u64)n * 8;
+}
+
+// given: null, or int_room(n) bytes. Room is taken only if the list is not sorted yet.
+static void sort_int_list(i64 *a, i64 n, i64 rev, const Scratch *given) {
     i64 mn = a[0], mx = a[0];
-    bool ok = true;
+    i64 down = 0;
     if (!rev) {
         for (i64 i = 1; i < n; i++) {
             i64 v = a[i];
-            if (v < a[i - 1]) ok = false;
+            down += v < a[i - 1];
             if (v < mn) mn = v;
             if (v > mx) mx = v;
         }
     } else {
         for (i64 i = 1; i < n; i++) {
             i64 v = a[i];
-            if (v > a[i - 1]) ok = false;
+            down += v > a[i - 1];
             if (v < mn) mn = v;
             if (v > mx) mx = v;
         }
     }
-    if (ok || mn == mx) return;
+    if (down == 0) return;
     if (n <= 24) {
         msort_i64(a, a, n, rev);
         return;
     }
-    if (n < 256 || n > 0x7fffffff) {
-        SCRATCH(room, (u64)n * 8);
-        i64 *tmp = room.p;
-        memcpy(tmp, a, (size_t)n * 8);
-        msort_i64(a, tmp, n, rev);
+    Scratch own __attribute__((cleanup(scratch_end))) = {0, 0};
+    u64 range = (u64)mx - (u64)mn;
+    bool merge = few_runs(down, range);
+    if (!given) own.size = merge ? (u64)n * 8 : int_room(n), own.p = rt_alloc(own.size, ATOMIC), given = &own;
+    void *room = given->p;
+    if (merge || given->size < (u64)n * 16) {
+        memcpy(room, a, (size_t)n * 8);
+        msort_i64(a, room, n, rev);
         return;
     }
-    u64 range = (u64)mx - (u64)mn;
     int npass = 0;
     for (u64 r = range; r; r >>= 8) npass++;
     u32 cnt[8][256];
     memset(cnt, 0, (size_t)npass * 256 * sizeof(u32));
-    SCRATCH(room, (u64)n * 16);
-    u64 *cur = room.p;
+    u64 *cur = room;
     u64 *alt = cur + n;
     if (!rev) {
         for (i64 i = 0; i < n; i++) {
@@ -447,6 +541,28 @@ static void msort_f64(u64 *dst, u64 *src, i64 n, i64 rev) {
     else if (j < n) memcpy(dst + k, src + j, (size_t)(n - j) * 8);
 }
 
+// Floats are sorted as ints that keep their order. Every NaN and -0.0 has one such int, so with one of them the bits of the
+// elements would be lost: then they are sorted as they are. All memory is taken before the first element is changed.
+static void sort_float_list(u64 *a, i64 n, i64 rev) {
+    if (n <= 24) {
+        msort_f64(a, a, n, rev);
+        return;
+    }
+    bool odd = false, sorted = true;
+    for (i64 i = 0; i < n; i++) odd |= a[i] == (u64)1 << 63 || a[i] << 1 > (u64)0x7ff << 53;
+    for (i64 i = 1; i < n && sorted; i++) sorted = !lt_f64(a[i], a[i - 1], rev);
+    if (sorted) return;
+    SCRATCH(room, odd ? (u64)n * 8 : int_room(n));
+    if (odd) {
+        memcpy(room.p, a, (size_t)n * 8);
+        msort_f64(a, room.p, n, rev);
+        return;
+    }
+    for (i64 i = 0; i < n; i++) a[i] = (u64)float_order(a[i]);
+    sort_int_list((i64 *)a, n, rev, &room);
+    for (i64 i = 0; i < n; i++) a[i] = (i64)a[i] < 0 ? (u64)1 << 63 | -a[i] : a[i];
+}
+
 static void msort_gen_u64(u64 *dst, u64 *src, i64 n, Desc *d, i64 rev) {
     if (n <= 24) {
         if (dst != src) memcpy(dst, src, (size_t)n * 8);
@@ -492,28 +608,20 @@ void sortList(List *l, Desc *d, i64 rev) {
         return;
     }
     if (d->kind == K_INT) {
-        sort_int_list((i64 *)l->data, n, rev);
+        sort_int_list((i64 *)l->data, n, rev, 0);
         return;
     }
     u64 *a = (u64 *)l->data;
     if (d->kind == K_FLOAT) {
-        if (n <= 24) {
-            msort_f64(a, a, n, rev);
-            return;
-        }
-        SCRATCH(room, (u64)n * 8);
-        u64 *tmp = room.p;
-        memcpy(tmp, a, (size_t)n * 8);
-        msort_f64(a, tmp, n, rev);
+        sort_float_list(a, n, rev);
         return;
     }
     if (n <= 24) {
         msort_gen_u64(a, a, n, d, rev);
         return;
     }
-    bool pair = d->kind == K_TUPLE && d->n == 2 && d->args[0]->kind == K_INT;
-    if (d->kind == K_STR || (pair && (d->args[1]->kind == K_INT || d->args[1]->kind == K_STR))) {
-        sortByKeys(l, l, d, rev); // these have sorts of their own there; the elements are their keys
+    if (d->kind == K_STR || d->kind == K_TUPLE) {
+        sortByKeys(l, l, d, rev); // the elements are their own keys
         return;
     }
     SCRATCH(room, (u64)n * 8);
@@ -602,7 +710,7 @@ i64 allOf(List *l) {
 }
 
 // --- priority queue ---
-// Hole sifting produces the exact same heap array as runtime/rt.go's swap-based siftUp/siftDown.
+// Hole sifting produces the exact same heap array as sifting by swaps, which is what version 0.2.6 did.
 
 static inline bool is_t2ii(Desc *d) {
     return d->kind == K_TUPLE && d->n == 2 && d->args[0]->kind == K_INT && d->args[1]->kind == K_INT;
@@ -656,6 +764,42 @@ static __attribute__((noinline)) void sift_down_f64(u64 *a, i64 n, i64 i, u64 v)
 
 static inline i128 pack_t2ii(const i64 *p) {
     return (i128)(((u128)(u64)p[0] << 64) | (u128)((u64)p[1] ^ SIGN64));
+}
+
+// For a large heap. The pairs are blocks of their own, so each step would wait for the two that it compares: the four of the next
+// step are fetched while it still works on these. Below some thousand pairs all of them are near, and it would only cost.
+// Not for heapify, which goes through them in the order in which most were made.
+static __attribute__((noinline)) void sift_down_t2ii_far(u64 *a, i64 n, i64 i, u64 v) {
+    i128 vv = pack_t2ii((const i64 *)v);
+    i64 full = (n - 1) >> 1;
+    while (i < full) {
+        i64 k = (i << 1) + 1;
+        u64 c = a[k], rk = a[k + 1];
+        i64 g = (k << 1) + 1; // the pairs that the next step compares: they are blocks of their own, so each one is a wait
+        if (g >= 256 && g + 3 < n) {
+            __builtin_prefetch((void *)a[g]), __builtin_prefetch((void *)a[g + 1]);
+            __builtin_prefetch((void *)a[g + 2]), __builtin_prefetch((void *)a[g + 3]);
+        }
+        i128 cv = pack_t2ii((const i64 *)c);
+        i128 rv = pack_t2ii((const i64 *)rk);
+        bool right = rv < cv;
+        cv = right ? rv : cv, c = right ? rk : c, k += right;
+        if (cv >= vv) {
+            a[i] = v;
+            return;
+        }
+        a[i] = c;
+        i = k;
+    }
+    i64 k = (i << 1) + 1;
+    if (k < n) {
+        u64 lk = a[k];
+        if (pack_t2ii((const i64 *)lk) < vv) {
+            a[i] = lk;
+            i = k;
+        }
+    }
+    a[i] = v;
 }
 
 static inline void sift_down_t2ii(u64 *a, i64 n, i64 i, u64 v) {
@@ -858,7 +1002,8 @@ u64 heappop(List *h, Desc *d) {
             u64 *a = (u64 *)h->data;
             u64 x = a[0], last = a[n];
             a[n] = 0;
-            if (n > 0) sift_down_t2ii(a, n, 0, last);
+            if (n > 8192) sift_down_t2ii_far(a, n, 0, last);
+            else if (n > 0) sift_down_t2ii(a, n, 0, last);
             return x;
         }
         if (d->kind == K_INT) {

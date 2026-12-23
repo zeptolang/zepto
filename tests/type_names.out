@@ -1,0 +1,5 @@
+[float(x=bool(n=4))] [1.5, 2.5] 2.0
+[a, b] ['x', 'y'] {'k': b}
+[bool(n=4)] [true, false]
+[Html(x=4)] ['<b>1</b>']
+[<function>] [none, <function>]

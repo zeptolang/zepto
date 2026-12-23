@@ -40,7 +40,8 @@ void parts_roots(Parts *x); // for the collector
 // differ; now is 0 for all.
 void parts_apart(Parts *x, Desc *row, i64 ncols, u64 *r, const u64 *before, const u64 *now);
 // Gives the parts of a column back what was in them. v is a copy of the value that the column had when x was made; the
-// result is the value for the row.
+// result is the value for the row. parts_ready comes first: it does all that needs memory, and changes nothing but v.
+void parts_ready(Parts *x, i64 col, u64 v);
 u64 parts_back(Parts *x, i64 col, u64 v);
 bool value_changes(Desc *d); // table.c: whether anything in such a value can be changed
 u64 value_copy(Desc *d, u64 v);

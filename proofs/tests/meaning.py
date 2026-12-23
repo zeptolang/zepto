@@ -23,6 +23,7 @@ def untested(words):
     text, mask, pats = open(os.path.join(here, "..", "Zepto", "Arm.lean")).read(), None, []
     for n, l in enumerate(text.splitlines(), 1):
         pats += [(n, int(m[1], 16), int(m[2], 16)) for m in re.finditer(r"\bw &&& 0x([0-9A-F]+) [=≠] 0x([0-9A-F]+)", l)]
+        pats += [(n, int(m[2], 16), int(v, 16)) for m in re.finditer(r"\[([0-9A-Fx, ]+)\][.]contains \(w &&& 0x([0-9A-F]+)\)", l) for v in m[1].split(", ")]
         m = re.search(r"match w &&& 0x([0-9A-F]+) with", l)
         if m: mask = int(m[1], 16)
         elif mask is not None and l.strip().startswith("| _"): mask = None

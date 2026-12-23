@@ -1,7 +1,7 @@
 #!/bin/sh
 # The command `zepto`: reads the command line and calls the compiler (lib/zepto/zc), which is written in Zepto and
 # therefore cannot start other programs. So what has to start one is here or beside it in lib/zepto: `run`, `test`, the
-# release build (llvm.sh), the tools of selftools/ (zt: explore and test --hostile, mcp.sh: mcp), and replay and diff (selfreplay/replay.sh).
+# release build (llvm.sh), the tools of tools/ (zt: explore and test --hostile, mcp.sh: mcp), and replay and diff (replay/replay.sh).
 # release/build.sh installs this file as bin/zepto. For work on the runtime: ZEPTO_RT, another rt_arm64.elf or rt_amd64.elf.
 
 self=$0
@@ -66,11 +66,11 @@ notemp() {
 }
 
 temp() {
-    tmp=$(mktemp -d "${TMPDIR:-/tmp}/zepto-XXXXXX" 2> /dev/null) || notemp
-    trap 'rm -rf "$tmp"; [ -z "$new" ] || rm -f "$new"' EXIT
-    trap 'exit 129' HUP
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
+    tmp=
+    still='trap "" HUP INT TERM' # a second signal must not stop the rm
+    trap "$still"'; [ -z "$tmp" ] || rm -rf "$tmp"; [ -z "$new" ] || rm -f "$new"' EXIT
+    trap "$still; exit 129" HUP; trap "$still; exit 130" INT; trap "$still; exit 143" TERM
+    tmp=$(trap "" HUP INT TERM; exec mktemp -d "${TMPDIR:-/tmp}/zepto-XXXXXX" 2> /dev/null) || notemp # or nobody knows its name
 }
 
 # compile build|test PATH OUT: with the generator of the compiler itself, or through LLVM where that was asked for.
@@ -80,7 +80,7 @@ compile() {
     fi
 }
 
-# tool SCRIPT ARGS: a script of selftools/ or selfreplay/, which finds the compiler and its runtime by these variables
+# tool SCRIPT ARGS: a script of tools/ or replay/, which finds the compiler and its runtime by these variables
 tool() {
     script=$lib/$1; shift
     [ -d "${TMPDIR:-/tmp}" ] && [ -w "${TMPDIR:-/tmp}" ] || notemp

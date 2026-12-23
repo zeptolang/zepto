@@ -1,11 +1,11 @@
---- a/selfnative/arm64.zepto
-+++ b/selfnative/arm64.zepto
-@@ -683,7 +683,7 @@
+--- a/compiler/native/arm64.zepto
++++ b/compiler/native/arm64.zepto
+@@ -925,7 +925,7 @@
          }
      } elif op == "frame" {
          let d = rd(c, i.dst, 8)
--        add_imm(c, d, SP, (c.out + c.nslots + i.imm) * 8)
-+        add_imm(c, d, SP, (c.nslots + i.imm) * 8)
+-        add_imm(c, d, SP, c.low + (c.out + c.nslots + i.imm) * 8)
++        add_imm(c, d, SP, c.low + (c.nslots + i.imm) * 8)
          wd(c, i.dst, d)
      } elif op == "jmp" {
          if i.t != next { jump_to(c, B, i.t) }

@@ -6,7 +6,7 @@ status must be the same too. In the dev container or on a Mac, from the working 
     ZEPTO_REF=path/to/zepto-026 python3 tests/native/webdiff.py ZEPTO SERVICE.zepto... [--random N] [--seed S]
 
 A service takes its port and its data folder as args()[0] and args()[1]; one that names them itself, such as
-self/tests/_cases/html-*.zepto (--random 300 is enough for these), is changed so. The requests: protocol cases written by
+compiler/front/tests/_cases/html-*.zepto (--random 300 is enough for these), is changed so. The requests: protocol cases written by
 hand (keep-alive, pipelining, HEAD, chunked bodies, Expect, limits, malformed requests), then N
 random requests (default 50,000) made from the routes of the service, a part of them broken
 (truncated, wrong Content-Length, huge lines, binary garbage, sent byte by byte, cut off), then

@@ -32,7 +32,7 @@ package() {
     rm -rf "$3"; mkdir -p "$3/bin" "$3/lib/zepto"
     cp release/zepto.sh "$3/bin/zepto"
     cp "$1" "$3/lib/zepto/zc"
-    cp release/llvm.sh selftools/zt selftools/mcp.sh selfreplay/replay.sh native/rt/rt_arm64.elf native/rt/rt_amd64.elf \
+    cp release/llvm.sh tools/zt tools/mcp.sh replay/replay.sh native/rt/rt_arm64.elf native/rt/rt_amd64.elf \
         native/rt/tls_arm64.elf native/rt/tls_amd64.elf native/rt/rt_inline.ll VERSION "$3/lib/zepto"
     echo "$2" > "$3/lib/zepto/TARGET"
     cp LICENSE THIRD-PARTY.md SPEC.md SPEC-ops.md SPEC-python.md "$3"
@@ -40,7 +40,7 @@ package() {
     chmod 755 "$3/bin/zepto" "$3/lib/zepto/zc"
 }
 
-ZEPTO= sh selfgen/build.sh build/zc-src
+ZEPTO= sh compiler/ir/build.sh build/zc-src
 "$zepto" build build/zc-src -o build/zc1
 package build/zc1 $host build/stage1
 build/stage1/bin/zepto build build/zc-src -o build/zc2

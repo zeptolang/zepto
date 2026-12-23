@@ -1,0 +1,677 @@
+# What both own generators do after opt.zepto (LLVM does it by itself): every copy that opt.zepto leaves is an instruction,
+# and for floats on ARM64 two cycles in every chain of sums. A variable that changes has more than one assignment, so that
+# opt.zepto keeps `t = x; u = t + 1; x = u` as it is; tidy makes `x = x + 1` of it. Then the jumps: none to a jump,
+# none to the next instruction, and one instead of two per round of a loop.
+
+let tidy_near = 64  # how many instructions a search inside a block looks at
+
+fn tidy(f: Func) {
+    tidy_blocks(f, true)
+    let uses = tidy_tests(f)
+    let defs = count_defs(f)
+    tidy_values(f, defs, uses)
+    for b in f.blocks {
+        tidy_powers(b, defs, uses)
+        tidy_copies(f, b, defs, uses)
+        let n = len(b.ins)
+        if n > 1 and asks(b.ins[n - 1]) and uses[b.ins[n - 1].a] == 1 { join_test(f, b) }  # who else read the answer may be gone now
+    }
+    tidy_loops(f)
+    tidy_rounds(f)
+}
+
+# can_fail: the instruction may leave the block for a catch.
+fn can_fail(op: str) -> bool {
+    return is_call(op) or op == "bound" or op == "addv" or op == "subv" or op == "mulv" or op == "negv"
+}
+
+# reads_of is how often the instruction reads r.
+fn reads_of(i: Ins, r: int) -> int {
+    let n = 0
+    if i.a == r { n += 1 }
+    if i.b == r { n += 1 }
+    if i.c == r { n += 1 }
+    for x in i.args {
+        if x == r { n += 1 }
+    }
+    return n
+}
+
+# tidy_powers: `l // c` and `l % c`, as gen.zepto writes them (the division toward zero, then its correction), are one
+# instruction if c is a power of two.
+fn tidy_powers(b: IrBlock, defs: [int], uses: [int]) {
+    let ins = b.ins
+    let once = (i: Ins, op: str, reads: int) => i.op == op and defs[i.dst] == 1 and uses[i.dst] == reads
+    for k in range(len(ins) - 4) {
+        let q = ins[k]
+        if q.op != "sdiv" or q.b != -1 or q.imm <= 0 or q.imm & (q.imm - 1) != 0 { continue }
+        let m = ins[k + 1]
+        let r = ins[k + 2]
+        let s = ins[k + 3]
+        let last = ins[k + 4]
+        if q.dst == q.a or not once(m, "mul", 1) or m.a != q.dst or m.b != -1 or m.imm != q.imm { continue }
+        if r.op != "sub" or r.a != q.a or r.b != m.dst or r.dst == q.a or s.op != "sar" or s.a != r.dst or s.b != -1 or s.imm != 63 { continue }
+        if once(q, "sdiv", 2) and once(r, "sub", 1) and once(s, "sar", 1) and last.op == "add" and last.a == q.dst and last.b == s.dst {
+            let n = 0
+            while 1 << n != q.imm {
+                n += 1
+            }
+            ins[k + 4] = Ins("sar", last.dst, q.a, imm=n)
+        } elif k + 5 < len(ins) and once(q, "sdiv", 1) and once(r, "sub", 2) and once(s, "sar", 1) and once(last, "and", 1) and last.a == s.dst and last.b == -1 and last.imm == q.imm and ins[k + 5].op == "add" and ins[k + 5].a == r.dst and ins[k + 5].b == last.dst {
+            ins[k + 5] = Ins("and", ins[k + 5].dst, q.a, imm=q.imm - 1)
+            ins[k + 4] = new_ins("nop")
+        } else {
+            continue
+        }
+        for j in range(k, k + 4) {
+            ins[j] = new_ins("nop")
+        }
+        uses[q.a] -= 1
+    }
+}
+
+fn tidy_copies(f: Func, b: IrBlock, defs: [int], uses: [int]) {
+    let ins = b.ins
+    let n = len(ins)
+    for i in range(n) {
+        let m = ins[i]
+        if m.op != "mov" or m.hdr or m.dst == m.a or f.cls[m.dst] != f.cls[m.a] { continue }
+        let t = m.dst
+        let x = m.a
+        # t = x, and everybody who reads t does so in this block before x changes: they can read x.
+        if defs[t] == 1 and uses[t] > 0 {
+            let left = uses[t]
+            let j = i
+            while left > 0 and j + 1 < n and j - i < tidy_near {
+                j += 1
+                left -= reads_of(ins[j], t)
+                if ins[j].dst == x { break }
+            }
+            if left == 0 {
+                for k in range(i + 1, j + 1) {
+                    let u = ins[k]
+                    if u.a == t { u.a = x }
+                    if u.b == t { u.b = x }
+                    if u.c == t { u.c = x }
+                    for q in range(len(u.args)) {
+                        if u.args[q] == t { u.args[q] = x }
+                    }
+                }
+                uses[x] += uses[t] - 1
+                uses[t] = 0
+                ins[i] = new_ins("nop")
+                continue
+            }
+        }
+        # t = x where only this reads x, which was computed in this block, and t is not touched since: it is computed into t.
+        # In a function with try, t must keep its old value if something fails before the copy.
+        if defs[x] == 1 and uses[x] == 1 {
+            let j = i - 1
+            while j >= 0 and i - j <= tidy_near {
+                let d = ins[j]
+                if d.dst == x {
+                    d.dst = t
+                    uses[x] = 0
+                    ins[i] = new_ins("nop")
+                        break
+                }
+                if d.dst == t or reads_of(d, t) > 0 or (f.noregs and can_fail(d.op)) { break }
+                j -= 1
+            }
+        }
+    }
+    b.ins = [i for i in ins if i.op != "nop"]
+}
+
+# tidy_blocks drops the nops, leads every jump to where it ends, drops blocks that nobody reaches, joins a block to the
+# only one that jumps to it, and numbers the rest from 0.
+fn tidy_blocks(f: Func, nops: bool) {
+    let n = len(f.blocks)
+    if n == 0 { return }
+    let top = 0
+    for b in f.blocks {
+        top = max(top, b.id)
+    }
+    let at = [-1] * (top + 1)  # by the number of a block: its place
+    for k, b in enumerate(f.blocks) {
+        at[b.id] = k
+        if nops { b.ins = [i for i in b.ins if i.op != "nop"] }
+    }
+    let end = (id: int) => {
+        let x = id
+        let steps = 0
+        while steps < n and x >= 0 and x <= top and at[x] >= 0 {
+            let b = f.blocks[at[x]]
+            if len(b.ins) != 1 or b.ins[0].op != "jmp" { break }
+            x = b.ins[0].t
+            steps += 1
+        }
+        return x
+    }
+    let from = [0] * n  # by place: how many jumps lead there
+    let todo = [0]
+    from[0] = 2
+    while len(todo) > 0 {
+        let k = todo.pop()
+        let b = f.blocks[k]
+        if len(b.ins) == 0 or not is_term(b.ins[-1].op) { fail(f"native: block b{b.id} of {f.name} has no end") }
+        let last = b.ins[-1]
+        if last.t != -1 { last.t = end(last.t) }
+        if last.e != -1 { last.e = end(last.e) }
+        for s in [last.t, last.e] {
+            if s == -1 { continue }
+            if s < 0 or s > top or at[s] < 0 { fail("native: jump to a block that is not in " + f.name) }
+            let p = at[s]
+            from[p] += 1
+            if from[p] == 1 { todo.append(p) }
+        }
+    }
+    let out: [IrBlock] = []
+    for k, b in enumerate(f.blocks) {
+        if from[k] == 0 { continue }
+        if len(out) > 0 and from[k] == 1 {
+            let last = out[-1].ins[-1]
+            if last.op == "jmp" and last.t == b.id {
+                out[-1].ins.pop()
+                out[-1].ins.extend(b.ins)
+                continue
+            }
+        }
+        out.append(b)
+    }
+    for k, b in enumerate(out) {
+        at[b.id] = k
+    }
+    for k, b in enumerate(out) {
+        b.id = k
+        let last = b.ins[-1]
+        if last.t != -1 { last.t = at[last.t] }
+        if last.e != -1 { last.e = at[last.e] }
+    }
+    f.blocks = out
+}
+
+# tidy_loops: a jump back to a short block that ends with a branch becomes a copy of that block.
+fn tidy_loops(f: Func) {
+    for k, b in enumerate(f.blocks) {
+        let last = b.ins[-1]
+        if last.op != "jmp" or last.t > k { continue }
+        let head = f.blocks[last.t].ins
+        if len(head) > 4 or (head[-1].op != "br" and head[-1].op != "fbr") { continue }
+        let calls = false
+        for i in head {
+            if is_call(i.op) { calls = true }
+        }
+        if calls { continue }
+        b.ins.pop()
+        b.ins.extend([copy_ins(i) for i in head])
+    }
+}
+
+# asks: the instruction is a branch that asks whether a register is 0.
+fn asks(i: Ins) -> bool {
+    return i.op == "br" and i.b == -1 and i.imm == 0 and i.cond < 2
+}
+
+# joins: the last branch of b asks for what the instruction before it computes, and could compare by itself.
+fn joins(f: Func, b: IrBlock) -> bool {
+    let d = b.ins[len(b.ins) - 2]
+    return d.dst == b.ins[-1].a and (d.op == "set" or d.op == "fset" or (d.op == "mov" and f.cls[d.a] == 0))
+}
+
+# join_test: it does so, if that is what it is about. Nobody else may read the answer.
+fn join_test(f: Func, b: IrBlock) {
+    if not joins(f, b) { return }
+    let br = b.ins.pop()
+    let n = copy_ins(b.ins.pop())
+    let mov = n.op == "mov"
+    n.op = if n.op == "fset" { "fbr" } else { "br" }
+    n.dst = -1
+    n.t = if br.cond == 1 { br.t } else { br.e }
+    n.e = if br.cond == 1 { br.e } else { br.t }
+    if mov {
+        n.cond = 1
+        n.imm = 0
+        n.hdr = false
+    }
+    b.ins.append(n)
+}
+
+# tidy_tests: `if a and b` stores each answer as 0 or 1, and a block of its own asks for it. Who jumps there from a branch on the same
+# register knows the answer, and who jumps there at all can ask by itself; then the comparison before the branch becomes the branch.
+# Gives how often each register is read then. Each round takes the last test of a row, and looks at the whole function: 16 are enough.
+fn tidy_tests(f: Func) -> [int] {
+    let some = true
+    let uses: [int] = []
+    for round in range(16) {
+        if not some { break }
+        some = false
+        let test = [-1] * len(f.blocks)  # by block: the register, if it does nothing but ask for it
+        for b in f.blocks {
+            if len(b.ins) == 1 and asks(b.ins[0]) {
+                test[b.id] = b.ins[0].a
+                some = true
+            }
+        }
+        if not some { break }
+        let to = (id: int, r: int, yes: bool) => {  # where a jump to this block ends when r is known
+            let x = id
+            for step in range(8) {
+                if test[x] != r { break }
+                let i = f.blocks[x].ins[0]
+                x = if (i.cond == 1) == yes { i.t } else { i.e }
+            }
+            return x
+        }
+        for b in f.blocks {
+            let last = b.ins[-1]
+            if last.op == "jmp" and test[last.t] >= 0 and last.t != b.id {
+                last = copy_ins(f.blocks[last.t].ins[0])
+                b.ins[len(b.ins) - 1] = last
+            }
+            if len(b.ins) > 1 and asks(last) {
+                last.t = to(last.t, last.a, last.cond == 1)
+                last.e = to(last.e, last.a, last.cond == 0)
+            }
+        }
+        tidy_blocks(f, false)
+        uses = count_uses(f)  # but for branches right behind the instruction that computes it
+        let ends: [IrBlock] = []
+        for b in f.blocks {
+            let n = len(b.ins)
+            if n < 2 or not asks(b.ins[n - 1]) { continue }
+            if not joins(f, b) { continue }
+            uses[b.ins[n - 1].a] -= 1
+            ends.append(b)
+        }
+        let still: [int] = []
+        some = false
+        for b in ends {
+            let br = b.ins[-1]
+            if uses[br.a] != 0 {
+                still.append(br.a)
+                continue
+            }
+            join_test(f, b)
+            if len(b.ins) == 1 and asks(b.ins[0]) { some = true }  # now this block only asks, too
+        }
+        for r in still {
+            uses[r] += 1
+        }
+    }
+    return if len(uses) == 0 { count_uses(f) } else { uses }
+}
+
+# What tidy_values does with an instruction: below 10 the operands can change places, below 40 it only computes; then loads, checks, what
+# changes memory, calls.
+let value_ops = {"add": 1, "mul": 2, "and": 3, "or": 4, "xor": 5, "fadd": 6, "fmul": 7, "sub": 10, "shl": 11, "shr": 12, "sar": 13, "sdiv": 14,
+    "neg": 15, "not": 16, "min": 17, "max": 18, "set": 19, "fset": 20, "fsub": 21, "fdiv": 22, "fmin": 23, "fmax": 24, "fneg": 25, "fabs": 26,
+    "fsqrt": 27, "ffloor": 28, "fceil": 29, "itof": 30, "ftoi": 31, "fbits": 32, "bitsf": 33, "load": 40, "loadg": 41, "addv": 50, "mulv": 51, "subv": 52,
+    "negv": 53, "bound": 54, "store": 60, "storeg": 61, "call": 70, "callr": 70}
+
+struct Values {  # what is known, one entry for each instruction that was kept
+    ins: [Ins] = []
+    block: [int] = []
+    a: [int] = []  # which value its operands had
+    b: [int] = []
+    epoch: [int] = []
+    time: [int] = []
+}
+
+# tidy_values: an instruction that computes or loads what another one before it did is dropped, and its readers read the other one. Before it: in
+# its block, or in the blocks that lead to it alone. A load holds until something is stored (a header word: also then), and nothing holds over a
+# call, so that no value needs a better register than before. What checks is only dropped behind the same check in its own block. Then what
+# nobody reads goes.
+fn tidy_values(f: Func, defs: [int], uses: [int]) {
+    let nr = len(f.cls)
+    let nb = len(f.blocks)
+    let from = [0] * nb
+    let parent = [-1] * nb
+    from[0] = 2
+    for b in f.blocks {
+        let last = b.ins[-1]
+        for s in [last.t, last.e] {
+            if s != -1 {
+                from[s] += 1
+                parent[s] = b.id
+            }
+        }
+    }
+    let known = Values()
+    let place: {int: int} = {}  # by a number made of everything that must be the same: the entry in known
+    let last = [0] * nr  # when the register was computed
+    let repl = [-1] * nr
+    let mem_end = [0] * nb
+    let call_end = [0] * nb
+    let begin = [0] * nb  # when the block began, and when the last call before it was
+    let call_begin = [0] * nb
+    let dead = false
+    let now = -1
+    for bi, b in enumerate(f.blocks) {
+        now += 1
+        let start = now
+        let mem = now  # since when nothing was stored
+        let call = now  # since when nothing was called
+        if from[bi] != 1 or parent[bi] >= bi { parent[bi] = -1 }
+        if parent[bi] >= 0 {
+            mem = mem_end[parent[bi]]
+            call = call_end[parent[bi]]
+        }
+        begin[bi] = start
+        call_begin[bi] = call
+        for at, i in enumerate(b.ins) {
+            now += 1
+            if i.a >= 0 and repl[i.a] >= 0 { i.a = repl[i.a] }
+            if i.b >= 0 and repl[i.b] >= 0 { i.b = repl[i.b] }
+            let op = value_ops.get(i.op, 0)
+            if op >= 60 {
+                mem = now
+                if op == 70 { call = now }
+            } elif op > 0 {
+                let a = i.a
+                let y = i.b
+                if op < 10 or op == 50 or op == 51 {
+                    if y >= 0 and y < a { a, y = y, a }
+                }
+                # which value: a register that is computed once is its own number, one that changes has another number after each change
+                if a >= 0 and defs[a] != 1 { a = nr + max(last[a], start) * nr + a }
+                if y >= 0 and defs[y] != 1 { y = nr + max(last[y], start) * nr + y }
+                let epoch = if op >= 50 { max(start, call) } elif op >= 40 and not i.hdr { mem } else { call }
+                let key = (a + 1) * 1048583 + (y + 1) * 4099 + (i.imm & 0xffffff) * 512 + i.cond * 64 + op + epoch * 100003
+                let k = place.get(key, -1)
+                let same = false
+                if k >= 0 {
+                    let o = known.ins[k]
+                    if o.op == i.op and known.a[k] == a and known.b[k] == y and known.epoch[k] == epoch and o.imm == i.imm and o.cond == i.cond and o.size == i.size and o.hdr == i.hdr and o.sym == i.sym {
+                        same = (a >= nr or a < 0 or last[a] < known.time[k]) and (y >= nr or y < 0 or last[y] < known.time[k])
+                        if i.dst >= 0 and same { same = f.cls[o.dst] == f.cls[i.dst] }
+                        let x = bi
+                        let steps = 0
+                        while same and x != known.block[k] {
+                            x = parent[x]
+                            steps += 1
+                            if x < 0 or steps > 64 { same = false }
+                        }
+                    }
+                }
+                if same {
+                    let o = known.ins[k]
+                    if i.dst < 0 or defs[i.dst] == 1 {
+                        if i.a >= 0 { uses[i.a] -= 1 }
+                        if i.b >= 0 { uses[i.b] -= 1 }
+                        if i.dst >= 0 {
+                            repl[i.dst] = o.dst
+                            uses[o.dst] += uses[i.dst]
+                            uses[i.dst] = 0
+                            defs[i.dst] = 0
+                        }
+                        b.ins[at] = new_ins("nop")
+                        dead = true
+                        continue
+                    }
+                    if op == 40 or op == 41 {
+                        if i.a >= 0 { uses[i.a] -= 1 }
+                        if i.b >= 0 { uses[i.b] -= 1 }
+                        uses[o.dst] += 1
+                        b.ins[at] = Ins("mov", i.dst, o.dst, line=i.line, file=i.file)
+                    }
+                } elif i.dst < 0 or defs[i.dst] == 1 {
+                    place[key] = len(known.ins)
+                    known.ins.append(i)
+                    known.block.append(bi)
+                    known.a.append(a)
+                    known.b.append(y)
+                    known.epoch.append(epoch)
+                    known.time.append(now)
+                    if op < 50 and uses[i.dst] == 0 { dead = true }
+                }
+            }
+            if i.dst >= 0 { last[i.dst] = now }
+        }
+        mem_end[bi] = mem
+        call_end[bi] = call
+    }
+    if not dead { return }
+    # What nobody reads goes, unless a call would then find less than before in the registers: the collector looks there for all that the program
+    # still reads, in vain or not.
+    let read = [-1] * nr  # in which block it is read further down
+    for bi in range(nb - 1, -1, -1) {
+        let ins = f.blocks[bi].ins
+        let ends = (x: int, k: int) => {  # x is not read behind instruction k of this block, and there may have been a call since it was computed
+            if x < 0 or read[x] == bi { return false }
+            if defs[x] != 1 { return true }
+            for q in range(k - 1, max(last[x] - begin[bi], 0) - 1, -1) {
+                if value_ops.get(ins[q].op, 0) == 70 { return true }
+            }
+            return last[x] < call_begin[bi]
+        }
+        for k in range(len(ins) - 1, -1, -1) {
+            let i = ins[k]
+            if i.op == "nop" { continue }
+            if i.a >= 0 and repl[i.a] >= 0 { i.a = repl[i.a] }
+            if i.b >= 0 and repl[i.b] >= 0 { i.b = repl[i.b] }
+            if i.dst >= 0 and uses[i.dst] == 0 {
+                let op = value_ops.get(i.op, 0)
+                if (op > 0 and op < 50 or i.op == "const" or i.op == "mov") and not ends(i.a, k) and not ends(i.b, k) {
+                    if i.a >= 0 { uses[i.a] -= 1 }
+                    if i.b >= 0 { uses[i.b] -= 1 }
+                    defs[i.dst] -= 1
+                    ins[k] = new_ins("nop")
+                    continue
+                }
+            }
+            if i.c >= 0 and repl[i.c] >= 0 { i.c = repl[i.c] }
+            if i.dst >= 0 { read[i.dst] = -1 }  # what is read further down is another value
+            if i.a >= 0 { read[i.a] = bi }
+            if i.b >= 0 { read[i.b] = bi }
+            if i.c >= 0 { read[i.c] = bi }
+            for q in range(len(i.args)) {
+                if repl[i.args[q]] >= 0 { i.args[q] = repl[i.args[q]] }
+                read[i.args[q]] = bi
+            }
+        }
+    }
+}
+
+let opposite = [1, 0, 5, 4, 3, 2, 7, 6]  # of each condition
+
+struct Round {  # `while i < n`, or `i <= n`
+    first: int  # its blocks
+    end: int
+    i: int
+    n: int  # or -1: imm
+    imm: int
+    less: bool
+    at: int = -1  # where i changes in the last block, and nowhere else
+}
+
+# round_of reads the branch at the end of b that goes to block `first` as long as i < n.
+fn round_of(b: IrBlock, first: int, end: int) -> Round? {
+    let br = b.ins[-1]
+    if br.op != "br" or br.t == br.e { return none }
+    let cond = if br.t == first { br.cond } else { opposite[br.cond] }
+    if cond == 2 or cond == 3 { return Round(first, end, br.a, br.b, br.imm, cond == 2) }  # lt, le
+    if (cond == 4 or cond == 5) and br.b >= 0 { return Round(first, end, br.b, br.a, 0, cond == 4) }  # gt, ge
+    return none
+}
+
+# tidy_rounds: in loops `while i < n` whose body adds to i at its end and nowhere else, who reads a copy of i reads i. If nothing is called there,
+# a header word that was loaded before the loop is not loaded again, and up to three constants are loaded once, before it. (Index checks: compiler/ir/loops.zepto.)
+fn tidy_rounds(f: Func) {
+    let nb = len(f.blocks)
+    let loops: [(int, int)] = []  # from the first block to the last
+    for k, b in enumerate(f.blocks) {
+        let br = b.ins[-1]
+        if br.op != "br" { continue }
+        if br.t <= k { loops.append((br.t, k)) } elif br.e <= k { loops.append((br.e, k)) }
+    }
+    if len(loops) == 0 { return }
+    let from = [0] * nb
+    let low = [nb] * nb  # the first block that leads there, and the last
+    let high = [-1] * nb
+    for k, b in enumerate(f.blocks) {
+        let last = b.ins[-1]
+        for s in [last.t, last.e] {
+            if s >= 0 {
+                from[s] += 1
+                low[s] = min(low[s], k)
+                high[s] = max(high[s], k)
+            }
+        }
+    }
+    let uses = count_uses(f)
+    let defs = count_defs(f)
+    let quiet: [Round] = []  # the innermost ones that call nothing
+    let made: [{int: bool}] = []  # and the registers that each computes
+    for l in loops {
+        let first, end = l
+        if from[first] != 2 or low[first] >= first or high[first] != end { continue }
+        let r = round_of(f.blocks[end], first, end)
+        let r0 = round_of(f.blocks[low[first]], first, end)
+        if r == none or r0 == none { continue }
+        if r.i != r0.i or r.n != r0.n or r.imm != r0.imm or r.less != r0.less { continue }
+        let good = true
+        let inner = true
+        let size = 0
+        for x in range(first, end + 1) {
+            size += len(f.blocks[x].ins)
+            if x > first {
+                if from[x] == 0 or low[x] < first or high[x] > end { good = false }
+                if high[x] >= x { inner = false }
+            }
+        }
+        if not good or size > 400 { continue }
+        let new: {int: bool} = {}
+        let changes = 0
+        for x in range(first, end + 1) {
+            let ins = f.blocks[x].ins
+            for k, d in enumerate(ins) {
+                if d.dst == r.i {
+                    changes += 1
+                    if x == end { r.at = k }
+                }
+                if d.dst >= 0 { new[d.dst] = true }
+                if (is_call(d.op) or d.op == "frame") and ins[-1].op != "dead" { inner = false }
+            }
+        }
+        if changes != 1 or r.at < 0 or r.n in new { continue }
+        round_copies(f, r, defs, uses)
+        if inner and size <= 80 {
+            quiet.append(r)
+            made.append(new)
+        }
+    }
+    for k, r in enumerate(quiet) {
+        round_headers(f, r, made[k], from, low, defs, uses)
+        round_constants(f, r, f.blocks[low[r.first]], defs, uses)
+        for x in range(r.first, r.end + 1) {
+            f.blocks[x].ins = [i for i in f.blocks[x].ins if i.op != "nop"]
+        }
+    }
+}
+
+# round_copies: `x = i` at the beginning of a round, and all that read x do so before i changes: they read i.
+fn round_copies(f: Func, r: Round, defs: [int], uses: [int]) {
+    let reads = (t: int, to: int) => {  # how often the loop reads t before i changes; if `to` is a register, it reads that one now
+        let n = 0
+        for x in range(r.first, r.end + 1) {
+            for k, i in enumerate(f.blocks[x].ins) {
+                if x == r.end and k > r.at { break }
+                let here = reads_of(i, t)
+                if here == 0 { continue }
+                n += here
+                if to >= 0 {
+                    if i.a == t { i.a = to }
+                    if i.b == t { i.b = to }
+                    if i.c == t { i.c = to }
+                    for q in range(len(i.args)) {
+                        if i.args[q] == t { i.args[q] = to }
+                    }
+                }
+            }
+        }
+        return n
+    }
+    for x in range(r.first, r.end + 1) {
+        for k, m in enumerate(f.blocks[x].ins) {
+            if x == r.end and k >= r.at { break }
+            if m.op != "mov" or m.a != r.i or m.hdr or defs[m.dst] != 1 { continue }
+            if reads(m.dst, -1) != uses[m.dst] { continue }
+            reads(m.dst, r.i)
+            uses[r.i] += uses[m.dst] - 1
+            uses[m.dst] = 0
+            defs[m.dst] = 0
+            f.blocks[x].ins[k] = new_ins("nop")
+        }
+    }
+}
+
+# round_headers: a header word loaded in a loop without calls is still the one that was loaded before the loop.
+fn round_headers(f: Func, r: Round, made: {int: bool}, from: [int], low: [int], defs: [int], uses: [int]) {
+    let same: {int: int} = {}
+    for x in range(r.first, r.end + 1) {
+        for k, h in enumerate(f.blocks[x].ins) {
+            if h.op != "load" or not h.hdr or h.b != -1 or h.a in made or defs[h.dst] != 1 { continue }
+            let old = loaded(f, h, low[r.first], from, low)
+            if old < 0 or old in made { continue }
+            let n = 0
+            for y in range(r.first, r.end + 1) {
+                for i in f.blocks[y].ins {
+                    n += reads_of(i, h.dst)
+                }
+            }
+            if n != uses[h.dst] { continue }
+            same[h.dst] = old
+            f.blocks[x].ins[k] = new_ins("nop")
+        }
+    }
+    if len(same) == 0 { return }
+    for x in range(r.first, r.end + 1) {
+        for i in f.blocks[x].ins {
+            i.a = same.get(i.a, i.a)
+            i.b = same.get(i.b, i.b)
+            i.c = same.get(i.c, i.c)
+            for q in range(len(i.args)) {
+                i.args[q] = same.get(i.args[q], i.args[q])
+            }
+        }
+    }
+}
+
+# round_constants: up to three constants of a loop without calls are loaded once, before it.
+fn round_constants(f: Func, r: Round, head: IrBlock, defs: [int], uses: [int]) {
+    let left = 3
+    for x in range(r.first, r.end + 1) {
+        for k, c in enumerate(f.blocks[x].ins) {
+            if (c.op != "const" and c.op != "fconst") or defs[c.dst] != 1 or left == 0 { continue }
+            let n = 0
+            for y in range(r.first, r.end + 1) {
+                for i in f.blocks[y].ins {
+                    n += reads_of(i, c.dst)
+                }
+            }
+            if n != uses[c.dst] or f.blocks[x].ins[-1].op == "dead" { continue }
+            head.ins.insert(len(head.ins) - 1, copy_ins(c))
+            f.blocks[x].ins[k] = new_ins("nop")
+            left -= 1
+        }
+    }
+}
+
+# loaded is the register that holds the header word h at the end of block x, or -1: it was loaded there, or in the blocks that lead to x alone, and nothing
+# was called since.
+fn loaded(f: Func, h: Ins, x: int, from: [int], low: [int]) -> int {
+    let new: {int: bool} = {}
+    for step in range(6) {
+        let ins = f.blocks[x].ins
+        for k in range(len(ins) - 1, -1, -1) {
+            let i = ins[k]
+            if i.op == "load" and i.hdr and i.b == -1 and i.a == h.a and i.imm == h.imm { return if i.dst in new { -1 } else { i.dst } }
+            if is_call(i.op) or i.dst == h.a { return -1 }
+            if i.dst >= 0 { new[i.dst] = true }
+        }
+        if from[x] != 1 or x == 0 { return -1 }
+        x = low[x]
+    }
+    return -1
+}

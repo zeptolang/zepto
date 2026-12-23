@@ -1,0 +1,199 @@
+# A Zepto compiler front end written in Zepto: lexer, parser, formatter and type checker.
+# self tokens FILE: the tokens and comments
+# self ast FILE: the syntax tree
+# self fmt FILE: the file in the standard style
+# self check [--json] PATH: the errors that `zepto check [--json] PATH` prints, with its answers to bad command lines (PATH is a file or a folder), on stderr; exit code 1 if there are any,
+# 3 if the file uses something this checker does not handle yet
+
+fn usage() {
+    eprint("usage: self tokens|ast|fmt FILE, self typed PATH, or self check [--json] PATH")
+    exit(2)
+}
+
+# zepto_usage is the usage of Zepto 0.2.6, which `self check` answers like.
+let zepto_usage = """usage:
+  zepto build PATH [-o PROGRAM]   compile to a native program
+  zepto run PATH [ARGS]           compile and run
+  zepto check PATH                only report errors
+  zepto check --json PATH         report them as one JSON list: file (from the folder of the program), line, col,
+                                  severity, message, help, and where the repair is certain fix: text goes in place
+                                  of what stands from line:col up to end_line:end_col
+  zepto test [PATH] [FILTER]      run the tests of the program whose name contains FILTER
+  zepto fmt PATH ...              rewrite files in the standard style
+  zepto fmt --check PATH ...      list files that are not in the standard style
+  zepto backup DATA DEST          copy the data folder of a service, also while it runs
+  zepto repair DATA               copy a damaged data file without the lines that cannot be read
+  zepto version
+PATH is a file FILE.zepto, or a folder: all .zepto files in it and its subfolders are one program.
+"""
+
+# bad_args is a command line that cannot be meant: what is wrong, the usage, and exit code 2.
+fn bad_args(what: str) {
+    eprint(f"zepto: {what}\n\n{zepto_usage}", end="")
+    exit(2)
+}
+
+# fatal stops as the Go compiler does when the program cannot be read.
+fn fatal(what: str) {
+    eprint(f"zepto: {what}")
+    exit(2)
+}
+
+# os_reason is why reading a path failed, as the end of the runtime's message: "no such file or directory".
+fn os_reason(e: str) -> str {
+    return e[e.rfind(": ") + 2:]
+}
+
+# check_command reads `self check ...` as zepto reads `zepto check ...`.
+fn check_command(a: [str]) {
+    if len(a) < 2 {
+        eprint(zepto_usage, end="")
+        exit(2)
+    }
+    let file = ""
+    let as_json = false
+    for x in a[1:] {
+        if x == "--json" {
+            as_json = true
+        } elif x.startswith("-") and x != "-" {
+            bad_args(f"`zepto check` has no option {x}")
+        } elif file == "" {
+            file = x
+        } else {
+            bad_args(f"`zepto check` takes one PATH (a file or a folder), not also {x}")
+        }
+    }
+    if file == "" { bad_args("`zepto check` needs a PATH: a file FILE.zepto or a folder") }
+    exit(check_file(file, as_json))
+}
+
+fn main() {
+    let a = args()
+    if len(a) > 0 and a[0] == "check" { check_command(a) }
+    if len(a) == 2 and a[0] == "typed" {
+        typed_command(a[1])
+        return
+    }
+    if len(a) != 2 { usage() }
+    let cmd = a[0]
+    let src = ""
+    try {
+        src = read_file(a[1])
+    } catch e {
+        fatal(f"open {a[1]}: {os_reason(e)}")
+    }
+    let out: [str] = []
+    try {
+        if cmd == "tokens" {
+            let lx = lex(src, Pos(1, 1))
+            dump_tokens(out, lx.toks, 0)
+            for c in lx.comments {
+                out.append(f"comment {c.tok} {int(c.own_line)} {c.line} {quote(c.text)}\n")
+            }
+        } elif cmd == "ast" {
+            let prog, errs = parse_file(src, 0)
+            dump_program(out, prog)
+            for d in errs {
+                out.append(f"error {d.pos.line}:{d.pos.col} {quote(d.msg)} {quote(d.help)}\n")
+            }
+        } elif cmd == "fmt" {
+            out.append(format_source(src))
+        } else {
+            usage()
+        }
+    } catch e {
+        let d = syntax_error
+        if d == none { fail(e) }
+        out.clear()
+        out.append(f"error {d.pos.line}:{d.pos.col} {quote(d.msg)} {quote(d.help)}\n")
+    }
+    print("".join(out), end="")
+}
+
+# typed_command prints what the checker found in a program (typed.zepto).
+fn typed_command(path: str) {
+    let files, dir = load_files(path)
+    let prog = Program()
+    let src: [str] = []
+    for i, f in enumerate(files) {
+        let one, errs = parse_file(f.text, i)
+        if len(errs) > 0 {
+            print("errors")
+            return
+        }
+        add_program(prog, one)
+        src.append(f.text + "\n")
+    }
+    let c, _ = check_sources(files, dir, (name: str) => "")
+    if c == none or len(c.d.list) > 0 {
+        print("errors")
+        return
+    }
+    print(typed_text(c, files, dir), end="")
+}
+
+# check_file checks a program: one file, or every .zepto file of a folder and its subfolders.
+fn check_file(path: str, as_json: bool) -> int {
+    let files, dir = load_files(path)
+    let d = Diags()
+    try {
+        let hint = if dir { (name: str) => "" } else { elsewhere(path) }
+        let _, found = check_sources(files, dir, hint)
+        d = found
+    } catch e {
+        if unsupported == "" { fail(e) }
+        eprint(f"self: not supported yet: {unsupported}")
+        return 3
+    }
+    if as_json {  # for agents and editors: one list and nothing else
+        print(d.json(files))
+    } else {
+        eprint(d.render(files), end="")
+    }
+    if len(d.list) == 0 { return 0 }
+    return 1
+}
+# load_files reads a program as zepto does: one file, or the .zepto files of a folder and its subfolders.
+fn load_files(path: str) -> ([Source], bool) {
+    let dir = is_dir(path)
+    if not dir and not file_exists(path) {
+        let why = "no such file or directory"
+        try {
+            read_file(path)
+        } catch e {
+            why = os_reason(e)
+        }
+        fatal(f"stat {path}: {why}")
+    }
+    let files: [Source] = []
+    if dir {
+        let root = go_clean(path)
+        let names: [str] = []
+        try {
+            zepto_files(root + "/", "", names, [0])
+        } catch e {
+            fatal(f"open {go_clean(e[:e.rfind(": ")])}: {os_reason(e)}")
+        }
+        if len(names) == 0 { fatal(f"there are no .zepto files in {path}") }
+        for n in sorted(names) {
+            let p = go_clean(path + "/" + n)
+            try {
+                files.append(Source(n, read_file(p)))
+            } catch e {
+                fatal(f"open {p}: {os_reason(e)}")
+            }
+            if "\n" in n or "\r" in n {
+                fatal(f"the file name {go_quote(n)} has a line break in it")
+            }
+        }
+    } else {
+        let n = go_base(path)
+        try {
+            files.append(Source(n, read_file(path)))
+        } catch e {
+            fatal(f"open {path}: {os_reason(e)}")
+        }
+        if "\n" in n or "\r" in n { fatal(f"the file name {go_quote(n)} has a line break in it") }
+    }
+    return (files, dir)
+}

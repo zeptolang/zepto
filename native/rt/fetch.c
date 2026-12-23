@@ -35,7 +35,7 @@ i64 strCmp(Str *a, Str *b);
 Str *rt_errno_text(i64 e);
 extern bool rt_arena_on;
 
-#define LIMIT ((i64)10 << 20)      // of the body (fetchLimit of runtime/web.go)
+#define LIMIT ((i64)10 << 20)      // of the body
 #define HEAD_LIMIT ((i64)10 << 20) // of all header lines, those of 1xx answers included (net/http)
 #define MAX_HEADERS 65536          // distinct header names in one answer
 #define SECOND ((i64)1000000000)

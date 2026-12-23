@@ -1,4 +1,4 @@
-"""sorting.py ZC RT [LISTS] [SEED]: sort, sorted, min and max of texts and of pairs with a text against Python's (by bytes).
+"""sorting.py ZC RT [LISTS] [SEED]: sort, sorted, min and max of texts, of pairs with a text and of keys with several fields against Python's (by bytes).
 The texts share prefixes of all lengths, have equal beginnings and contain bytes above 127. Prints SORTING OK or the first difference."""
 import os, random, subprocess, sys, tempfile
 SRC = """struct Row { name: str, n: int, at: int }
@@ -19,6 +19,9 @@ fn main() {
         print(",".join([str(r.at) for r in sorted(rows, key=(r) => (r.n, r.name), reverse=true)]))
         print(",".join([f"{a}{b}" for a, b in sorted(pairs)]))
         print(",".join([f"{a}{b}" for a, b in sorted(pairs, reverse=true)]))
+        print(",".join([str(r.at) for r in sorted(rows, key=(r) => (r.name, -r.n, r.at))]))
+        print(",".join([str(r.at) for r in sorted(rows, key=(r) => (-r.n, r.name, r.at % 3 == 0, float(r.at) / 2.0), reverse=true)]))
+        print(",".join([str(r.at) for r in sorted(rows, key=(r) => float(r.n) - 1.5)]))
         words.sort()
         print(",".join(words))
         print(min(words) + "," + max(words))
@@ -40,7 +43,8 @@ def want(ws):
     b = [w.encode() for w in ws]; j = lambda xs: b','.join(xs); at = lambda xs: j([str(i).encode() for i in xs]); r = range(len(b))
     name, two = (lambda i: b[i]), (lambda i: (len(b[i]) % 3, b[i])); p = lambda xs: j([str(a).encode() + c for a, c in xs]); q = [two(i) for i in r]
     return [j(sorted(b)), j(sorted(b, reverse=True)), at(sorted(r, key=name)), at(sorted(r, key=name, reverse=True)), at(sorted(r, key=two)),
-            at(sorted(r, key=two, reverse=True)), p(sorted(q)), p(sorted(q, reverse=True)), j(sorted(b)), min(b) + b',' + max(b)]
+            at(sorted(r, key=two, reverse=True)), p(sorted(q)), p(sorted(q, reverse=True)), at(sorted(r, key=lambda i: (b[i], -(len(b[i]) % 3), i))),
+            at(sorted(r, key=lambda i: (-(len(b[i]) % 3), b[i], i % 3 == 0, i / 2), reverse=True)), at(sorted(r, key=lambda i: len(b[i]) % 3)), j(sorted(b)), min(b) + b',' + max(b)]
 with tempfile.TemporaryDirectory() as t:
     with open(t + '/p.zepto', 'w') as f: f.write(SRC)
     subprocess.run([zc, 'build', t + '/p.zepto', '-o', t + '/p', '--rt', rt], check=True)

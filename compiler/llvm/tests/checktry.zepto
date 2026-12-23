@@ -1,0 +1,827 @@
+# Is what compiler/llvm/llcheck.zepto says true? Makes random functions of the representation, with try, loops, lists that only
+# registers hold or that lie in the frame, and errors at any place, runs them step by step and compares every fact with the values
+# that are there. In some the tries are used wrongly: then ll_tries has to say so, or nothing may be wrong when they run.
+# checktry.sh builds it together with the compiler.   usage: checktry FIRST_SEED HOW_MANY
+
+struct Rnd {
+    s: int
+
+    fn next(self, n: int) -> int {
+        self.s = (self.s % 2147483648 * 1103515245 + 12345) % 2147483648
+        return self.s // 65536 % n
+    }
+}
+
+struct Obj {
+    len: int
+    data: int
+    text: bool
+    open: bool  # others than registers hold it, so every call may change it
+    place: int = -1  # the word of the frame where it lies
+}
+
+# The registers: 0 to 2 numbers, 3 to 5 lists, 6 and 7 texts, 8 and 9 data pointers, 10 the address of the word 99 of the
+# frame (99 to 101 are written), and behind them those of the tries. So few that the same ones come again and again.
+let REGS = 11
+let WORDS = 1000000000  # the address of the frame
+
+struct Maker {
+    rnd: Rnd
+    f: Func
+    loops: [(int, int)] = []  # the block behind each loop, and how many tries were open before it
+    tries: [int] = []  # their words
+    left: int = 40
+    odd: bool = false  # with tries of another shape
+    share: bool = false
+    places: bool = false  # with lists in the frame, and tries that may lie on them
+    reuse: bool = false  # the frame of a try that has ended is used by the next one
+    twice: bool = false  # both ways behind rt_try_enter may lead to one block
+    broken: bool = false  # a rt_try_leave is missing, or leaves another try
+    free: [int] = []
+    shared: [Ins] = []  # branches to one block at the end, where there is only an error
+
+    fn emit(self, i: Ins) { self.f.blocks[-1].ins.append(i) }
+
+    fn block(self) -> int {
+        self.f.blocks.append(IrBlock(len(self.f.blocks)))
+        return len(self.f.blocks) - 1
+    }
+
+    fn number(self) -> int { return self.rnd.next(3) }
+
+    fn list(self) -> int { return 3 + self.rnd.next(3) }
+
+    fn text(self) -> int { return 6 + self.rnd.next(2) }
+
+    fn data(self) -> int { return 8 + self.rnd.next(2) }
+
+    fn reg(self) -> int {
+        self.f.cls.append(0)
+        return len(self.f.cls) - 1
+    }
+
+    fn simple(self) {
+        let k = self.rnd.next(27)
+        if k < 2 {
+            self.emit(Ins("const", self.number(), imm=self.rnd.next(3)))
+        } elif k == 2 {
+            self.emit(Ins("mov", self.number(), self.number()))
+        } elif k == 3 {
+            let to = self.list()
+            self.emit(Ins("mov", to, self.list()))
+            if self.rnd.next(3) == 0 { self.emit(Ins("call", to, sym="any_list")) }  # if it fails, both registers still hold the list
+        } elif k == 4 {
+            self.emit(if self.rnd.next(2) == 0 { Ins("mov", self.text(), self.text()) } else { Ins("mov", self.data(), self.data()) })
+        } elif k < 8 {
+            let l = if self.rnd.next(3) == 0 { self.text() } else { self.list() }
+            self.emit(Ins("load", self.number(), l, size=8, hdr=self.rnd.next(2) == 0))
+        } elif k < 11 {
+            let hdr = self.rnd.next(4) > 0
+            if self.rnd.next(3) == 0 {
+                self.emit(Ins("load", self.data(), self.text(), imm=8, size=8, hdr=hdr))
+            } else {
+                self.emit(Ins("load", self.data(), self.list(), imm=16, size=8, hdr=hdr))
+            }
+        } elif k < 13 {
+            self.emit(Ins("call", self.list(), sym="str_split_part", args=[self.text()]))
+        } elif k == 13 {
+            self.emit(Ins("call", self.list(), sym="list_for", args=[self.number()]))
+        } elif k == 14 {
+            self.emit(Ins("call", sym=if self.rnd.next(2) == 0 { "list_more" } else { "list_cut" }, args=[self.list()]))
+        } elif k == 15 {
+            self.emit(match self.rnd.next(4) {
+                0 => Ins("call", sym="list_push", args=[self.list(), self.number()])
+                1 => Ins("call", self.list(), sym="any_list", args=[self.list()])
+                _ => Ins("call", self.list(), sym="any_list", args=[])
+            })
+        } elif k == 16 {
+            self.emit(Ins("call", self.text(), sym="any_text"))
+        } elif k == 17 {
+            self.emit(Ins("callr", self.number(), 10, args=if self.rnd.next(3) > 0 { [self.number()] } else { [self.list()] }))
+        } elif k == 18 {
+            self.emit(Ins("addv", self.number(), self.number(), self.number()))
+        } elif k == 19 {
+            self.emit(Ins("bound", -1, self.number(), self.number()))
+        } elif k == 20 {
+            self.emit(Ins("min", self.number(), self.number(), self.number()))
+        } elif k == 21 or k == 22 {
+            if self.rnd.next(3) > 0 { self.emit(Ins("const", 2, imm=self.rnd.next(4))) }
+            if self.rnd.next(3) > 0 { self.emit(Ins("load", 1, self.list(), size=8, hdr=true)) }
+            self.emit(Ins("call", sym="splitCheck", args=[1, 2]))
+        } elif k == 23 and self.places {
+            let r = self.reg()
+            self.emit(Ins("frame", r, imm=[0, 6, 14, 30][self.rnd.next(4)]))
+            if self.rnd.next(3) == 0 {
+                self.emit(Ins("call", sym="list_drop", args=[r]))
+            } else {
+                let l = self.list()
+                self.emit(Ins("call", l, sym="list_for_at", args=[r, self.number()]))
+                if self.rnd.next(4) == 0 {  # a function gives back its argument, and then the list goes
+                    let l2 = self.list()
+                    self.emit(Ins("call", l2, sym="f_same", args=[l]))
+                    self.emit(Ins("load", self.data(), l2, imm=16, size=8, hdr=true))
+                    self.emit(Ins("load", self.number(), l2, size=8, hdr=true))
+                    self.emit(Ins("call", sym="list_drop", args=[r]))
+                } elif self.rnd.next(3) == 0 {  # it is given away and comes back empty, or its header is read once more
+                    self.emit(if self.rnd.next(2) == 0 { Ins("store", -1, 10, c=l, size=8) } else { Ins("load", self.data(), l, imm=16, size=8, hdr=true) })
+                    self.emit(Ins("load", self.data(), l, imm=16, size=8, hdr=true))
+                    if self.rnd.next(2) == 0 {  # another place, perhaps one that begins in this one or before it
+                        r = self.reg()
+                        self.emit(Ins("frame", r, imm=[0, 6, 14, 30][self.rnd.next(4)]))
+                    }
+                    self.emit(Ins("call", sym="list_drop", args=[r]))
+                }
+            }
+        } elif k == 24 {
+            self.emit(Ins("nop"))
+        } else {
+            self.emit(Ins("store", -1, 10, c=if self.rnd.next(2) == 0 { self.list() } else { self.number() }, imm=8 * self.rnd.next(3), size=8))
+        }
+    }
+
+    # ask ends the block with a branch; the caller sets where it goes.
+    fn ask(self) -> Ins {
+        let i = match self.rnd.next(4) {
+            0 => Ins("br", a=self.number(), imm=self.rnd.next(2), cond=self.rnd.next(6))
+            1 => Ins("br", a=self.list(), cond=self.rnd.next(2))
+            2 => Ins("br", a=self.number(), b=self.number(), cond=2)
+            _ => Ins("br", a=self.number(), b=self.number(), cond=2 + self.rnd.next(5))
+        }
+        self.emit(i)
+        return i
+    }
+
+    fn jump(self) -> Ins {
+        let i = Ins("jmp")
+        self.emit(i)
+        return i
+    }
+
+    fn leave(self, word: int) {
+        if self.broken and self.rnd.next(3) == 0 {
+            if self.rnd.next(2) == 0 or word < 124 { return }
+            word -= 22
+        }
+        let r = self.reg()
+        self.emit(Ins("frame", r, imm=word))
+        self.emit(Ins("call", sym="rt_try_leave", args=[r]))
+    }
+
+    fn open_try(self) {
+        let word = self.f.frame_words
+        if self.reuse and len(self.free) > 0 and self.rnd.next(2) == 0 {
+            word = self.free.pop(self.rnd.next(len(self.free)))
+        } elif self.places and self.rnd.next(9) == 0 and not any([w < 64 for w in self.tries]) and not self.reuse {
+            word = self.rnd.next(20)
+        } else {
+            self.f.frame_words += 22
+        }
+        let at = self.reg()
+        let msg = self.reg()
+        self.emit(Ins("frame", at, imm=word))
+        if self.rnd.next(6) == 0 {
+            let at2 = self.reg()
+            self.emit(Ins("mov", at2, at))
+            at = at2
+        }
+        self.emit(Ins("call", msg, sym="rt_try_enter", args=[at]))
+        if self.rnd.next(6) == 0 { self.emit(Ins("nop")) }
+        if self.twice and self.rnd.next(3) == 0 {  # both ways lead to the same block
+            let i = Ins("br", a=msg, cond=self.rnd.next(2))
+            self.emit(i)
+            i.t = self.block()
+            i.e = i.t
+            self.tries.append(word)
+            self.some()
+            self.tries.pop()
+            self.leave(word)
+            return
+        }
+        if self.odd and self.rnd.next(4) == 0 { self.emit(Ins("const", self.number(), imm=1)) }  # another shape than the usual one
+        let i = Ins("br", a=msg, imm=if self.odd and self.rnd.next(6) == 0 { 1 } else { 0 }, cond=self.rnd.next(2))
+        self.emit(i)
+        if self.share and not self.odd and self.rnd.next(3) == 0 {  # the body is only an error, the same one as elsewhere
+            let caught = self.block()
+            if i.cond == 1 { i.t = caught } else { i.e = caught }
+            self.shared.append(i)
+            if self.reuse { self.free.append(word) }
+            self.some()
+            return
+        }
+        let body = self.block()
+        self.tries.append(word)
+        self.some()
+        self.tries.pop()
+        self.leave(word)
+        if self.reuse { self.free.append(word) }
+        let a = self.jump()
+        let caught = self.block()
+        self.some()
+        let b = self.jump()
+        i.t = if i.cond == 1 { caught } else { body }
+        i.e = if i.cond == 1 { body } else { caught }
+        a.t = self.block()
+        b.t = a.t
+    }
+
+    fn open_loop(self) {
+        let a = self.jump()
+        let after: [Ins] = []
+        let head = self.block()
+        a.t = head
+        let i = self.ask()
+        i.t = self.block()
+        self.loops.append((len(self.breaks), len(self.tries)))
+        self.some()
+        self.loops.pop()
+        self.jump().t = head
+        i.e = self.block()
+        for b in self.breaks { if b.t == -2 - len(self.loops) { b.t = i.e } }
+    }
+
+    breaks: [Ins] = []
+
+    fn some(self) {
+        for _ in range(1 + self.rnd.next(6)) {
+            self.left -= 1
+            let k = if self.left < 0 { 0 } else { self.rnd.next(13) }
+            if k < 7 {
+                self.simple()
+            } elif k == 7 {
+                let i = self.ask()
+                i.t = self.block()
+                self.some()
+                let a = self.jump()
+                i.e = self.block()
+                self.some()
+                let b = self.jump()
+                a.t = self.block()
+                b.t = a.t
+            } elif k == 8 {
+                self.open_loop()
+            } elif k == 10 {
+                let i = self.ask()
+                if self.share and self.rnd.next(2) == 0 {
+                    self.shared.append(i)
+                    i.e = self.block()
+                    continue
+                }
+                i.t = self.block()
+                self.emit(Ins("call", sym="fail", args=if self.rnd.next(2) == 0 { [] } else { [self.list()] }))
+                self.emit(Ins("dead"))
+                i.e = self.block()
+            } elif k == 9 and len(self.loops) > 0 {
+                let i = self.ask()
+                i.t = self.block()
+                let depth = self.loops[-1].1
+                if len(self.tries) > depth { self.leave(self.tries[depth]) }
+                let b = self.jump()
+                b.t = -2 - (len(self.loops) - 1)
+                self.breaks.append(b)
+                i.e = self.block()
+            } else {
+                self.open_try()
+            }
+        }
+    }
+}
+
+struct Machine {
+    rnd: Rnd
+    f: Func
+    c: LLCheck
+    v: [int]
+    set_: [bool]
+    objs: [Obj] = []
+    tries: [(int, int, int)] = []  # word, block and place of rt_try_enter
+    data: int = 5000000
+    prev: {int: [(int, int, int)]} = {}  # what was open when the try with this word was opened
+    proper: bool = true  # ll_tries has nothing to say
+    caught: int = 0
+    facts: int = 0
+
+    fn new_data(self) -> int {
+        self.data += 8
+        return self.data
+    }
+
+    fn obj(self, len_: int, text: bool, open: bool) -> int {
+        self.objs.append(Obj(len_, self.new_data(), text, open))
+        return len(self.objs) * 4096
+    }
+
+    fn at(self, v: int) -> Obj { return self.objs[v // 4096 - 1] }
+
+    fn change(self, o: Obj) {
+        o.len = self.rnd.next(4)
+        o.data = self.new_data()
+    }
+
+    fn word(self, v: int, off: int) -> int {
+        let o = self.at(v)
+        return if off == 0 { o.len } else { o.data }
+    }
+
+    # usual is whether the block of an open try has the shape that LLFacts.opens wants.
+    fn usual(self, t: (int, int, int)) -> bool {
+        let ins = self.f.blocks[t.1].ins
+        let k = t.2 + 1
+        while ins[k].op == "nop" { k += 1 }
+        return ins[k].op == "br" and ins[k].t != ins[k].e and ins[k].imm == 0
+    }
+
+    fn written(self, w: int, size: int) {
+        for o in self.objs {
+            if o.place >= 0 and w < o.place + 12 and w + size > o.place {
+                o.open = true
+                o.place = -1
+                self.change(o)
+            }
+        }
+    }
+
+    # wrong is the first fact of s that is not true, or "".
+    fn wrong(self, s: LLFacts) -> str {
+        for r in range(len(s.done)) {
+            if s.done[r] and not self.set_[r] { return f"register {r} is not assigned" }
+        }
+        let open = [t.0 for t in self.tries if self.usual(t)]
+        let said = [t.0 for t in s.tries]
+        # In a block that is reached from inside and from outside of a try it counts as open; that only costs knowledge.
+        if (if self.f.where_name == "loose" { any([t not in said for t in open]) } else { open != said }) { return f"the tries {open} are open, not {said}" }
+        for f in s.facts {
+            self.facts += 1
+            let a = if f.1 >= 0 { self.v[f.1] } else { 0 }
+            let b = if f.2 >= 0 { self.v[f.2] } else { 0 }
+            let ok = if f.0 == llf_e { a == b
+            } elif f.0 == llf_h or f.0 == llf_hl { b != 0 and a == self.word(b, f.3)
+            } elif f.0 == llf_b { b != 0 and a >= 0 and a < self.at(b).len
+            } elif f.0 == llf_s { b != 0 and a < self.at(b).len
+            } elif f.0 == llf_u { b != 0 and a <= self.at(b).len
+            } elif f.0 == llf_n { a != 0
+            } elif f.0 == llf_c { a == f.3
+            } elif f.0 == llf_p { a == 0 or not self.at(a).open
+            } elif f.0 == llf_m { a == 0 or self.at(a).len > 0
+            } elif f.0 == llf_f { a == WORDS + 8 * f.3
+            } elif f.0 == llf_l { b != 0 and self.at(b).len == f.3
+            } else { true }  # T, V and I are about enums, which there are none of here
+            if not ok { return f"{chr(f.0)} {f.1} {f.2} {f.3}: {a}, {b}" }
+        }
+        return ""
+    }
+
+    # call does what a function may do with what it gets; true if it fails.
+    fn call(self, i: Ins) -> bool {
+        if i.sym == "list_drop" {
+            self.written((self.v[i.args[0]] - WORDS) // 8, 12)
+            return false
+        }
+        let keeps = i.sym == "list_more" or i.sym == "list_cut"
+        if i.sym == "splitCheck" { return self.v[i.args[0]] != self.v[i.args[1]] or self.rnd.next(20) == 0 }
+        if i.sym == "list_for_at" and self.rnd.next(4) > 0 { self.written((self.v[i.args[0]] - WORDS) // 8, 12) }
+        for r in i.args {
+            if r >= 3 and r <= 5 and self.v[r] != 0 and not keeps { self.at(self.v[r]).open = true }
+        }
+        let fails = i.sym == "fail" or self.rnd.next(6) == 0
+        if keeps {
+            if self.v[i.args[0]] != 0 { self.change(self.at(self.v[i.args[0]])) }
+            return fails
+        }
+        for o in self.objs {
+            if o.open and not o.text and self.rnd.next(2) == 0 { self.change(o) }
+        }
+        if fails or i.dst == -1 { return fails }
+        if i.sym == "list_for_at" {
+            let w = (self.v[i.args[0]] - WORDS) // 8
+            self.written(w, 12)
+            self.v[i.dst] = self.obj(self.rnd.next(4), false, false)
+            self.objs[-1].place = w
+            self.set_[i.dst] = true
+            return false
+        }
+        self.v[i.dst] = if i.sym == "str_split_part" {
+            if self.rnd.next(4) == 0 { 0 } else { self.obj(1 + self.rnd.next(3), false, false) }
+        } elif i.sym == "list_for" {
+            if self.rnd.next(4) == 0 { 0 } else { self.obj(self.rnd.next(4), false, false) }
+        } elif i.sym == "f_same" {
+            self.v[i.args[0]]
+        } elif i.sym == "any_place" {
+            WORDS
+        } elif i.sym == "any_text" {
+            self.obj(self.rnd.next(4), true, true)
+        } elif i.sym == "any_list" {
+            let open = [n for n, o in enumerate(self.objs) if o.open and not o.text]
+            if self.rnd.next(6) == 0 { 0
+            } elif len(open) == 0 or self.rnd.next(2) == 0 { self.obj(self.rnd.next(4), false, true)
+            } else { (open[self.rnd.next(len(open))] + 1) * 4096 }
+        } else {
+            self.rnd.next(4)
+        }
+        self.set_[i.dst] = true
+        return false
+    }
+
+    # run goes at most `steps` steps; "" if every fact was true.
+    fn run(self, steps: int) -> str {
+        let b = 0
+        let k = 0
+        let s = self.c.at_start(0)
+        for _ in range(steps) {
+            if k == 0 {
+                if not self.c.reached(b) { return f"b{b}: it says that no way leads here" }
+                s = self.c.at_start(b)
+            }
+            let i = self.f.blocks[b].ins[k]
+            let j = k
+            while j > 0 and self.f.blocks[b].ins[j - 1].op == "nop" { j -= 1 }
+            if j == 0 or self.f.blocks[b].ins[j - 1].sym != "rt_try_enter" {  # there the branch comes, and only then is it open
+                let bad = self.wrong(s)
+                if bad != "" { return f"b{b} i{k}: {bad}" }
+            }
+            for r in ins_uses(i) { if not self.set_[r] { return "" } }  # the compiler writes no such program
+            if i.op == "ret" { return if self.proper and len(self.tries) > 0 { "a try is open at the end" } else { "" } }
+            if i.op == "nop" {
+                s.step(i)
+                k += 1
+                continue
+            }
+            if i.op == "jmp" {
+                b = i.t
+                k = 0
+                continue
+            }
+            if i.op == "br" {
+                let x = self.v[i.a]
+                let y = if i.b == -1 { i.imm } else { self.v[i.b] }
+                let yes = if i.cond == 0 { x == y } elif i.cond == 1 { x != y } elif i.cond == 2 { x < y } elif i.cond == 3 { x <= y
+                } elif i.cond == 4 { x > y } elif i.cond == 5 { x >= y } else { x >= 0 and x < y or x >= 0 and y < 0 }
+                b = if yes { i.t } else { i.e }
+                k = 0
+                continue
+            }
+            let fails = false
+            if i.op == "const" or i.op == "frame" {
+                self.v[i.dst] = if i.op == "const" { i.imm } else { WORDS + 8 * i.imm }
+            } elif i.op == "mov" {
+                self.v[i.dst] = self.v[i.a]
+            } elif i.op == "min" {
+                self.v[i.dst] = min(self.v[i.a], self.v[i.b])
+            } elif i.op == "load" {
+                if self.v[i.a] == 0 { return "" }  # nor this
+                self.v[i.dst] = self.word(self.v[i.a], i.imm)
+            } elif i.op == "store" {
+                if i.c >= 3 and self.v[i.c] != 0 { self.at(self.v[i.c]).open = true }
+            } elif i.op == "bound" {
+                fails = self.v[i.a] < 0 or self.v[i.a] >= self.v[i.b]
+            } elif i.op == "addv" {
+                fails = self.rnd.next(4) == 0
+                if not fails { self.v[i.dst] = (self.v[i.a] + self.v[i.b]) % 5 }
+            } elif i.sym == "rt_try_enter" {
+                let w = (self.v[i.args[0]] - WORDS) // 8
+                if self.proper {
+                    if any([t.0 == w for t in self.tries]) { return f"b{b} i{k}: the try is open" }
+                    if any([o.place >= 0 and w < o.place + 12 and w + 22 > o.place for o in self.objs]) { return f"b{b} i{k}: the frame of the try lies on a list" }
+                }
+                self.written(w, 22)
+                self.prev[w] = self.tries.copy()
+                self.tries.append((w, b, k))
+                self.v[i.dst] = 0
+            } elif i.sym == "rt_try_leave" {
+                let word = (self.v[i.args[0]] - WORDS) // 8
+                if not any([t.0 == word for t in self.tries]) { return if self.proper { f"b{b} i{k}: the try is not open" } else { "" } }
+                self.tries = self.prev[word].copy()
+            } else {
+                if (i.sym == "list_more" or i.sym == "list_cut") and self.v[i.args[0]] == 0 { return "" }
+                fails = self.call(i)
+            }
+            if fails {
+                if len(self.tries) == 0 { return "" }
+                let t = self.tries.pop()
+                let mine = [n for n, x in enumerate(s.tries) if x.0 == t.0 and x.2 == self.f.blocks[t.1].ins[t.2].dst]
+                if self.usual(t) and len(mine) == 0 { return f"b{b} i{k}: the catch of b{t.1} does not hear of the error" }
+                let caught = if self.usual(t) { s.caught(mine[0], i) } else { s }
+                let from_ = f"b{b} i{k}"
+                b = t.1
+                k = t.2
+                self.caught += 1
+                let e = self.f.blocks[b].ins[k]
+                self.v[e.dst] = 8192 * 4096  # the message
+                if self.usual(t) {
+                    let bad = self.wrong(caught)
+                    if bad == "" and (llf_n, e.dst, -1, 0) not in caught.facts { bad = "nothing says that there is a message" }
+                    if bad != "" { return f"in the catch of b{b}, after the error in {from_}: {bad}" }
+                }
+                s = self.c.at_start(b)
+                for x in self.f.blocks[b].ins[:k + 1] { s.step(x) }
+                k += 1
+                continue
+            }
+            if i.dst != -1 { self.set_[i.dst] = true }
+            s.step(i)
+            k += 1
+        }
+        return ""
+    }
+}
+
+# Functions that are written out, because random ones seldom have these shapes. The registers are those of Maker, from 11 on free.
+#   maybe R: a function that may fail, and may give R any number; enter A M: a try with its frame at A and its message in M
+let FIXED = [
+    ("two names for one list; a call that fails would have given the second one another list", true, """
+b0: const 0 2 / own 3 0 / frame 11 102 / enter 11 12 / br 12 1 2 1
+b1: mov 4 3 / new 4 / leave 11 / ret
+b2: give 4 / ret"""),
+    ("one block is reached from outside of a try and then from inside, with nothing else that is new", true, """
+b0: const 0 2 / frame 10 99 / maybe 1 / br 1 0 5 1
+b1: frame 11 102 / enter 11 12 / br 12 1 4 2
+b2: maybe 1 / br 1 0 5 3
+b3: leave 11 / ret
+b4: ret
+b5: const 0 1 / fail"""),
+    ("a sum that fails, not a call", true, """
+b0: const 0 2 / const 1 1 / frame 10 99 / frame 11 102 / enter 11 12 / br 12 1 2 1
+b1: const 0 1 / addv 2 1 1 / const 0 2 / maybe 1 / leave 11 / ret
+b2: ret"""),
+    ("one block raises the errors of two tries, and is first seen from the inner one", true, """
+b0: const 0 2 / frame 10 99 / frame 11 102 / enter 11 12 / br 12 1 6 1
+b1: maybe 1 / br 1 0 8 2
+b2: frame 13 124 / enter 13 14 / br 14 1 7 3
+b3: maybe 1 / br 1 0 5 4
+b4: leave 11 / ret
+b5: const 0 1 / fail
+b6: ret
+b7: leave 11 / ret
+b8: jmp 9
+b9: jmp 10
+b10: jmp 11
+b11: jmp 5"""),
+    ("both ways lead to one block", false, """
+b0: const 0 2 / frame 10 99 / frame 11 102 / enter 11 12 / br 12 1 1 1
+b1: const 0 1 / maybe 1 / fail"""),
+    ("the outer try is left before the inner one", false, """
+b0: const 0 2 / frame 10 99 / frame 11 102 / enter 11 12 / br 12 1 4 1
+b1: frame 13 124 / enter 13 14 / br 14 1 3 2
+b2: leave 11 / leave 13 / const 0 1 / maybe 1 / ret
+b3: leave 11 / ret
+b4: ret"""),
+    ("a try is open at the end", false, """
+b0: const 0 2 / frame 10 99 / frame 11 102 / enter 11 12 / br 12 1 2 1
+b1: maybe 1 / ret
+b2: ret"""),
+    ("a try is opened again in itself", false, """
+b0: const 0 2 / frame 10 99 / frame 11 102 / enter 11 12 / br 12 1 4 1
+b1: enter 11 13 / br 13 1 3 2
+b2: maybe 1 / leave 11 / ret
+b3: leave 11 / ret
+b4: ret"""),
+    ("a list lies in the last words of the frame of a try", false, """
+b0: const 0 2 / frame 10 99 / frame 14 120 / own_at 3 14 0 / load 9 3 16 / frame 11 102 / enter 11 12 / br 12 1 2 1
+b1: maybe 1 / leave 11 / ret
+b2: ret"""),
+    ("a list begins before the frame of a try and runs into it", false, """
+b0: const 0 2 / frame 10 99 / frame 14 96 / own_at 3 14 0 / frame 11 102 / enter 11 12 / br 12 1 2 1
+b1: maybe 1 / leave 11 / ret
+b2: ret"""),
+    ("a list begins at the last word of the frame of a try", false, """
+b0: const 0 2 / frame 10 99 / frame 14 123 / own_at 3 14 0 / frame 11 102 / enter 11 12 / br 12 1 2 1
+b1: maybe 1 / leave 11 / ret
+b2: ret"""),
+    ("a word in the frame of a try is read, from an address before it", false, """
+b0: const 0 2 / frame 10 99 / frame 11 102 / enter 11 12 / br 12 1 2 1
+b1: load 0 10 40 / maybe 1 / leave 11 / ret
+b2: ret"""),
+    ("two tries lie on each other", false, """
+b0: const 0 2 / frame 10 99 / frame 11 102 / enter 11 12 / br 12 1 4 1
+b1: frame 13 112 / enter 13 14 / br 14 1 3 2
+b2: maybe 1 / leave 13 / leave 11 / ret
+b3: leave 11 / ret
+b4: ret"""),
+    ("the frame of a try goes beyond that of the function", false, """
+b0: const 0 2 / frame 10 99 / frame 11 149 / enter 11 12 / br 12 1 2 1
+b1: maybe 1 / leave 11 / ret
+b2: ret"""),
+    ("the frame of a try begins before that of the function", false, """
+b0: const 0 2 / frame 10 99 / frame 11 -3 / enter 11 12 / br 12 1 2 1
+b1: maybe 1 / leave 11 / ret
+b2: ret"""),
+    ("a block with different tries open opens one", false, """
+b0: const 0 2 / frame 10 99 / maybe 1 / br 1 0 2 1
+b1: frame 11 102 / enter 11 12 / br 12 1 4 2
+b2: frame 13 124 / enter 13 14 / br 14 1 3 3
+b3: fail
+b4: ret"""),
+    ("a block with different tries open opens one, and nothing else is wrong", false, """
+b0: const 0 2 / frame 10 99 / maybe 1 / br 1 0 2 1
+b1: frame 11 102 / enter 11 12 / br 12 1 5 2
+b2: frame 13 124 / enter 13 14 / br 14 1 3 4
+b3: fail
+b4: fail
+b5: ret"""),
+    ("a block with different tries open leaves one", false, """
+b0: const 0 2 / frame 10 99 / frame 11 102 / enter 11 12 / br 12 1 4 1
+b1: maybe 1 / br 1 0 3 2
+b2: frame 13 124 / enter 13 14 / br 14 1 5 3
+b3: leave 11 / fail
+b4: ret
+b5: leave 11 / ret"""),
+    ("a block with different tries open ends the function", false, """
+b0: const 0 2 / frame 10 99 / maybe 1 / br 1 0 2 1
+b1: frame 11 102 / enter 11 12 / br 12 1 3 2
+b2: ret
+b3: ret"""),
+    ("the same with the ways the other way round", false, """
+b0: const 0 2 / frame 10 99 / maybe 1 / br 1 0 1 2
+b1: frame 11 102 / enter 11 12 / br 12 1 3 2
+b2: ret
+b3: ret"""),
+    ("behind a block with different tries open the function ends", false, """
+b0: const 0 2 / frame 10 99 / maybe 1 / br 1 0 2 1
+b1: frame 11 102 / enter 11 12 / br 12 1 4 2
+b2: jmp 3
+b3: ret
+b4: ret"""),
+    ("the same with the ways the other way round", false, """
+b0: const 0 2 / frame 10 99 / maybe 1 / br 1 0 1 2
+b1: frame 11 102 / enter 11 12 / br 12 1 4 2
+b2: jmp 3
+b3: ret
+b4: ret"""),
+    ("nobody knows which try is opened", false, """
+b0: const 0 2 / frame 10 99 / frame 11 102 / maybe 1 / br 1 0 2 1
+b1: frame 11 124 / jmp 2
+b2: enter 11 12 / br 12 1 4 3
+b3: fail
+b4: ret"""),
+    ("the address of a try is computed", false, """
+b0: const 0 2 / const 1 8 / frame 10 99 / frame 11 102 / addv 11 11 1 / enter 11 12 / br 12 1 2 1
+b1: fail
+b2: ret"""),
+    ("the block asks for something else than the message", false, """
+b0: const 0 2 / frame 10 99 / frame 11 102 / enter 11 12 / br 0 1 2 1
+b1: maybe 1 / fail
+b2: maybe 1 / fail"""),
+    ("the frame of a try lies on something whose address was stored and read again", false, """
+b0: const 0 2 / frame 10 99 / frame 14 104 / store 10 14 0 / load 3 10 0 / load 1 3 0 / frame 11 102 / enter 11 12 / br 12 1 2 1
+b1: maybe 1 / leave 11 / ret
+b2: ret"""),
+    ("two tries with one word: the first is not open on this way, but its body is that of the second", true, """
+b0: const 0 2 / const 2 0 / frame 10 99 / frame 11 102 / frame 13 124 / frame 15 146 / maybe 1 / br 1 0 1 2
+b1: enter 11 12 / br 12 1 3 4
+b2: enter 13 14 / br 14 1 5 4
+b3: ret
+b4: fail
+b5: enter 15 16 / br 16 1 6 7
+b6: ret
+b7: enter 11 17 / br 17 1 8 9
+b8: leave 15 / ret
+b9: leave 11 / const 2 1 / maybe 1 / leave 15 / ret"""),
+    ("a list goes that begins in another one", true, """
+b0: const 0 2 / frame 10 99 / frame 14 0 / own_at 3 14 0 / store 10 3 0 / load 1 3 0 / load 9 3 16 / frame 13 6 / drop 13 / const 0 1 / ret"""),
+    ("a list goes that runs into another one", true, """
+b0: const 0 2 / frame 10 99 / frame 14 6 / own_at 3 14 0 / store 10 3 0 / load 1 3 0 / load 9 3 16 / frame 13 0 / drop 13 / const 0 1 / ret"""),
+    ("a list goes whose place nobody knows", true, """
+b0: const 0 2 / frame 10 99 / frame 14 0 / own_at 3 14 0 / load 1 3 0 / load 9 3 16 / place 13 / drop 13 / maybe 1 / ret"""),
+]
+
+fn fixed(text: str) -> Func {
+    let f = Func("f", [], [], [0] * 18, 170, true)
+    f.where_name = "loose"
+    for line in text.strip().splitlines() {
+        let b = IrBlock(len(f.blocks))
+        f.blocks.append(b)
+        for part in line.split(": ")[1].split(" / ") {
+            let w = part.split()
+            let n = [int(x) for x in w[1:]]
+            b.ins.append(match w[0] {
+                "const" => Ins("const", n[0], imm=n[1])
+                "frame" => Ins("frame", n[0], imm=n[1])
+                "mov" => Ins("mov", n[0], n[1])
+                "addv" => Ins("addv", n[0], n[1], n[2])
+                "load" => Ins("load", n[0], n[1], imm=n[2], size=8, hdr=true)
+                "own" => Ins("call", n[0], sym="list_for", args=[n[1]])
+                "own_at" => Ins("call", n[0], sym="list_for_at", args=[n[1], n[2]])
+                "new" => Ins("call", n[0], sym="any_list", args=[])
+                "give" => Ins("call", sym="any_function", args=[n[0]])
+                "store" => Ins("store", -1, n[0], c=n[1], imm=n[2], size=8)
+                "drop" => Ins("call", sym="list_drop", args=[n[0]])
+                "place" => Ins("call", n[0], sym="any_place")
+                "maybe" => Ins("callr", n[0], 10, args=[0])
+                "enter" => Ins("call", n[1], sym="rt_try_enter", args=[n[0]])
+                "leave" => Ins("call", sym="rt_try_leave", args=[n[0]])
+                "fail" => Ins("call", sym="fail", args=[])
+                "br" => Ins("br", a=n[0], cond=n[1], t=n[2], e=n[3])
+                "jmp" => Ins("jmp", t=n[0])
+                "ret" => Ins("ret")
+                _ => fail(w[0])
+            })
+        }
+        if b.ins[-1].sym == "fail" { b.ins.append(Ins("dead")) }
+    }
+    return f
+}
+
+fn show(f: Func) -> str {
+    let out = ""
+    for b in f.blocks {
+        out += f"b{b.id}:\n"
+        for k, i in enumerate(b.ins) {
+            out += f"  i{k} {i.op} {i.dst} <- {i.a} {i.b} {i.c} {i.sym} {i.args} imm {i.imm} cond {i.cond} hdr {i.hdr} -> {i.t} {i.e}\n"
+        }
+    }
+    return out
+}
+
+fn check_of(f: Func) -> LLCheck { return ll_new_check(LLGen(true, Module(), LLPlaces(false, Module()), none), f, ll_new_promise(f)) }
+
+fn main() {
+    let first = int(args()[0])
+    let caught = 0
+    let facts = 0
+    let blind = 0  # states behind a try that know something
+    let improper = 0
+    for name, proper, text in FIXED {
+        let f = fixed(text)
+        let said = ll_tries(f)
+        if (len(said) == 0) != proper {
+            print(f"{name}: {if proper { str(said) } else { "ll_tries does not notice it" }}")
+            exit(1)
+        }
+        if not proper { continue }
+        let c = check_of(f)
+        for run in range(300) {
+            let bad = Machine(Rnd(run * 31 + 5), f, c, [0] * len(f.cls), [false] * len(f.cls)).run(400)
+            if bad != "" {
+                print(f"{name}, run {run}: {bad}")
+                exit(1)
+            }
+        }
+    }
+    # a function that has a try and does not say so (noregs) is not written
+    let f = fixed(FIXED[0].2)
+    f.noregs = false
+    let refused = ""
+    try {
+        LLGen(true, Module(), LLPlaces(false, Module()), none).function(f, ll_new_promise(f))
+    } catch e { refused = e }
+    if refused != "llgen: f has a try but is not marked with noregs" {
+        print(f"a try without noregs: {refused}")
+        exit(1)
+    }
+    for seed in range(first, first + int(args()[1])) {
+        let m = Maker(Rnd(seed * 7919 + 1), Func("f", [], [], [0] * REGS, 102, true))
+        m.odd = seed % 4 == 0
+        m.share = seed % 4 == 1
+        m.places = seed % 3 == 0
+        m.reuse = seed % 5 == 1
+        m.twice = seed % 7 == 2
+        m.broken = seed % 6 == 5
+        m.block()
+        for r in range(3) { m.emit(Ins("const", r, imm=m.rnd.next(3))) }
+        for r in range(3, 6) { m.emit(Ins("call", r, sym=["any_list", "str_split_part", "list_for"][m.rnd.next(3)], args=[])) }
+        m.emit(Ins("call", 6, sym="any_text"))
+        m.emit(Ins("mov", 7, 6))
+        for r in range(8, 10) { m.emit(Ins("load", r, 6, imm=8, size=8, hdr=true)) }
+        m.emit(Ins("frame", 10, imm=99))
+        for _ in range(3) { m.some() }
+        m.emit(Ins("ret"))
+        if len(m.shared) > 0 {
+            let to = m.block()
+            m.emit(Ins("call", sym="fail", args=[m.list()]))
+            m.emit(Ins("dead"))
+            for i in m.shared { if i.t == -1 { i.t = to } else { i.e = to } }
+        }
+        let f = m.f
+        if m.share { f.where_name = "loose" }
+        let c = check_of(f)
+        let said = ll_tries(f)
+        if len(said) > 0 {
+            improper += 1
+            if not (m.odd or m.places or m.twice or m.broken) {
+                print(f"seed {seed}: the tries are used as they should be, but {said}")
+                exit(1)
+            }
+            continue
+        }
+        for b in f.blocks {
+            for i in b.ins {
+                if i.sym == "rt_try_enter" {
+                    let to = b.ins[-1]
+                    let n = if to.cond == 1 { to.t } else { to.e }
+                    if c.reached(n) and len(c.at_start(n).facts) > 1 { blind += 1 }
+                }
+            }
+        }
+        for run in range(20) {
+            let x = Machine(Rnd(seed * 104729 + run * 31 + 5), f, c, [0] * len(f.cls), [false] * len(f.cls))
+            let bad = x.run(400)
+            caught += x.caught
+            facts += x.facts
+            if bad != "" {
+                print(f"seed {seed}, run {run}: {bad}")
+                if len(args()) > 2 { print(show(f)) }
+                exit(1)
+            }
+        }
+    }
+    print(f"{facts} facts true, {caught} errors caught, {blind} catch blocks where something is known, {improper} functions with wrong tries")
+}

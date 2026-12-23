@@ -1,0 +1,394 @@
+# Lists, maps and sets that stay in their function lie in its frame (compiler/ir/escape.zepto), and all the ways in which one can leave it or
+# be known by two names. With ZEPTO_ESCAPE=0, 1 and check this must print the same; escplant.py plants mistakes that it must notice.
+struct Shelf { items: [str], table: {str: int}, marks: {int} }
+
+enum Tree { Leaf, Node(kids: [str], names: {str: str}) }
+
+let lists: [[int]] = []
+let maps: [{str: int}] = []
+let shelf = Shelf([], {}, set())
+let last: [str] = []
+let shelf_numbers = [1, 2, 3]
+
+# Overwrites what lies above in the stack.
+fn noise(n: int) -> int {
+    let a = [n, n + 1, n + 2, n + 3, n + 4, n + 5, n + 6, n + 7]
+    let b = [n * 2, 7, 7, 7, 7]
+    let m = {"noise": n, "more": 2, "yet more": 3, "and more": 4}
+    let s = {n, 1, 2}
+    a.append(len(m) + len(s))
+    b.append(sum(a))
+    return if n > 0 { noise(n - 1) + b[-1] % 3 } else { sum(b) }
+}
+
+fn total(xs: [int]) -> int {  # only reads it
+    let t = 0
+    for x in xs { t += x }
+    return t
+}
+
+fn more(xs: [int], n: int) {  # makes it longer than its place
+    for i in range(n) { xs.append(i * 100) }
+}
+
+fn keep(xs: [int]) { lists.append(xs) }
+
+fn keep_now_and_then(xs: [int], i: int) {
+    if i == 5 { lists.append(xs) }
+}
+
+fn same(xs: [int]) -> [int] { return xs }
+
+fn fresh(n: int) -> [int] {
+    let xs = [n, n + 1]
+    xs.append(n + 2)
+    return xs
+}
+
+fn fresh_map(n: int) -> {str: int} {
+    let m = {"n": n}
+    m["n" + str(n)] = n
+    return m
+}
+
+fn tally(words: [str]) -> int {
+    let seen: {str: int} = {}
+    for w in words { seen[w] = seen.get(w, 0) + 1 }
+    let best = ""
+    for w, n in seen.items() {
+        if n > seen.get(best, 0) { best = w }
+    }
+    print(best, seen[best], len(seen), sorted(seen.keys())[:4])
+    return len(seen)
+}
+
+fn sizes(n: int) {  # every size around that of a place, in one place after another
+    for k in range(n) {
+        let xs: [int] = []
+        let bs: [bool] = []
+        let ts: [str] = []
+        let m: {int: int} = {}
+        let names: {str: str} = {}
+        let s: {(int, int)} = set()
+        for i in range(k) {
+            xs.append(i * k)
+            bs.append(i % 3 == 0)
+            ts.append("t" + str(i))
+            m[i * 7] = i
+            names["name " + str(i)] = "value " + str(i * k)
+            s.add((i, k))
+        }
+        if k > 3 {
+            xs.pop()
+            xs.pop(0)
+            xs.insert(1, -1)
+            m.pop(7)
+            names.pop("name 2")
+            s.discard((1, k))
+        }
+        print(k, sum(xs), len(bs), bs[-1:], ",".join(ts), len(m), m.get(14, -1), names.get("name 1", "none"), (0, k) in s, len(s))
+    }
+}
+
+fn two_names(i: int) -> int {
+    let a = [i, i + 1]
+    let b = a
+    b.append(5)
+    let c = a.copy()
+    c[0] = 100
+    let m = {"a": i}
+    let k = if i % 2 == 0 { m } else { {"a": 50} }
+    k["a"] += 1
+    return len(a) * 1000 + c[0] + a[0] + m["a"]
+}
+
+fn before(n: int) {  # the list of the round before is still needed
+    let old = [0]
+    let was = {"r": 0}
+    for i in range(n) {
+        let new = [i, old[0] + i]
+        let now = {"r": was["r"] + i}
+        print(old, new, was, now)
+        old = new
+        was = now
+    }
+}
+
+fn swapped(n: int) {
+    let a = [1]
+    let b = [2, 2]
+    let m = {1: "one"}
+    let w = {2: "two"}
+    for i in range(n) {
+        a, b = b, a
+        m, w = w, m
+        a.append(i)
+        m[i + 10] = "i" + str(i)
+        noise(2)
+    }
+    print(a, b, m, w)
+}
+
+fn into_places(i: int) {
+    let items = ["x" + str(i), "y"]
+    let table = {"t": i}
+    let marks = {i, i + 1}
+    if i == 1 {
+        shelf.items = items
+        shelf.table = table
+        shelf.marks = marks
+    }
+    if i == 2 { last = items }
+    items.append("z" + str(i))
+    table["u"] = i * 2
+    marks.add(99)
+    let pair = (items, i)
+    let t = if i % 2 == 0 { Node(items, {"k": "v" + str(i)}) } else { Leaf }
+    noise(3)
+    print(pair, t)
+}
+
+fn in_closures(i: int) -> fn() -> int {
+    let own = [i]
+    let bump = () => { own.append(len(own)) }
+    bump()
+    bump()
+    let counts = {"c": i}
+    return () => {
+        own.append(1)
+        counts["c"] += 1
+        return len(own) * 100 + counts["c"]
+    }
+}
+
+fn caught(i: int) -> str {
+    let xs = [i, 2]
+    let m = {"k": i}
+    try {
+        xs.append(3)
+        m["l"] = 4
+        if i % 2 == 0 { fail("even " + str(len(xs))) }
+        print(xs[i])
+    } catch e {
+        return f"{e} {xs} {m}"
+    }
+    return f"none {xs} {m}"
+}
+
+fn fails(i: int) -> int {  # leaves through an error, with memory of its own
+    let xs = list(range(100))
+    let m = {n: n for n in range(100)}
+    let few = [1, 2]
+    return xs[i] + m[i] + few[i]
+}
+
+fn deep(n: int) -> int {
+    let xs = [n, 1]
+    let m = {n: 1}
+    if n > 0 { xs.append(deep(n - 1)) }
+    m[n + 1] = 2
+    return sum(xs) % 1000 + len(m)
+}
+
+fn nested(n: int) {
+    let grid: [[int]] = []
+    let index: {str: [int]} = {}
+    for i in range(n) {
+        let row = [i, i * i]
+        grid.append(row)
+        row.append(7)
+        let k = "k" + str(i % 2)
+        if not (k in index) { index[k] = [] }
+        index[k].append(i)
+    }
+    noise(4)
+    print(grid, index)
+}
+
+fn changed_while_read(n: int) {
+    let xs = [1, 2, 3]
+    for x in xs {
+        if len(xs) < n { xs.append(x * 10) }
+    }
+    print(xs)
+    let m = {1: 1}
+    try {
+        for k in m { m[k + 1] = 1 }
+    } catch e { print(e) }
+    let q = [n]
+    while len(q) > 0 {
+        let x = q.pop(0)
+        if x > 0 {
+            q.append(x - 1)
+            q.append(x - 3)
+        }
+        if len(q) > 12 { q.clear() }
+    }
+    print(len(q))
+}
+
+fn given(n: int) {
+    for i in range(7) {
+        let xs = [i, i + 1, i + 2]
+        print(total(xs))
+        more(xs, i)
+        let ys = same(xs)
+        ys.append(-1)
+        print(total(xs), len(xs), xs[-1], len(xs) == len(ys))
+    }
+    for i in range(n + 4) {
+        let xs = [i * 10, 1]
+        keep_now_and_then(xs, i + 3)
+        noise(1)
+    }
+    for i in range(3) {
+        let xs = [i * 1000]
+        if i == 1 { keep(xs) }
+        xs.append(i)
+    }
+    noise(5)
+    print(lists)
+}
+
+fn texts_in(n: int) {  # the elements are texts from places
+    let long: [str] = []
+    let first: [str] = []
+    let queue: [str] = []
+    for i in range(n) {
+        let t = "text " + str(i)
+        long.append(t)
+        first.insert(0, "first " + str(i))
+        t = t + "!"
+        if i % 3 == 0 { long[-1] = t }
+        queue.append("q" + str(i))
+        if i % 2 == 1 { print(queue.pop(0), queue[0]) }
+    }
+    noise(4)
+    print(long, first, queue)
+}
+
+fn looked_at(xs: [int], m: {str: int}, i: int) -> int {  # keeps them only before it fails
+    if i == 2 {
+        lists.append(xs)
+        maps.append(m)
+        fail("kept " + str(i))
+    }
+    return len(xs) + len(m)
+}
+
+fn handed_on(i: int) -> int {
+    let xs = [i * 7, i]
+    let m = {"handed on": i}
+    return looked_at(xs, m, i) + xs[0]
+}
+
+fn half(i: int) -> int {  # its list is made on one way only, and an error may leave an old one in the frame
+    let xs = shelf_numbers
+    if i < 2 {
+        xs = [i]
+        for k in range(100) { xs.append(k) }
+    }
+    if i == 1 { print(xs[1000]) }
+    let t = 0
+    for x in xs { t += x }
+    return t
+}
+
+fn far_down(i: int, n: int) -> int {  # where no other call writes over the frame that was left
+    return if n > 0 { far_down(i, n - 1) + 1 } else { half(i) }
+}
+
+fn hundred(i: int) -> [int] {
+    let xs = [i]
+    for k in range(100) { xs.append(i) }
+    return xs
+}
+
+fn after_an_error() {
+    let near = [hundred(1)]  # the memory beside that list stays in use
+    try { print(far_down(1, 300)) } catch e { print(e) }
+    near.append(hundred(2))
+    let junk: [str] = []
+    for i in range(400000) {  # so that the block of that list is free again, and then of one of these:
+        junk.append("a longer piece of text, number " + str(i))
+        if len(junk) == 1000 { junk.clear() }
+    }
+    let good = [hundred(i) for i in range(2000)]
+    print(far_down(2, 300))
+    let bad = [hundred(-1) for i in range(200)]
+    print(far_down(0, 300), len(near), len(bad), [i for i, xs in enumerate(good) if sum(xs) != 101 * i])
+}
+
+fn made() {
+    print(fresh(1), fresh(2), fresh_map(3), fresh_map(4))
+    for i in range(3) {
+        maps.append(fresh_map(i))
+        let m = fresh_map(i + 10)
+        m["x"] = 1
+        if i == 1 { maps.append(m) }
+    }
+    noise(5)
+    print(maps)
+    let later = [in_closures(i) for i in range(3)]
+    noise(6)
+    print([f() for f in later], [f() for f in later])
+}
+
+# Lists that move into a struct with their header (embed.zepto): their elements must not stay in the frame.
+struct Bag {
+    name: str
+    xs: [int]
+    names: [str] = []
+}
+
+fn bag(n: int) -> Bag {
+    let xs = [n, n + 1, n + 2]
+    return Bag(f"bag {n}", xs, [str(n), str(n * 100)])
+}
+
+fn bags(n: int) {
+    let all = [bag(i) for i in range(n)]
+    noise(7)
+    for b in all { b.xs.append(len(b.names)) }
+    let small = bag(77)
+    small.xs.clear()
+    small.xs.append(5)
+    noise(8)
+    for b in all { print(b.name, b.xs[0], b.xs[1], b.xs[2], b.xs[3], len(b.xs), b.names[0], b.names[1]) }
+    print(small.xs[0], len(small.xs), small.names[1])
+}
+
+# A map that lost most of its entries: its room is no power of two any more.
+fn few(n: int, left: int) -> int {
+    let m: {int: int} = {}
+    for i in range(n) { m[i] = i * i }
+    for i in range(n - left) { m.pop(i) }
+    return len(m) * 1000 + m[n - 1] % 1000
+}
+
+fn main() {
+    given(len(args()))
+    texts_in(11)
+    made()
+    after_an_error()
+    for i in range(1, 4) {
+        try { print(handed_on(i)) } catch e { print(e) }
+    }
+    print(noise(9), lists[-1], maps[-1])
+    print(tally("a b c a b a dd ee ff gg hh dd dd dd dd".split()), tally(["one"]), tally(["x", "x"]))
+    sizes(12)
+    print([two_names(i) for i in range(4)])
+    before(4)
+    swapped(5)
+    for i in range(4) { into_places(i) }
+    print(shelf, last)
+    print([caught(i) for i in range(4)])
+    for i in range(1, 4) {
+        try { print(fails(i)) } catch e { print(e) }
+    }
+    print(deep(50), noise(9))
+    nested(4)
+    changed_while_read(9)
+    bags(5)
+    print(few(300, 5), few(17, 7), few(1000, 1))
+}

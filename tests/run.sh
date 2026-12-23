@@ -103,18 +103,21 @@ ZEPTO_CLANG=none "$zepto" build --release example.zepto -o "$tmp/none" > "$tmp/g
 tested testing/shop "every test"; same testing/shop.some.out
 tested testing/shop "no such test"; same testing/shop.none.out
 ZEPTO_RUNTIME_TESTS=1 ZEPTO_TEST_SECONDS=1 tested testing/slow; same testing/slow.out
-for t in alias text page same fetch forms answers params rules refs events own moves; do tested testing/$t; same testing/$t.out; done
+for t in alias text page same names own_request own_row fetch forms answers params rules refs events own moves lists numbers tries; do tested testing/$t; same testing/$t.out; done
 "$zepto" test ../examples/polls > "$tmp/got" 2>&1 || { echo "FAIL the tests of examples/polls"; cat "$tmp/got"; bad=1; }
 # the same through LLVM: the module is written everywhere, and compiled where clang is
 lib=$(python3 -c 'import os, sys; print(os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1]))))' "$zepto")/lib/zepto # it may be a link
 if command -v clang > /dev/null; then
     sh "$lib/llvm.sh" test testing/shop "$tmp/shoptest" "$(cat "$lib/TARGET")" > "$tmp/got" 2>&1 && "$tmp/shoptest" > "$tmp/got" 2>&1
     echo "exit $?" >> "$tmp/got"; same testing/shop.out
+    # a loop that Apple's clang 21 gets wrong with all its passes (release/llvm.sh)
+    "$zepto" build --release loop_counters.zepto -o "$tmp/counters" && "$tmp/counters" > "$tmp/got" 2>&1; same loop_counters.out
     # errors that inlined functions of the runtime find name the same places
     places=../native/release_test/places
     "$zepto" build $places.zepto -o "$tmp/places" && "$zepto" build --release $places.zepto -o "$tmp/places-release" || bad=1
     for i in $places-*.in; do
         "$tmp/places" < "$i" > "$tmp/want" 2>&1; "$tmp/places-release" < "$i" > "$tmp/got" 2>&1
+        [ ! -f "${i%.in}.out" ] || cmp -s "${i%.in}.out" "$tmp/got" || { echo "FAIL the place of the error of $i"; diff "${i%.in}.out" "$tmp/got"; bad=1; }
         cmp -s "$tmp/want" "$tmp/got" || { echo "FAIL --release: the error of $i"; diff "$tmp/want" "$tmp/got"; bad=1; }
     done
 else
@@ -142,6 +145,10 @@ if part fuzz; then
 
 python3 fuzz/zfuzz.py "$zepto" --quick --out "$tmp/fuzz" > "$tmp/fuzz.log" 2>&1 || { echo "FAIL fuzz: the programs are kept in tests/fuzz/last-failure (see tests/fuzz/README.md)"; rm -rf fuzz/last-failure; cp -r "$tmp/fuzz" fuzz/last-failure; cp "$tmp/fuzz.log" fuzz/last-failure/; tail -15 "$tmp/fuzz.log"; bad=1; }
 mark fuzzer
+
+# what a program calls its own things must not matter: names that mean something inside the compiler, and neutral ones
+try 40 sh rename/short.sh "$(python3 -c 'import os, sys; print(os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1]))))' "$zepto")"
+mark "names (rename)"
 
 fi
 if part tools; then
@@ -181,6 +188,9 @@ try 20 python3 web/test_hooks.py "$zepto"
 try 20 python3 web/test_own_data.py "$zepto"
 "$zepto" build memory/serves -o "$tmp/serves" || bad=1
 try 20 python3 memory/serves.py "$tmp/serves"
+try 5 python3 memory/pops.py "$zepto"
+try 5 python3 memory/grows.py "$zepto"
+try 5 python3 memory/sorts.py "$zepto"
 mark "a disk that fails, the switches of the tests, own data"
 
 fi
@@ -208,8 +218,8 @@ try 20 python3 web/test_fetch.py "$zepto"
 mark fetch
 try 20 python3 web/test_every.py "$zepto"
 mark every
-for t in forms html params refs events; do try 20 python3 web/test_$t.py "$zepto"; done
-mark "forms, html, parameters, references, events"
+for t in forms html params refs events full loop; do try 20 python3 web/test_$t.py "$zepto"; done
+mark "forms, html, parameters, references, events, full memory, loop"
 
 fi
 [ $bad = 0 ] && echo "all tests pass"

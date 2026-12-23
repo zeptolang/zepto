@@ -1,7 +1,7 @@
 #!/bin/sh
 # Tests native/rt/strings.c and native/rt/fmt.c against Go (strings, unicode, strconv, and the runtime of Zepto 0.2.6), on
 # Linux ARM64 with GCC:   sh native/rt/test_str/run.sh
-# cases.gz has the answers of Go 1.27 to the cases of the old generator (test_str/gen.go in the history, -seed 1 -n 1500)
+# cases.gz has the answers of Go 1.27 to the cases of the generator in this folder of version 0.2.7 (-seed 1 -n 1500)
 # and every character that has a case. In 256 of them, at the end, Zepto has rules of its own, those of Python: `1_000`,
 # str.splitlines, how text with invisible characters is shown, zeros before a number with commas. They hold what this
 # runtime answers; the 120 that a program can ask are the same in Zepto 0.2.6, and tests/diff_python.py compares formats.
@@ -35,8 +35,8 @@ done
 
 # 1. Undefined symbols: only what rt.h and strings.h declare.
 allowed="rt_alloc str_new str_buf str_c fail failc failf rt_sprintf memcpy memmove memset memcmp list_new list_push rt_box
-    bigOf bigToInt bigSign bigText formatFloat showFloat rt_parse_float
-    rt_pad rt_runecount rt_cat chr str_upper strRuneLen strSub"
+    bigOf bigToInt bigSign bigText formatFloat showFloat rt_parse_float rt_short_float rt_same_bytes strEq
+    rt_pad rt_runecount rt_cat chr str_upper strRuneLen strSub rt_arena_on"
 for f in strings fmt; do
     for s in $(nm -u "$t/$f.o" | awk '{print $2}'); do
         case " $(echo $allowed) " in

@@ -1,0 +1,7 @@
+# As own_date, with the parts in another order: 0.2.7 took the day for the year without a word.
+struct Date { day: int, month: int, year: int }
+
+fn main() {
+    let d = parse_date("2026-02-03")
+    if d != none { print(d.year, d.month, d.day) }
+}

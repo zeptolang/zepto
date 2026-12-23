@@ -1,5 +1,5 @@
---- a/selfnative/arm64.zepto
-+++ b/selfnative/arm64.zepto
+--- a/compiler/native/arm64.zepto
++++ b/compiler/native/arm64.zepto
 @@ -107,7 +107,7 @@
          emit(c, x_imm12(op, rd, rn, x, false))
      } elif x < 1 << 24 {

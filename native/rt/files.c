@@ -1,5 +1,5 @@
-// Files, as runtime/files.go: the same results and the same messages ("notes.txt: no such file or
-// directory"), which Go builds from the path and the text of the errno (errno.h). Each function
+// Files, with the results and the messages of version 0.2.7 and before ("notes.txt: no such file or
+// directory"): these are made of the path and the text of the errno (errno.h). Each function
 // takes the steps of Go's os package in the same order, so that the error it reports is the same.
 #include "desc.h"
 #include "errno.h"
@@ -13,21 +13,26 @@
 enum { E_NAMETOOLONG_L = 36, E_NAMETOOLONG_D = 63 }; // Linux/macOS errno values
 enum { S_IFMT_ = 0xF000, S_IFDIR_ = 0x4000, S_IFREG_ = 0x8000, MAX_RW = 1 << 30 };
 
-// The text of an errno as Go's syscall.Errno.Error gives it.
-static Str *errno_text(i64 e) {
+const char *rt_errno_name(i64 e) { // "" if it has none
     const char *t = "";
     if (rt_os == 0 && e > 0 && e < (i64)(sizeof errno_linux / sizeof errno_linux[0])) t = errno_linux[e];
     if (rt_os != 0 && e > 0 && e < (i64)(sizeof errno_darwin / sizeof errno_darwin[0])) t = errno_darwin[e];
+    return t;
+}
+
+// The text of an errno as Go's syscall.Errno.Error gives it.
+static Str *errno_text(i64 e) {
+    const char *t = rt_errno_name(e);
     if (!*t) return rt_sprintf("errno %d", e);
     return str_c(t);
 }
 
 Str *rt_errno_text(i64 e) { return errno_text(e); }
 
-extern bool rt_in_route; // web.c: true while a route runs (runtime/web.go's inRoutes)
+extern bool rt_in_route; // web.c: true while a route runs
 _Noreturn void failStatus(i64 status, Str *msg);
 
-// files.go's check of a *fs.PathError: "path: text", or 400 in a route for names no file can have.
+// An error with a file (path_fail): "path: text", or 400 in a route for names no file can have.
 static int rec_op;   // record.c: what the program does with files, and with which path
 static Str *rec_path;
 static bool replayed(int op, Str *path, Str *text, u64 *known) {

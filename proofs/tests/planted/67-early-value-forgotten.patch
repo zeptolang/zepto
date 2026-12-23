@@ -1,0 +1,11 @@
+--- a/compiler/native/arm64.zepto
++++ b/compiler/native/arm64.zepto
+@@ -532,7 +532,7 @@
+                 if len(free[f.cls[i.dst]]) == 0 { return none }
+                 home[i.dst] = free[f.cls[i.dst]].pop()
+             }
+-            if id in on and not (i.dst in here) { here.append(i.dst) }  # the others end with a return
++            if not (id in on) and not (i.dst in here) { here.append(i.dst) }  # the others end with a return
+         }
+     }
+     let needed = [false] * len(f.cls)

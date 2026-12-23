@@ -1,0 +1,11 @@
+--- a/compiler/native/arm64.zepto
++++ b/compiler/native/arm64.zepto
+@@ -429,7 +429,7 @@
+         let r = c.saved[i]
+         let float = r >= 32
+         if i + 1 < len(c.saved) and (c.saved[i + 1] >= 32) == float and at <= 504 {
+-            emit(c, x_pair(if float { dd } else { xx }, r & 31, c.saved[i + 1] & 31, SP, at // 8))
++            emit(c, x_pair(if float { dd } else { xx }, if xx == LDP_X { c.saved[i + 1] & 31 } else { r & 31 }, if xx == LDP_X { r & 31 } else { c.saved[i + 1] & 31 }, SP, at // 8))
+             i += 2
+             at += 16
+         } else {

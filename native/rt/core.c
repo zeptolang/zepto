@@ -1,11 +1,13 @@
-// Start-up, system calls, errors, output, and the int and float helpers of runtime/rt.go.
+// Start-up, system calls, errors, output, and the helpers for int and float.
 #include "desc.h"
 #include "fetch.h"
+#include "files.h"
+#include "copy.h"
 #include "limit.h"
 #include "record.h"
 #include "rt.h"
+#include "strings.h"
 #include "sys.h"
-#include "table.h"
 
 i64 rt_os; // 0 Linux, 1 macOS
 
@@ -225,7 +227,7 @@ void __bzero(void *d, size_t n) { memset_impl(d, 0, n); }
 
 #endif
 
-// --- output: stdout is buffered like bufio in rt.go ---
+// --- output: stdout is buffered ---
 
 static u8 out_buf[1 << 16];
 static i64 out_n;
@@ -248,7 +250,7 @@ void flushOut(void) {
 
 void (*rt_out_hook)(const u8 *p, i64 n);
 bool rt_seen;
-void rt_mark(void) { rt_seen = true; } // the program calls it where it may change a global variable (selfgen/web.zepto)
+void rt_mark(void) { rt_seen = true; } // the program calls it where it may change a global variable (compiler/ir/web.zepto)
 
 static __attribute__((noinline)) void out_full(const u8 *p, i64 n) { // rt_out when the buffer has no room for p
     flushOut();
@@ -307,10 +309,81 @@ static i64 fmt_int(u8 *end, i64 v) { // writes backwards from end, returns the l
     return end - p;
 }
 
+static const u64 powers10[20] = {
+    1ull, 10ull, 100ull, 1000ull, 10000ull, 100000ull, 1000000ull, 10000000ull, 100000000ull, 1000000000ull, 10000000000ull,
+    100000000000ull, 1000000000000ull, 10000000000000ull, 100000000000000ull, 1000000000000000ull, 10000000000000000ull,
+    100000000000000000ull, 1000000000000000000ull, 10000000000000000000ull};
+static i64 int_len(i64 v) { // of its text
+    u64 u = (v < 0 ? 0 - (u64)v : (u64)v) | 1; // 0 has one digit too; no power of ten above 1 is odd
+    i64 t = (64 - __builtin_clzll(u)) * 1233 >> 12;
+    return t + (u >= powers10[t]) + (v < 0);
+}
+
+// The digits of v < 10^8 as one word, the first one in the lowest byte: 4 + 4 digits, then 2 + 2, then 1 + 1, side by side.
+static u64 digits8(u64 v) {
+    u64 high = v / 10000, x = high | (v - high * 10000) << 32;
+    u64 q = (x * 10486 >> 20) & 0x0000007F0000007Full;
+    x = q | (x - q * 100) << 16;
+    q = (x * 103 >> 10) & 0x000F000F000F000Full;
+    return q | (x - q * 10) << 8;
+}
+
+// The length of the text of v >= 100 or v < 0, and in *w this text if it has at most eight digits and no sign, else 0.
+static i64 long_int_text(i64 v, u64 *w) {
+    if ((u64)v >= 100000000) return *w = 0, int_len(v);
+    u64 d = digits8((u64)v);
+    i64 zeros = __builtin_ctzll(d | 1ull << 63) & ~7;
+    *w = (d | 0x3030303030303030ull) >> zeros;
+    return 8 - (zeros >> 3);
+}
 void rt_out_int(i64 v) {
     u8 b[24];
     i64 n = fmt_int(b + 24, v);
     rt_out(b + 24 - n, n);
+}
+
+// The length of the text of v, and in *w this text, its first byte lowest, if it is short, else 0.
+static i64 int_text(i64 v, u64 *w) {
+    if ((u64)v < 10) return *w = '0' + (u64)v, 1;
+    if ((u64)v >= 100) return long_int_text(v, w);
+    u64 t = (u64)v * 103 >> 10;
+    *w = (t | ((u64)v - 10 * t) << 8) + 0x3030;
+    return 2;
+}
+
+// print: all its parts, with what stands between and behind them, straight into the buffer. a[i] is a whole number if bit i
+// of ints is set, else a Str *.
+void rt_out_parts(const i64 *a, i64 n, i64 ints) {
+    u64 is_int = (u64)ints;
+    if (rt_out_hook) {
+        for (i64 i = 0; i < n; i++, is_int >>= 1) {
+            if (is_int & 1) rt_out_int(a[i]);
+            else rt_out_str((Str *)a[i]);
+        }
+        return;
+    }
+    rt_seen = true;
+    i64 at = out_n;
+    for (i64 i = 0; i < n; i++, is_int >>= 1) {
+        i64 k;
+        if (is_int & 1) {
+            if (at + 24 > (i64)sizeof out_buf) out_n = at, flushOut(), at = out_n; // no number is longer than 20
+            u64 w;
+            k = int_text(a[i], &w);
+            if (w) __builtin_memcpy(out_buf + at, &w, 8);
+            else fmt_int(out_buf + at + k, a[i]);
+        } else {
+            Str *s = (Str *)a[i];
+            k = s->len;
+            if (at + k > (i64)sizeof out_buf) {
+                out_n = at, rt_out_str(s), at = out_n;
+                continue;
+            }
+            copy_bytes(out_buf + at, s->p, k);
+        }
+        at += k;
+    }
+    out_n = at;
 }
 
 void rt_out_bool(i64 v) {
@@ -375,6 +448,13 @@ Str *showInt(i64 v) {
         __builtin_memcpy(dst + n - 4, &w2, 4);
     }
     return s;
+}
+
+void grow_int(Growing *g, i64 v) {
+    u64 w;
+    i64 n = int_text(v, &w);
+    if (w) return grow_word(g, w, n);
+    grow_add(g, showInt(v));
 }
 
 Str *showBool(i64 v) {
@@ -687,7 +767,7 @@ f64 fdiv(f64 a, f64 b) {
 static f64 copysign_(f64 x, f64 s) { return __builtin_copysign(x, s); }
 static bool isinf_(f64 f) { return f - f != f - f && !isnan_(f); }
 
-// fdivmod is a // b and a % b as Python computes them (rt.go).
+// fdivmod is a // b and a % b as Python computes them.
 static f64 fdivmod(f64 a, f64 b, f64 *mod) {
     if (b == 0) failc("division by zero");
     f64 m = math_Mod(a, b);
@@ -728,8 +808,8 @@ f64 fpow(f64 a, f64 b) {
     return r;
 }
 
-// mathResult is rt.go's: a result that is not a number, or infinite, is an error unless an argument
-// already was. n is the number of arguments (1 or 2).
+// mathResult checks the result of a function: one that is not a number, or infinite, is an error unless
+// an argument already was. n is the number of arguments (1 or 2).
 f64 mathResult(f64 r, Str *name, i64 n, f64 x, f64 y) {
     if (!isnan_(r) && !isinf_(r)) return r;
     f64 xs[2] = {x, y};
@@ -740,7 +820,7 @@ f64 mathResult(f64 r, Str *name, i64 n, f64 x, f64 y) {
     failf("%s(%s) is too large for a float", name, shown);
 }
 
-// listAtCheck is the check of rt.go's listAt: an index that Go could compute when it compiles.
+// listAtCheck checks an index that is made of literals only (computed_index in compiler/ir/data.zepto).
 i64 listAtCheck(i64 i, i64 n) {
     if (i < 0 || i >= n) failf("index out of range [%d] with length %d", i, n);
     return i;
@@ -767,7 +847,7 @@ typedef struct ProgInfo {
     u8 *rtdata, *rtdata_end;
     i64 os;
     u8 *text;  // the code of the program
-    u8 *lines; // the table of places of calls (native/link.go, lineTable)
+    u8 *lines; // the table of places of calls (line_table in compiler/native/link.zepto)
 } ProgInfo;
 
 static ProgInfo prog;
@@ -779,7 +859,7 @@ void rt_globals_zero(void) {
 
 // The table of lines (prog.lines): the number of entries, the entries {address, line, file, function} in the order of
 // the addresses, and the names. The compiler's own code has an entry for the return address of every call, counted in
-// CODE_UNITs. The table of a release build (selfll/lltable.zepto) is marked with LINES_RANGES: an entry holds for all
+// CODE_UNITs. The table of a release build (compiler/llvm/lltable.zepto) is marked with LINES_RANGES: an entry holds for all
 // addresses, in bytes, up to the next one, and code that was inlined has several entries for one address, the innermost
 // function first; line 0 is code without a line.
 #define LINES_RANGES ((u64)1 << 63)
@@ -809,9 +889,9 @@ static const u32 *line_of(u64 lr, i64 *count) {
     return es + 4 * first;
 }
 
-// trace gives "    at file:line in fn" for the calls that lead to the error, innermost first, as
-// rt.go does: the return addresses on the chain of frame records that the table knows, at most 8.
-// Without names it is runtime/web.go's zeptoTrace ("    at file:line"), up to the frame stop.
+// trace gives "    at file:line in fn" for the calls that lead to the error, innermost first: the
+// return addresses on the chain of frame records that the table knows, at most 8.
+// Without names, for an error in a route, it gives "    at file:line", up to the frame stop.
 static Str *trace(bool names, u64 *stop) {
     Buf b = {0};
     if (!prog.lines) return buf_done(&b);
@@ -838,7 +918,7 @@ void rt_gc_init(u8 *globals, u8 *globals_end, u8 *rtdata, u8 *rtdata_end, void *
 // The program runs on a stack of its own (rt_start): a guard of GUARD bytes at the bottom that no one
 // may touch, then a reserve of RESERVE bytes, then the stack proper. Every function of the program
 // that calls something compares sp with rt_stack_limit (the top of the reserve) in its prologue and
-// calls rt_stack_overflow below it (native/arm64.go). That happens at a call, where nothing of the
+// calls rt_stack_overflow below it (arm64.zepto, amd64.zepto). That happens at a call, where nothing of the
 // runtime is half done, so it can unwind: the runtime code it calls from then on has the reserve.
 // Only runtime code that recurses by itself (printing a chain of a million enum values) can still
 // reach the guard; the signal handler (overflow_signal, on a stack of its own) unwinds only that
@@ -1094,38 +1174,9 @@ static void route_test_run(void) {
     }
 }
 
-extern void (*rt_data_open)(Str *dir);
-extern void (*rt_data_close)(void);
-extern i64 (*rt_tx_commit)(void);
-extern void (*rt_tx_undo)(void);
-extern bool (*rt_tx_changed)(void);
-extern i64 (*rt_data_sync)(void);
-extern bool (*rt_data_lost)(i64 no);
-extern bool (*rt_data_in_doubt)(void);
-extern i64 (*rt_data_losses)(void);
-extern i64 (*rt_data_fd)(void);
-extern bool (*rt_data_rest)(void);
-extern void (*rt_data_news)(void), (*rt_data_settle)(void);
-extern void (*rt_data_not_mine)(void);
-extern i64 (*rt_tables_changing)(void);
-
-static ProgramDecl empty_program;
 
 static void run(void) {
-    rt_data_open = data_open;
-    rt_data_close = data_close;
-    rt_tx_commit = tx_commit;
-    rt_tx_undo = tx_undo;
-    rt_tx_changed = tx_changed;
-    rt_data_sync = tables_sync;
-    rt_data_lost = data_lost;
-    rt_data_in_doubt = data_in_doubt;
-    rt_data_losses = data_losses;
-    rt_data_fd = data_fd, rt_data_rest = data_rest, rt_data_news = data_news, rt_data_settle = data_settle, rt_data_not_mine = data_not_mine;
-    rt_tables_changing = tables_changing;
-    rt_tables_reset = tables_reset;
     rt_fetch_reset = rt_fetch_test;
-    tables_init(&empty_program);
     rec_start();
     prog.init();
     if (route_test) route_test_run();
@@ -1137,6 +1188,10 @@ _Noreturn void rt_start(i64 argc, char **argv, char **envp, ProgInfo *info) {
     prog = *info;
     rt_os = info->os;
     rt_argc = argc, rt_argv = argv, rt_envp = envp;
+    // One of 0 to 2 that is closed would become the next file or connection of the program, and print would write there. Where there is no
+    // /dev/null, a folder takes the number: it can be neither read nor written.
+    for (i64 fd = 0; fd < 3; fd++)
+        if (sys_call(25, 92, fd, 1, 0, 0, 0, 0) < 0 && sys_open("/dev/null", 2, 0) < 0) sys_open("/", 0, 0); // fcntl F_GETFD; O_RDWR
     u64 size = STACK_SIZE;
     for (char **e = envp; e && *e; e++) {
         if (memcmp(*e, "ZEPTO_GC_STATS=1", 17) == 0) gc_stats = true;

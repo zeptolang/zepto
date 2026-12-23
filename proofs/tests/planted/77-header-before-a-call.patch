@@ -1,0 +1,11 @@
+--- a/compiler/native/tidy.zepto
++++ b/compiler/native/tidy.zepto
+@@ -667,7 +667,7 @@
+         for k in range(len(ins) - 1, -1, -1) {
+             let i = ins[k]
+             if i.op == "load" and i.hdr and i.b == -1 and i.a == h.a and i.imm == h.imm { return if i.dst in new { -1 } else { i.dst } }
+-            if is_call(i.op) or i.dst == h.a { return -1 }
++            if i.dst == h.a { return -1 }
+             if i.dst >= 0 { new[i.dst] = true }
+         }
+         if from[x] != 1 or x == 0 { return -1 }

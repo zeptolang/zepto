@@ -1,6 +1,6 @@
-// JSON as runtime/json.go: the same parser (same errors at the same line and column), the same
-// conversion into the type that is asked for, by its type description, and the same writer.
-// Where json.go generates a function per type (json.go of the compiler), this walks the description.
+// JSON: the parser, whose errors name the line and the column, the conversion into the type that is
+// asked for, and the writer. Errors and texts are those of version 0.2.7 and before; BIG_DIGITS is newer.
+// No type has a function of its own: the conversion and the writer walk its description (Desc).
 #include "desc.h"
 #include "json.h"
 #include "rt.h"
@@ -566,7 +566,7 @@ static inline Default struct_default(Desc *d, i64 i) { return (Default)d->args[1
 typedef Str *(*Check)(u64);
 static inline Check struct_check(Desc *d, i64 i) { return (Check)d->args[1 + 3 * d->n + i]; }
 
-// json.go's broken: a value that does not follow a rule such as str(1..200)
+// broken: a value that does not follow a rule such as str(1..200)
 static _Noreturn void broken(JNode *n, Str *m) { failf("JSON: %s %s", path(n), m); }
 
 static u64 conv(JNode *n, Desc *d) {
@@ -1764,7 +1764,7 @@ static bool fp_parse_into(FastParser *fp, Desc *d, u64 *out) {
     return false;
 }
 
-// rt.go's parseFloat: TrimSpace, ParseFloat (inf counts), no _ x X p P
+// The float in a text without white space around it, as ParseFloat of Go reads it (inf counts), but no _ x X p P
 static bool rt_float_text(Str *s, f64 *f) {
     Str *t = str_strip(s);
     if (rt_parse_float(t->p, t->len, f) == 2) return false;
@@ -1773,7 +1773,7 @@ static bool rt_float_text(Str *s, f64 *f) {
     return true;
 }
 
-// --- the body of a request (runtime/web.go's q.json) ---
+// --- the body of a request ---
 
 // json_request: the JSON body as a tree, an object without fields for no body (body 0), or the
 // fields of a form: keys in order, values a list of the values of each.
@@ -1874,7 +1874,7 @@ static __attribute__((noinline)) void jbuf_grow(Buf *b, i64 extra) {
 }
 
 static inline u8 *jbuf_reserve(Buf *b, i64 extra) {
-    if (__builtin_expect(b->cap - b->n < extra, 0)) jbuf_grow(b, extra);
+    if (__builtin_expect(LONE(b->cap) - b->n < extra, 0)) jbuf_grow(b, extra);
     return b->p + b->n;
 }
 
@@ -1955,7 +1955,8 @@ static inline void jbuf_null(Buf *b) {
 }
 
 // Fast shortest-decimal float formatting for [1e-4, 1e16) and +-0.0, using the exact same
-// unrounded-scaling algorithm and constants as float.c's shortFloat / showFloat.
+// unrounded-scaling algorithm and constants as float.c's shortFloat / showFloat. Numbers with at most four digits behind the
+// point have a shorter way, with the same text.
 static inline i64 j_bitlen64(u64 x) { return x ? 64 - __builtin_clzll(x) : 0; }
 static inline i64 j_log10Pow2(i64 x) { return (x * 78913) >> 18; }
 static inline i64 j_log2Pow10(i64 x) { return (x * 108853) >> 15; }
@@ -2004,6 +2005,21 @@ static inline void jbuf_float(Buf *b, f64 f) {
             if ((f64)iv == f) {
                 jbuf_int(b, iv);
                 jbuf_2(b, '.', '0');
+                return;
+            }
+        }
+        // At most four digits behind the point, as in money. n has at most 15 digits, and no two such decimals give the same
+        // double: if n / 10000 gives this one, it is also its shortest text.
+        if (a < 1e11) {
+            i64 n = (i64)(a * 10000 + 0.5);
+            if ((f64)n / 10000 == a) {
+                i64 hi = n % 10000 / 100, lo = n % 100;
+                if (neg) jbuf_byte(b, '-');
+                jbuf_int(b, n / 10000);
+                u8 *dst = jbuf_reserve(b, 5);
+                dst[0] = '.';
+                __builtin_memcpy(dst + 1, digits2 + 2 * hi, 2), __builtin_memcpy(dst + 3, digits2 + 2 * lo, 2);
+                b->n += lo ? 4 + (lo % 10 != 0) : 2 + (hi % 10 != 0);
                 return;
             }
         }
@@ -2160,27 +2176,43 @@ static __attribute__((noinline)) void jbuf_str_slow(Buf *b, const u8 *sp, i64 sl
     jbuf_byte(b, '"');
 }
 
+// Copies the text to dst up to the first character that JSON writes in another way, or that is not ASCII; gives its place, or n.
+static inline i64 copy_plain(u8 *dst, const u8 *p, i64 n) {
+    i64 i = 0;
+    u64 w, stop;
+    for (; i + 8 <= n; i += 8) {
+        __builtin_memcpy(&w, p + i, 8), __builtin_memcpy(dst + i, &w, 8);
+        if (__builtin_expect((stop = swar_ascii_stop(w)) != 0, 0)) return i + (__builtin_ctzll(stop) >> 3); // its lowest bit is right
+    }
+    if (i == n) return n;
+    if (n >= 8) { // the last eight, some of them once more
+        __builtin_memcpy(&w, p + n - 8, 8), __builtin_memcpy(dst + n - 8, &w, 8);
+        stop = swar_ascii_stop(w);
+        return __builtin_expect(stop != 0, 0) ? n - 8 + (__builtin_ctzll(stop) >> 3) : n;
+    }
+    if (n >= 4) {
+        u32 first, last;
+        __builtin_memcpy(&first, p, 4), __builtin_memcpy(&last, p + n - 4, 4);
+        __builtin_memcpy(dst, &first, 4), __builtin_memcpy(dst + n - 4, &last, 4);
+        stop = swar_ascii_stop(first | (u64)last << 32);
+        if (__builtin_expect(stop == 0, 1)) return n;
+        i = __builtin_ctzll(stop) >> 3;
+        return i < 4 ? i : n - 8 + i;
+    }
+    for (; i < n && p[i] >= 0x20 && p[i] < 0x80 && p[i] != '"' && p[i] != '\\'; i++) dst[i] = p[i];
+    return i;
+}
+
 static inline void jbuf_str(Buf *b, Str *s, bool stored) {
     const u8 *sp = s->p;
     i64 slen = s->len;
     u8 *dst = jbuf_reserve(b, slen + 2);
     *dst++ = '"';
-    i64 i = 0;
-    while (i + 8 <= slen) {
-        u64 w;
-        __builtin_memcpy(&w, sp + i, 8);
-        if (__builtin_expect(swar_ascii_stop(w) != 0, 0)) break;
-        __builtin_memcpy(dst + i, &w, 8);
-        i += 8;
-    }
-    for (; i < slen; i++) {
-        u8 c = sp[i];
-        if (__builtin_expect(c < 0x20 || c >= 0x80 || c == '"' || c == '\\', 0)) {
-            b->n += 1 + i;
-            jbuf_str_slow(b, sp, slen, i, stored);
-            return;
-        }
-        dst[i] = c;
+    i64 i = copy_plain(dst, sp, slen);
+    if (__builtin_expect(i < slen, 0)) {
+        b->n += 1 + i;
+        jbuf_str_slow(b, sp, slen, i, stored);
+        return;
     }
     dst[slen] = '"';
     b->n += slen + 2;
@@ -2197,23 +2229,12 @@ static inline void jbuf_key_flat(Buf *b, Str *k, bool comma, bool stored) {
         *q++ = ' ';
     }
     *q++ = '"';
-    i64 i = 0;
-    while (i + 8 <= slen) {
-        u64 w;
-        __builtin_memcpy(&w, sp + i, 8);
-        if (__builtin_expect(swar_ascii_stop(w) != 0, 0)) break;
-        __builtin_memcpy(q + i, &w, 8);
-        i += 8;
-    }
-    for (; i < slen; i++) {
-        u8 c = sp[i];
-        if (__builtin_expect(c < 0x20 || c >= 0x80 || c == '"' || c == '\\', 0)) {
-            b->n = (q + i) - b->p;
-            jbuf_str_slow(b, sp, slen, i, stored);
-            jbuf_2(b, ':', ' ');
-            return;
-        }
-        q[i] = c;
+    i64 i = copy_plain(q, sp, slen);
+    if (__builtin_expect(i < slen, 0)) {
+        b->n = (q + i) - b->p;
+        jbuf_str_slow(b, sp, slen, i, stored);
+        jbuf_2(b, ':', ' ');
+        return;
     }
     q += slen;
     q[0] = '"';
@@ -2409,7 +2430,7 @@ static void wvalue_flat(Buf *b, Desc *d, u64 v, i64 level, bool stored) {
         wstruct_flat(b, d, (u64 *)v, level, stored, false);
         return;
     case K_ENUM: {
-        u64 *x = (u64 *)v;
+        u64 *x = enum_block(v);
         Variant *vd = (Variant *)d->args[1 + x[0]];
         if (enum_builtin(d)) {
             if (vd->n == 0) {
@@ -2551,7 +2572,7 @@ static void wvalue_indent(Writer *w, Desc *d, u64 v) {
         wclose(w, '}');
         return;
     case K_ENUM: {
-        u64 *x = (u64 *)v;
+        u64 *x = enum_block(v);
         Variant *vd = (Variant *)d->args[1 + x[0]];
         if (enum_builtin(d)) {
             if (vd->n == 0) {
@@ -2688,7 +2709,7 @@ void json_add_str(Buf *b, Str *s) {
     jbuf_str(b, s, false);
 }
 
-// --- the rules of fields (runtime/web.go): a message, or 0 when the value follows the rule ---
+// --- the rules of fields: a message, or 0 when the value follows the rule ---
 
 static Str *plural(i64 n, Str *what) { return n == 1 ? rt_sprintf("1 %s", what) : rt_sprintf("%d %ss", n, what); }
 

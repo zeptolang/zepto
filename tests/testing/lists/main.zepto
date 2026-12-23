@@ -1,0 +1,35 @@
+# Lists in structs that the runtime makes or changes: none of them may lie inside the struct.
+struct Note { tags: [str] = [], n: int = 0 }
+struct Body { title: str, tags: [str] = [] }
+struct Own { seen: [int] = [], n: int = 0 }
+table Item { title: str, tags: [str] = [] }
+
+let note: Note = Note(["a"])
+let own: Own = Own()
+
+route PATCH "/note" (body: partial Body2) -> Note {
+    let old = note.tags
+    body.apply(note)
+    old.append("old")
+    own.seen.append(len(note.tags))
+    own.n += 1
+    return note
+}
+struct Body2 { tags: [str] = [], n: int = 0 }
+
+route POST "/item" (body: Body) -> Item {
+    let b2 = Body(body.title, body.tags)
+    b2.tags.append("x")
+    body.tags.append("y")
+    return Item.add(title=b2.title, tags=b2.tags)
+}
+route GET "/own" () -> [int] { return own.seen }
+
+test "apply" {
+    print(call("PATCH", "/note", body={"tags": ["b", "c"]}).body)
+    print(call("PATCH", "/note", body={"n": 3}).body)
+    print(call("POST", "/item", body=Body("t", ["q"])).body)
+    print(call("GET", "/own").body)
+    print(note, own)
+}
+fn main() { serve(port=0, data="x") }

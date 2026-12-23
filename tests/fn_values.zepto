@@ -1,5 +1,5 @@
 # A built-in or a variant used as a function value, where its arguments or its result need a conversion:
-# int to float or big, a value to an optional one. (selfgen/ncalls.zepto, alt_value)
+# int to float or big, a value to an optional one. (compiler/ir/ncalls.zepto, alt_value)
 enum Shape {
     Circle(r: float)
     Tag(name: str?)

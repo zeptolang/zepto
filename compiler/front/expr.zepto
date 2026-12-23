@@ -1,0 +1,1063 @@
+# The checker, continued: expressions, patterns and match. These are functions of a Checker rather than
+# its methods, because the methods of a struct must all be written inside its declaration, in one file.
+
+fn infer(c: Checker, e: Expr, want: Type?) -> Type {
+    return match e {
+        IntLit(_, v) => if - (big(2) ** 63) <= v < big(2) ** 63 { ty_int } else { ty_big }
+        FloatLit(_, _) => ty_float
+        StrLit(_, _) => ty_str
+        BoolLit(_, _) => ty_bool
+        NoneLit(_) => if want != none and want.k == KOpt { want } else { opt_of(new_var()) }
+        FStr(p, html, parts) => {
+            if html {
+                html_text(c, p, parts)
+            } else {
+                fstr(c, parts)
+                ty_str
+            }
+        }
+        Ident(p, name) => ident(c, p, name, want)
+        ListLit(_, xs) => {
+            let el = if want != none and want.k == KList { want.args[0] } else { none }
+            list_of(c.join_all(xs, el, "the list elements"))
+        }
+        SetLit(p, xs) => {
+            let el = if want != none and want.k == KSet { want.args[0] } else { none }
+            let t = c.join_all(xs, el, "the set elements")
+            c.key(p, t)
+            set_of(t)
+        }
+        MapLit(p, keys, vals) => {
+            if want != none and want.k == KSet and len(keys) == 0 {
+                want
+            } else {
+                let mk = if want != none and want.k == KMap { want.args[0] } else { none }
+                let mv = if want != none and want.k == KMap { want.args[1] } else { none }
+                let kt = c.join_all(keys, mk, "the keys")
+                let vt = c.join_all(vals, mv, "the values")
+                c.key(p, kt)
+                map_of(kt, vt)
+            }
+        }
+        TupleLit(p, xs) => {
+            if len(xs) > 8 {
+                c.err(p, "use a struct", "a tuple has at most 8 elements")
+            } else {
+                let ts: [Type] = []
+                for i, x in enumerate(xs) {
+                    if want != none and want.k == KTuple and len(want.args) == len(xs) {
+                        c.check_to(x, want.args[i], "this value")
+                        ts.append(want.args[i])
+                        continue
+                    }
+                    let t = c.check(x, none)
+                    if t.k == KVoid { t = c.err(x.pos(), "", "this expression has no value") }
+                    c.may_be_void(x, t)
+                    if t.k == KNever {
+                        t = new_var()
+                        c.conv(x, ty_never, t, "this value")
+                    }
+                    ts.append(t)
+                }
+                tuple_of(ts)
+            }
+        }
+        Unary(p, op, x) => unary(c, p, op, x)
+        Binary(p, op, l, r) => binary(c, p, op, l, r, want, none)
+        Logic(_, op, l, r) => {
+            c.cond(l)
+            let yes, no = c.facts(l)
+            let saved = c.non_none
+            c.know(if op == "and" { yes } else { no })
+            c.cond(r)
+            c.non_none = saved
+            ty_bool
+        }
+        Compare(p, xs, ops) => compare(c, p, xs, ops)
+        Coalesce(p, x, d) => coalesce(c, p, x, d, want)
+        Unwrap(p, x) => {
+            let t = c.raw(x, none)
+            c.borrow(x)
+            if t.k == KOpt {
+                t.elem()
+            } elif t.k != KErr {
+                c.err(p, "remove the `!`", f"this is {t.str()}, which is never none")
+            } else {
+                ty_err
+            }
+        }
+        Index(p, x, i) => index(c, p, x, i)
+        Slice(p, x, a, b, step) => {
+            let t = c.check(x, none)
+            for bound in [a, b, step] {
+                if bound != none { c.check_to(bound, ty_int, "a slice bound") }
+            }
+            if t.k == KList or t.k == KStr or t.k == KErr {
+                t
+            } else {
+                c.err(p, "", f"cannot take a slice of {t.str()}")
+            }
+        }
+        Field(p, x, name, np) => field(c, p, x, name, np, want)
+        Call(p, callee, args, named) => call(c, p, callee, args, named, want)
+        Lambda(p, params, ret, body) => lambda(c, p, params, ret, body, want)
+        If(p, cond, then, els) => {
+            let t, _ = if_expr(c, p, cond, then, els, want, true)
+            t
+        }
+        Match(p, x, arms) => {
+            let t, _ = match_expr(c, p, x, arms, want, true)
+            t
+        }
+        Comp(p, kind, key, val, clauses) => comp(c, kind, key, val, clauses, want)
+    }
+}
+
+fn ident(c: Checker, p: Pos, name: str, want: Type?) -> Type {
+    let s = c.lookup(name)
+    if s != none {
+        c.ident_syms[pos_key(p)] = s
+        return s.t
+    }
+    let vs = c.variants.get(name)
+    if vs != none {
+        let v = pick(c, vs, want, p, name)
+        if v == none { return ty_err }
+        c.took_name(p, name, v)
+        if len(v.fields) == 0 { return v.edecl!.t! }
+        if want == none or want.k != KFn {
+            return c.err(p, f"write `{name}(...)`", f"variant `{name}` needs {len(v.fields)} value(s)")
+        }
+        return lambda_of(c, p, Ident(p, name), len(v.fields), want)
+    }
+    let t = c.types.get(name)
+    if name == "pi" or name == "inf" {
+        let at, help = c.not_global(p, name, "number")
+        return if at == "" { ty_float } else { c.err(p, help, f"the global `{name}` cannot be used {at}") }
+    }
+    if t != none and prune(t).k == KStruct and prune(t).sdecl!.table { return list_of(t) }  # a table used as a list
+    if is_builtin(name) {
+        if want != none and want.k == KFn {
+            return lambda_of(c, p, Ident(p, name), len(want.args), want)
+        }
+        let _, help = c.not_global(p, name, "function")
+        if help == "" { help = f"call it, or wrap it: `x => {name}(x)`" }
+        return c.err(p, help, f"the built-in function `{name}` needs arguments here")
+    }
+    if t != none { return c.err(p, "", f"`{name}` is a type, not a value") }
+    let help = c.hint(name)
+    if help != "" {} elif foreign.get(name, "") != "" {
+        help = foreign[name]
+    } else {
+        help = meant(c, name)
+    }
+    c.err(p, help, f"`{name}` is not declared")
+    if name in small_words and help == foreign[name] {
+        c.d.fix(p, in_line(p, len(name), small_words[name]))
+    }
+    return ty_err
+}
+
+# meant is the help for a name that does not exist: a similar one, or what the name is elsewhere.
+fn meant(c: Checker, name: str, called: bool = false) -> str {
+    let s = similar(c, name)
+    let b = base64_help(name)
+    let v = c.lookup(s)
+    let value = called and v != none and prune(v.t).k not in [KFn, KVar, KErr]
+    # b64decode is not the program's b64encode, atob not its `blob`, and a call of b64encode not its variable b64encoded
+    if b != "" and (s == "" or value or base64_help(s) != b) { return b }
+    if s in ["base64_encode", "base64_decode"] and "64" not in name { return "" }  # base32_encode is something else
+    return if s != "" { f"did you mean `{s}`?" } else { "" }
+}
+
+fn similar(c: Checker, name: str) -> str {
+    let best = ""
+    let dist = 3
+    let try_name = (s: str) => {
+        let d = distance(name, s)
+        if d < dist and d < len(name) {
+            best = s
+            dist = d
+        }
+    }
+    for sc in c.scopes {
+        for k in sorted(sc.keys()) {
+            try_name(k)
+        }
+    }
+    for k in sorted(c.variants.keys()) {
+        try_name(k)
+    }
+    for k in builtin_names {
+        try_name(k)
+    }
+    return best
+}
+
+# lambda_of checks a function name used as a value, as (a, b) => name(a, b). The parameters have a space in their names:
+# the function may be called `arg0`.
+fn lambda_of(c: Checker, p: Pos, callee: Expr, n: int, want: Type) -> Type {
+    c.fn_values.add(expr_key(callee))
+    let params = [Param(f" arg{i}", p) for i in range(n)]
+    let call_x = Call(p, callee, [Ident(p, f" arg{i}") for i in range(n)], [])
+    let key = pos_key(p)
+    let ikey = "i" + key
+    let named = c.ident_syms.get(key)  # what the name means: the arguments of the lambda stand at its place
+    let had_conv = ikey in c.convs
+    let prev_conv = if had_conv { c.convs[ikey].copy() } else { [] }
+    let prev_type = c.types_at.get(ikey)
+    let t = c.check(Lambda(p, params, none, Block(p, p, [ExprS(p, call_x)])), want)
+    if named != none {
+        c.ident_syms[key] = named!
+    } elif key in c.ident_syms {
+        c.ident_syms.pop(key)
+    }
+    if had_conv {
+        c.convs[ikey] = prev_conv
+    } elif ikey in c.convs {
+        c.convs.pop(ikey)
+    }
+    if prev_type != none {
+        c.types_at[ikey] = prev_type!
+    } elif ikey in c.types_at {
+        c.types_at.pop(ikey)
+    }
+    return t
+}
+
+fn pick(c: Checker, vs: [Variant], want: Type?, p: Pos, name: str) -> Variant? {
+    if len(vs) == 1 { return vs[0] }
+    if want != none {
+        let w = if want.k == KFn { prune(want.ret!) } else { want }
+        for v in vs {
+            if w.k == KEnum and w.edecl == v.edecl { return v }
+        }
+    }
+    let more = if c.hidden_name(name) { f"; `{name}` alone is not the one of the language here" } else { "" }
+    c.err(p, f"write `{vs[0].edecl!.name}.{name}`" + more, f"several enums have a variant `{name}`")
+    return none
+}
+
+fn unary(c: Checker, p: Pos, op: str, x: Expr) -> Type {
+    if op == "not" {
+        c.cond(x)
+        return ty_bool
+    }
+    let t = c.check(x, none)
+    if t.k == KVar {
+        unify(t, ty_int)
+        t = ty_int
+    }
+    if t.k == KErr or t.k == KInt or t.k == KBig or t.k == KFloat and op == "-" { return t }
+    return c.err(p, "", f"`{op}` does not work on {t.str()}")
+}
+
+# binary checks l op r; left is the type of l when it is known already (x op= y).
+fn binary(c: Checker, p: Pos, op: str, l: Expr, r: Expr, want: Type?, left: Type?) -> Type {
+    let hint: Type? = none
+    if want != none and (want.k == KList or want.k == KSet) { hint = want }
+    let a = if left != none { left } else { c.check(l, hint) }
+    if a.k == KList and op == "+" or a.k == KSet { hint = a }
+    let b = c.check(r, hint)
+    if a.k == KErr or b.k == KErr {
+        if a.k == KErr and b.k != KErr and b.k != KInt { return b }
+        return a
+    }
+    if a.k == KVar and b.k == KVar {
+        return c.err(p, "give the variable or parameter a type: `name: int`", "the types of these values are not known yet")
+    }
+    if a.k == KVar or b.k == KVar {
+        if op == "*" and (a.k == KStr or a.k == KList or b.k == KStr or b.k == KList) {
+            unify(a, ty_int)
+            unify(b, ty_int)
+        }
+        unify(a, b)
+        a = prune(a)
+        b = prune(b)
+    }
+    let bad = (h: str) => {
+        let help = h
+        if help == "" and (a.k == KOpt or b.k == KOpt) { help = maybe_none }
+        if help == "" and op == "+" and (a.k == KStr or b.k == KStr) {
+            help = "use `str(x)` or an f-string"
+        }
+        return c.err(p, help, f"`{op}` does not work on {a.str()} and {b.str()}")
+    }
+    let num = () => {
+        if not a.numeric() or not b.numeric() { return bad("") }
+        let t = join(a, b)
+        if t == none { return bad("convert one side with `float(x)` or `big(x)`") }
+        if left == none { c.conv(l, a, t, "the left side") }  # x op= y: the left side is the variable
+        c.conv(r, b, t, "the right side")
+        return t
+    }
+    let to_float = () => {
+        if left == none { c.conv(l, a, ty_float, "the left side") }
+        c.conv(r, b, ty_float, "the right side")
+        return ty_float
+    }
+    if op == "+" {
+        if a.k == KStr and b.k == KStr { return ty_str }
+        if a.k == KHtml and b.k == KHtml { return ty_html }
+        if a.k == KList and b.k == KList {
+            if not unify(a, b) { return bad("") }
+            return a
+        }
+        return num()
+    }
+    if op == "-" {
+        if a.k == KSet and b.k == KSet and unify(a, b) { return a }
+        return num()
+    }
+    if op == "*" {
+        if b.k == KStr or b.k == KList {
+            if a.k != KInt { return bad("") }
+            let swap = a
+            a = b
+            b = swap
+        }
+        if a.k == KStr and b.k == KInt { return ty_str }
+        if a.k == KList and b.k == KInt {
+            if mutable_ref(a.args[0]) {
+                return c.err(p, "write `[... for _ in range(n)]` to make separate ones", f"this would repeat the same {a.elem().str()}, not copies of it")
+            }
+            return a
+        }
+        return num()
+    }
+    if op == "/" {
+        if a.k == KBig or b.k == KBig { return bad("use `//` for integers") }
+        if not a.numeric() or not b.numeric() { return bad("") }
+        return to_float()
+    }
+    if op == "//" { return num() }
+    if op == "%" {
+        if a.k == KStr { return bad("use an f-string") }
+        return num()
+    }
+    if op == "**" {
+        let negative = match r {
+            IntLit(_, v) => v < 0
+            _ => false
+        }
+        if negative and a.k == KInt { return to_float() }
+        return num()
+    }
+    if op == "<<" or op == ">>" {
+        if (a.k == KInt or a.k == KBig) and b.k == KInt { return a }
+        return bad("")
+    }
+    if op == "&" or op == "|" or op == "^" {
+        if a.k == KSet and b.k == KSet and unify(a, b) or a.k == KBool and b.k == KBool { return a }
+        if a.k == KFloat or b.k == KFloat { return bad("") }
+        return num()
+    }
+    return bad("")
+}
+
+fn compare(c: Checker, p: Pos, xs: [Expr], ops: [str]) -> Type {
+    let ts: [Type] = []
+    for i in range(len(xs)) {
+        # a == none asks about the variable itself, even after it was checked
+        if i > 0 and is_none(xs[i - 1]) or i + 1 < len(xs) and is_none(xs[i + 1]) {
+            ts.append(c.raw(xs[i], none))
+            continue
+        }
+        let hint: Type? = none
+        if i > 0 {
+            hint = ts[i - 1]
+            let op = ops[i - 1]
+            if op == "in" or op == "not in" {
+                match xs[i] {
+                    TupleLit(tp, tx) => { xs[i] = ListLit(tp, tx) }  # x in (1, 2, 3)
+                    _ => {}
+                }
+                hint = none
+                let t = prune(ts[i - 1])
+                if t.k == KEnum { hint = list_of(t) }
+            }
+        }
+        ts.append(c.check(xs[i], hint))
+    }
+    let cts: [Type?] = []
+    c.cmp_ts[expr_key(Compare(p, xs, ops))] = cts
+    for i, op in enumerate(ops) {
+        cts.append(none)
+        let a = prune(ts[i])
+        let b = prune(ts[i + 1])
+        if a.k == KErr or b.k == KErr { continue }
+        c.may_be_void(xs[i], a)
+        c.may_be_void(xs[i + 1], b)
+        if op == "in" or op == "not in" {
+            let el = ty_str
+            if b.k == KStr {} elif b.k == KList or b.k == KSet or b.k == KMap {
+                el = b.args[0]
+            } elif b.k == KOpt {
+                c.err(p, "check `x != none` first, or use `x!`", "the right side of `in` may be none")
+                continue
+            } else {
+                c.err(p, "", f"`in` does not work on {b.str()}")
+                continue
+            }
+            if len(xs) == 2 {
+                c.conv(xs[i], a, el, "the left side of `in`")
+            } elif not unify(a, el) {  # the comparison before it uses the same value as it is
+                c.err(p, "split the chain with `and`", f"a chained comparison needs values of one type, not {a.str()} and {el.str()}")
+                continue
+            }
+            cts[i] = b
+            continue
+        }
+        if is_none(xs[i]) or is_none(xs[i + 1]) {
+            if op != "==" and op != "!=" {
+                c.err(p, "", "none can only be compared with == and !=")
+            }
+            continue
+        }
+        let t = join(a, b)
+        if t == none {
+            let help = if a.k == KOpt or b.k == KOpt { maybe_none } else { "" }
+            c.err(p, help, f"cannot compare {a.str()} with {b.str()}")
+            continue
+        }
+        if len(xs) == 2 {
+            c.conv(xs[i], a, t, "")
+            c.conv(xs[i + 1], b, t, "")
+        } elif not unify(a, b) {
+            c.err(p, "split the chain with `and`", f"a chained comparison needs values of one type, not {a.str()} and {b.str()}")
+            continue
+        }
+        if op == "==" or op == "!=" {
+            if not comparable(t) { c.err(p, "", f"values of type {t.str()} cannot be compared") }
+        } elif not ordered(t) {
+            let help = if prune(t).k == KOpt { maybe_none } else { "" }
+            c.err(p, help, f"values of type {t.str()} have no order")
+        }
+        cts[i] = t
+    }
+    return ty_bool
+}
+
+fn coalesce(c: Checker, p: Pos, x: Expr, d: Expr, want: Type?) -> Type {
+    let t = c.raw(x, none)
+    if t.k == KErr {
+        c.check(d, want)
+        return ty_err
+    }
+    if t.k == KVar {
+        let o = opt_of(new_var())
+        unify(t, o)
+        t = o
+    }
+    if t.k != KOpt {
+        return c.err(p, "remove `?? ...`", f"the left side of `??` is {t.str()}, which is never none")
+    }
+    let dt = c.check(d, t.args[0])
+    if dt.k == KOpt {
+        c.conv(d, dt, t, "the default")
+        return t
+    }
+    c.conv(d, dt, t.args[0], "the default")
+    return t.elem()
+}
+
+fn index(c: Checker, p: Pos, x: Expr, i: Expr) -> Type {
+    let changed = c.target_key != "" and c.target_key == expr_key(Index(p, x, i))
+    c.target_key = ""  # an assignment in x sets it for itself
+    let t = c.check(x, none)
+    if changed and (t.k == KStr or t.k == KTuple) {
+        return c.err(p, "build a new one, or use a list", f"{t.str()} values cannot be changed")
+    }
+    c.borrow(x)
+    return match t.k {
+        KErr => {
+            c.check(i, none)
+            ty_err
+        }
+        KMap => {
+            c.check_to(i, t.args[0], "the key")
+            t.args[1]
+        }
+        KList | KStr => {
+            c.check_to(i, ty_int, "the index")
+            if t.k == KStr {
+                ty_str
+            } else {
+                t.args[0]
+            }
+        }
+        KTuple => {
+            let n = match i {
+                IntLit(_, v) => if - (big(2) ** 63) <= v < big(2) ** 63 { int(v) } else { 1 << 40 }
+                _ => - (1 << 40)
+            }
+            if n == - (1 << 40) {
+                c.err(p, "", "a tuple index must be a number written in the program")
+            } else {
+                if n < 0 { n += len(t.args) }
+                if n < 0 or n >= len(t.args) {
+                    c.err(p, "", f"this tuple has {len(t.args)} elements")
+                } else {
+                    c.types_at[expr_key(i)] = ty_int
+                    c.tuple_fields[expr_key(Index(p, x, i))] = n
+                    t.args[n]
+                }
+            }
+        }
+        KVar => c.err(x.pos(), "give the variable a type when you declare it", "the type of this value is not known yet")
+        KOpt => c.err(p, "check `x != none` first, or use `x!`", "this value may be none")
+        _ => c.err(p, "", f"cannot index {t.str()}")
+    }
+}
+
+# type_name returns the type if e is the bare name of one (and not a variable).
+fn type_name(c: Checker, e: Expr) -> Type? {
+    match e {
+        Ident(_, name) => {
+            if c.lookup(name) != none or c.in_prelude and is_builtin(name) { return none }
+            let a = c.aliases.get(name)
+            if a != none { return c.typ(a.te) }
+            return c.types.get(name)
+        }
+        _ => return none
+    }
+}
+
+fn field(c: Checker, p: Pos, x: Expr, name: str, np: Pos, want: Type?) -> Type {
+    c.last_field_owner = none
+    c.last_field_tuple = false
+    let tn = type_name(c, x)
+    if tn != none and tn.k == KEnum {
+        for v in tn.edecl!.variants {
+            if v.name == name {
+                if len(v.fields) == 0 { return tn }
+                if want != none and want.k == KFn {
+                    return lambda_of(c, p, Field(p, x, name, np), len(v.fields), want)
+                }
+                return c.err(np, f"write `{name}(...)`", f"variant `{name}` needs {len(v.fields)} value(s)")
+            }
+        }
+        return c.err(np, "", f"enum `{tn.str()}` has no variant `{name}`")
+    }
+    let t = c.check(x, none)
+    c.borrow(x)
+    c.last_field_owner = t
+    return match t.k {
+        KErr => ty_err
+        KTuple => {
+            if not name[0].isdigit() {
+                c.err(np, "tuple elements are `t.0`, `t.1`, ...", f"a tuple has no field `{name}`")
+            } else {
+                let n = int(name)
+                c.last_field_tuple = true
+                if n >= len(t.args) {
+                    c.err(np, "", f"this tuple has {len(t.args)} elements")
+                } else {
+                    c.tuple_fields[expr_key(Field(p, x, name, np))] = n
+                    t.args[n]
+                }
+            }
+        }
+        KStruct => {
+            let s = t.sdecl!
+            let found: Type? = none
+            for f in s.fields {
+                if f.name == name and found == none { found = f.t! }
+            }
+            if found != none {
+                found
+            } elif any([m.name == name for m in s.methods]) {
+                c.err(np, f"call it: `.{name}(...)`", f"`{name}` is a method")
+            } else {
+                c.err(np, "its fields are: " + ", ".join([f.name for f in s.fields]), f"struct `{t.str()}` has no field `{name}`")
+            }
+        }
+        KPartial => {
+            let ft = partial_field(c, t, name, np)
+            if ft.k != KErr { c.partial_fields[expr_key(Field(p, x, name, np))] = true }
+            ft
+        }
+        KOpt => c.err(np, f"check `x != none` first, or use `x!.{name}`", f"this value may be none, so it has no field `{name}`")
+        KEnum => c.err(np, c.with_instead(t.str(), "use `match` to get at the values of a variant"), f"enum `{t.str()}` has no fields")
+        KVar => c.err(x.pos(), "give the variable or parameter a type", "the type of this value is not known yet")
+        _ => c.err(np, "", f"{t.str()} has no field `{name}`")
+    }
+}
+
+fn if_expr(c: Checker, p: Pos, cond: Expr, then: Block, els: Block?, want: Type?, val: bool) -> (Type, bool) {
+    c.cond(cond)
+    let yes, no = c.facts(cond)
+    let saved = c.non_none
+    c.know(yes)
+    if not val {
+        let div1 = c.block(then)
+        let a = c.non_none
+        c.non_none = saved
+        c.know(no)
+        let div2 = if els != none { c.block(els) } else { false }
+        c.merge(a, div1, c.non_none, div2)
+        return (ty_void, div1 and div2)
+    }
+    if els == none {
+        return (c.err(p, "add `else { ... }`", "an `if` used as a value needs an `else`"), false)
+    }
+    let t1, div1 = c.value_block(then, want)
+    let a = c.non_none
+    c.non_none = saved
+    c.know(no)
+    let w = want
+    if w == none and t1.k != KNever { w = t1 }
+    let t2, div2 = c.value_block(els, w)
+    c.merge(a, div1, c.non_none, div2)
+    let t = join(t1, t2)
+    if t == none {
+        return (c.err(p, "", f"the branches have different types: {t1.str()} and {t2.str()}"), false)
+    }
+    c.conv_block(then, t)
+    c.conv_block(els, t)
+    return (t, div1 and div2)
+}
+
+fn comp(c: Checker, kind: str, key: Expr?, val: Expr, clauses: [CompClause], want: Type?) -> Type {
+    let saved = c.non_none
+    let depth = len(c.scopes)
+    for cl in clauses {
+        let t = loop_elem(c, cl.source)
+        c.push()
+        c.bind(cl.names, t)
+        for cond in cl.ifs {
+            c.cond(cond)
+            let yes, _ = c.facts(cond)
+            c.know(yes)
+        }
+    }
+    let part = (x: Expr, w: Type?) => {
+        let t = c.check(x, w)
+        if w != none and w.k != KVar {
+            c.conv(x, t, w, "this value")
+            return w
+        }
+        if t.k == KVoid { return c.err(x.pos(), "", "this expression has no value") }
+        c.may_be_void(x, t)
+        if t.k == KNever {
+            let v = new_var()
+            c.conv(x, t, v, "this value")
+            return v
+        }
+        return t
+    }
+    let arg = (k: Kind, i: int) => if want != none and want.k == k {
+        prune(want.args[i])
+    } else {
+        none
+    }
+    let res = ty_err
+    if kind == "m" {
+        let kt = part(key!, arg(KMap, 0))
+        let vt = part(val, arg(KMap, 1))
+        c.key(key!.pos(), kt)
+        res = map_of(kt, vt)
+    } elif kind == "s" {
+        let t = part(val, arg(KSet, 0))
+        c.key(val.pos(), t)
+        res = set_of(t)
+    } else {
+        let jumps = c.jumps
+        res = list_of(part(val, arg(KList, 0)))
+        if c.jumps > jumps { c.jumpy.add(expr_key(val)) }
+    }
+    while len(c.scopes) > depth {
+        c.pop()
+    }
+    c.non_none = saved
+    return res
+}
+
+# loop_elem checks something a loop goes over and returns the element type.
+fn loop_elem(c: Checker, e: Expr) -> Type {
+    return elem_known(c, e, c.check(e, none))
+}
+
+# elem_known is loop_elem for a value that is checked already: t is its type.
+fn elem_known(c: Checker, e: Expr, t: Type) -> Type {
+    c.borrow(e)
+    let el = elem_of(t)
+    if el != none { return el }
+    let help = match t.k {
+        KInt => "use `range(n)`"
+        KOpt => "check `x != none` first, or use `x!`"
+        _ => ""
+    }
+    if t.k == KVar {
+        let v = new_var()
+        unify(t, list_of(v))
+        return v
+    }
+    if t.k == KErr { return ty_err }
+    return c.err(e.pos(), help, f"cannot loop over {t.str()}")
+}
+
+# as_list checks any iterable argument, which becomes a list, and returns the element type.
+fn as_list(c: Checker, e: Expr, want: Type?) -> Type {
+    let el = as_list_elem(c, e, want)
+    let t = c.types_at.get(expr_key(e))
+    if t != none and prune(t).k != KList and prune(el).k != KErr { c.note_conv(e, "list", list_of(el)) }
+    return el
+}
+
+fn as_list_elem(c: Checker, e: Expr, want: Type?) -> Type {
+    if want == none { return loop_elem(c, e) }
+    let t = c.check(e, list_of(want))
+    let el = elem_of(t)
+    if el != none { return el }
+    return elem_known(c, e, t)
+}
+
+fn lambda(c: Checker, p: Pos, params: [Param], rt: TypeExpr?, body: Block, want: Type?) -> Type {
+    let ret = new_var()
+    if want != none and want.k == KFn {
+        if len(want.args) != len(params) {
+            return c.err(p, "", f"this function takes {len(params)} parameter(s), but {len(want.args)} are expected here")
+        }
+        ret = want.ret!
+    }
+    if rt != none { ret = c.result_typ(rt) }
+    let saved = c.fn_ctx
+    let nn = c.non_none
+    if c.early { c.forget_absent() }  # a function value in a global runs when the program may have changed them
+    c.push()
+    let ps: [Type] = []
+    for i, q in enumerate(params) {
+        let t = if q.te != none { c.typ(q.te) } else { new_var() }
+        q.t = t
+        if want != none and want.k == KFn { c.same(q.pos, want.args[i], t, "this parameter") }
+        q.sym = c.define(q.name, q.pos, t)
+        ps.append(t)
+    }
+    c.fn_ctx = FnCtx(ret, route=saved.route)
+    if prune(ret).k == KVar {  # is there a result?
+        let n = len(body.stmts)
+        if n == 0 {
+            unify(ret, ty_void)
+        } else {
+            let ok, val = c.tail(body.stmts[-1])
+            let never = match body.stmts[-1] {  # `x => fail("stop")` fits every result
+                ExprS(_, x) => c.gone(x)
+                _ => false
+            }
+            if not (ok and val and not c.silent(body.stmts[-1])) and not returns_value(body) and not never { unify(ret, ty_void) }
+        }
+    }
+    c.body(body, ret, "this function")
+    c.pop()
+    c.fn_ctx = saved
+    c.non_none = nn
+    return fn_of(ret, ps)
+}
+
+# --- match ---
+
+fn match_expr(c: Checker, p: Pos, x: Expr, arms: [Arm], want: Type?, val: bool) -> (Type, bool) {
+    let path = c.path(x)
+    let t = c.raw(x, none)
+    if c.non_none.get(path, false) { t = c.check(x, none) }
+    if t.k == KNever {
+        t = new_var()
+        c.conv(x, ty_never, t, "")
+    } elif t.k == KVoid {
+        t = c.err(x.pos(), "", "this expression has no value")
+    }
+    c.may_be_void(x, t)
+    let saved = c.non_none
+    let none_seen = false
+    let covered = false
+    let rows: [[Pattern]] = []  # the arms without a guard
+    let res = if val { ty_never } else { ty_void }
+    let div = len(arms) > 0
+    let out: {str: bool}? = none
+    for a in arms {
+        c.push()
+        c.non_none = saved
+        if covered { c.err(a.pos, "", "this arm can never be reached") }
+        let none_pat = false
+        alternatives(c, a.pats, (q: Pattern) => {
+            pattern(c, q, t, none_seen)
+            none_pat = none_pat or q.kind == "none"
+        })
+        if t.k == KOpt and not none_pat and path != "" {
+            let strict = none_seen or any([q.kind != "bind" and q.kind != "wild" for q in a.pats])
+            if strict { c.know([path]) }
+        }
+        if a.guard != none {
+            c.cond(a.guard)
+            let yes, _ = c.facts(a.guard)
+            c.know(yes)
+        } else {
+            for q in a.pats {
+                none_seen = none_seen or q.kind == "none"
+                covered = covered or irrefutable(q)
+                rows.append([q])
+            }
+        }
+        let arm_div = false
+        if val {
+            let w = want
+            if w == none and res.k != KNever { w = res }
+            let at, d = c.value_block(a.body, w)
+            arm_div = d
+            let j = join(res, at)
+            if j != none {
+                res = prune(j)
+            } else {
+                c.err(a.body.pos, "", f"the arms have different types: {res.str()} and {at.str()}")
+                res = ty_err
+            }
+        } else {
+            arm_div = c.block(a.body)
+        }
+        div = div and arm_div
+        if not arm_div {
+            if out == none {
+                out = c.non_none
+            } else {
+                c.merge(out, false, c.non_none, false)
+                out = c.non_none
+            }
+        }
+        c.pop()
+    }
+    c.non_none = out ?? saved
+    if not covered and t.k != KErr {
+        let missing = uncovered(rows, [t])
+        if missing != none {
+            if val or t.k == KEnum or t.k == KOpt and t.elem().k == KEnum {
+                c.err(p, "add an arm for it, or `_ => ...`", f"this match does not handle `{missing[0]}`")
+            } else {
+                div = false
+            }
+        }
+    }
+    if val {
+        for a in arms {
+            c.conv_block(a.body, res)
+        }
+    }
+    return (res, div)
+}
+
+# uncovered returns an example value that no row of patterns matches, as text, or none.
+fn uncovered(rows: [[Pattern]], ts: [Type]) -> [str]? {
+    if len(ts) == 0 { return if len(rows) == 0 { [] } else { none } }
+    for i, r in enumerate(rows) {
+        if r[0].kind == "or" {  # one row for each alternative
+            let more = [[s] + r[1:] for s in r[0].subs]
+            return uncovered(rows[:i] + more + rows[i + 1:], ts)
+        }
+    }
+    let wild = Pattern("wild", Pos(0, 0))
+    # take keeps the rows whose first pattern can match one form of the value, and puts
+    # the patterns for its parts in front.
+    let take = (parts: [Type], fits: fn(Pattern) -> [Pattern]?) => {
+        let sub: [[Pattern]] = []
+        for r in rows {
+            let q = r[0]
+            let ps: [Pattern]? = if (q.kind == "wild" or q.kind == "bind") and not q.some {
+                []
+            } else {
+                fits(q)
+            }
+            if ps != none {
+                let qs = ps.copy()
+                while len(qs) < len(parts) {
+                    qs.append(wild)
+                }
+                sub.append(qs + r[1:])
+            }
+        }
+        return uncovered(sub, parts + ts[1:])
+    }
+    let form = (name: str, n: int, w: [str]) => [if n > 0 { name + "(" + ", ".join(w[:n]) + ")" } else { name }] + w[n:]
+    let t = prune(ts[0])
+    if not any([r[0].some or r[0].kind != "wild" and r[0].kind != "bind" for r in rows]) {
+        t = ty_int  # nothing looks inside this value, so don't either (its type may be recursive)
+    }
+    if t.k == KOpt {
+        let w = take([], (q: Pattern) => if q.kind == "none" { [] } else { none })
+        if w != none { return form("none", 0, w) }
+        return take([t.args[0]], (q: Pattern) => {
+            if q.kind == "none" { return none }
+            let inner = Pattern(q.kind, q.pos, q.name, q.enum_name, q.parens, q.subs, q.lit, q.t, q.variant)
+            return [inner]
+        })
+    }
+    if t.k == KEnum {
+        for v in t.edecl!.variants {
+            let w = take([f.t! for f in v.fields], (q: Pattern) => if q.variant == v { q.subs } else { none })
+            if w != none { return form(v.name, len(v.fields), w) }
+        }
+        return none
+    }
+    if t.k == KBool {
+        for b in [false, true] {
+            let w = take([], (q: Pattern) => {
+                let l = q.lit
+                if l == none { return none }
+                return match l {
+                    BoolLit(_, v) if v == b => []
+                    _ => none
+                }
+            })
+            if w != none { return form(str(b), 0, w) }
+        }
+        return none
+    }
+    if t.k == KTuple {
+        let w = take(t.args, (q: Pattern) => if q.kind == "tuple" { q.subs } else { none })
+        if w != none { return form("", len(t.args), w) }
+        return none
+    }
+    let w = take([], (q: Pattern) => none)
+    if w != none { return form("_", 0, w) }
+    return none
+}
+
+# AltNames are the names that the alternatives of a pattern bind: `Circle(r) | Ball(r)`. The first one declares
+# them, and each of the others binds the same names with the same types.
+struct AltNames { names: {str: Sym} = {}, first: bool = false, bound: {str} = set(), outer: AltNames? = none }
+
+let alt_help = "every alternative must bind the same names: use separate arms, or `_` for values you don't need"
+
+fn alternatives(c: Checker, qs: [Pattern], check: fn(Pattern)) {
+    if len(qs) == 1 {
+        check(qs[0])
+        return
+    }
+    let a = AltNames(outer=c.alts)
+    c.alts = a
+    for i, q in enumerate(qs) {
+        a.first = i == 0
+        a.bound = set()
+        check(q)
+        for n in sorted(a.names.keys()) {
+            if n not in a.bound and prune(a.names[n].t).k != KErr {
+                c.err(q.pos, alt_help, f"this alternative does not bind `{n}`")
+            }
+        }
+    }
+    c.alts = a.outer
+}
+
+# bind_name declares a name of a pattern, or finds it if an alternative before this one has declared it.
+fn bind_name(c: Checker, name: str, p: Pos, t: Type) -> Sym {
+    let a = c.alts
+    if a == none { return c.define(name, p, t) }
+    if not a.first {
+        let s = a.names.get(name)
+        if s == none {
+            c.err(p, alt_help, f"the first alternative does not bind `{name}`")
+            return c.define(name, p, ty_err)
+        }
+        if not unify(s.t, t) {
+            c.err(p, "use separate arms", f"`{name}` is {t.str()} here, but {s.t.str()} in the first alternative")
+        }
+        a.bound.add(name)
+        return s
+    }
+    c.alts = a.outer
+    let s = bind_name(c, name, p, t)
+    c.alts = a
+    a.names[name] = s
+    a.bound.add(name)
+    return s
+}
+
+# pattern checks one pattern against a value of type t.
+fn pattern(c: Checker, q: Pattern, x: Type, none_seen: bool) {
+    let t = prune(x)
+    if q.kind == "or" {
+        q.t = t
+        alternatives(c, q.subs, (s: Pattern) => pattern(c, s, t, false))
+        return
+    }
+    if t.k == KOpt and q.kind != "none" and q.kind != "wild" {
+        if q.kind == "bind" and pat_variant(q, t.elem()) == none {
+            q.some = none_seen
+            if q.some { t = t.elem() }
+            q.t = t
+            q.sym = bind_name(c, q.name, q.pos, t)
+            return
+        }
+        q.opt = true
+        t = t.elem()
+    }
+    q.t = t
+    if t.k == KErr {
+        if q.kind == "bind" { q.sym = bind_name(c, q.name, q.pos, ty_err) }
+        for s in q.subs {
+            pattern(c, s, ty_err, false)
+        }
+        return
+    }
+    if q.kind == "none" {
+        if t.k != KOpt { c.err(q.pos, "", f"this value is {t.str()}, which is never none") }
+    } elif q.kind == "lit" {
+        let lt = c.check(q.lit!, t)
+        if t.k == KVar { unify(t, lt) }
+        c.conv(q.lit!, lt, t, "this pattern")
+    } elif q.kind == "bind" {
+        let v = pat_variant(q, t)
+        if v != none {
+            q.kind = "variant"
+            q.variant = v
+            return
+        }
+        if "A" <= q.name[0] <= "Z" and t.k == KEnum {
+            c.err(q.pos, "", f"enum `{t.str()}` has no variant `{q.name}`")
+        }
+        q.sym = bind_name(c, q.name, q.pos, t)
+    } elif q.kind == "tuple" {
+        if t.k == KVar {
+            unify(t, tuple_of([new_var() for _ in q.subs]))
+            t = prune(t)
+            q.t = t
+        }
+        let ok = t.k == KTuple and len(t.args) == len(q.subs)
+        if not ok {
+            c.err(q.pos, "", f"a pattern of {len(q.subs)} values does not match {t.str()}")
+        }
+        for i, s in enumerate(q.subs) {
+            pattern(c, s, if ok { t.args[i] } else { ty_err }, false)
+        }
+    } elif q.kind == "variant" {
+        let v = pat_variant(q, t)
+        if v == none {
+            if q.name == "Some" or q.name == "some" {
+                c.err(q.pos, "match `none` first; then a plain name `v => ...` is the value", f"there is no `{q.name}`")
+            } elif t.k == KEnum {
+                c.err(q.pos, "", f"enum `{t.str()}` has no variant `{q.name}`")
+            } else {
+                c.err(q.pos, "", f"`{q.name}(...)` does not match a value of type {t.str()}")
+            }
+            for s in q.subs {
+                pattern(c, s, ty_err, false)
+            }
+            return
+        }
+        q.variant = v
+        if q.parens and len(q.subs) != len(v.fields) {
+            c.err(q.pos, "use `_` for values you don't need", f"variant `{v.name}` has {len(v.fields)} value(s), but the pattern has {len(q.subs)}")
+        }
+        for i, s in enumerate(q.subs) {
+            pattern(c, s, if i < len(v.fields) { v.fields[i].t! } else { ty_err }, false)
+        }
+    }
+}
+
+fn pat_variant(q: Pattern, x: Type) -> Variant? {
+    let t = prune(x)
+    if t.k != KEnum or q.enum_name != "" and q.enum_name != t.edecl!.name { return none }
+    for v in t.edecl!.variants {
+        if v.name == q.name { return v }
+    }
+    return none
+}

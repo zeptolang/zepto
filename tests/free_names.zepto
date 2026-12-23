@@ -1,0 +1,34 @@
+# Names are free: a variant of the program wins over what the language has under its name, also over fetch, Response and the like.
+enum Act { fetch(url: str), parse_date(text: str), len(n: int), wait }
+
+enum Msg {
+    Request(id: int)
+    Response(id: int, text: str)
+    Date(year: int, month: int, day: int)
+    Upload
+    redirect
+}
+
+route GET "/a" () -> str {
+    return "a"
+}
+
+fn text(m: Msg) -> str {
+    return match m {
+        Request(id) => f"request {id}"
+        Response(id, t) => f"response {id} {t}"
+        Date(y, _, _) => f"date {y}"
+        Upload => "upload"
+        redirect => "redirect"
+    }
+}
+
+fn main() {
+    print(fetch("http://127.0.0.1:9/"), parse_date("2026-01-02"), len(3), wait)
+    print([Request(1), Response(2, "b"), Msg.Response(id=3, text="c"), Date(2026, 1, 2), Upload, redirect])
+    for m in [Request(1), Response(2, "b"), Date(2026, 1, 2), Upload, redirect] {
+        print(text(m))
+    }
+    let act: fn(str) -> Act = fetch
+    print(act("x"), call("GET", "/a").body)
+}

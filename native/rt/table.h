@@ -1,7 +1,7 @@
 // Tables of natively compiled programs: the border between the code of a program and the runtime.
 //
 // The compiler writes what a program declares as data (ProgramDecl); the code of the program calls the functions
-// below. They behave like runtime/table.go and runtime/schema.go, down to the messages, and the data file is the
+// below. They behave as in version 0.2.7 and before, down to the messages, and the data file is the
 // same, byte for byte, in both directions.
 //
 // Who keeps rows, and how, is not said here. Everything a program can ask for is one of: the row with an id, the rows
@@ -32,13 +32,13 @@ typedef u64 *Row;
 enum {
     COL_DEFAULT = 1, // it has a default, so a stored row without it can be filled
     COL_UNIQUE = 2,
-    COL_INDEX = 4,   // find, all and count may ask for it (indexable in web.go); the others are never searched
+    COL_INDEX = 4,   // find, all and count may ask for it (indexable in compiler/front/web.zepto); the others are never searched
     COL_CASCADE = 8, // with ref: the row is deleted together with the one it refers to
 };
 
 typedef struct ColumnDecl {
     Str *name;
-    Str *type; // as the data file records it: schemaType of schema.go
+    Str *type; // as the data file records it: schema_type in compiler/ir/tables.zepto
     Str *was;  // the name it had in stored data, or 0
     Str *at;   // file:line
     i64 flags;
@@ -57,7 +57,7 @@ typedef struct TableDecl {
     ColumnDecl *cols;
     i64 nsets;  // unique(a, b): numbers of columns, each set as its length and then the numbers
     i64 *sets;
-    i64 nmoves; // so many words follow the columns of a row; only the code of the program uses them (note_move in selfgen/tables.zepto)
+    i64 nmoves; // so many words follow the columns of a row; only the code of the program uses them (note_move in compiler/ir/tables.zepto)
 } TableDecl;
 
 typedef struct MigrateDecl {
@@ -67,7 +67,7 @@ typedef struct MigrateDecl {
     ColumnDecl *oldcols; // its fields: name, type, at and COL_DEFAULT are used
     i64 noldcols;
     Str *hash, *at;
-    i64 nsets, nnames, nchanges; // schemaMigrate.sets, names and changes of runtime/schema.go, as they stand there
+    i64 nsets, nnames, nchanges; // "title" or "Task.title"; "Task"; "Task.title", "Task.*" or "+Task" (tables.zepto)
     Str **sets, **names, **changes;
     void (*run)(Row row, u64 old); // both 0 if it runs one time; old is a value of the struct, not JSON
 } MigrateDecl;
@@ -89,8 +89,9 @@ typedef struct ProgramDecl {
     i64 serves; // the program calls serve(): tables may not be used before it
 } ProgramDecl;
 
-// Before the first use of a table, at the start of the program.
+// Before the first use of a table, at the start of a program that has tables.
 void tables_init(ProgramDecl *p);
+void tables_start(void); // for the server and call(): the same for a program that has none
 
 // --- what the code of a program calls ---
 
@@ -105,7 +106,9 @@ void table_delete(TableDecl *t, Row r);
 // the row its own, so `row.tags = xs` shares nothing with xs (in the Go build from 0.2.3 on; before, it did share).
 // Then it checks references, rules and unique. If one fails, the row is as it was before table_before, and the failure
 // has the status 409; a `try` of the program sees the row unchanged. If the change itself fails half-way (an index out
-// of range), table_after does not run; a `try` that catches that calls table_give_up.
+// of range), table_after does not run; a `try` that catches that calls table_give_up. A change inside of another one of
+// the same row needs memory to be taken back. Without it the failure is "out of memory", and all that it has stored stays,
+// as if it had failed half-way: the end of the one around it checks that.
 //
 // A column that can be searched (find, all, count, unique, a reference) holds a value that cannot change in itself (int,
 // float, bool, str, an enum without values, tuples and optionals of those). Code changes it only between table_before and

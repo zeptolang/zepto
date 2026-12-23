@@ -1,0 +1,281 @@
+# Texts and big integers in the frame (compiler/ir/escape.zepto): every way in which one leaves the function that made it.
+# native/release_test/escplant.py takes the rules away one by one and expects that this program notices.
+
+struct Box { name: str, sum: big, note: str? }
+
+enum Shape {
+    Dot
+    Named(name: str)
+}
+
+let box = Box("", big(0), none)
+let last = ""
+let sum = big(0)
+let kept: [str] = []
+let nums: [big] = []
+let table: {str: str} = {}
+let counts: {str: int} = {}
+let seen: {str} = set()
+
+fn show(s: str) { print(s) }
+
+fn longer(s: str) -> str {  # reads its argument after the result is made
+    let r = s + "x"
+    show(s)
+    return r
+}
+
+fn either(a: str, b: str, first: bool) -> str { return if first { a } else { b } }
+
+fn either_or_new(a: str, n: int) -> str {
+    if n % 3 == 0 { return a }
+    if n % 3 == 1 { return a + "-" + str(n) }
+    return "literal"
+}
+
+fn through(n: int) -> str { return either_or_new("t" + str(n), n) }
+
+fn twice(n: int) -> str {  # two values for the place of the caller, both alive
+    let a = "a" + str(n)
+    let b = "b" + str(n)
+    for i in range(3) {
+        if i == n { return a + b }
+        let c = b + str(i)
+        b = a + "."
+        a = c
+    }
+    return if n % 2 == 0 { a } else { b }
+}
+
+fn one_of(n: int) -> str {  # the same, with texts that do not grow
+    let a = str(n * 1001)
+    let b = str(n * 77 + 5)
+    if len(a) + len(b) == n { show(a) }
+    return if n % 2 == 0 { a } else { b }
+}
+
+fn one_of_bigs(n: int) -> big {
+    let a = big(n) * big(1001)
+    let b = big(n) * big(77)
+    if a == b { show("none") }
+    return if n % 2 == 0 { a } else { b }
+}
+
+fn search(n: int) -> str {  # now and then one of two is returned, both alive
+    for i in range(100) {
+        let a = str(i * 37) + "a"
+        let b = a + "/" + str(i)
+        if len(b) == n { return a }
+        if len(a) == n { return b }
+        if a > b { show(a) }
+    }
+    return "none"
+}
+
+fn keep(s: str) { kept.append(s) }
+
+fn keep_some(s: str, n: int) {
+    if n % 4 == 0 { kept.append(s) }
+}
+
+fn store(n: int) {
+    let s = "s" + str(n)
+    box.name = s
+    last = s + "!"
+    box.note = s + "?"
+    sum = sum + big(n)
+    box.sum = sum * big(3)
+    kept.append(s + ",")
+    nums.append(big(n) * big(n))
+    table[s] = s + "v"
+    seen.add("set" + str(n))
+    keep(s + "k")
+    keep_some(s + "some", n)
+}
+
+fn count(words: str) {
+    for w in words.split(",") {
+        let k = w.strip()[:12]
+        counts[k] = counts.get(k, 0) + 1
+    }
+}
+
+fn pieces(n: int) -> [str] {
+    let line = "one" + str(n) + ",two" + str(n) + ",three" + str(n)
+    return line.split(",")
+}
+
+fn wide_pieces(n: int) -> [str] {
+    let line = "één" + str(n) + "·zwéi" + str(n) + "·dréi" + str(n)
+    return line.split("·")
+}
+
+fn parts(n: int) -> (str, str, str) { return ("key" + str(n) + "=value" + str(n)).partition("=") }
+
+fn upper(n: int) -> str {
+    let s = "ABC" + str(n)
+    return s.upper()  # nothing to change: the result is s
+}
+
+fn fib(n: int) -> big {
+    let a = big(0)
+    let b = big(1)
+    for i in range(n) { a, b = b, a + b }
+    return a
+}
+
+fn gcd(a: big, b: big) -> big {
+    while b != big(0) { a, b = b, a % b }
+    return a
+}
+
+fn deep(n: int, s: str) -> str {
+    if n == 0 { return s }
+    let t = deep(n - 1, s + str(n % 10))
+    return either(t, s, n % 7 != 0)
+}
+
+fn even(n: int, s: str) -> str { return if n == 0 { s + "." } else { odd(n - 1, s + "e") } }
+
+fn odd(n: int, s: str) -> str { return if n == 0 { s + ":" } else { even(n - 1, s + "o") } }
+
+fn caught(n: int) {
+    let x = "ab" + str(n)
+    let y = "cd" + str(n)
+    let z = big(n)
+    try {
+        x = y + "1"
+        y = x + "2"
+        x = y + str(n)
+        z = z * big(7) + big(1)
+        show(x + y)
+        if n >= 0 { fail("oh" + str(n)) }
+    } catch e {
+        print(e, x, y, z)
+    }
+    print(x, y, z)
+}
+
+fn given(s: str, b: big) {  # what lies in the frame of the caller is given on and kept here
+    let t = s + "+"
+    kept.append(s)
+    nums.append(b)
+    kept.append(t)
+}
+
+fn lengths() {
+    for n in [0, 1, 2, 23, 24, 46, 47, 48, 49, 50, 95, 96, 97] {
+        let s = "x" * n
+        let t = s + "y"
+        let u = "é" + s
+        let v = f"{s}|{n:>4}|{t}"
+        print(n, len(s), len(t), len(u), len(v), t[-3:], u[:4], v[-7:], s == t[:n], t.strip() == t, u.rjust(50)[:3], u.ljust(50)[-3:] + "|")
+    }
+    for n in [0, 1, 63, 64, 65, 127, 128, 191, 192, 193, 255, 256, 257, 320] {
+        let b = big(1) << n
+        let c = b - big(1)
+        let d = -b
+        print(n, b, c, d, b * b, c + b, d // big(7), d % big(7), (b + d) == big(0), b * big(-3) + c)
+    }
+}
+
+fn overlaps() {  # the argument lies where the result goes
+    let s = "0123456789"
+    for i in range(6) { s = s[1:] + s[:1] }
+    print(s)
+    for i in range(4) { s = str(i) + s }
+    print(s)
+    for i in range(4) { s = (s + str(i)).rjust(22 + i) }
+    print(s)
+    for i in range(4) { s = s.strip().ljust(20 + i) + "|" }
+    print(s)
+    let k = 1234567
+    let n = str(k)
+    for i in range(4) { n = n + n[i:3] + "," + n[2:] }
+    print(n)
+    let m = "ab" + str(k)
+    for i in range(3) { m = m[2:6] * 2 }
+    print(m)
+    let a = big(k)
+    for i in range(9) { a = a * a % big(1000000007) - a }
+    print(a)
+}
+
+# Widths next to the smallest int: what is missing is counted without a sign, so it is more than any memory.
+fn absurd(w: int) {
+    for k in range(4) {
+        try {
+            let s = "a" + str(k)
+            let r = if k == 0 { f"{k - 5:{w}}" } elif k == 1 { f"{s:<{w}}" } elif k == 2 { s.ljust(w) } else { s.rjust(w) }
+            print(len(r))
+        } catch e {
+            print("width", k, e)
+        }
+    }
+    print(padded(7, w + 9, "x"), padded(7, -3, "y"), padded(7, 5, "z"))
+}
+
+fn padded(n: int, w: int, s: str) -> int {  # these lie in places
+    let a = f"{n:{w}}|"
+    let b = f"{s:>{w}}|"
+    return len(a) * 100 + len(b)
+}
+
+fn main() {
+    absurd(-9223372036854775807 - 1 + len(args()))
+    let x = "ab" + str(len(args()))
+    for i in range(4) { x = longer(x) }
+    show(x)
+    let before = ""
+    let now = "n0"
+    for i in range(5) {
+        let old = now  # an earlier value of the same place
+        now = now + str(i)
+        print(old, now, before)
+        before = old
+    }
+    let best = ""
+    for i in range(20) {
+        let s = str(i * 7919 % 1000) + "p"
+        if s > best { best = s }
+    }
+    print(best)
+    for i in range(6) { print(through(i), twice(i), one_of(i), one_of_bigs(i), upper(i), either("l" + str(i), "r" + str(i), i % 2 == 0)) }
+    print([search(i) for i in range(10)])
+    for i in range(9) { store(i) }
+    for i in range(3) {
+        let g = "given" + str(i)
+        given(g, big(i) * big(1000000007))
+    }
+    count("a, b,a ,  longer than twelve, b, longer than twelve or not, a")
+    count("ab,ab,b")
+    print(counts)
+    print(kept)
+    print(nums, sum, box.name, box.sum, box.note!, last)
+    print(table, sorted(list(seen)))
+    let all: [[str]] = []
+    let tuples: [(str, str, str)] = []
+    let shapes: [Shape] = []
+    let later: [fn() -> str] = []
+    for i in range(3) {
+        all.append(pieces(i))
+        all.append(wide_pieces(i))
+        tuples.append(parts(i))
+        let name = "shape" + str(i)
+        shapes.append(if i == 1 { Dot } else { Named(name) })
+        later.append(() => name + "!")
+        name = name + "+"
+    }
+    print(all, tuples, [f() for f in later])
+    for s in shapes {
+        match s {
+            Dot => print("dot")
+            Named(name) => print(name)
+        }
+    }
+    print(fib(90), fib(400), gcd(fib(60), fib(48) * big(35)))
+    print(deep(30, "d"), even(9, ""), odd(60, ""))
+    for i in range(3) { caught(i) }
+    lengths()
+    overlaps()
+}

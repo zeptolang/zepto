@@ -1,0 +1,11 @@
+--- a/compiler/native/tidy.zepto
++++ b/compiler/native/tidy.zepto
+@@ -376,7 +376,7 @@
+                 # which value: a register that is computed once is its own number, one that changes has another number after each change
+                 if a >= 0 and defs[a] != 1 { a = nr + max(last[a], start) * nr + a }
+                 if y >= 0 and defs[y] != 1 { y = nr + max(last[y], start) * nr + y }
+-                let epoch = if op >= 50 { max(start, call) } elif op >= 40 and not i.hdr { mem } else { call }
++                let epoch = if op >= 50 { max(start, call) } elif op >= 40 and i.hdr { mem } else { call }
+                 let key = (a + 1) * 1048583 + (y + 1) * 4099 + (i.imm & 0xffffff) * 512 + i.cond * 64 + op + epoch * 100003
+                 let k = place.get(key, -1)
+                 let same = false

@@ -1,0 +1,75 @@
+# The program of checkplant.py: lists and texts whose header is read before and after something changes them.
+fn other(xs: [int], cond: bool, n: int) -> int {
+    let ys = [x * 2 for x in range(n)]
+    let zs = xs
+    if cond { zs = ys }  # zs is ys on one way only, and never when the program runs
+    let a = ys[0]
+    zs.append(5)
+    let b = ys[1]
+    return a + b
+}
+
+fn longer(xs: [int]) { for i in range(100) { xs.append(i) } }
+
+# These two loops get a copy that reads the header of the list only once.
+fn where(names: [str], name: str) -> int {
+    for i in range(len(names)) { if names[i] == name { return i } }
+    return -1
+}
+
+fn doubled(xs: [int]) -> int {
+    for i in range(len(xs)) { if xs[i] > 1 { xs.append(xs[i]) } }
+    return len(xs)
+}
+
+fn longer_and_fails(xs: [int]) {
+    longer(xs)
+    fail("full")
+}
+
+fn caught(xs: [int]) -> int {
+    let a = xs[0]
+    try { longer_and_fails(xs) } catch e { a += xs[1] + len(e) }
+    return a
+}
+
+fn beside(names: [str], n: int) -> int {
+    let t = 0
+    let ys = [len(names[i % 2] + "0123456789012345678901234567890123456789") for i in range(n)]
+    for y in ys { t += y }
+    return t
+}
+
+fn found(m: {int: [int]}, n: int) -> int {
+    let v = m.get(n, [1, 2, 3, n, n, n, n, n, n, n, n])
+    let s = 0
+    for i in range(len(v)) { s += v[i] }
+    return s
+}
+
+fn longest(a: [int], b: [int]) -> [int] { return if len(a) > len(b) { a } else { b } }
+
+fn given_back(xs: [int], n: int) -> int {
+    let v = longest(xs, [n, n, n, n, n, n, n, n, n, n, n])
+    let s = 0
+    for i in range(len(v)) { s += v[i] }
+    return s
+}
+
+fn main() {
+    print(found({1: [4]}, 1), found({1: [4]}, 2), given_back([1], 2), given_back([1] * 20, 3))
+    print(other([1, 2, 3], false, 8))
+    let a = [i * 2 for i in range(5)]
+    let b = a
+    print(a[0], len(a))
+    longer(b)
+    print(a[0], a[4], len(a))
+    print(caught([7, 8]))
+    print(where(["a", "b", "c"], "c"), doubled([1, 2, 3, 4, 5, 6, 7, 8]))
+    print(beside(["a", "bc"], 6), beside(["a", "bc"], 0))
+    let s = "one two  three"
+    let k = 0
+    for ch in s { if ch == "o" { k += 1 } }
+    for w in s.split() { k += len(w) }
+    print(k)
+}

@@ -10,7 +10,7 @@ def intCond : Nat → Option Cond
   | 0 => some .eq | 1 => some .ne | 11 => some .lt | 13 => some .le | 12 => some .gt | 10 => some .ge | 3 => some .ult | 2 => some .uge
   | _ => none
 
-/-- The float condition of a condition code after FCMP (`a64fcond` in `selfnative/arm64.zepto`). -/
+/-- The float condition of a condition code after FCMP (`a64fcond` in `compiler/native/arm64.zepto`). -/
 def fltCond : Nat → Option Cond
   | 0 => some .eq | 1 => some .ne | 4 => some .lt | 9 => some .le | 12 => some .gt | 10 => some .ge
   | _ => none
@@ -97,7 +97,7 @@ def mkRel (m : Mask) (a b : Term) : Term :=
 /-- The exponent n if v = 2^n, n < 63. -/
 def log2? (v : W) : Option Nat := let n := v.toNat.log2; if v = 1 <<< n ∧ n < 63 then some n else none
 
-/-- The divisor d if the high half of the product with m, shifted right by s more, is the quotient by d (`x86_magic` in `selfx86/amd64.zepto`). -/
+/-- The divisor d if the high half of the product with m, shifted right by s more, is the quotient by d (`x86_magic` in `compiler/x86/amd64.zepto`). -/
 def magic? (m : W) (s : Nat) : Option W :=
   let p := 2 ^ (64 + s)
   let d := (p + m.toNat - 1) / m.toNat
@@ -116,7 +116,7 @@ def mkSub (a b : Term) : Option Term :=
     if v ≠ 63 then none else if q = x then byMagic x p s else if p = x then byMagic x q s else none
   | _, _ => none
 
-/-- r = l - l / c * c: the remainder toward zero, as `x86_powers` in `selfx86/tidy.zepto` looks for it. -/
+/-- r = l - l / c * c: the remainder toward zero, as `x86_powers` in `compiler/x86/tidy.zepto` looks for it. -/
 def isRem (l : Term) (c : W) (r : Term) : Bool := r == .op2 .sub l (.op2 .mul (.op2 .sdiv l (.cst c)) (.cst c))
 
 /-- a + b for `l // c` and `l % c` as the front end writes them, if c is a power of two. -/

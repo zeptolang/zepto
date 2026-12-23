@@ -1,0 +1,158 @@
+# The main of the program that `zepto explore` builds.
+
+fn zx_main() {
+    let m: ZxModel = parse_json(zx_at_zxmodel())
+    let z = Zx(m)
+    zx_poke(zx_at_zxstate(), zx_as_int(z))
+    zx_poke1(zx_at_rt_in_test(), 1)
+    zx_poke(zx_at_rt_err_log_hook(), zx_at_f_zx_err())
+    z.limit = 0
+    let tests = ""
+    let i = 1
+    let a = args()
+    while i < len(a) {
+        if a[i - 1] == "--seed" { z.seed = int(a[i]) % 2147483646 + 1 }
+        if a[i - 1] == "--requests" { z.limit = int(a[i]) }
+        if a[i - 1] == "--tests" { tests = a[i] }
+        i += 1
+    }
+    let decls = zx_at_program_tables()
+    if decls != 0 {
+        let list = zx_peek(decls + 32)
+        for t in range(len(m.tables)) {
+            let d = zx_peek(list + 8 * t)
+            z.decls.append(d)
+            z.table_no[d] = t
+            z.tables[m.tables[t].name] = t
+        }
+    }
+    z.places = zx_at_zxplaces().split("\n")
+    z.seen = [false] * len(z.places)
+    z.ok_count = [0] * len(m.routes)
+    z.try_count = [0] * len(m.routes)
+    z.good = [[] for _ in m.routes]
+    z.statuses = [{} for _ in m.routes]
+    z.refused = [{} for _ in m.routes]
+    z.front = [{} for _ in m.routes]
+    for n in m.envs {
+        if zx_env_of(n) == "env-" + n {
+            z.toks.append(ZxToken(ZStr("env-" + n), "env", n, "env-" + n, -1))
+        }
+    }
+    for i, t in enumerate(m.tables) {
+        for c, f in enumerate(t.cols) {
+            if zx_any_name(f.name, ["mail"]) and i < len(z.decls) and zx_col_kind(z.decls[i], c) in [4, 10] {
+                z.emails.append((i, c))
+            }
+        }
+    }
+    z.waits = any([r.clock for r in m.routes])
+    zx_guess_links(z)
+    zx_facts_init(z)
+    z.needs = [zx_needs(z, i) for i in range(len(m.routes))]
+    for i, r in enumerate(m.routes) {
+        let about = set(r.adds + r.changes + r.deletes)
+        for s in z.needs[i] {
+            for c in (z.links.get(s) ?? {}).keys() {
+                about.add(m.tables[c // 1000].name)
+            }
+        }
+        z.about.append(about)
+    }
+    let from = now_ms()
+    z.search_until = from + 60000
+    z.stop_at = from + 90000
+    let known = len(m.numbers)
+    zx_reset(z)
+    if len(m.numbers) > known { zx_reset(z) }  # the start has shown that a variable is a number
+    z.toks = [t for t in z.toks if t.kind != "env" or t.name not in m.numbers]
+    for n in sorted(list(z.asked_env)) {  # `env(name)` with a name that the text does not show
+        if n in m.envs or n in m.numbers { continue }
+        m.envs.append(n)
+        z.toks.append(ZxToken(ZStr("env-" + n), "env", n, "env-" + n, -1))
+    }
+    if not z.served {
+        print("NOTE   `main` stops before `serve`: " + z.main_said.strip().split("\n")[0])
+        print("       so what it sets up after that is missing here, and the program may do what it never does\n")
+        zx_rt_flushOut()
+    }
+    let late = zx_search_all(z)
+    let searched = now_ms() - from
+    let checks = [zx_people, zx_leaks, zx_restarts, zx_lists, zx_rules, zx_roles, zx_facts_report, zx_values, zx_try_deletes, zx_try_numbers, zx_more_report, zx_wide_report, zx_detail_report, zx_logout, zx_self_role]
+    for k, check in enumerate(checks) {
+        if "--counts" in a { print("check", k, now_ms() - from, "ms", z.requests, "requests") }
+        if zx_time_up(z) { break }
+        try {
+            check(z)
+        } catch e {
+            zx_quiet(false)
+            z.busy = false
+            z.reporting = false
+            z.notes_end.append("a check of this tool broke down, the others ran: " + e.strip().split("\n")[0])
+        }
+    }
+    for x in m.lints {
+        zx_say(z, x, x, [])
+    }
+    zx_static(z)
+    for n in z.notes_end {
+        print("NOTE   " + n)
+    }
+    let ms = now_ms() - from
+    if "--trace" in a {
+        for e in z.corpus[len(z.corpus) - 3:] {
+            zx_replay(z, e.steps)
+            for st, r in zip(z.steps, z.res) {
+                print(zx_name(m.routes[st.route]), r.path, r.sent, st.creds, r.status, r.body[:200], len(z.toks), z.secrets, r.kind)
+            }
+        }
+        print("trouble:", z.trouble, "main:", z.main_said)
+        print(z.links)
+        print(z.classes)
+    }
+    let parts = [p for p in z.places if not p.endswith(" trap")]
+    let n = len([p for i, p in enumerate(z.places) if z.seen[i] and not p.endswith(" trap")])
+    print(f"{z.requests} requests in {ms} ms ({searched} searching); {len([x for x in z.ok_count if x > 0])} of {len(m.routes)} routes accepted one; {n} of {len(parts)} parts of the code reached")
+    for i, r in enumerate(m.routes) {
+        if z.ok_count[i] == 0 { print(f"  never accepted: {zx_name(r)} {z.statuses[i]}") }
+        if z.ok_count[i] == 0 and "--trace" in a {
+            for k, v in z.refused[i].items() {
+                print(f"      {k}   <- {v}")
+            }
+        }
+    }
+    if "--counts" in a {
+        for i, r in enumerate(m.routes) {
+            print(f"  {zx_name(r)}: {z.ok_count[i]} of {z.try_count[i]} {z.statuses[i]} fronts {[(k, f.depth, f.uses, len(f.steps)) for k, f in z.front[i].items()]}")
+        }
+    }
+    if late {
+        print("  stopped by the clock: with the same seed the next run may see more or less")
+    }
+    if z.time_up { print("  the time was up: not every check after the search was finished") }
+    let shown = [f for f in z.finds if f.shown != ""]
+    let ready = [f.shown for f in shown if f.want != ""]
+    if len(ready) < len(shown) {
+        print(f"  {len(shown) - len(ready)} of the tests above only show{if len(shown) - len(ready) == 1 { "s" } else { "" }} the requests: an `assert` cannot say what is wrong")
+    }
+    let envs = [n for n in m.envs if any([f"env-{n}" in x for x in ready])]
+    if len(envs) > 0 {
+        print(f"  to run the tests above: {" ".join([f"{n}=env-{n}" for n in envs])}")
+    }
+    if tests != "" and len(ready) > 0 {
+        # for tools/zt: what the tests need, and whether running them would change files
+        let head = "".join([f"# env {n}\n" for n in m.envs if zx_env_of(n) == "env-" + n and n.replace("_", "a").isalnum()]) + if m.writes_files {
+            "# writes files\n"
+        } else {
+            ""
+        }
+        write_file(tests, head + "\n".join(ready))
+    }
+    if "--parts" in a {
+        for i, p in enumerate(z.places) {
+            if not z.seen[i] and not p.endswith(" trap") { print("  not reached: " + p) }
+        }
+    }
+    zx_poke1(zx_at_rt_in_test(), 0)
+    if any([f.level == 0 for f in z.finds]) { exit(1) }
+}

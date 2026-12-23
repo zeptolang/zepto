@@ -17,6 +17,11 @@ bool rt_is_no_memory(Str *msg);    // an error of gc.c: then nothing is wrong wi
 extern u64 rt_held;      // what the heap, the requests and the tables have from the system
 bool rt_room(u64 bytes); // room for so much more of the tables? It may run a collection.
 bool rt_room_to_grow(void);
+bool rt_plenty(u64 bytes); // so much that rt_alloc(bytes) succeeds? For what can also do with less, only slower. It may run a collection
+// Who asks for memory from now on; with full memory each has another right (gc.c). It is the program at first.
+enum { RT_PROGRAM, RT_READS, RT_STORES, RT_SERVER }; // the program or an `every`; a route for GET or HEAD; any other route; the server
+void rt_gc_for(int who);
+bool rt_room_to_answer(void); // may an answer that is ready be written with rt_reserve?
 u64 rt_made(void);       // bytes of all blocks that were ever made, about
 _Noreturn void rt_no_memory(void); // a table found none: fails with what they hold and the limit
 // While it is on, the program may go beyond the limit: for the few KB that it takes to say what is wrong, and to end or take

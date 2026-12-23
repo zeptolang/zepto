@@ -22,7 +22,7 @@ def once(cmd, d, env):
 
 
 def go_empty_was_quirk(data, g, x, fg, fc):
-    """Go runtime/schema.go stores an unset `was` as "", so a fuzzed empty column or table name ""
+    """Version 0.2.6 stores an unset `was` as "", so a fuzzed empty column or table name ""
     falsely matches `c.was == ""` in Go, while C uses NULL and reports the unknown empty name."""
     tail = "\nThe program did not start and the data was not changed."
     if g[0] != 1 or x[0] != 1 or g[1] or x[1] or fg != data or fc != data:

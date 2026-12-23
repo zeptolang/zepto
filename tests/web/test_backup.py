@@ -7,7 +7,7 @@ a copy must show a state that the first service was in: every item that was conf
 began, each with its event (one request stores both), and counters that are neither behind what was
 confirmed before the copy nor ahead of what was sent.
 """
-import json, os, shutil, subprocess, sys, tempfile, threading
+import json, os, shutil, subprocess, sys, tempfile, threading, time
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from webtest import Server
@@ -107,6 +107,18 @@ check(len(now) >= len(final) - 1, "and with the other rows", len(now), len(final
 s.stop()
 p = tool("repair", s.dir)
 check(p.returncode == 0 and "nothing to repair" in p.stdout and not Path(s.dir, "tables.jsonl.repaired").exists(), "a file that can be read needs no repair", p.stdout, p.stderr)
+
+# --- one request with many rows is one long line: the time for it grows with its length, not with the square ---
+head = f.read_bytes().split(b"\n")[0]
+row = json.dumps(["Item", {**final[0], "id": 0}]).encode().replace(b'"id": 0', b'"id": %d')
+rows, took = [row % i for i in range(1, 40001)], {}
+for name, step in ("many", 100), ("one", len(rows)):
+    os.mkdir(f"{work}/{name}")
+    Path(work, name, "tables.jsonl").write_bytes(b"\n".join([head] + [b"[" + b", ".join(rows[i:i + step]) + b"]" for i in range(0, len(rows), step)]) + b"\n")
+    for again in range(2):
+        t = time.time(); p = tool("backup", f"{work}/{name}", f"{work}/{name}-copy{again}"); took[name] = min(took.get(name, 1e9), time.time() - t)
+        check(p.returncode == 0, "a copy of long lines", p.stdout, p.stderr)
+check(took["one"] < 6 * took["many"] + 0.5, "a long line takes no longer than many short ones", took)
 s.close(); shutil.rmtree(work, ignore_errors=True)
 print(f"backup and repair: {checks} checks, {failed} failed, {len(copies)} copies under load of {len(confirmed)} new items and {counted[0]} increments")
 sys.exit(bool(failed))

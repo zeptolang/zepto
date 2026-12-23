@@ -1,0 +1,336 @@
+# The program that `zepto explore` builds is the user's program together with the harness (tools/harness/),
+# compiled as one, and then changed here, in the intermediate representation:
+# - Functions of the harness with the names zx_rt_X, zx_at_X, ... have no body of their own: they become a call
+# of the runtime's X, the address of X, or one load or store. So the harness is plain Zepto and needs no C.
+# - In the user's functions, calls of the runtime's X go to zx_on_X where the harness has such a function: the
+# clock, random numbers, passwords, files and other servers are then in its hands, and it sees comparisons.
+# - Every block of the user's code notes that it was reached, and every loop counts its rounds.
+# - The harness is `main`.
+
+struct Patcher {
+    m: Module
+    user_files: int  # files with a higher number are the harness
+    places: [str] = []
+    has: {str} = set()  # the functions of the module
+
+    fn text(self, s: str) -> str {
+        let bytes_sym = add_data(self.m, s.bytes() + [0])
+        let sym = add_data(self.m, word_bytes(len(s)) + [0] * 8)
+        self.m.data_rel.append(DataRel(self.m.data_sym[sym] + 8, bytes_sym, 0))
+        return sym
+    }
+
+    # of_harness tells whether the function belongs to the harness and not to the program.
+    fn of_harness(self, f: Func) -> bool {
+        if f.name.startswith("f_zx_") or f.name.startswith("m_Zx") or f.name == "test_main" {
+            return true
+        }
+        if not f.name.startswith("lambda.") { return false }
+        for b in f.blocks {
+            for i in b.ins {
+                if i.line > 0 { return i.file >= self.user_files }
+            }
+        }
+        return false
+    }
+
+    fn run(self, model: str) {
+        for f in self.m.funcs {
+            self.has.add(f.name)
+        }
+        self.m.data_sym["zxstate"] = self.m.data_sym[add_data(self.m, [0] * 8)]
+        self.m.data_sym["zxmodel"] = self.m.data_sym[self.text(model)]
+        self.routes()
+        let used = self.reached()
+        for f in self.m.funcs {
+            if self.of_harness(f) {
+                self.stub(f)
+            } elif f.name in used {
+                self.user(f)
+            }
+        }
+        self.m.data_sym["zxplaces"] = self.m.data_sym[self.text("\n".join(self.places))]
+        self.m.data_sym["zxseen"] = self.m.data_sym[add_data(self.m, [0] * (len(self.places) + 1))]
+        self.m.main_fn = "f_zx_main"
+        self.m.init_fn = "test_noop_init"
+    }
+
+    # hostile changes the module of the tests for `zepto test --hostile`: the harness (tools/hostile/) is `main`
+    # and finds the tests in the table that the runner of the runtime would get.
+    fn hostile(self) {
+        let by: {str: Func} = {}
+        for f in self.m.funcs {
+            self.has.add(f.name)
+            by[f.name] = f
+        }
+        self.m.data_sym["zxstate"] = self.m.data_sym[add_data(self.m, [0] * 8)]
+        for b in by["test_main"].blocks {
+            for i in b.ins {
+                if i.op == "addr" and "zxtests" not in self.m.data_sym {
+                    self.m.data_sym["zxtests"] = self.m.data_sym[i.sym]
+                }
+            }
+        }
+        let vars = self.variables()
+        let own: [str] = []
+        let k = 0
+        while f"test_{k}" in by {
+            let used = self.reach([f"test_{k}"])
+            if any([i.op in ["loadg", "storeg"] and i.imm in vars for n in used for b in by[n].blocks for i in b.ins]) {
+                own.append(str(k))
+            }
+            k += 1
+        }
+        self.m.data_sym["zxown"] = self.m.data_sym[self.text(" ".join(own))]
+        for x in ["zxmodel", "zxplaces", "zxseen", "zxroutes"] {
+            self.m.data_sym[x] = self.m.data_sym["zxown"]  # only explore has these
+        }
+        for f in self.m.funcs {
+            if self.of_harness(f) {
+                self.stub(f)
+            } elif f.name.startswith("test_") and f.name != "test_noop_init" or self.of_program(f) {
+                self.hook(f)
+            }
+        }
+        self.m.main_fn = "f_zx_main"
+        self.m.init_fn = "test_noop_init"
+    }
+
+    # variables are the places of the variables outside functions that something changes after their first value.
+    fn variables(self) -> {int} {
+        let out: {int} = set()
+        for f in self.m.funcs {
+            if f.name == "init_globals" or self.of_harness(f) { continue }
+            let of: {int: int} = {}  # register: the variable it was read from
+            for b in f.blocks {
+                for i in b.ins {
+                    if i.op == "storeg" { out.add(i.imm) }
+                    if i.op == "loadg" { of[i.dst] = i.imm }
+                    if i.op == "mov" and i.a in of { of[i.dst] = of[i.a] }
+                    if i.op == "store" and i.a in of { out.add(of[i.a]) }
+                    if i.op == "call" and i.sym in changing_calls and len(i.args) > 0 and i.args[0] in of {
+                        out.add(of[i.args[0]])
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    # hook puts the harness between a function and the runtime.
+    fn hook(self, f: Func) {
+        let heads = loop_heads(f)
+        for b in f.blocks {
+            let out: [Ins] = []
+            let line = 0
+            let file = 0
+            for i in b.ins {
+                if line == 0 and i.line > 0 {
+                    line = i.line
+                    file = i.file
+                }
+            }
+            if b.id in heads { out.append(Ins("call", sym="f_zx_tick", line=line, file=file)) }
+            for i in b.ins {
+                if i.op == "call" and i.sym not in self.has {
+                    out.append(Ins("call", sym="f_zx_gc", line=i.line, file=i.file))
+                    if "f_zx_on_" + i.sym in self.has { i.sym = "f_zx_on_" + i.sym }
+                }
+                out.append(i)
+            }
+            b.ins = out
+        }
+    }
+
+    fn of_program(self, f: Func) -> bool {
+        return any([f.name.startswith(x) for x in ["f_", "m_", "route_", "bind_", "lambda.", "every_"]])
+    }
+
+    # stub gives a function without a body of its own the one its name asks for.
+    fn stub(self, f: Func) {
+        let name = f.name.removeprefix("f_")
+        let cls = [f.cls[p] for p in f.params]
+        let ret = -1  # the class of the result
+        for b in f.blocks {
+            for i in b.ins {
+                if i.op == "ret" and i.a >= 0 { ret = f.cls[i.a] }
+            }
+        }
+        let ps = list(range(len(f.params)))
+        let dst = if ret < 0 { -1 } else { len(ps) }
+        let ins: [Ins] = []
+        if name.startswith("zx_rt_") {
+            ins = [Ins("call", dst, sym=name[6:], args=ps)]
+        } elif name.startswith("zx_at_") {
+            let sym = name[6:]
+            ins = [if sym in ["program_tables", "routes"] and sym not in self.m.data_sym { Ins("const", dst) } else { Ins("addr", dst, sym=sym) }]
+        } elif name.startswith("zx_as_") {
+            ins = [Ins("mov", dst, 0)]
+        } elif name == "zx_peek" {
+            ins = [Ins("load", dst, 0, size=8)]
+        } elif name == "zx_peek1" {
+            ins = [Ins("load", dst, 0, size=1)]
+        } elif name == "zx_poke" {
+            ins = [Ins("store", a=0, c=1, size=8)]
+        } elif name == "zx_poke1" {
+            ins = [Ins("store", a=0, c=1, size=1)]
+        } elif name == "zx_state" {
+            cls = [0, 0]
+            ret = -1
+            dst = 1
+            ins = [Ins("addr", 0, sym="zxstate"), Ins("load", 1, 0, size=8)]
+        } elif name == "zx_run" {
+            ins = [Ins("callr", a=0)]
+        } elif name == "zx_str_desc" {
+            let sym = ""
+            for b in f.blocks {
+                for i in b.ins {
+                    if i.op == "addr" { sym = i.sym }  # the text "" comes first, then its type
+                }
+            }
+            ins = [Ins("addr", dst, sym=sym)]
+        } else {
+            return
+        }
+        if ret >= 0 { cls.append(ret) }
+        ins.append(Ins("ret", a=dst))
+        f.params = ps
+        f.cls = cls
+        f.frame_words = 0
+        f.blocks = [IrBlock(0, ins)]
+    }
+
+    # routes makes the table that the harness calls: the routes of the program and its `every` blocks.
+    fn routes(self) {
+        let m = self.m
+        let at = m.data_sym["routes"]
+        let n = get_word(m.data, at)
+        let every_at = m.data_sym["everys"]
+        let k = get_word(m.data, every_at)
+        let b = m.data[at:at + 8 + 32 * n] + [0] * (32 * k)
+        for i, x in enumerate(word_bytes(n + k)) {
+            b[i] = x
+        }
+        let to = m.data_sym[add_data(m, b)]
+        for r in m.data_rel[:] {
+            if at <= r.off < at + 8 + 32 * n {
+                m.data_rel.append(DataRel(r.off - at + to, r.sym, r.add))
+            }
+        }
+        let empty = self.text("")
+        for i in range(k) {
+            let base = to + 8 + 32 * (n + i)
+            m.data_rel.append(DataRel(base, self.text("EVERY"), 0))
+            m.data_rel.append(DataRel(base + 8, self.text(f"/zx/every/{i}"), 0))
+            m.data_rel.append(DataRel(base + 16, f"zx_every_{i}", 0))
+            m.funcs.append(Func(f"zx_every_{i}", [0], [IrBlock(0, [
+                Ins("const", 1, imm=1), Ins("call", sym="web_inside", args=[0, 1]), Ins("call", sym=f"every_{i}"), Ins("const", 2, imm=204),
+                Ins("addr", 3, sym=empty), Ins("const", 4), Ins("call", 5, sym="web_answer", args=[2, 3, 3, 4]), Ins("ret", a=5)
+            ])], [0] * 6))
+        }
+        m.data_sym["zxroutes"] = to
+    }
+
+    # reached are the functions that routes and `every` blocks may run, so not what only tests use.
+    fn reached(self) -> {str} {
+        return self.reach([f.name for f in self.m.funcs if f.name.startswith("bind_") or f.name.startswith("zx_every_")] + ["init_globals", "f_main"])
+    }
+
+    fn reach(self, start: [str]) -> {str} {
+        let by: {str: Func} = {}
+        for f in self.m.funcs {
+            by[f.name] = f
+        }
+        let used: {str} = set()
+        let todo = start[:]
+        while len(todo) > 0 {
+            let n = todo.pop()
+            if n in used or n not in by { continue }
+            used.add(n)
+            for b in by[n].blocks {
+                for i in b.ins {
+                    if i.sym != "" { todo.append(i.sym) }
+                }
+            }
+        }
+        return used
+    }
+
+    # user changes a function of the program.
+    fn user(self, f: Func) {
+        let own = f.name.startswith("f_") or f.name.startswith("m_") or f.name.startswith("route_") or f.name.startswith("lambda.") or f.name.startswith("every_")
+        let heads = loop_heads(f)
+        let calls = 0
+        for b in f.blocks {
+            let out: [Ins] = []
+            let line = 0
+            let file = 0
+            for i in b.ins {
+                if line == 0 and i.line > 0 {
+                    line = i.line
+                    file = i.file
+                }
+            }
+            if b.id in heads { out.append(Ins("call", sym="f_zx_tick", line=line, file=file)) }
+            if own and line > 0 and file < self.user_files {
+                # a block that only stops the program (x! of none) is no part that ought to be reached
+                let trap = b.ins[len(b.ins) - 1].op == "dead" and not any([i.op == "call" and i.sym in ["failStatus", "fail"] for i in b.ins])
+                let a = new_reg(f, 0)
+                let one = new_reg(f, 0)
+                out.extend([Ins("addr", a, sym="zxseen", imm=len(self.places), line=line, file=file), Ins("const", one, imm=1), Ins("store", a=a, c=one, size=1)])
+                self.places.append(f"{self.m.files[file]}:{line}{if trap { " trap" } else { "" }}")
+            }
+            for i in b.ins {
+                if i.op == "call" and "f_zx_on_" + i.sym in self.has { i.sym = "f_zx_on_" + i.sym }
+                if f.name.startswith("bind_") and i.op == "call" and i.sym.startswith("route_") {
+                    out.append(Ins("call", sym="f_zx_inside"))
+                }
+                out.append(i)
+                if f.name.startswith("bind_") and i.op == "call" and i.sym.startswith("f_") and not i.sym.startswith("f_zx_") {
+                    let k = new_reg(f, 0)
+                    out.append(Ins("const", k, imm=calls))
+                    if i.dst >= 0 and f.cls[i.dst] == 0 {
+                        out.append(Ins("call", sym="f_zx_note", args=[k, i.dst]))
+                    }
+                    calls += 1
+                }
+            }
+            b.ins = out
+        }
+    }
+}
+
+# The functions of the runtime that change what their first argument points to.
+let changing_calls = [
+    "list_push", "list_extend", "list_insert", "list_popAt", "map_set", "map_pop", "map_clear", "map_update", "set_add",
+    "set_pop", "set_update", "heappush", "heappop", "heapify", "sortList", "sortByKeys"
+]
+
+# loop_heads are the blocks that a later block jumps back to.
+fn loop_heads(f: Func) -> {int} {
+    let heads: {int} = set()
+    let place: {int: int} = {}
+    for k, b in enumerate(f.blocks) {
+        place[b.id] = k
+    }
+    for k, b in enumerate(f.blocks) {
+        for i in b.ins {
+            for t in [i.t, i.e] {
+                if t >= 0 and place[t] <= k { heads.add(t) }
+            }
+        }
+    }
+    return heads
+}
+
+fn word_bytes(n: int) -> [int] {
+    return [n >> (8 * i) & 255 for i in range(8)]
+}
+
+fn get_word(b: [int], at: int) -> int {
+    let n = 0
+    for i in range(8) {
+        n = n | b[at + i] << (8 * i)
+    }
+    return n
+}

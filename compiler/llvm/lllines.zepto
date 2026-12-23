@@ -1,0 +1,115 @@
+# The lines "    at file:line in fn" of the release build. llgen gives every call the place of its
+# instruction as debug information (!dbg), LLVM carries it through all its passes, also into functions that it
+# inlines, and the linker (dsymutil on macOS) keeps it. lltable.zepto reads it back from there and writes the table
+# that the runtime searches (line_of in native/rt/core.c).
+
+# LLPlaces collects the debug information of a module. Its nodes come after those of ll_tail (100 and up).
+struct LLPlaces {
+    on: bool
+    m: Module
+    out: [str] = []
+    n: int = 100
+    unit: int = 0
+    files: {int: int} = {}
+    locs: {(int, int, int): int} = {}  # scope, line, file -> location
+    scope: int = 0  # of the function being written
+    file: int = 0  # and its file
+    block: {int: int} = {}  # file -> scope for the calls of this function that come from another file
+    subs: int = 0  # the empty type of all functions
+
+    fn node(self, text: str) -> int {
+        self.n += 1
+        self.out.append(f"!{self.n} = {text}\n")
+        return self.n
+    }
+
+    fn file_node(self, f: int) -> int {
+        if f in self.files { return self.files[f] }
+        let name = if f < len(self.m.files) { self.m.files[f] } else { "" }
+        let k = self.node("!DIFile(filename: \"" + ll_quote(name) + "\", directory: \"/\")")
+        self.files[f] = k
+        return k
+    }
+}
+
+fn ll_new_places(m: Module) -> LLPlaces {
+    return LLPlaces((env("ZEPTO_LL_LINES") ?? "") != "0", m)
+}
+
+# ll_quote writes the bytes outside of printable ASCII, the quote and the backslash as \XX.
+fn ll_quote(s: str) -> str {
+    let out: [str] = []
+    for c in s.bytes() {
+        if c < 32 or c > 126 or c == 34 or c == 92 {
+            out.append("\\" + ll_hex2(c))
+        } else {
+            out.append(ll_chars[c])
+        }
+    }
+    return "".join(out)
+}
+
+# ll_scope starts the debug information of a function and returns what its definition carries. A function without a
+# name for errors (where, those of the prelude) is called "-": the table leaves it out.
+fn ll_scope(g: LLGen, f: Func) -> str {
+    let p = g.places
+    if not p.on { return "" }
+    if p.unit == 0 {
+        p.n += 1
+        p.unit = p.n  # written by ll_finish
+        p.subs = p.node("!DISubroutineType(types: !{null})")
+    }
+    p.file = 0
+    let found = false
+    for b in f.blocks {
+        for i in b.ins {
+            if i.line > 0 {
+                p.file = i.file
+                found = true
+                break
+            }
+        }
+        if found { break }
+    }
+    let name = if f.where_name == "" { "-" } else { f.where_name }
+    let file = p.file_node(p.file)
+    let shown = ll_quote(name)
+    let link = ll_quote("z." + f.name)
+    p.scope = p.node(f"distinct !DISubprogram(name: \"{shown}\", linkageName: \"{link}\", scope: !{file}, file: !{file}, line: 0, type: !{p.subs}, spFlags: DISPFlagLocalToUnit | DISPFlagDefinition | DISPFlagOptimized, unit: !{p.unit})")
+    p.block = {p.file: p.scope}
+    return f" !dbg !{p.scope}"
+}
+
+# ll_at is the place of an instruction that calls something; line 0 says that there is none.
+fn ll_at(g: LLGen, i: Ins?) -> str {
+    let p = g.places
+    if not p.on { return "" }
+    let line = 0
+    let file = p.file
+    if i != none {
+        if i.line > 0 {
+            line = i.line
+            file = i.file
+        }
+    }
+    let scope = 0
+    if file in p.block {
+        scope = p.block[file]
+    } else {
+        scope = p.node(f"!DILexicalBlockFile(scope: !{p.scope}, file: !{p.file_node(file)}, discriminator: 0)")
+        p.block[file] = scope
+    }
+    let k = (scope, line, file)
+    if k not in p.locs { p.locs[k] = p.node(f"!DILocation(line: {line}, scope: !{scope})") }
+    return f", !dbg !{p.locs[k]}"
+}
+
+fn ll_finish(g: LLGen) {
+    let p = g.places
+    if not p.on or p.unit == 0 { return }
+    let file = p.file_node(0)
+    p.out.append(f"!{p.unit} = distinct !DICompileUnit(language: DW_LANG_C99, file: !{file}, producer: \"zepto\", isOptimized: true, runtimeVersion: 0, emissionKind: FullDebug)\n")
+    let a = p.node("!{i32 7, !\"Dwarf Version\", i32 4}")
+    let b = p.node("!{i32 2, !\"Debug Info Version\", i32 3}")
+    p.out.append(f"!llvm.dbg.cu = !{{!{p.unit}}}\n!llvm.module.flags = !{{!{a}, !{b}}}\n")
+}

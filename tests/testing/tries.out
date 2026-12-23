@@ -1,0 +1,6 @@
+ok    main.zepto:135  the first value of a global
+ok    main.zepto:139  a query parameter
+ok    main.zepto:145  a parameter of the function that fills one
+ok    main.zepto:149  a field of the body and a column
+4 tests, 0 failed
+exit 0

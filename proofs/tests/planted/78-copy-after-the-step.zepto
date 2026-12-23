@@ -1,0 +1,13 @@
+fn last(xs: [int], n: int) -> int {
+    let s = 0
+    let i = 0
+    while i < n {
+        let at = i
+        s = s * 2 + xs[at]
+        i += 1
+        s += at
+    }
+    return s
+}
+
+fn main() { print(last([1, 2, 3], 3)) }

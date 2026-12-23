@@ -1,6 +1,6 @@
 // The data file, tables.jsonl: opening the folder, reading and checking the file, appending one line per transaction,
-// knowing when a line is on the disk, and writing the file anew. It behaves as runtime/schema.go and writes the same
-// bytes. The server has one thread: it appends while routes run, and one fsync (data_sync) covers all lines of a turn.
+// knowing when a line is on the disk, and writing the file anew. The bytes are those of version 0.2.7 and before.
+// The server has one thread: it appends while routes run, and one fsync (data_sync) covers all lines of a turn.
 // With ZEPTO_WORKERS a second process appends and syncs (jproc.c); `given` is the last line that it got.
 #include "journal.h"
 #include "files.h"
@@ -1271,7 +1271,7 @@ static i64 rewriting = -1; // the new file, while it is written
 
 static void put_out(Output *o) {
     i64 r = write_fully(o->fd, o->b.p, o->b.n);
-    if (r < 0) fail(str_removeprefix(path_error("write", o->path, r), S("write "))); // check() of runtime/files.go
+    if (r < 0) fail(str_removeprefix(path_error("write", o->path, r), S("write "))); // "path: text", as files.c says it
     o->n += o->b.n, o->b.n = 0;
 }
 

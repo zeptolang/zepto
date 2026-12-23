@@ -1,5 +1,5 @@
---- a/selfnative/regalloc.zepto
-+++ b/selfnative/regalloc.zepto
+--- a/compiler/native/regalloc.zepto
++++ b/compiler/native/regalloc.zepto
 @@ -358,6 +358,7 @@
      }
      let lowest = (iv: Interval) => if iv.call { 2 } elif iv.arg { 1 } else { 0 }

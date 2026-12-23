@@ -1,0 +1,6 @@
+fn all(a: int, b: int, c: int) -> int {
+    if a < b and b < c and a != 0 { return 1 }
+    return 2
+}
+
+fn main() { print(all(1, 2, 3), all(1, 2, 1), all(3, 2, 3), all(0, 1, 2)) }

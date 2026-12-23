@@ -1,0 +1,11 @@
+--- a/compiler/native/arm64.zepto
++++ b/compiler/native/arm64.zepto
+@@ -509,7 +509,7 @@
+     if len(parts) == 0 or x in parts { return none }
+     let done: {int: bool} = {}
+     for k, id in enumerate(parts) {
+-        if k == 0 or from[id] == 1 { done[id] = true }
++        done[id] = true
+     }
+     for b in f.blocks {  # the rest must begin with x
+         if b.id in done { continue }

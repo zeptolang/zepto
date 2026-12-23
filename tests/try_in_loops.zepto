@@ -1,0 +1,64 @@
+# A `try` in the body of a loop over the characters or the parts of a text: the loop looks at the text only once, and an
+# error that comes back into its body must find everything as it was.
+
+fn letters(s: str) -> str {
+    let out = ""
+    let xs = [1, 2, 3]
+    for i, c in enumerate(s) {
+        try { out += str(xs[i]) + c } catch e { out += c + "!" }
+        if c == " " { xs.append(i) }
+    }
+    return out
+}
+
+fn numbers(s: str, sep: str) -> [str] {
+    let out: [str] = []
+    for w in s.split(sep) {
+        if w == "skip" { continue }
+        try { out.append(str(int(w) * 2)) } catch e { out.append(e) }
+        if len(out) > 70 { break }
+    }
+    return out
+}
+
+fn deep(s: str) -> str {
+    let out = ""
+    for n, line in enumerate(s.splitlines()) {
+        try {
+            for w in line.split() {
+                try {
+                    if w == "bad" { fail("no " + w) }
+                    for c in w {
+                        try { if c == "x" { fail("x at " + str(n)) } } catch e { out += "<" + e + ">" }
+                        out += c
+                    }
+                    if w == "worse" { fail(w) }
+                } catch e {
+                    out += "[" + e + "]"
+                    if e == "worse" { fail("line " + str(n)) }
+                }
+            }
+        } catch e {
+            out += "{" + e + "}"
+            continue
+        }
+        out += "|" + line[:3]
+    }
+    return out
+}
+
+fn first_bad(s: str) -> str {
+    for w in s.split(",") {
+        try { let _ = int(w) } catch e { return w }
+    }
+    return "none"
+}
+
+fn main() {
+    for s in ["", "a", "ab c d", "é日🙂 x"] { print(letters(s)) }
+    print(numbers("1,x,skip,,22", ","), numbers("", ","), numbers("7", ";"))
+    let many = numbers(",".join([str(i) + "y" * (i % 9 // 8) for i in range(200)]), ",")
+    print(len(many), many[8], many[-1])
+    print(deep("a bad b\nxy worse z\n\nlong line ax\r\nworse"))
+    print(first_bad("1,2,z,4"), first_bad("1"), first_bad("," * 100))
+}

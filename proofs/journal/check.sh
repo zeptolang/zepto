@@ -35,7 +35,7 @@ code=${CODE:-../..} # the places in our code that README.md names, `file:name`, 
 grep -o -E '`[a-z_]+\.(c|h|zepto):[^`]+`' README.md | tr -d '`' | sort -u > build/places
 elsewhere() { case " $ELSEWHERE " in *" $1 "*) ;; *) echo "README.md names $1, which is not there"; false ;; esac; } # what only other branches have
 while IFS=: read -r f name; do
-    there=; for d in native/rt selfgen; do if [ -f "$code/$d/$f" ]; then
+    there=; for d in native/rt compiler/ir; do if [ -f "$code/$d/$f" ]; then
         there=yes; grep -q -F -w -e "$name" "$code/$d/$f" || { echo "README.md names $name in $f, which is not there"; exit 1; }
     fi; done; [ "$there" ] || elsewhere "$f" || exit 1
 done < build/places

@@ -13,13 +13,13 @@
 // 1. What the compiler calls
 // ---------------------------------------------------------------------------------------------
 //
-// The prelude of web.go already gives the defaults, so the generator only lowers two built-ins:
+// web_prelude (compiler/front/program.zepto) already gives the defaults, so the generator only lowers two built-ins:
 //
 //   __fetch(url, method, body, headers, timeout, public)   -> fetch_       (timeout, a float, is in d0; public: 0 or 1)
 //   __fake_fetch(prefix, body, status, type, headers)      -> fake_fetch_  (no result)
 //
 // headers is a {str: str} (map.c). The result is a new Response of the program, field by field in the
-// order of webPrelude: {body, status, type, headers}, so it needs no conversion. Any status is a
+// order of web_prelude: {body, status, type, headers}, so it needs no conversion. Any status is a
 // result; everything else is a fail() that `try` catches, with the text of the Go build.
 typedef struct Response {
     Str *body;
@@ -40,9 +40,9 @@ void rt_fetch_test(void);
 // 2. fetch in a route
 // ---------------------------------------------------------------------------------------------
 //
-// rt_fetch_changed: has the route that runs now changed a table (runtime/web.go: currentRun() != nil &&
-// changed(), that is len(tx.undo) > 0 || len(tx.changed) > 0)? Set by an assignment in code when serve
-// or a test starts; 0 while there are no tables. Outside of a route it must give 0.
+// rt_fetch_changed: has the route that runs now changed a table (rt_tx_changed: there is something
+// to undo)? Set by an assignment in code when serve or a test starts; 0 while there are no tables.
+// Outside of a route it must give 0.
 // fetch_ asks once, before anything else, also in `zepto test`, and fails with "fetch must come before
 // the first change to a table: call fetch first, then change rows". That ends the route like any other
 // error, so its changes are undone.

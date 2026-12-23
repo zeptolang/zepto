@@ -23,6 +23,11 @@ u64 map_val(void *m, i64 i);
 void __asan_handle_no_return(void);
 _Noreturn void sim_exit(i64 code);
 
+// --- what table.c sets for web.c, record.c and test_rt.c, which are not here ---
+void (*rt_data_open)(Str *dir), (*rt_data_close)(void), (*rt_tx_undo)(void), (*rt_tables_reset)(void), (*rt_journal_compact)(void);
+i64 (*rt_tx_commit)(void), (*rt_data_sync)(void), (*rt_data_losses)(void), (*rt_tables_changing)(void);
+bool (*rt_tx_changed)(void), (*rt_data_lost)(i64 no), (*rt_data_in_doubt)(void);
+
 // --- the parts of core.c and gc.c ---
 TryFrame *rt_try_top, *rt_fail_hook_frame, *rt_route_frame;
 Str *rt_route_trace;
@@ -42,6 +47,9 @@ __asm__(".text\n.globl _rt_try_enter\n.p2align 2\n_rt_try_enter:\n"
         "  ldp d12, d13, [x0, #144]\n  ldp d14, d15, [x0, #160]\n  ldr x10, [x0, #8]\n  mov sp, x10\n  mov x0, x1\n  ret\n");
 _Noreturn void rt_unwind(TryFrame *f, Str *msg);
 void rt_try_leave(TryFrame *f) { rt_try_top = f->prev; }
+// misc.c takes the time from wait.c, which is not part of this program: the tables never ask for it.
+i64 rt_now(void) { fprintf(stderr, "sim: the clock was read\n"); abort(); }
+void rt_clock_linux(i64 id, i64 *ts) { (void)id, (void)ts, rt_now(); }
 static char errs[1 << 16];
 static i64 nerrs;
 void rt_err_str(Str *s) { if (nerrs + s->len < (i64)sizeof errs) memcpy(errs + nerrs, s->p, s->len), nerrs += s->len; }
@@ -116,6 +124,8 @@ void rt_free_block(void *p, u64 size) {
     free(p);
 #endif
 }
+
+bool rt_plenty(u64 bytes) { (void)bytes; return true; } // for the sort of list.c
 
 // The memory of the tables (store.h). What is freed is gone at once, and what is retired is gone when the request is over, as
 // if a collection ran there and found no pointer to it.
@@ -695,6 +705,153 @@ static void *deep_rules_thread(void *arg) {
     return 0;
 }
 
+// 7. A change inside of another one of the same row is refused, and there is no memory to take it back.
+u64 map_pop(void *m, u64 k);
+static Desc *fields(const char *name, i64 n, const char *const *names, Desc *const *types) {
+    Desc *d = reg_desc(K_STRUCT, n, 1 + 4 * n);
+    d->args[0] = (Desc *)str_c(name);
+    for (i64 i = 0; i < n; i++) d->args[1 + 2 * i] = (Desc *)str_c(names[i]), d->args[2 + 2 * i] = types[i];
+    return d;
+}
+static u64 *reg_box(Desc *d_int) {
+    u64 *b = rt_alloc(32, SCAN);
+    b[0] = 0, b[1] = (u64)list_new(0, 8, ATOMIC), b[2] = (u64)map_new(d_int, ATOMIC, SCAN), b[3] = (u64)map_new(d_int, ATOMIC, ATOMIC);
+    for (i64 i = 0; i < 20; i++) {
+        List *l = list_new(0, 8, ATOMIC);
+        list_push(l, (u64)i), map_set((void *)b[2], (u64)i, (u64)l), map_set((void *)b[3], (u64)i, (u64)i);
+    }
+    return b;
+}
+static void reg_change(u64 *b, i64 by) { // of a Box: n, xs, lists: {int: [int]} and nums: {int: int}, both with entries removed
+    b[0] += (u64)by, list_push((List *)b[1], (u64)by);
+    for (i64 i = 0; (i = map_next((void *)b[2], i, *(i64 *)b[2])) >= 0; i++) list_push((List *)map_val((void *)b[2], i), (u64)by);
+    map_pop((void *)b[2], (u64)by), map_pop((void *)b[3], (u64)by + 1), map_set((void *)b[3], (u64)by + 100, 1);
+}
+static u64 reg_inside(Row r, i64 i) { // parts of the row, down to a list behind entries that were removed
+    u64 *b = i < 3 ? (u64 *)r[2] : (u64 *)list_get((List *)r[3], 1);
+    return i % 3 == 0 ? b[1] : i % 3 == 1 ? b[2] : map_val((void *)b[2], 19);
+}
+static Str *reg_text(TableDecl *td, Row r) { // outlives the request
+    bool was = rt_arena_on;
+    rt_arena_on = false;
+    Str *s = rt_show(td->row, (u64)r);
+    rt_arena_on = was;
+    return s;
+}
+static i64 reg_said(const char *what, bool outside, bool free, int deep, Str *e, i64 at, Str *was, Str *stored, Str *now) {
+    if (bad++ > 20) return 0;
+    printf("FOUND: regress take back, caught %s, %s, %d deep, allocation %lld (%.60s): %s\n", outside ? "outside" : "inside", free ? "free" : "taken", deep, (long long)at, e ? cpath(e) : "no error", what);
+    i64 a = 0, b = 0;
+    while (a < now->len && a < was->len && now->p[a] == was->p[a]) a++;
+    while (b < now->len && b < stored->len && now->p[b] == stored->p[b]) b++;
+    printf("  not as before from  %.70s\n  not as stored from  %.70s\n", cpath(now) + (a > 20 ? a - 20 : 0), cpath(now) + (b > 20 ? b - 20 : 0));
+    return 0;
+}
+// The row is as before the change that is refused, or it has all of what that one has stored, as after any other failure in
+// the middle of a change; never some of both. free: the change is refused only because there is no memory.
+static i64 reg_take_back(TableDecl *td, Desc *d_int, bool outside, int deep, bool free, i64 at) {
+    tables_reset(), request_over();
+    i64 had = blocks;
+    u64 *b = reg_box(d_int), *b2 = reg_box(d_int), *b3 = reg_box(d_int), *b4 = reg_box(d_int);
+    void *kept = map_new(td->row->args[4], SCAN, SCAN);
+    map_set(kept, (u64)S("k"), (u64)b3);
+    List *boxes = list_new(0, 8, SCAN);
+    list_push(boxes, (u64)b2), list_push(boxes, (u64)b4);
+    u64 fresh[6] = {0, (u64)S("a"), (u64)b, (u64)boxes, (u64)kept, (u64)S("note")}, other[6] = {0, (u64)S("b"), (u64)b, (u64)boxes, (u64)kept, (u64)S("note")};
+    Row r = table_add(td, fresh);
+    table_add(td, other);
+    u64 cond[2] = {1, (u64)S("b")};
+    table_find(td, 1, cond);
+    tx_commit();
+    // what the methods have in their variables
+    table_before(td, r);
+    u64 *box = (u64 *)r[2];
+    reg_change(box, 1), reg_change((u64 *)list_get((List *)r[3], 1), 1);
+    for (int i = 1; i < deep; i++) table_before(td, r), reg_change(box, 1 + i), table_after(td, r), table_before(td, r), reg_change(box, 5 + i);
+    static Str *was, *stored, *now, *end;
+    static bool hit, whole;
+    was = stored = now = reg_text(td, r);
+    i64 open = outside ? 0 : tables_changing();
+    u64 in[6];
+    for (i64 i = 0; i < 6; i++) in[i] = reg_inside(r, i);
+    TryFrame f;
+    Str *e = rt_try_enter(&f);
+    if (!e) {
+        table_before(td, r);
+        reg_change(box, 10), reg_change((u64 *)list_get((List *)r[3], 1), 11), reg_change((u64 *)map_val((void *)r[4], 0), 12);
+        r[5] = (u64)S("other"), r[1] = (u64)(free ? S("c") : S("b"));
+        stored = reg_text(td, r);
+        allocs = 0, alloc_fails_at = at;
+        table_after(td, r);
+        rt_try_leave(&f);
+    }
+    hit = alloc_fails_at < 0, alloc_fails_at = -1;
+#define SAY(what) return reg_said(what, outside, free, deep, e, at, was, stored, now)
+    if (e) {
+        now = reg_text(td, r);
+        if (hit ? !strEq(now, was) && !(rt_is_no_memory(e) && strEq(now, stored)) : !strEq(now, was) || rt_is_no_memory(e)) SAY("the row is torn, or not as before although there was memory");
+        if (strEq(now, was)) // the same objects, at the same places
+            for (i64 i = 0; i < 6; i++)
+                if (reg_inside(r, i) != in[i]) SAY("a part of the row is another one");
+        table_give_up(open);
+        now = reg_text(td, r);
+    } else now = reg_text(td, r);
+    if (e ? free && !hit : !free) SAY("refused or not"); // (that what a change inside could go back to is not remembered is no failure)
+    whole = strEq(now, stored);
+    if (!whole && !strEq(now, was)) SAY("the row is torn at the end of the change");
+    if (outside && e && !free && whole) SAY("a row that is wrong was kept");
+    if (!outside || !e) { // the methods around it go on, with the same box
+        if ((u64)box != r[2]) SAY("the box is another one");
+        list_push((List *)box[1], 77);
+        stored = reg_text(td, r);
+        for (int i = deep; i > 0; i--) {
+            Str *err = rt_try_enter(&f);
+            if (!err) table_after(td, r), rt_try_leave(&f);
+            else if (!whole || free) { e = err; SAY("the end of a change around it was refused"); }
+            else table_give_up(i - 1);
+        }
+        now = reg_text(td, r);
+        // Wrong, and refused by the ends of all: as the last change that was allowed has left it, and that is as before.
+        if (!strEq(now, whole && !free ? was : stored)) SAY("the row at the end");
+    }
+    if (tables_changing()) SAY("a change is open");
+    u64 names[2] = {1, r[1]};
+    if (table_find(td, 1, names) != r) SAY("the row is not found by its name");
+    end = now;
+    tx_commit(), request_over();
+    now = reg_text(td, r);
+    if (!strEq(now, end)) SAY("the row after the transaction");
+    tables_reset(), request_over();
+    if (blocks > had && at > 0) SAY("blocks are left");
+    return hit;
+#undef SAY
+}
+static void reg_take_backs(void) {
+    Desc *d_int = reg_desc(K_INT, 0, 0), *d_str = reg_desc(K_STR, 0, 0), *d_xs = reg_desc(K_LIST, 1, 1), *d_lists = reg_desc(K_MAP, 2, 2), *d_nums = reg_desc(K_MAP, 2, 2);
+    d_xs->args[0] = d_int, d_lists->args[0] = d_int, d_lists->args[1] = d_xs, d_nums->args[0] = d_int, d_nums->args[1] = d_int;
+    Desc *d_box = fields("Box", 4, (const char *[]){"n", "xs", "lists", "nums"}, (Desc *[]){d_int, d_xs, d_lists, d_nums});
+    Desc *d_boxes = reg_desc(K_LIST, 1, 1), *d_kept = reg_desc(K_MAP, 2, 2);
+    d_boxes->args[0] = d_box, d_kept->args[0] = d_str, d_kept->args[1] = d_box;
+    TableDecl *td = rt_alloc(sizeof(TableDecl), SCAN);
+    td->name = S("Nest"), td->at = S("t:1"), td->ncols = 6;
+    td->cols = rt_alloc(6 * sizeof(ColumnDecl), SCAN);
+    static const char *const names[] = {"id", "name", "box", "boxes", "kept", "note"}, *const types[] = {"int", "str", "Box", "[Box]", "{str: Box}", "str"};
+    for (i64 i = 0; i < 6; i++) td->cols[i] = (ColumnDecl){.name = str_c(names[i]), .type = str_c(types[i]), .at = td->at, .flags = i < 2 ? COL_INDEX | (i ? COL_UNIQUE : 0) : 0};
+    td->row = fields("Nest", 6, names, (Desc *[]){d_int, d_str, d_box, d_boxes, d_kept, d_str});
+    ProgramDecl p = {.ntables = 1, .tables = &td};
+    tables_init(&p);
+    i64 tried = 0;
+    reg_take_back(td, d_int, false, 1, true, -1); // some buffers stay
+    for (int k = 0; k < 24; k++) // where the error is caught, how deep it is, why it is refused, and whether a request has its own memory
+        for (i64 at = 1;; at++, tried++) {
+            rt_arena_on = k >= 12;
+            i64 hit = reg_take_back(td, d_int, k & 1, 1 + k / 4 % 3, k >> 1 & 1, at);
+            rt_arena_on = false;
+            if (!hit) break;
+        }
+    if (tried < 300) printf("FOUND: regress take back: only %lld allocations\n", (long long)tried), bad++;
+}
+
 static void regress_all(void) {
     // 1. OOM inside `try` on table_add, table_after (rule/unique/fk), and cascade table_delete.
     acc_declare();
@@ -1009,7 +1166,8 @@ static void regress_all(void) {
             if (j < 0 || ((List *)map_val(mc, j))->len != 1) { printf("FOUND: regress NaN map value_copy aliased list\n"); bad++; return; }
         }
     }
-    printf("regress: all 6 checks ok\n");
+    reg_take_backs();
+    if (!bad) printf("regress: all 7 checks ok\n");
 }
 
 int main(int argc, char **argv) {

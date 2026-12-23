@@ -1,4 +1,4 @@
-// The data file, tables.jsonl (journal.c), as runtime/schema.go writes and reads it: a header line, then one line per
+// The data file, tables.jsonl (journal.c), the same as in version 0.2.7 and before: a header line, then one line per
 // transaction. table.c writes through it; schema.c changes stored data to fit a program with other tables.
 #ifndef ZEPTO_JOURNAL_H
 #define ZEPTO_JOURNAL_H
@@ -30,6 +30,7 @@ Str *journal_why(void); // "cannot store the data: write d/tables.jsonl: no spac
 
 // Writes the file anew if it is mostly history. Called after a transaction, when all its changes are in the tables.
 void journal_compact(void);
+extern void (*rt_journal_compact)(void); // for record.c: the same, 0 in a program without tables
 
 // --- what the tables offer for reading and writing the file (table.c) ---
 

@@ -1,0 +1,568 @@
+# Checking a whole program: the declarations the compiler adds, the order of the checks, and the errors
+# printed the way `zepto check` prints them.
+
+struct Report {
+    pos: Pos
+    msg: str
+    help: str
+    also: str = ""
+    also_pos: Pos = Pos(0, 0)
+    no_pos: bool = false  # about the program as a whole
+    cause: bool = false  # other errors are probably its consequences: it is shown first
+    fix: Fix? = none  # the exact edit, where there is one (see fix.zepto); only in the JSON
+}
+
+# Source is one file of a program. name is what messages call it: its path inside the folder that was given.
+struct Source { name: str, text: str }
+
+# diag_pos turns a negative prelude file index into file 0, as Go's addPrelude gives prelude nodes File 0.
+fn diag_pos(p: Pos) -> Pos {
+    return if p.file < 0 { Pos(p.line, p.col, 0) } else { p }
+}
+
+struct Diags {
+    list: [Report] = []  # the errors
+    warnings: [Report] = []  # shown by check, and only for a program without errors
+
+    fn add(self, p: Pos, help: str, msg: str) {
+        self.add2(p, "", Pos(0, 0), help, msg)
+    }
+
+    # add2 reports an error that has a second place. One error per place: later ones are usually consequences.
+    fn add2(self, p: Pos, also: str, also_pos: Pos, help: str, msg: str) {
+        let q = diag_pos(p)
+        let aq = diag_pos(also_pos)
+        for x in self.list {
+            if x.pos.file == q.file and x.pos.line == q.line and x.pos.col == q.col { return }
+        }
+        self.list.append(Report(q, msg, help, also, aq))
+    }
+
+    # cause marks the error at a place as one that others follow from.
+    fn cause(self, p: Pos) {
+        let q = diag_pos(p)
+        for x in self.list {
+            if x.pos.file == q.file and x.pos.line == q.line and x.pos.col == q.col {
+                x.cause = true
+            }
+        }
+    }
+
+    # warn adds a warning, once per place: `a and b and c` is looked at as a whole and in parts.
+    fn warn(self, p: Pos, help: str, msg: str) {
+        if not any([pos_key(w.pos) == pos_key(p) for w in self.warnings]) {
+            self.warnings.append(Report(p, msg, help))
+        }
+    }
+
+    # kind is what in_order lists.
+    fn kind(self) -> str {
+        return if len(self.list) > 0 { "error" } else { "warning" }
+    }
+
+    # fix gives the error at a place its exact edit (once: the checker may come to a place again).
+    fn fix(self, p: Pos, f: Fix) {
+        let q = diag_pos(p)
+        for x in self.list {
+            if x.pos.file == q.file and x.pos.line == q.line and x.pos.col == q.col and x.fix == none {
+                x.fix = self.free(f)
+            }
+        }
+    }
+
+    # free returns f if no other fix changes the same place, so that all fixes can be applied at once.
+    fn free(self, f: Fix?) -> Fix? {
+        if f == none { return none }
+        for x in self.list {
+            if x.fix != none and overlap(x.fix, f) { return none }
+        }
+        return f
+    }
+
+    # in_order lists the errors, or the warnings if there are none, as they are shown: the causes first, then by place.
+    fn in_order(self) -> [Report] {
+        return sorted(if len(self.list) > 0 { self.list } else { self.warnings }, key=r => (not r.cause, r.pos.file, r.pos.line, r.pos.col))
+    }
+
+    # json writes all errors as one JSON list, in the same order, as `zepto check --json` does. An error
+    # about the program as a whole has no file and line 0. An error with a certain repair has a fix: text goes
+    # in place of what stands from line:col up to end_line:end_col in the file of the error.
+    fn json(self, files: [Source]) -> str {
+        let out: [str] = []
+        for e in self.in_order() {
+            let file = if e.no_pos { "" } else { files[e.pos.file].name }
+            let line = if e.no_pos { 0 } else { e.pos.line }
+            let col = if e.no_pos { 0 } else { e.pos.col }
+            let msg = e.msg
+            if e.also != "" {
+                msg += f" ({e.also} {files[e.also_pos.file].name}:{e.also_pos.line}:{e.also_pos.col})"
+            }
+            let fix = ""
+            if e.fix != none {
+                let f = e.fix!
+                fix = f",\"fix\":{{\"line\":{f.pos.line},\"col\":{f.pos.col},\"end_line\":{f.end.line},\"end_col\":{f.end.col},\"text\":{json_text(f.text)}}}"
+            }
+            out.append(f"{{\"file\":{json_text(file)},\"line\":{line},\"col\":{col},\"severity\":\"{self.kind()}\",\"message\":{json_text(msg)},\"help\":{json_text(e.help)}{fix}}}")
+        }
+        return "[" + ",".join(out) + "]"
+    }
+
+    # render prints the errors the way compilers usually do, with the source line and a caret.
+    fn render(self, files: [Source]) -> str {
+        let limit = 20
+        let rs = self.in_order()
+        let lines = [f.text.split("\n") for f in files]
+        # The same message three times or more in a row (a file full of `def`) is shown twice, and then only
+        # the lines of the others.
+        let shown: [Report] = []
+        let again: [[int]] = []  # for each shown: lines where the same message follows at once
+        let run = 0
+        for i, e in enumerate(rs) {
+            let p = rs[max(i - 1, 0)]
+            if i > 0 and not e.no_pos and not p.no_pos and e.msg == p.msg and e.help == p.help and e.pos.file == p.pos.file and e.also == "" {
+                run += 1
+            } else {
+                run = 1
+            }
+            if run > 2 {
+                again[-1].append(e.pos.line)
+            } else {
+                shown.append(e)
+                again.append([])
+            }
+        }
+        let out: [str] = []
+        for i, e in enumerate(shown) {
+            if i == limit {
+                let n = sum([1 + len(a) for a in again[limit:]])
+                out.append(if n == 1 { f"... and 1 more {self.kind()}\n" } else { f"... and {n} more {self.kind()}s\n" })
+                break
+            }
+            if e.no_pos {
+                out.append(f"error: {e.msg}\n")
+            } else {
+                out.append(f"{files[e.pos.file].name}:{e.pos.line}:{e.pos.col}: {self.kind()}: {e.msg}\n")
+                let ls = lines[e.pos.file]
+                if 1 <= e.pos.line <= len(ls) {
+                    let l = ls[e.pos.line - 1].rstrip("\r").replace("\t", " ")
+                    out.append(f"    {l}\n")
+                    if e.pos.col - 1 <= len(l) {
+                        out.append("    " + " " * chars(l[:e.pos.col - 1]) + "^\n")
+                    }
+                }
+            }
+            if e.also != "" {
+                out.append(f"    {e.also} {files[e.also_pos.file].name}:{e.also_pos.line}:{e.also_pos.col}\n")
+            }
+            if e.help != "" { out.append(f"    help: {e.help}\n") }
+            let n = len(again[i])
+            if n > 0 {
+                let at = [str(l) for l in again[i][:12]] + if n > 12 { ["..."] } else { [] }
+                out.append(f"... and {n} more {go_quote(e.msg)} ({if n == 1 { "line" } else { "lines" }} {", ".join(at)})\n")
+            }
+        }
+        return "".join(out)
+    }
+}
+
+# add_program appends the declarations of another file.
+fn add_program(p: Program, q: Program) {
+    p.fns.extend(q.fns)
+    p.structs.extend(q.structs)
+    p.enums.extend(q.enums)
+    p.types.extend(q.types)
+    p.lets.extend(q.lets)
+    p.routes.extend(q.routes)
+    p.drops.extend(q.drops)
+    p.migrates.extend(q.migrates)
+    p.tests.extend(q.tests)
+    p.everys.extend(q.everys)
+    p.words.update(q.words)
+}
+
+let json_enum = "enum Json { JNull, JBool(value: bool), JInt(value: int), JFloat(value: float), JStr(value: str), JList(items: [Json]), JMap(items: {str: Json}) }"
+
+let web_prelude = """
+struct Request {
+    method: str
+    path: str
+    url: str
+    headers: {str: str}
+    query: {str: str}
+    body: str
+    fn header(self, name: str) -> str? { return self.headers.get(name.lower()) }
+    fn bearer(self) -> str {
+        let h = self.headers.get("authorization", "")
+        return if h[:7].lower() == "bearer " { h[7:].strip() } else { "" }
+    }
+    fn text(self) -> str { return self.body }
+}
+struct Response { body: str = "", status: int = 200, type: str = "text/plain; charset=utf-8", headers: {str: str} = {} }
+fn redirect(url: str, status: int = 302) -> Response { return Response("", status, headers={"Location": url}) }
+"""
+
+let date_prelude = """
+struct Date {
+    year: int
+    month: int
+    day: int
+    fn str(self) -> str { return f"{self.year:04d}-{self.month:02d}-{self.day:02d}" }
+}
+fn parse_date(s: str) -> Date? {
+    if len(s) != 10 or s[4] != "-" or s[7] != "-" or not (s[:4] + s[5:7] + s[8:]).isdigit() { return none }
+    let y = int(s[:4])
+    let m = int(s[5:7])
+    let d = int(s[8:])
+    if y < 1 or not 1 <= m <= 12 { return none }
+    let leap = y % 4 == 0 and y % 100 != 0 or y % 400 == 0
+    let days = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1]
+    return if 1 <= d <= days { Date(y, m, d) } else { none }
+}
+"""
+
+# parse_prelude reads a text of the prelude as a file of its own (a negative number), so that the places
+# of its nodes, by which the checker keeps what it found (expr_key), are not those of the program.
+let prelude_file = 0
+
+fn parse_prelude(text: str) -> Program {
+    prelude_file -= 1
+    let prog, errs = parse_file(text, prelude_file)
+    if len(errs) > 0 { fail(errs[0].msg) }
+    return prog
+}
+
+# own_names lists what the program declares itself: functions, types and global variables share one set of names.
+fn own_names(prog: Program) -> {str} {
+    let types = [s.name for s in prog.structs if s.pos.line != 0] + [e.name for e in prog.enums if not e.builtin] + [t.name for t in prog.types]
+    return set([f.name for f in prog.fns if not f.prelude] + types + [q.name for l in prog.lets for q in pat_names(let_pat(l))])
+}
+
+# add_prelude adds what the program does not have yet. A name that the program declares itself stays its own; a function of
+# the prelude that works with a type of this name is left out, so the prelude never sees anything of the program.
+fn add_prelude(prog: Program, text: str) {
+    let extra = parse_prelude(text)
+    let own = own_names(prog)
+    let there = own | set([f.name for f in prog.fns] + [s.name for s in prog.structs])
+    for f in extra.fns {
+        f.pos = Pos(0, 0)
+        f.prelude = true
+        if f.name in there { continue }
+        let other = [n for q in f.params for n in names_in_type(q.te)] + names_in_type(f.ret)
+        let gone = [n for n in other if n in own and n not in type_names]
+        if len(gone) > 0 {
+            prog.left_out[f.name] = gone[0]
+        } else {
+            prog.fns.append(f)
+        }
+    }
+    for s in extra.structs {
+        s.pos = Pos(0, 0)
+        if s.name not in there { prog.structs.append(s) }
+    }
+}
+
+fn names_in_type(te: TypeExpr?) -> [str] {
+    if te == none { return [] }
+    return match te {
+        NameT(_, name) => [name]
+        GenT(_, _, args) => [n for a in args for n in names_in_type(a)]
+        _ => []
+    }
+}
+
+let client_prelude = """
+fn fetch(url: str, method: str = "GET", body: str = "", headers: {str: str} = {}, timeout: float = 10.0, public: bool = false) -> Response {
+    return __fetch(url, method, body, headers, timeout, public)
+}
+fn fake_fetch(prefix: str, response: Response) {
+    __fake_fetch(prefix, response.body, response.status, response.type, response.headers)
+}
+"""
+
+let jar_prelude = """
+struct Request {
+    fn cookie(self, name: str) -> str? { return __cookie(self.headers, name) }
+}
+struct Response {
+    fn set_cookie(self, name: str, value: str, max_age: int? = none) { __set_cookie(self.headers, name, value, max_age) }
+}
+"""
+
+let upload_prelude = """
+struct Upload { filename: str, type: str, data: str }
+"""
+
+# service_prelude adds what a program needs for outgoing requests, browser state and uploads.
+fn service_prelude(prog: Program) {
+    if uses(prog, ["fetch", "fake_fetch"]) {
+        add_prelude(prog, web_prelude)
+        add_prelude(prog, client_prelude)
+    }
+    if len(prog.everys) > 0 { add_prelude(prog, web_prelude) }
+    if uses(prog, ["cookie", "set_cookie"]) { add_methods(prog, jar_prelude) }
+    if uses(prog, ["Upload"]) {
+        add_prelude(prog, web_prelude)
+        add_prelude(prog, upload_prelude)
+    }
+}
+
+# add_methods adds the methods of the structs in text to the structs of the prelude with these names.
+fn add_methods(prog: Program, text: str) {
+    for e in parse_prelude(text).structs {
+        for s in prog.structs {
+            if s.name != e.name or s.pos.line != 0 or s.pos.col != 0 or s.pos.file != 0 { continue }  # the program's own struct keeps its methods
+            for m in e.methods {
+                if not any([o.name == m.name for o in s.methods]) {
+                    m.pos = Pos(0, 0)
+                    m.prelude = true
+                    s.methods.append(m)
+                }
+            }
+        }
+    }
+}
+
+# check_program checks a parsed program and returns its errors. dir says that a folder was given;
+# hint helps with names that the one file given does not declare.
+fn check_program(prog: Program, files: [Source], dir: bool, src: str, hint: fn(str) -> str) -> Diags {
+    return checked(prog, files, dir, src, hint, set()).d
+}
+
+# check_sources parses and checks a program, and does it again while more global
+# variables turn out to be none later (see Checker.absent). Without a checker if a file has syntax errors.
+fn check_sources(files: [Source], dir: bool, hint: fn(str) -> str) -> (Checker?, Diags) {
+    let absent: {str} = set()
+    while true {
+        let n = len(absent)
+        let prog = Program()
+        let src: [str] = []
+        let d = Diags()
+        for i, f in enumerate(files) {
+            let one, errs = parse_file(f.text, i)
+            add_program(prog, one)
+            src.append(f.text + "\n")
+            for s in errs {
+                d.list.append(Report(s.pos, s.msg, s.help, fix=d.free(s.fix)))
+            }
+        }
+        if len(d.list) > 0 { return (none, d) }
+        let c = checked(prog, files, dir, "".join(src), hint, absent)
+        if len(absent) == n { return (c, c.d) }
+    }
+    return (none, Diags())
+}
+
+# checked checks a program and returns the checker, with all it found.
+fn checked(prog: Program, files: [Source], dir: bool, src: str, hint: fn(str) -> str, absent: {str}) -> Checker {
+    if uses(prog, ["Json", "parse_json"]) and "Json" not in own_names(prog) {
+        let j = parse_prelude(json_enum).enums[0]
+        j.builtin = true
+        prog.enums.append(j)
+    }
+    if len(prog.routes) > 0 or uses(prog, ["Response", "Request"]) {
+        add_prelude(prog, web_prelude)
+    }
+    service_prelude(prog)
+    if uses(prog, ["parse_date", "Date"]) { add_prelude(prog, date_prelude) }
+    let c = Checker(Diags(), prog, hint=hint, files=[f.name for f in files], absent=absent)
+    c.early = true
+    c.declare()
+    for l in prog.lets {
+        c.global(l, false)
+    }
+    c.early = false
+    c.forget_absent()
+    for id, _ in c.let_of.items() {
+        if c.non_none.get(id, false) { c.present.add(id) }
+    }
+    for f in prog.fns {
+        c.function(f)
+    }
+    routes(c)
+    uniques(c)
+    schema(c)
+    c.tests()
+    for s in prog.structs {
+        for m in s.methods {
+            c.function(m)
+        }
+    }
+    for e in prog.enums {
+        for m in e.methods {
+            c.function(m)
+        }
+    }
+    for s in prog.structs {
+        if not s.table { continue }
+        for f in s.fields {
+            let bad = jsonable(f.t!, true, [])
+            if bad != "" { c.err(f.pos, "", f"the column `{f.name}` cannot be stored: {bad}") }
+        }
+    }
+    c.wrong_calls()
+    # a global that counts as present in functions, but that one of them may make none, is checked again
+    for id in c.present {
+        if id in c.noned {
+            for q in pat_names(let_pat(c.let_of[id])) {
+                if q.sym != none and q.sym.id == id { absent.add(q.name) }
+            }
+        }
+    }
+    for p, t in c.maybe_void {
+        if prune(t).k == KVoid { c.err(p, "", "this expression has no value") }
+    }
+    rules_unchecked(c)
+    order(c)
+    rows(c)
+    let m = c.scopes[0].get("main")
+    if (m == none or m.decl == none) and dir {
+        c.d.list.append(Report(Pos(0, 0), "there is no `fn main()` in any file", "execution starts at `fn main() { ... }`", no_pos=true))
+    } elif m == none or m.decl == none {
+        let help = hint("main")
+        c.d.add(Pos(1, 1), if help == "" { "execution starts at `fn main() { ... }`" } else { help }, "there is no `fn main()`")
+    } elif len(m.decl.params) > 0 or prune(m.decl.t!.ret!).k != KVoid {
+        c.d.add(m.decl.pos, "use `exit(code)` to set the exit status", "`main` takes no parameters and returns nothing")
+    }
+    early_answers(c)
+    if len(c.d.list) > 0 { twice_fixes(c) }
+    return c
+}
+
+# --- other files of the folder, for the help with names that one file does not declare ---
+
+fn zepto_files(dir: str, rel: str, out: [str], seen: [int]) {
+    for n in sorted(list_dir(dir + rel)) {
+        seen[0] += 1
+        if seen[0] >= 5000 { return }
+        if n[0] == "." or n[0] == "_" { continue }
+        let path = rel + n
+        if is_dir(dir + path) {
+            # zepto does not follow links. Zepto cannot tell a link from what it leads to, but the folder
+            # above a link to a folder elsewhere is not this one (a link to a folder in this one is followed).
+            let away = false
+            try {
+                away = sorted(list_dir(dir + path + "/..")) != sorted(list_dir(dir + rel))
+            } catch e {}  # a folder that cannot be read is reported below, as by zepto
+            if away { continue }
+            zepto_files(dir, path + "/", out, seen)
+        } elif n.endswith(".zepto") and file_exists(dir + path) {  # a link that leads nowhere is no file
+            out.append(path)
+        }
+    }
+}
+
+# elsewhere answers, for a name that a single file does not declare, whether another file of its folder
+# declares it. A folder with more than one `fn main` holds separate programs, and gives no answers.
+fn elsewhere(path: str) -> fn(str) -> str {
+    let cut = path.rfind("/")
+    let dir = go_clean(path[:cut + 1])  # as Go's filepath.Dir
+    let base = path[cut + 1:]
+    let where: {str: str}? = none
+    return (name: str) => {
+        if where == none {
+            let w: {str: str} = {}
+            let mains = 0
+            let files: [str] = []
+            try {
+                zepto_files(dir + "/", "", files, [0])
+            } catch e {}  # what could be listed
+            for f in sorted(files) {
+                let text = ""
+                try {
+                    text = read_file(dir + "/" + f)
+                } catch e {
+                    continue
+                }
+                let prog, _ = parse_file(text, 0)  # what could be read of it
+                for d in declared_names(prog) {
+                    if d == "main" { mains += 1 }
+                    if d not in w and f != base { w[d] = f }
+                }
+            }
+            if mains > 1 { w.clear() }
+            where = w
+        }
+        let found = where!.get(name, "")
+        if found == "" { return "" }
+        let shown = dir
+        if any([not (ch.isalnum() and ord(ch) < 128 or ch in "/._-+,:@%") for ch in dir]) {
+            shown = "'" + dir.replace("'", "'\\''") + "'"  # as a shell takes it
+        }
+        return f"`{name}` is declared in {found}; build the folder: zepto check {shown}"
+    }
+}
+
+# go_clean is Go's filepath.Clean: the shortest path that names the same file.
+fn go_clean(path: str) -> str {
+    let rooted = path.startswith("/")
+    let parts: [str] = []
+    for p in path.split("/") {
+        if p == "" or p == "." {
+            continue
+        } elif p == ".." {
+            if len(parts) > 0 and parts[-1] != ".." {
+                parts.pop()
+            } elif not rooted {
+                parts.append("..")
+            }
+        } else {
+            parts.append(p)
+        }
+    }
+    let s = "/".join(parts)
+    if rooted { return "/" + s }
+    return if s == "" { "." } else { s }
+}
+
+fn declared_names(p: Program) -> [str] {
+    let names = [f.name for f in p.fns] + [s.name for s in p.structs] + [e.name for e in p.enums] + [t.name for t in p.types]
+    for l in p.lets {
+        names.extend([q.name for q in all_pat_names(let_pat(l))])
+    }
+    for e in p.enums {
+        names.extend([v.name for v in e.variants])
+    }
+    return names
+}
+
+fn all_pat_names(p: LetPat) -> [LetPat] {
+    if len(p.subs) == 0 { return [p] }
+    let out: [LetPat] = []
+    for q in p.subs {
+        out.extend(all_pat_names(q))
+    }
+    return out
+}
+
+# json_text writes a string as Go's encoding/json does without escaping HTML.
+fn json_text(s: str) -> str {
+    let out = ["\""]
+    for ch in s {
+        let n = ord(ch)
+        if ch == "\"" {
+            out.append("\\\"")
+        } elif ch == "\\" {
+            out.append("\\\\")
+        } elif ch == "\n" {
+            out.append("\\n")
+        } elif ch == "\r" {
+            out.append("\\r")
+        } elif ch == "\t" {
+            out.append("\\t")
+        } elif n < 32 or n == 0x2028 or n == 0x2029 {
+            out.append(f"\\u{n:04x}")
+        } else {
+            out.append(ch)
+        }
+    }
+    out.append("\"")
+    return "".join(out)
+}
+
+# go_base is Go's filepath.Base: the last element of a path.
+fn go_base(path: str) -> str {
+    if path == "" { return "." }
+    let p = path.rstrip("/")
+    if p == "" { return "/" }
+    return p[p.rfind("/") + 1:]
+}

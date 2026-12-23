@@ -1,0 +1,11 @@
+--- a/compiler/native/arm64.zepto
++++ b/compiler/native/arm64.zepto
+@@ -377,7 +377,7 @@
+     }
+     for s in c.bounds {
+         reach(c, s.at, len(c.w), f)
+-        if s.at < c.enter { make_record(c) }
++        if s.at < 0 { make_record(c) }
+         if s.b >= 0 {
+             a64_moves(c, [0, 1], [s.a, s.b], false)
+         } else {

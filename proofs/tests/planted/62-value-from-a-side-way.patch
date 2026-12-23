@@ -1,0 +1,11 @@
+--- a/compiler/native/tidy.zepto
++++ b/compiler/native/tidy.zepto
+@@ -352,7 +352,7 @@
+         let start = now
+         let mem = now  # since when nothing was stored
+         let call = now  # since when nothing was called
+-        if from[bi] != 1 or parent[bi] >= bi { parent[bi] = -1 }
++        if parent[bi] >= bi { parent[bi] = -1 }
+         if parent[bi] >= 0 {
+             mem = mem_end[parent[bi]]
+             call = call_end[parent[bi]]

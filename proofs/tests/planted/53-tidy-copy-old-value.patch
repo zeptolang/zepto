@@ -1,0 +1,10 @@
+--- a/compiler/native/tidy.zepto
++++ b/compiler/native/tidy.zepto
+@@ -81,7 +81,6 @@
+             while left > 0 and j + 1 < n and j - i < tidy_near {
+                 j += 1
+                 left -= reads_of(ins[j], t)
+-                if ins[j].dst == x { break }
+             }
+             if left == 0 {
+                 for k in range(i + 1, j + 1) {

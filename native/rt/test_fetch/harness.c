@@ -2,8 +2,8 @@
 // core.c, gc.c and web.c. It holds fetch.c itself (#include), so that its inner functions can be called.
 //
 //   harness cases                    requests from stdin (see prog.zepto), one answer per line
-//   harness answers < FILE           HTTP answers as bytes, through a connection in memory (answers.go)
-//   harness urls < FILE              what is made of addresses (answers.go urls)
+//   harness answers < FILE           HTTP answers as bytes, through a connection in memory (answers.in.gz)
+//   harness urls < FILE              what is made of addresses (urls.in.gz)
 //   harness dns RESOLV HOSTS NAME..  the addresses of names; -t SECONDS before the names
 //   harness many PORT,.. SLOW QUICK    routes as a service runs them: a stack and an arena each, one loop
 //   harness fakes                    fake_fetch: the lines of fakes.zepto
@@ -50,6 +50,7 @@ i64 rt_os = 1;
 #else
 i64 rt_os = 0;
 #endif
+char **rt_envp; // none: wait.c reads the clock with a system call
 
 #ifdef ASAN
 const char *__asan_default_options(void) { return "detect_leaks=0"; } // what outlives a request is the collector's
@@ -95,6 +96,7 @@ static void arena_give(Arena *a) {
 }
 
 void rt_free_block(void *p, u64 size) { memset(p, 0xDB, size); } // nobody may still read it
+bool rt_plenty(u64 bytes) { (void)bytes; return true; } // for the sort of list.c
 void *rt_alloc(u64 size, int kind) {
     (void)kind;
     allocated += size;

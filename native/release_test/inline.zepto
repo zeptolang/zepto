@@ -1,4 +1,4 @@
-# The functions of core.c that llgen.go writes inline (inlined): every case that they leave to the function, caught,
+# The functions of core.c that llgen.zepto writes inline (inlined): every case left to the function, caught,
 # and with an input inline-N.in the Nth of them not caught, so that its lines "at file:line in fn" are compared too.
 # Values come from the input, so that nothing is known when the program is compiled.
 fn fdiv(a: float, b: float) -> float { return a / b }

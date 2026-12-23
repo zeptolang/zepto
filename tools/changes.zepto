@@ -1,0 +1,3676 @@
+# zepto diff OLD NEW: what the sources of two versions of a program tell about the difference, before either runs:
+# DATA that would be lost or a start that would fail, wider RIGHTS, and the INTERFACE.
+# tools/changes.sh calls `zc changes plan OLD NEW DIR` first. It checks both programs; if their tables differ, it
+# writes DIR/old and DIR/new, two programs that only open a data folder: what they say is the runtime's own judgement.
+# Then `zc changes show [--json] OLD NEW DIR` prints the differences; its exit code is 1 if there are some.
+#
+# How rights are compared: every route is followed through all functions it calls, and for each place that refuses a
+# request, reads a row or changes one, the condition under which it is reached is kept as a formula. A condition that has
+# moved to another function or is written in another way gives the same formula or one that means the same.
+
+# --- conditions ---
+
+struct ChPart { left: str, op: str, right: str, show: str }
+
+# A condition is a number: a node of a decision diagram, whose variables are the plain conditions ("atoms") of the
+# program. The same meaning always has the same number, however it is written. 0 never holds, 1 always.
+struct ChForms {
+    atoms: [str] = []
+    order: {str: int} = {}
+    shows: {str: str} = {}  # the atoms for people
+    at: [int] = [1000000, 1000000]  # of each node: the atom, and the node to go on with if it holds and if not
+    hi: [int] = [0, 1]
+    lo: [int] = [0, 1]
+    ids: {(int, int, int): int} = {}
+    done: {(int, int, int): int} = {}
+    tables: {str} = set()  # their names in the old program
+    room: int = 0  # how many nodes may still be made; below 0 all results are worthless
+    parts: {str: ChPart} = {}  # of the atoms that compare something with a constant
+    exacts: {int: int} = {}
+    filled: {str} = set()  # the values that a rule of their type keeps from being empty
+    keys: {str} = set()  # the atoms that say that a row with this key is there
+
+    fn node(self, at: int, hi: int, lo: int) -> int {
+        if hi == lo { return hi }
+        let had = self.ids.get((at, hi, lo))
+        if had != none { return had }
+        self.room -= 1
+        if self.room < 0 { return 0 }
+        self.at.append(at)
+        self.hi.append(hi)
+        self.lo.append(lo)
+        self.ids[(at, hi, lo)] = len(self.at) - 1
+        return len(self.at) - 1
+    }
+
+    # pick is `yes` where f holds and `no` elsewhere.
+    fn pick(self, f: int, yes: int, no: int) -> int {
+        if f < 2 { return if f == 1 { yes } else { no } }
+        if yes == no { return yes }
+        if yes == 1 and no == 0 { return f }
+        let had = self.done.get((f, yes, no))
+        if had != none { return had }
+        if self.room < 0 { return 0 }
+        let v = min(self.at[f], self.at[yes], self.at[no])
+        let hi = self.pick(self.high(f, v), self.high(yes, v), self.high(no, v))
+        let lo = self.pick(self.low(f, v), self.low(yes, v), self.low(no, v))
+        let out = self.node(v, hi, lo)
+        if self.room >= 0 { self.done[(f, yes, no)] = out }
+        return out
+    }
+
+    fn high(self, f: int, v: int) -> int {
+        return if self.at[f] == v { self.hi[f] } else { f }
+    }
+
+    fn low(self, f: int, v: int) -> int {
+        return if self.at[f] == v { self.lo[f] } else { f }
+    }
+
+    fn nodes(self, f: int, out: {int}) {
+        if f < 2 or f in out { return }
+        out.add(f)
+        self.nodes(self.hi[f], out)
+        self.nodes(self.lo[f], out)
+    }
+
+    # change gives f with other atoms, or without those for which `to` has "": the result then holds where f does for
+    # some value of them.
+    fn change(self, f: int, to: {str: str}, had: {int: int}) -> int {
+        if f < 2 { return f }
+        let got = had.get(f)
+        if got != none { return got }
+        let a = self.atoms[self.at[f]]
+        let hi = self.change(self.hi[f], to, had)
+        let lo = self.change(self.lo[f], to, had)
+        let name = to.get(a) ?? a
+        let out = if name == "" { ch_or(hi, lo) } else { self.pick(ch_atom(name), hi, lo) }
+        had[f] = out
+        return out
+    }
+
+    # fix gives f where the atoms of `to` have these values.
+    fn fix(self, f: int, to: {int: bool}, had: {int: int}) -> int {
+        if f < 2 { return f }
+        let got = had.get(f)
+        if got != none { return got }
+        let v = to.get(self.at[f])
+        let out = if v != none {
+            self.fix(if v { self.hi[f] } else { self.lo[f] }, to, had)
+        } else {
+            self.pick(self.node(self.at[f], 1, 0), self.fix(self.hi[f], to, had), self.fix(self.lo[f], to, had))
+        }
+        had[f] = out
+        return out
+    }
+
+    # exact gives f the one form that says when it holds if a value is never equal to two constants, and below 5 is also
+    # below 9. Two conditions that differ only for values that do not exist then have the same number.
+    fn exact(self, f: int) -> int {
+        if f < 2 { return f }
+        let had = self.exacts.get(f)
+        if had != none { return had }
+        let atoms: {str} = set()
+        ch_atoms(f, atoms)
+        let groups: {str: [str]} = {}
+        for a in sorted_list(atoms) {
+            let p = self.parts.get(a)
+            if p != none { groups.setdefault(p.left, []).append(a) }
+        }
+        let out = f
+        for xs in groups.values() {
+            if len(xs) > 1 { out = self.exact_one(out, xs) }
+        }
+        for a in atoms {
+            for b in atoms {
+                if a == b { continue }
+                if ch_implies(a, b) {
+                    out = self.pick(ch_atom(a), self.fix(out, {self.order[a]: true, self.order[b]: true}, {}), self.fix(out, {self.order[a]: false}, {}))
+                } elif a == "none body." + b.removeprefix("body.has(\"").removesuffix("\")") and b.startswith("body.has(") {  # what has not come is none
+                    out = self.pick(ch_atom(b), self.fix(out, {self.order[b]: true}, {}), self.fix(out, {self.order[a]: true, self.order[b]: false}, {}))
+                }
+            }
+        }
+        if self.room >= 0 { self.exacts[f] = out }
+        return out
+    }
+
+    fn exact_one(self, f: int, xs: [str]) -> int {
+        let ps = [self.parts[a] for a in xs]
+        let when = (holds: fn(ChPart) -> bool) => self.fix(f, {self.order[a]: holds(ps[i]) for i, a in enumerate(xs)}, {})
+        if all([p.op == "==" for p in ps]) {
+            let none_of = when(p => false)
+            let out = none_of
+            for i in range(len(xs) - 1, -1, -1) {
+                let v = when(p => p.right == ps[i].right)
+                if v != none_of { out = self.pick(ch_atom(xs[i]), v, out) }
+            }
+            return out
+        }
+        let edges: {int} = set()
+        for p in ps {
+            let n = parse_int(p.right)
+            if n == none { return f }
+            edges.add(n)
+            if p.op == "==" { edges.add(n + 1) }
+        }
+        let cuts = sorted(list(edges))
+        let at = (x: int) => when(p => if p.op == "<" { x < parse_int(p.right)! } else { x == parse_int(p.right)! })
+        let out = at(cuts[len(cuts) - 1])
+        let last = out
+        for i in range(len(cuts) - 1, -1, -1) {  # the values below this cut
+            let v = at(cuts[i] - 1)
+            if v != last { out = self.pick(ch_below(ps[0].left, ps[0].show, cuts[i]), v, out) }
+            last = v
+        }
+        return out
+    }
+
+    # sum writes a condition that holds at least where `least` does and at most where `most` does as alternatives,
+    # each a list of atoms (n) and of atoms that do not hold (-1 - n), and gives its number (Minato's method).
+    fn sum(self, least: int, most: int) -> ([[int]], int) {
+        if least == 0 { return ([], 0) }
+        if most == 1 { return ([[]], 1) }
+        let v = min(self.at[least], self.at[most])
+        let l1, l0, m1, m0 = (self.high(least, v), self.low(least, v), self.high(most, v), self.low(most, v))
+        let hi, hi_n = self.sum(ch_and(l1, ch_not(m0)), m1)
+        let lo, lo_n = self.sum(ch_and(l0, ch_not(m1)), m0)
+        let rest, rest_n = self.sum(ch_or(ch_and(l1, ch_not(hi_n)), ch_and(l0, ch_not(lo_n))), ch_and(m1, m0))
+        return ([[v] + x for x in hi] + [[-1 - v] + x for x in lo] + rest, ch_or(self.pick(self.node(v, 1, 0), hi_n, lo_n), rest_n))
+    }
+}
+
+# ch_implies: a says that some row of a table has this id, and b that there is a row with it.
+fn ch_implies(a: str, b: str) -> bool {
+    if b not in ch_forms.keys or ").id == " not in a { return false }
+    let i = b.find("(id=")
+    let k = b.rfind(").id == ")
+    if i < 0 or k < 0 or not a.startswith(b[:i + 1]) and f" == {b[:i + 1]}" not in a {
+        return false
+    }
+    let x = b[k + 8:]
+    return b[:k] == b[:i] + "(id=" + x and (a.endswith(").id == " + x) or a.startswith(x + " == ") and a.endswith(").id"))
+}
+
+let ch_forms = ChForms()
+let ch_yes = 1
+let ch_no = 0
+let ch_room = 60000  # for the conditions of one route
+
+fn ch_atom(s: str) -> int {
+    let n = ch_forms.order.get(s) ?? len(ch_forms.atoms)
+    if n == len(ch_forms.atoms) {
+        ch_forms.atoms.append(s)
+        ch_forms.order[s] = n
+    }
+    return ch_forms.node(n, 1, 0)
+}
+
+# ch_below is the atom `left < n`.
+fn ch_below(left: str, show: str, n: int) -> int {
+    if n == 1 and left in ch_forms.filled { return ch_no }
+    let a = ch_short(f"{left} < {n}")
+    ch_forms.shows.setdefault(a, if n == 1 and show.startswith("len(") { f"{show[4:].removesuffix(")")} == \"\"" } else { f"{show} < {n}" })
+    ch_forms.parts[a] = ChPart(left, "<", str(n), show)
+    return ch_atom(a)
+}
+
+fn ch_not(x: int) -> int {
+    return ch_forms.pick(x, 0, 1)
+}
+
+fn ch_and(l: int, r: int) -> int {
+    return ch_forms.pick(l, r, 0)
+}
+
+fn ch_or(l: int, r: int) -> int {
+    return ch_forms.pick(l, 1, r)
+}
+
+fn ch_all(xs: [int]) -> int {
+    let out = ch_yes
+    for x in xs {
+        out = ch_and(out, x)
+    }
+    return out
+}
+
+fn ch_any(xs: [int]) -> int {
+    let out = ch_no
+    for x in xs {
+        out = ch_or(out, x)
+    }
+    return out
+}
+
+fn ch_atoms(f: int, out: {str}) {
+    let nodes: {int} = set()
+    ch_forms.nodes(f, nodes)
+    for n in sorted(list({ch_forms.at[n] for n in nodes})) {
+        out.add(ch_forms.atoms[n])
+    }
+}
+
+let ch_many = "a condition with many parts holds"
+
+# ch_words are the words of a condition in any order: `a or (b and c)` has those of `(c and b) or a`.
+fn ch_words(s: str) -> [str] {
+    return sorted([w.strip("()") for w in s.split(" ")])
+}
+
+# ch_only leaves the atoms on who asks: the result holds where f does for some value of the others.
+fn ch_only(f: int) -> int {
+    let atoms: {str} = set()
+    ch_atoms(f, atoms)
+    return ch_forms.change(f, {a: "" for a in atoms if not ch_identity(a)}, {})
+}
+
+fn ch_rename(f: int, to: {str: str}) -> int {
+    return if len(to) == 0 { f } else { ch_forms.change(f, to, {}) }
+}
+
+# ch_short keeps the text of a value in bounds; what it says about who asks stays visible.
+fn ch_short(s: str) -> str {
+    if len(s) <= 600 { return s }
+    let who: {str} = set()
+    for x in s.split("req.who.")[1:] {
+        who.add("req.who." + x[:x.find(")") + 1])
+    }
+    return f"#{sha256(s)[:20]}({", ".join(sorted(list(who)))})"
+}
+
+# --- following the code of a route ---
+
+# ChVal is what is known about a value: its text in a form that does not depend on the names of variables, the same
+# text for people, and, as formulas, when it is true and when it is none.
+struct ChVal {
+    s: str
+    show: str
+    f: int? = none
+    gone: int = ch_no
+    parts: {str: ChVal} = {}  # of a struct or a tuple that the code has just made
+    row: str = ""  # a row of this table
+    rows: int? = none  # a list of rows of this table, and what holds for each
+    each: ChVal? = none  # an element of a list that the code has just made
+    holds: int = ch_yes  # when it is in the list
+    over: str = ""  # what the list was made from
+    some: int? = none  # of a number of elements: when it is not 0
+    cases: [(int, ChVal)] = []  # one of these values, each under its condition
+    base: str = ""  # what a loop adds to: the value before it
+    adds: [ChAdd] = []
+    which: str = ""  # which row, for people: slug=slug
+    deny: int = 0  # an answer with this status
+    code: ChCode? = none  # a function inside of a function
+    keys: [str]? = none  # of a map that the code has just made
+}
+
+struct ChAdd { when: int, v: ChVal, list: bool }
+
+struct ChCode { params: [Param], body: Block, env: {str: ChVal} }
+
+# ch_tag stands for a condition in the text of a value.
+fn ch_tag(f0: int) -> str {
+    let f = ch_forms.exact(f0)
+    let atoms: {str} = set()
+    ch_atoms(f, atoms)
+    let who: {str} = set()
+    for a in atoms {
+        for x in a.split("req.who.")[1:] {
+            who.add("req.who." + x[:x.find(")") + 1])
+        }
+    }
+    return f"#{f}" + if len(who) == 0 { "" } else { f"({", ".join(sorted_list(who))})" }
+}
+
+# ch_constant tells whether the text of a value is a number or a text that the program names.
+fn ch_constant(s: str) -> bool {
+    return parse_int(s) != none or s[:1] == "\"" and "{" not in s
+}
+
+# ch_there is the value v where it is not none.
+fn ch_there(v: ChVal) -> ChVal {
+    if v.gone == ch_no { return v }
+    let out = v.copy()
+    out.gone = ch_no
+    return out
+}
+
+# ch_inside is a value as it stands in a text that is put together: f"{a}/{b}" and a + "/" + b are one.
+fn ch_inside(s: str) -> str {
+    return if s[:1] == "\"" and s[len(s) - 1:] == "\"" and len(s) > 1 {
+        s[1:len(s) - 1]
+    } else {
+        "{" + s + "}"
+    }
+}
+
+fn ch_truth(f: int, show: str) -> ChVal {
+    return ChVal(ch_tag(f), show, f)
+}
+
+fn ch_over(v: ChVal) -> str {
+    return if v.over != "" { v.over } else { v.s }
+}
+
+# ch_added is what a loop or a comprehension over something puts together, in one form for both.
+fn ch_added(xs: [ChAdd], over: str) -> str {
+    let by: {str: int} = {}
+    for x in xs {
+        for y in if len(x.v.cases) > 0 { x.v.cases } else { [(ch_yes, x.v)] } {
+            by[y.1 .s] = ch_or(by.get(y.1 .s, ch_no), ch_and(x.when, y.0))
+        }
+    }
+    return "; ".join(sorted([f"{k} if {ch_tag(f)}" for k, f in by.items()])) + " over " + over
+}
+
+fn ch_list(xs: [ChAdd], over: str) -> ChVal {
+    let out = ChVal(f"list({ch_added(xs, over)})", f"[{xs[0].v.show} ...]", each=xs[0].v, holds=xs[0].when, over=over)
+    return out
+}
+
+fn ch_sum(xs: [ChAdd], over: str) -> ChVal {
+    let out = ChVal(f"sum({ch_added(xs, over)})", f"sum([{xs[0].v.show} ...])")
+    if all([x.v.s == "1" for x in xs]) { out.some = ch_any([x.when for x in xs]) }
+    return out
+}
+
+struct ChDeny { status: int, msg: str, own: int, when: int, at: Pos, show: str }  # own: the last condition before it
+
+struct ChTouch {
+    table: str
+    kind: str
+    when: int
+    at: Pos
+    row: str = ""
+    show: str = ""
+}  # kind: read sum add change delete
+
+struct ChRoute {
+    denies: [ChDeny] = []
+    touches: [ChTouch] = []
+    looks: {str: Pos} = {}  # conditions on who asks that decide something
+    cols: {str: Pos} = {}  # the columns that were read, and not only to decide something: User.email
+    sets: {str: Pos} = {}  # the columns that get a value out of the request
+    places: {str} = set()  # the parts of a request that stand in the name of a file or in an address
+    lists: {str: int} = {}  # when something stands in a list of the answer: answer.items
+    given: int = ch_no  # when there is an answer
+    hides: {str: int} = {}  # when a part of the answer is none: answer.comment
+    keys: {str: {str}} = {}  # the keys of the maps in the answer, as far as the program writes them down
+    seen: {str} = set()  # the parts of the answer that were looked at
+    free: {str} = set()  # the parts of the answer of which no more is known
+    told: {str} = set()  # the columns that stand in the answer
+    oks: {int: Pos} = {}  # the statuses of the answers that are no errors
+    fetches: {str: Pos} = {}
+    files: {str: Pos} = {}
+    envs: {str: Pos} = {}
+    serve: {str: str} = {}
+    lost: bool = false  # too much code: not everything was followed
+}
+
+let ch_file_calls = {"read_file": "reads", "list_dir": "reads", "file_exists": "reads", "is_dir": "reads", "write_file": "writes", "append_file": "writes", "make_dir": "writes", "remove_file": "removes", "make_executable": "writes"}
+
+# headers that say how to answer and not who asks
+fn ch_plain_header(n: str) -> bool {
+    let l = n.lower()
+    return any([l.startswith(p) for p in ["accept", "if-", "content-", "user-agent", "origin", "referer", "range", "idempotency-", "cache-", "host"]])
+}
+
+fn ch_who(atom: str) -> bool {
+    return "req.who" in atom
+}
+
+struct ChWalk {
+    c: Checker
+    renamed: {str: str}  # the names that tables and columns had in the old program
+    out: ChRoute = ChRoute()
+    env: {str: ChVal} = {}
+    pc: [int] = []  # what holds here
+    ended: bool = false  # the code does not come here
+    rets: [(int, ChVal)] = []  # of the function that is followed
+    base: int = 0  # the length of pc at its start
+    stack: [str] = []
+    steps: int = 60000
+    shows: {str: str} = {}  # atoms for people
+    quiet: int = 0  # > 0: values that only decide something, so that no row leaves
+    sums: int = 0  # > 0: rows from which only a number, or a yes or no, is made
+    caught: [[int]] = []  # the failures inside of a try
+    seen: {str} = set()  # functions that were followed
+    fixed: {str: Expr} = {}  # variables outside functions that never change
+    from: int = 0  # the length of pc at the start of a loop
+    leaps: [(int, {str: ChVal})] = []  # how `break` and `continue` left its body
+    broke: bool = false  # by `break`
+    loops: int = 0  # how many loops the code stands in
+    sent: int = ch_yes  # that the body has the fields that must be sent
+
+    fn atom(self, s: str, show: str) -> int {
+        let k = ch_short(s)
+        self.shows.setdefault(k, show)
+        ch_forms.shows.setdefault(k, show)
+        return ch_atom(k)
+    }
+
+    fn table(self, s: StructDecl) -> str {
+        return self.renamed.get(s.name) ?? s.name
+    }
+
+    fn type_of(self, e: Expr) -> Type? {
+        let t = self.c.types_at.get(expr_key(e))
+        return if t == none { none } else { prune(t) }
+    }
+
+    # typed adds to a value what its type says: when it is true, when it is none, whether it is a row.
+    fn typed(self, v: ChVal, t0: Type?) -> ChVal {
+        if t0 == none { return v }
+        let t = prune(t0)
+        if t.k == KOpt {
+            v.gone = self.atom("none " + v.s, v.show + " is none")
+            t = prune(t.args[0])
+        }
+        if t.k == KBool { v.f = self.atom(v.s, v.show) }
+        if t.k == KStruct and t.sdecl!.table { v.row = self.table(t.sdecl!) }
+        return v
+    }
+
+    fn when(self) -> int {
+        return ch_all(self.pc)
+    }
+
+    fn touch(self, table: str, kind: str, at: Pos, row: str = "", show: str = "") {
+        if table != "" and not self.ended {
+            self.out.touches.append(ChTouch(table, if kind == "read" and self.sums > 0 { "sum" } else { kind }, self.when(), at, row, show))
+        }
+    }
+
+    # sets notes that a column gets a value that the request brings.
+    fn sets(self, table: str, col: str, v: ChVal, at: Pos) {
+        if table == "" or self.ended { return }
+        if v.s.startswith("\"") and not (v.s.startswith("\"{") and ch_close(v.s, 1) == len(v.s) - 2) {
+            return
+        }  # a text put together
+        let from: {str} = {v.s}
+        if v.f != none { ch_atoms(v.f!, from) }
+        if any([len(ch_sent(x)) > 0 for x in from]) {
+            self.out.sets.setdefault(f"{table}.{self.renamed.get(table + "." + col) ?? col}", at)
+        }
+    }
+
+    # leaves notes that rows go somewhere: into an answer, a list, a calculation.
+    fn leaves(self, v: ChVal, at: Pos) {
+        if self.quiet > 0 { return }
+        if v.rows != none {
+            self.pc.append(v.rows!)
+            self.touch(v.row, "read", at)
+            self.pc.pop()
+        }
+    }
+
+    fn end(self) {
+        self.ended = true
+    }
+
+    fn deny(self, status: int, msg: str, at: Pos) {
+        if self.ended { return }
+        if len(self.caught) > 0 {
+            self.caught[len(self.caught) - 1].append(self.when())
+        } else {
+            let own = if len(self.pc) > 0 { self.pc[len(self.pc) - 1] } else { ch_yes }
+            self.out.denies.append(ChDeny(status, msg, own, self.when(), at, self.text(own)))
+        }
+        self.end()
+    }
+
+    # text writes a condition for people; the same meaning gives the same text.
+    fn text(self, f: int) -> str {
+        if f < 2 { return if f == 1 { "always" } else { "never" } }
+        let nodes: {int} = set()
+        ch_forms.nodes(f, nodes)
+        if len(nodes) > 40 { return ch_many }
+        let sum, _ = ch_forms.sum(f, f)
+        if len(sum) == 1 { return " and ".join(ch_once([self.atom_text(n) for n in sum[0]])) }
+        let against, _ = ch_forms.sum(ch_not(f), ch_not(f))
+        if len(against) == 1 {
+            return " or ".join(ch_once([self.atom_text(-1 - n) for n in against[0]]))
+        }
+        let both = [n for n in sum[0] if all([n in x for x in sum])]  # stands once, before the alternatives
+        let ways: [str] = []
+        for x in sum {
+            let own = ch_once([self.atom_text(n) for n in x if n not in both])
+            ways.append(if len(own) == 1 { own[0] } else { "(" + " and ".join(own) + ")" })
+        }
+        let some = " or ".join(ch_once(ways))
+        return if len(both) == 0 {
+            some
+        } else {
+            " and ".join(ch_once([self.atom_text(n) for n in both])) + " and (" + some + ")"
+        }
+    }
+
+    # atom_text writes an atom, or for n < 0 that the atom -1 - n does not hold.
+    fn atom_text(self, n: int) -> str {
+        let a = ch_forms.atoms[if n < 0 { -1 - n } else { n }]
+        let t = self.shows.get(a) ?? ch_forms.shows.get(a) ?? a
+        if n >= 0 { return t }
+        if t.endswith(" is none") { return t.removesuffix(" is none") + " is there" }
+        if t.endswith(" is there") { return t.removesuffix(" is there") + " is none" }
+        for a, b in {" == ": " != ", " < ": " >= ", " in ": " not in "}.items() {
+            let i = ch_top(t, a)
+            if i >= 0 and ch_top(t, " and ") < 0 and ch_top(t, " or ") < 0 {
+                return t[:i] + b + t[i + len(a):]
+            }
+        }
+        return "not " + t
+    }
+
+    # look notes a condition on who asks.
+    fn look(self, f: int, at: Pos) {
+        let atoms: {str} = set()
+        ch_atoms(f, atoms)
+        for a in atoms {
+            if ch_who(a) { self.out.looks.setdefault(a, at) }
+        }
+    }
+
+    # branch follows both ways of a condition and joins what they give.
+    fn branch(self, cond: int, at: Pos, yes: fn() -> ChVal, no: fn() -> ChVal) -> ChVal {
+        self.look(cond, at)
+        if self.ended { return ChVal("", "") }
+        let before = self.pc.copy()
+        let env = self.env.copy()
+        let follow = (way: int, code: fn() -> ChVal) => {
+            self.pc = before + [way]
+            self.env = env.copy()
+            self.ended = false
+            let here = if way == ch_no { ch_no } else { self.when() }
+            let never = way == ch_no or here == ch_no and ch_forms.room > 0  # after what was found out before
+            if never { self.end() }
+            let v = if never { ChVal("", "") } else { code() }
+            return (v, self.env, self.pc[len(before):], self.ended)
+        }
+        let a, env_a, pc_a, end_a = follow(cond, yes)
+        let b, env_b, pc_b, end_b = follow(ch_not(cond), no)
+        self.pc = before
+        self.env = env
+        self.ended = end_a and end_b
+        if self.ended { return ChVal("", "") }
+        if end_a {
+            self.pc = before + pc_b
+        } elif end_b {
+            self.pc = before + pc_a
+        } elif len(pc_a) > 1 or len(pc_b) > 1 {
+            self.pc.append(ch_or(ch_all(pc_a), ch_all(pc_b)))
+        }
+        for k in list(self.env.keys()) {
+            let x = env_a.get(k) ?? env[k]
+            let y = env_b.get(k) ?? env[k]
+            self.env[k] = if end_a { y } elif end_b { x } else { self.join(cond, x, y) }
+        }
+        return if end_a { b } elif end_b { a } else { self.join(cond, a, b) }
+    }
+
+    # join is the value that is a if the condition holds, else b.
+    fn join(self, cond: int, a: ChVal, b: ChVal) -> ChVal {
+        if cond == ch_yes { return a }
+        if cond == ch_no { return b }
+        let gone = ch_or(ch_and(cond, a.gone), ch_and(ch_not(cond), b.gone))
+        if a.s == b.s and len(a.parts) == 0 and len(b.parts) == 0 and len(a.adds) == len(b.adds) and a.rows == b.rows and a.holds == b.holds {
+            if a.gone == b.gone { return a }
+            let v = a.copy()
+            v.gone = gone
+            return v
+        }
+        if (a.s == "[]" or b.s == "[]") and a.s != b.s {  # rows or an empty list: under this condition there are rows
+            let f = if a.s == "[]" { ch_not(cond) } else { cond }
+            let v = (if a.s == "[]" { b } else { a }).copy()
+            if v.rows != none or v.each != none {
+                if v.rows != none {
+                    v.rows = ch_and(f, v.rows!)
+                } else {
+                    v.holds = ch_and(f, v.holds)
+                }
+                v.gone = gone
+                return v
+            }
+        }
+        if a.s == "none" or b.s == "none" {  # a value or none: gone says when it is none
+            let v = (if a.s == "none" { b } else { a }).copy()
+            v.gone = gone
+            return v
+        }
+        let v = ChVal(a.s, if a.show == b.show { a.show } else { f"({a.show} or {b.show})" }, gone=gone)
+        if a.s != b.s {
+            let cases: [(int, ChVal)] = []
+            for q in [(cond, a), (ch_not(cond), b)] {
+                for x in if len(q.1 .cases) > 0 { q.1 .cases } else { [(ch_yes, q.1)] } {
+                    let f = ch_and(q.0, x.0)
+                    if f == ch_no { continue }
+                    let had = [i for i, y in enumerate(cases) if y.1 .s == x.1 .s]
+                    if len(had) == 0 {
+                        cases.append((f, x.1))
+                    } else {
+                        cases[had[0]] = (ch_or(cases[had[0]].0, f), x.1)
+                    }
+                }
+            }
+            v.s = "{" + "; ".join(sorted([f"{x.1 .s} if {ch_tag(x.0)}" for x in cases])) + "}"
+            if len(cases) <= 12 { v.cases = cases }
+        }
+        if a.f != none and b.f != none {
+            v.f = ch_or(ch_and(cond, a.f!), ch_and(ch_not(cond), b.f!))
+            v.s = ch_tag(v.f!)
+            v.cases = []
+        }
+        v.row = if a.row != "" { a.row } else { b.row }
+        if a.rows != none and b.rows != none and a.row == b.row {
+            v.rows = ch_or(ch_and(cond, a.rows!), ch_and(ch_not(cond), b.rows!))
+            v.s = a.s
+            v.cases = []
+        }
+        let lists = (a.rows != none or a.each != none) and (b.rows != none or b.each != none)
+        if lists and v.rows == none {
+            v.each = self.join(cond, self.element(a), self.element(b))
+            v.holds = ch_or(ch_and(cond, a.rows ?? a.holds), ch_and(ch_not(cond), b.rows ?? b.holds))
+        } else {
+            v.each = a.each ?? b.each
+            v.holds = if a.each != none {
+                ch_and(cond, a.holds)
+            } else {
+                ch_and(ch_not(cond), b.holds)
+            }
+        }
+        v.over = if a.over != "" { a.over } else { b.over }
+        v.which = if a.which != "" { a.which } else { b.which }
+        if a.s == b.base or b.s == a.base or a.base != "" and a.base == b.base {  # a loop has added to it, or not
+            v.base = if a.base != "" { a.base } else { b.base }
+            v.adds = a.adds + [x for x in b.adds if not any([x.when == y.when and x.v.s == y.v.s for y in a.adds])]
+        }
+        for k, x in a.parts.items() {
+            let y = b.parts.get(k)
+            if y != none { v.parts[k] = self.join(cond, x, y) }
+        }
+        return v
+    }
+
+    # --- expressions ---
+
+    fn cond(self, e: Expr) -> int {
+        self.quiet += 1
+        let v = self.expr(e)
+        self.quiet -= 1
+        return v.f ?? self.atom(v.s, v.show)
+    }
+
+    # stored follows the place that a value is assigned to, and notes what a variable holds after it.
+    fn stored(self, to: Expr, v: ChVal) {
+        self.quiet += 1
+        match to {
+            Field(_, x, col, _) => {
+                let row = self.expr(x)
+                match x {
+                    Ident(_, name) if name in self.env and row.row != "" and row.rows == none => {
+                        let now = row.copy()
+                        now.parts = row.parts.copy()
+                        now.parts[self.renamed.get(row.row + "." + col) ?? col] = v
+                        self.env[name] = now
+                    }
+                    _ => {}
+                }
+            }
+            Index(_, x, i) => {
+                self.expr(x)
+                self.expr(i)
+                self.filled(x)
+            }
+            _ => {}
+        }
+        self.quiet -= 1
+    }
+
+    # applied: x.apply(row) has given the row this field of x, if it has come.
+    fn applied(self, x: Expr, to: Expr, f: Param, v: ChVal, row0: ChVal) {
+        match to {
+            Ident(_, name) if name in self.env and row0.row != "" => {
+                let row = self.env[name].copy()
+                let col = self.renamed.get(row.row + "." + f.name) ?? f.name
+                let now = self.typed(ChVal(f"{v.s}.{f.name}", f"{v.show}.{f.name}"), f.t)
+                let old = row.parts.get(col) ?? self.typed(ChVal(f"{row.s}.{col}", f"{row.show}.{f.name}"), f.t)
+                let t = self.type_of(x)
+                let all = t != none and t!.k == KStruct
+                row.parts = row.parts.copy()
+                row.parts[col] = if all {
+                    now
+                } else {
+                    self.join(self.atom(f"{v.s}.has(\"{f.name}\")", f"{v.show}.has(\"{f.name}\")"), ch_there(now), old)
+                }
+                self.env[name] = row
+            }
+            _ => {}
+        }
+    }
+
+    # filled: something is put into the map x, so that its keys are not only those that stand where it was made.
+    fn filled(self, x: Expr) {
+        match x {
+            Ident(_, name) if name in self.env => {
+                if self.env[name].keys == none { return }
+                let v = self.env[name].copy()
+                v.keys = none
+                v.s += "+"
+                self.env[name] = v
+            }
+            Index(_, y, _) | Field(_, y, _, _) => self.filled(y)
+            _ => {}
+        }
+    }
+
+    fn exprs(self, xs: [Expr]) -> [ChVal] {
+        return [self.expr(x) for x in xs]
+    }
+
+    # compare is the condition `a op b`; whole: both are whole numbers.
+    fn compare(self, op: str, a: ChVal, b: ChVal, whole: bool = false) -> int {
+        if op == "!=" { return ch_not(self.compare("==", a, b)) }
+        if op == "not in" { return ch_not(self.compare("in", a, b)) }
+        if op == ">" { return self.compare("<", b, a, whole) }
+        if op == ">=" { return ch_not(self.compare("<", a, b, whole)) }
+        if op == "<=" { return ch_not(self.compare("<", b, a, whole)) }
+        if op == "==" {
+            let there = ch_and(ch_not(a.gone), ch_not(b.gone))
+            return ch_or(ch_and(a.gone, b.gone), if there == ch_no { ch_no } else { ch_and(there, self.same(a, b)) })
+        }
+        if op == "<" { return self.less(a, b, whole) }
+        if op == "in" and b.s.startswith("[") and 0 < len(b.parts) <= 12 {
+            return ch_any([self.compare("==", a, x) for x in b.parts.values()])
+        }
+        if op == "in" and b.each != none { return ch_and(b.holds, self.compare("==", a, b.each!)) }
+        return self.atom(f"{a.s} {op} {b.s}", f"{a.show} {op} {b.show}")
+    }
+
+    # same is `a == b` for two values that are not none.
+    fn same(self, a: ChVal, b: ChVal) -> int {
+        if a.s == b.s { return ch_yes }
+        if a.f != none and b.f != none {
+            return ch_or(ch_and(a.f!, b.f!), ch_and(ch_not(a.f!), ch_not(b.f!)))
+        }
+        if len(a.cases) > 0 { return ch_any([ch_and(x.0, self.same(x.1, b)) for x in a.cases]) }
+        if len(b.cases) > 0 { return ch_any([ch_and(x.0, self.same(a, x.1)) for x in b.cases]) }
+        if a.s in ["true", "false"] { return self.same(b, a) }
+        if b.s in ["true", "false"] {
+            let f = a.f ?? self.atom(a.s, a.show)
+            return if b.s == "true" { f } else { ch_not(f) }
+        }
+        let known = ch_constant(b.s)
+        if ch_constant(a.s) { return if known { ch_no } else { self.same(b, a) } }
+        if b.s == "\"\"" or b.s == "[]" and a.each == none {
+            return ch_below(f"len({a.s})", f"len({a.show})", 1)
+        }
+        if b.s == "[]" { return ch_not(a.holds) }
+        if b.s == "0" and (a.some != none or a.s.startswith("len(")) {
+            return self.less(a, ChVal("1", "1"), true)
+        }
+        if not known and a.s > b.s { return self.atom(f"{b.s} == {a.s}", f"{a.show} == {b.show}") }
+        let f = self.atom(f"{a.s} == {b.s}", f"{a.show} == {b.show}")
+        if known { ch_forms.parts[ch_short(f"{a.s} == {b.s}")] = ChPart(a.s, "==", b.s, a.show) }
+        return f
+    }
+
+    fn less(self, a: ChVal, b: ChVal, whole: bool) -> int {
+        if len(a.cases) > 0 {
+            return ch_any([ch_and(x.0, self.less(x.1, b, whole)) for x in a.cases])
+        }
+        if len(b.cases) > 0 {
+            return ch_any([ch_and(x.0, self.less(a, x.1, whole)) for x in b.cases])
+        }
+        let n = parse_int(a.s)
+        let m = parse_int(b.s)
+        if n != none and m != none { return if n < m { ch_yes } else { ch_no } }
+        if whole and n != none { return ch_not(self.less(b, ChVal(str(n + 1), str(n + 1)), true)) }  # 0 < x is x >= 1
+        if m != none and whole {
+            if m <= 0 and (a.some != none or a.s.startswith("len(")) { return ch_no }
+            return if m == 1 and a.some != none {
+                ch_not(a.some!)
+            } else {
+                ch_below(a.s, a.show, m)
+            }
+        }
+        return self.atom(f"{a.s} < {b.s}", f"{a.show} < {b.show}")
+    }
+
+    fn made(self, name: str, xs: [ChVal]) -> ChVal {
+        return ChVal(f"{name}({", ".join([x.s for x in xs])})", f"{name}({", ".join([x.show for x in xs])})")
+    }
+
+    # both is the list a + b.
+    fn both(self, a: ChVal, b: ChVal) -> ChVal {
+        if a.s == "[]" { return b }
+        if b.s == "[]" { return a }
+        let v = ChVal(f"({a.s} + {b.s})", f"{a.show} + {b.show}")
+        if a.rows != none and b.rows != none and a.row == b.row {
+            v = ChVal(a.s, a.show, row=a.row, rows=ch_or(a.rows!, b.rows!))
+        } elif (a.rows != none or a.each != none) and (b.rows != none or b.each != none) {
+            let f = a.rows ?? a.holds
+            v.each = self.join(f, self.element(a), self.element(b))
+            v.holds = ch_or(f, b.rows ?? b.holds)
+        }
+        return v
+    }
+
+    fn expr(self, e: Expr) -> ChVal {
+        self.steps -= 1
+        if self.steps < 0 or ch_forms.room < 0 { self.out.lost = true }
+        if self.ended or self.out.lost { return ChVal("?", "...") }
+        match e {
+            IntLit(_, v) => return ChVal(str(v), str(v))
+            FloatLit(_, t) => return ChVal(t, t)
+            StrLit(_, v) => return ChVal(json_text(v), json_text(v))
+            BoolLit(_, v) => return ChVal(if v { "true" } else { "false" }, if v { "true" } else { "false" }, if v { ch_yes } else { ch_no })
+            NoneLit(_) => return ChVal("none", "none", gone=ch_yes)
+            FStr(_, _, parts) => {
+                let s: [str] = []
+                let show: [str] = []
+                for q in parts {
+                    if q.x == none {
+                        s.append(q.lit)
+                        show.append(q.lit)
+                        continue
+                    }
+                    let v = self.expr(q.x!)
+                    self.leaves(v, e.pos())
+                    s.append(if len(q.spec) == 0 { ch_inside(v.s) } else { "{" + v.s + ":" + "".join([x.lit for x in q.spec]) + "}" })
+                    show.append(if v.s[:1] == "\"" { v.s.strip("\"") } else { "{" + v.show + "}" })
+                }
+                return ChVal("\"" + "".join(s) + "\"", "\"" + "".join(show) + "\"")
+            }
+            Ident(p, name) => return self.name(e, p, name)
+            Lambda(_, ps, _, body) => return ChVal("fn", "fn", code=ChCode(ps, body, self.env.copy()))
+            ListLit(_, xs) | TupleLit(_, xs) | SetLit(_, xs) => {
+                let vs = self.exprs(xs)
+                for v in vs {
+                    self.leaves(v, e.pos())
+                }
+                let v = ChVal("[" + ", ".join([x.s for x in vs]) + "]", "[" + ", ".join([x.show for x in vs]) + "]")
+                for i, x in enumerate(vs) {
+                    v.parts[str(i)] = x
+                }
+                return v
+            }
+            MapLit(_, ks, xs) => {
+                let a = self.exprs(ks)
+                let b = self.exprs(xs)
+                for x in b {
+                    self.leaves(x, e.pos())
+                }
+                let v = self.made("map", a + b)
+                if all([ch_constant(x.s) for x in a]) { v.keys = [ch_inside(x.s) for x in a] }
+                return v
+            }
+            Unary(_, op, x) => {
+                let v = self.expr(x)
+                if op == "not" {
+                    let f = ch_not(v.f ?? self.atom(v.s, v.show))
+                    return ChVal("not " + v.s, "not " + v.show, f)
+                }
+                return ChVal(op + v.s, op + v.show)
+            }
+            Binary(_, op, l, r) => {
+                let a = self.expr(l)
+                let b = self.expr(r)
+                self.leaves(a, e.pos())
+                self.leaves(b, e.pos())
+                let x = parse_int(a.s)
+                let y = parse_int(b.s)
+                if x != none and y != none and op in ["+", "-", "*"] and abs(x) < 1000000000 and abs(y) < 1000000000 {
+                    let n = if op == "+" { x + y } elif op == "-" { x - y } else { x * y }
+                    return ChVal(str(n), str(n))
+                }
+                let t = self.type_of(e)
+                if op == "+" and t != none and prune(t).k == KList { return self.both(a, b) }
+                if op == "+" and t != none and prune(t).k == KStr {  # the same as f"{a}{b}"
+                    return ChVal("\"" + ch_inside(a.s) + ch_inside(b.s) + "\"", f"{a.show} + {b.show}")
+                }
+                if op in ["+", "*"] and a.s > b.s and t != none and prune(t).k in [KInt, KFloat] {
+                    return ChVal(f"({b.s} {op} {a.s})", f"{a.show} {op} {b.show}")
+                }
+                return ChVal(f"({a.s} {op} {b.s})", f"{a.show} {op} {b.show}")
+            }
+            Logic(_, op, l, r) => {
+                let a = self.expr(l)
+                let fa = a.f ?? self.atom(a.s, a.show)
+                if self.ended { return a }
+                let before = self.pc.copy()
+                self.pc.append(if op == "and" { fa } else { ch_not(fa) })
+                let b = self.expr(r)
+                let fb = b.f ?? self.atom(b.s, b.show)
+                if self.ended {  # `a or fail(...)`: only the other way goes on
+                    self.ended = false
+                    self.pc = before + [if op == "and" { ch_not(fa) } else { fa }]
+                    return a
+                }
+                self.pc = before
+                return ChVal(f"({a.s} {op} {b.s})", f"{a.show} {op} {b.show}", if op == "and" { ch_and(fa, fb) } else { ch_or(fa, fb) })
+            }
+            Compare(_, xs, ops) => {
+                self.quiet += 1
+                let vs = self.exprs(xs)
+                self.quiet -= 1
+                let out = ch_yes
+                for i, op in enumerate(ops) {
+                    let t = self.type_of(xs[i])
+                    out = ch_and(out, self.compare(op, vs[i], vs[i + 1], t != none and prune(t).k == KInt))
+                }
+                return ChVal(f"({" ? ".join([v.s for v in vs])} {" ".join(ops)})", self.text(out), out)
+            }
+            Coalesce(p, x, d) => {
+                let v = self.expr(x)
+                let there = ch_there(v)
+                return self.branch(v.gone, p, () => self.expr(d), () => there)
+            }
+            Unwrap(_, x) => {
+                let v = self.expr(x)
+                if v.gone != ch_no and not self.ended {
+                    if len(self.caught) == 0 {
+                        self.out.denies.append(ChDeny(500, "", v.gone, ch_and(self.when(), v.gone), e.pos(), ""))
+                    }
+                    self.pc.append(ch_not(v.gone))
+                }
+                return ch_there(v)
+            }
+            Index(p, x, i) => {
+                let v = self.expr(x)
+                let k = self.expr(i)
+                if v.s.startswith("[") and k.s in v.parts { return v.parts[k.s] }
+                if v.each != none { return v.each! }
+                if v.rows != none { return self.element(v) }
+                if k.s == "#i" {
+                    return self.typed(ChVal(v.s + "[]", v.show + "[]"), self.type_of(e))
+                }
+                return self.typed(ChVal(f"{v.s}[{k.s}]", f"{v.show}[{k.show}]"), self.type_of(e))
+            }
+            Slice(_, x, a, b, step) => {
+                let v = self.expr(x)
+                let ks = [if q == none { "" } else { self.expr(q!).s } for q in [a, b, step]]
+                if v.rows != none or v.each != none { return v }
+                return ChVal(f"{v.s}[{":".join(ks)}]", f"{v.show}[{":".join(ks)}]")
+            }
+            Field(_, x, name, _) => {
+                self.quiet += 1
+                let v = self.expr(x)
+                self.quiet -= 1
+                let n = if v.row != "" {
+                    self.renamed.get(v.row + "." + name) ?? name
+                } else {
+                    name
+                }
+                if v.row != "" and self.quiet == 0 and not v.s.startswith("new ") {
+                    self.touch(v.row, "read", e.pos())
+                    if self.sums == 0 and not self.ended {
+                        self.out.cols.setdefault(f"{v.row}.{n}", e.pos())
+                    }
+                }
+                let part = v.parts.get(n)
+                if part != none and v.row == "" { return part }
+                if part != none {
+                    let out = part.copy()
+                    out.show = v.show + "." + name
+                    return out
+                }
+                return self.typed(ChVal(v.s + "." + n, v.show + "." + name), self.type_of(e))
+            }
+            Call(_, _, _, _) => return self.call(e)
+            If(p, c, then, els) => {
+                let f = self.cond(c)
+                return self.branch(f, p, () => self.block(then), () => if els == none { ChVal("", "") } else { self.block(els!) })
+            }
+            Match(p, x, arms) => {
+                self.quiet += 1
+                let v = self.expr(x)
+                self.quiet -= 1
+                return self.arms(p, v, arms, 0)
+            }
+            Comp(p, kind, key, val, clauses) => {
+                let env = self.env.copy()
+                let before = self.pc.copy()
+                let over: [str] = []
+                for q in clauses {
+                    over.append(self.source(q.names, q.source, q.source.pos()))
+                    for c in q.ifs {
+                        let f = self.cond(c)
+                        self.look(f, p)
+                        self.pc.append(f)
+                    }
+                }
+                # In a condition, rows are read here to calculate something.
+                let quiet = self.quiet
+                self.quiet = 0
+                self.sums += if quiet > 0 { 1 } else { 0 }
+                let k = if key == none { ChVal("", "") } else { self.expr(key!) }
+                let v = self.expr(val)
+                if v.row != "" and not v.s.startswith("new ") { self.touch(v.row, "read", p) }
+                self.quiet = quiet
+                self.sums -= if quiet > 0 { 1 } else { 0 }
+                let holds = ch_all(self.pc[len(before):])
+                self.pc = before
+                self.env = env
+                let out = ch_list([ChAdd(holds, v, true)], " ".join(over))
+                if kind == "s" { out.s = "set of " + out.s }
+                if kind == "m" { out.s = f"map of {k.s} to {out.s}" }
+                return out
+            }
+        }
+    }
+
+    # arms follows the arms of a match from number i on.
+    fn arms(self, p: Pos, v: ChVal, arms: [Arm], i: int) -> ChVal {
+        if i == len(arms) {
+            self.end()
+            return ChVal("", "")
+        }
+        let a = arms[i]
+        let fits = ch_any([self.pattern(v, q) for q in a.pats])
+        return self.branch(fits, p, () => {
+            let bind = (q: Pattern) => {}
+            self.bind_pattern(v, a.pats[0])
+            if a.guard == none { return self.block(a.body) }
+            let g = self.cond(a.guard!)
+            return self.branch(g, p, () => self.block(a.body), () => self.arms(p, v, arms, i + 1))
+        }, () => self.arms(p, v, arms, i + 1))
+    }
+
+    fn pattern(self, v: ChVal, q: Pattern) -> int {
+        if q.kind == "wild" { return ch_yes }
+        if q.kind == "none" { return v.gone }
+        if q.kind == "bind" { return if q.some { ch_not(v.gone) } else { ch_yes } }
+        if q.kind == "or" { return ch_any([self.pattern(v, s) for s in q.subs]) }
+        if q.kind == "lit" {
+            return if q.lit == none { ch_yes } else { self.compare("==", v, self.expr(q.lit!)) }
+        }
+        if q.kind == "tuple" {
+            return ch_all([self.pattern(v.parts.get(str(i)) ?? ChVal(f"{v.s}.{i}", f"{v.show}.{i}"), s) for i, s in enumerate(q.subs)])
+        }
+        return ch_and(ch_not(v.gone), self.atom(f"{v.s} is {q.name}", f"{v.show} is {q.name}"))
+    }
+
+    fn bind_pattern(self, v: ChVal, q: Pattern) {
+        if q.kind == "bind" { self.env[q.name] = ch_there(v) }
+        for i, s in enumerate(q.subs) {
+            if q.kind == "tuple" {
+                self.bind_pattern(v.parts.get(str(i)) ?? ChVal(f"{v.s}.{i}", f"{v.show}.{i}"), s)
+            } else {
+                self.bind_pattern(ChVal(f"{v.s}.{q.name}.{i}", s.name), s)
+            }
+        }
+    }
+
+    fn name(self, e: Expr, p: Pos, name: str) -> ChVal {
+        let v = self.env.get(name)
+        if v != none { return v }
+        let s = self.c.ident_syms.get(pos_key(p))
+        if s == none and is_table(self.c, name) {
+            let t = self.renamed.get(name) ?? name
+            return ChVal(t + "[]", name, row=t, rows=ch_yes)
+        }
+        if s != none and s.decl != none {
+            if fn_key(s.decl!) not in self.seen { self.apart(s.decl!) }  # a function as a value
+            return ChVal("fn " + name, name)
+        }
+        let x = self.fixed.get(name)
+        if x != none and "let " + name not in self.stack {
+            self.stack.append("let " + name)
+            let v = self.expr(x)
+            self.stack.pop()
+            return ChVal(v.s, if v.s[:1] == "\"" or "(" in v.s { v.show } else { name }, v.f, v.gone, v.parts)
+        }
+        return self.typed(ChVal(name, name), self.type_of(e))
+    }
+
+    # --- calls ---
+
+    fn call(self, e: Expr) -> ChVal {
+        match e {
+            Call(p, callee, args, named) => {
+                let info = self.c.calls.get(call_key(p, callee, len(args)))
+                match callee {
+                    Ident(ip, name) => {
+                        let s = self.c.ident_syms.get(pos_key(ip))
+                        if s != none and s.decl != none and name not in self.env {
+                            let argv = if info != none and len(info.argv) == len(s.decl!.params) {
+                                info.argv
+                            } else {
+                                args
+                            }
+                            return self.follow(e, s.decl!, self.exprs(argv))
+                        }
+                        if s == none and name not in self.env {
+                            return self.builtin(e, p, name, args, named, info)
+                        }
+                    }
+                    Field(_, x, name, _) => return self.method(e, p, x, name, args, named, info)
+                    _ => {}
+                }
+                let f = self.expr(callee)
+                let xs = self.exprs(args)
+                if f.code != none and len(f.code!.params) == len(xs) and len(self.stack) < 24 {
+                    return self.inside(f.code!, xs)
+                }
+                return self.typed(self.made(f.s, xs), self.type_of(e))
+            }
+            _ => return ChVal("?", "...")
+        }
+    }
+
+    # inside is a call of a function that stands in a function.
+    fn inside(self, f: ChCode, xs: [ChVal]) -> ChVal {
+        let env = self.env
+        self.env = f.env.copy()
+        for i, q in enumerate(f.params) {
+            self.env[q.name] = xs[i]
+        }
+        self.stack.append("fn")
+        let v = self.body(f.body)
+        self.stack.pop()
+        self.env = env
+        return v
+    }
+
+    # follow is a call of a function of the program: its code is followed with the values of the arguments.
+    fn follow(self, e: Expr, d: FnDecl, xs: [ChVal]) -> ChVal {
+        for x in xs {
+            if len(xs) != len(d.params) { self.leaves(x, e.pos()) }
+        }
+        let k = fn_key(d)
+        self.seen.add(k)
+        if k in self.stack or len(self.stack) > 24 or len(xs) != len(d.params) {
+            for x in xs {
+                self.leaves(x, e.pos())
+            }
+            return self.typed(self.made(d.name, xs), self.type_of(e))
+        }
+        let env = self.env
+        self.env = {q.name: xs[i] for i, q in enumerate(d.params)}
+        self.stack.append(k)
+        let v = self.body(d.body)
+        self.stack.pop()
+        self.env = env
+        if self.ended { return v }
+        if v.s.count("|") > 6 or len(v.s) > 1500 {
+            let told: {str} = set()
+            ch_columns(v.s, told)
+            v.s = f"{d.name}({", ".join([x.s for x in xs])}) with {" ".join([x.replace(".", "[].") for x in sorted_list(told)])}"
+        }
+        if "(" in v.show and len(v.show) > 60 { v.show = f"{d.name}(...)" }
+        return v
+    }
+
+    # body follows the body of a function and joins what its ways return.
+    fn body(self, b: Block) -> ChVal {
+        let was = (self.rets, self.base, self.from, self.leaps)
+        self.rets = []
+        self.base = len(self.pc)
+        let last = self.block(b)
+        let got = self.rets
+        let from = self.pc[:self.base]
+        if not self.ended { got.append((ch_all(self.pc[self.base:]), last)) }
+        self.rets, self.base, self.from, self.leaps = was
+        self.ended = len(got) == 0
+        if self.ended { return ChVal("", "") }
+        # it returned: one of the ways to a `return` was taken
+        self.pc = from
+        let any_way = ch_any([x.0 for x in got])
+        if any_way != ch_yes { self.pc.append(any_way) }
+        let v = got[len(got) - 1].1
+        for i in range(len(got) - 2, -1, -1) {
+            v = self.join(got[i].0, got[i].1, v)
+        }
+        return v
+    }
+
+    # apart follows a function that is used as a value, with arguments that nobody knows.
+    fn apart(self, d: FnDecl) {
+        let was = (self.env, self.pc.copy(), self.ended, self.rets, self.base)
+        self.follow(Ident(d.pos, d.name), d, [self.typed(ChVal(q.name, q.name), q.t) for q in d.params])
+        self.env, self.pc, self.ended, self.rets, self.base = was
+    }
+
+    # lambda follows a function that is given to a call, once, for an element of the list.
+    fn lambda(self, x: Expr, of: ChVal) -> ChVal {
+        let f = self.expr(x)
+        if f.code == none { return f }
+        let was = (self.pc.copy(), self.ended)
+        let v = self.inside(f.code!, [if of.row != "" or of.each != none { self.element(of) } else { self.typed(ChVal(f"{of.s}[]", q.name), q.t) } for q in f.code!.params])
+        self.pc, self.ended = was
+        return v
+    }
+
+    fn element(self, of: ChVal) -> ChVal {
+        if of.each != none { return ch_there(of.each!) }
+        return ChVal(of.s.removesuffix("[]") + "[]", of.row, row=of.row)
+    }
+
+    fn builtin(self, e: Expr, p: Pos, name: str, args: [Expr], named: [NamedArg], info: CallInfo?) -> ChVal {
+        if name == "fail" {
+            let vs = self.exprs(args)
+            self.deny(if len(args) == 2 { parse_int(vs[0].s) ?? 0 } else { 500 }, ch_pattern(vs[len(vs) - 1].s), p)
+            return ChVal("", "")
+        }
+        if name == "exit" {
+            self.exprs(args)
+            self.end()
+            return ChVal("", "")
+        }
+        # a struct or a variant of the program
+        let t = self.c.types.get(name)
+        if t != none and prune(t).k == KStruct and prune(t).sdecl!.pos.line > 0 {
+            let argv = if info != none { info.argv } else { args }
+            let vs = self.exprs(argv)
+            for v in vs {
+                self.leaves(v, p)
+            }
+            let out = self.made(name, vs)
+            for i, q in enumerate(prune(t).sdecl!.fields) {
+                if i < len(vs) { out.parts[q.name] = vs[i] }
+            }
+            return out
+        }
+        let whole = name in ["any", "all", "len", "sum", "filter", "map", "sorted", "min", "max", "list", "set", "reversed", "enumerate", "zip"]
+        let vs: [ChVal] = []
+        if name in ["filter", "map"] and len(args) == 2 {  # whichever stands first
+            let of = self.expr(args[1])
+            self.quiet += if name == "filter" { 1 } else { 0 }
+            let v = self.lambda(args[0], of)
+            self.quiet -= if name == "filter" { 1 } else { 0 }
+            if name == "filter" {
+                let f = v.f ?? self.atom(v.s, v.show)
+                self.look(f, p)
+                if of.rows != none {
+                    return ChVal(of.s, of.show, row=of.row, rows=ch_and(of.rows!, f))
+                }
+                return ch_list([ChAdd(ch_and(of.holds, f), self.element(of), true)], ch_over(of))
+            }
+            self.leaves(of, p)
+            return ch_list([ChAdd(if of.rows != none { of.rows! } else { of.holds }, v, true)], ch_over(of))
+        }
+        for a in args {
+            vs.append(self.expr(a))
+        }
+        for n in named {
+            if n.name in ["key"] {
+                self.quiet += 1
+                self.lambda(n.x, if len(vs) > 0 { vs[0] } else { ChVal("?", "...") })
+                self.quiet -= 1
+            } else {
+                vs.append(self.expr(n.x))
+            }
+        }
+        if name in ["any", "all"] and len(vs) == 1 {
+            let one = vs[0].each
+            if one != none {
+                let f = one.f ?? self.atom(one.s, one.show)
+                if name == "any" { return ch_truth(ch_and(vs[0].holds, f), f"any({vs[0].show})") }
+                return ch_truth(self.atom(f"all({ch_tag(f)} if {ch_tag(vs[0].holds)} over {vs[0].over})", f"all({vs[0].show})"), f"all({vs[0].show})")
+            }
+        }
+        if name == "sum" and len(vs) == 1 and vs[0].each != none {
+            return ch_sum([ChAdd(vs[0].holds, vs[0].each!, false)], vs[0].over)
+        }
+        if name == "len" and len(vs) == 1 and (vs[0].rows != none or vs[0].each != none and not vs[0].s.startswith("set ")) {
+            self.sums += 1
+            self.leaves(vs[0], p)
+            self.sums -= 1
+            let v = ch_sum([ChAdd(vs[0].rows ?? vs[0].holds, ChVal("1", "1"), false)], ch_over(vs[0]))
+            v.show = f"len({vs[0].show})"
+            return v
+        }
+        if name in ["sorted", "list", "reversed"] and len(vs) > 0 { return vs[0] }
+        if name == "set" and len(vs) == 1 and vs[0].each != none {
+            let v = vs[0].copy()
+            v.s = "set of " + v.s
+            return v
+        }
+        if not whole or name in ["sum", "min", "max", "zip", "set"] {
+            for v in vs {
+                self.leaves(v, p)
+            }
+        }
+        if name == "Response" or name == "redirect" {
+            let s = named_x(named, "status")
+            let at = if name == "Response" and len(args) > 1 {
+                parse_int(vs[1].s)
+            } elif s != none {
+                parse_int(self.expr(s).s)
+            } elif name == "redirect" {
+                302
+            } else {
+                200
+            }
+            let out = self.made(name, vs)
+            out.deny = at ?? 200
+            return out
+        }
+        if name in ["env", "fetch", "__fetch", "serve"] or name in ch_file_calls {
+            self.outside(p, name, vs, named)
+        }
+        return self.typed(self.made(name, vs), self.type_of(e))
+    }
+
+    # outside notes what a program does beyond its own data.
+    fn outside(self, p: Pos, name: str, vs: [ChVal], named: [NamedArg]) {
+        let first = if len(vs) > 0 { vs[0] } else { ChVal("", "") }
+        if name == "env" {
+            self.out.envs.setdefault(first.s.strip("\""), p)
+        } elif name in ch_file_calls {
+            let verb = ch_file_calls[name]
+            for x in if len(first.cases) > 0 { [x.1 for x in first.cases] } else { [first] } {
+                self.out.files.setdefault(f"{verb} {ch_pattern(x.s, true)}", p)
+            }
+            for x in ch_sent(first.s) {
+                self.out.places.add(x)
+            }
+        } elif name == "serve" {
+            for n in named {
+                let v = self.expr(n.x)
+                self.out.serve[n.name] = if ch_constant(v.s) { v.s } else { v.show }
+            }
+        } else {
+            self.out.fetches.setdefault(ch_address(first.show), p)
+            for x in ch_sent(first.s) {
+                self.out.places.add(x)
+            }
+        }
+    }
+
+    fn method(self, e: Expr, p: Pos, x: Expr, name: str, args: [Expr], named: [NamedArg], info: CallInfo?) -> ChVal {
+        match x {
+            Ident(ip, n) => {
+                if n not in self.env and self.c.ident_syms.get(pos_key(ip)) == none and is_table(self.c, n) {
+                    return self.query(e, p, n, name, args, named, info)
+                }
+            }
+            _ => {}
+        }
+        if is_request(self.c, x) {
+            let vs = self.exprs(args)
+            let who = name == "bearer" or name == "cookie" or name == "header" and len(vs) == 1 and not ch_plain_header(vs[0].s.strip("\""))
+            let what = if name == "header" and len(vs) == 1 and vs[0].s.lower() == "\"authorization\"" {
+                "bearer()"
+            } elif name == "bearer" {
+                "bearer()"
+            } else {
+                f"{name}({", ".join([v.s for v in vs])})"
+            }
+            return self.typed(ChVal((if who { "req.who." } else { "req." }) + what, "req." + what), self.type_of(e))
+        }
+        if info != none and info.method != none {
+            let argv = (if info.recv != none { [info.recv!] } else { [] }) + info.argv
+            let d = info.method!
+            let vs = self.exprs(argv)
+            if d.has_self and len(vs) == len(d.params) + 1 {
+                let env_self = vs[0]
+                let f = FnDecl(d.pos, d.name, false, [Param("self", d.pos)] + d.params, d.ret, d.body, d.t)
+                return self.follow(e, f, [env_self] + vs[1:])
+            }
+            return self.follow(e, d, vs)
+        }
+        let passes = name in ["copy", "lower", "upper", "strip", "split", "replace", "get", "items", "keys", "values"]  # on what it is called on
+        self.quiet += if passes { 0 } else { 1 }
+        let v = self.expr(x)
+        self.quiet -= if passes { 0 } else { 1 }
+        if v.row != "" and v.rows == none {
+            if name == "delete" and len(args) == 0 {
+                self.touch(v.row, "delete", p, v.s, if v.which == "" { v.show } else { f"{v.show}({v.which})" })
+                return ChVal("", "")
+            }
+        }
+        if self.c.in_row_calls.get(expr_key(e), false) and root_table(self.c, x) != "" {
+            self.touch(self.renamed.get(root_table(self.c, x)) ?? root_table(self.c, x), "change", p)
+        }
+        let vs: [ChVal] = []
+        for a in args {
+            match a {
+                Lambda(_, _, _, _) => vs.append(self.lambda(a, v))
+                _ => {
+                    let q = self.expr(a)
+                    self.leaves(q, p)
+                    vs.append(q)
+                }
+            }
+        }
+        for n in named {
+            self.quiet += 1
+            self.lambda(n.x, v)
+            self.quiet -= 1
+        }
+        if name == "apply" and len(vs) == 1 and vs[0].row != "" {
+            self.touch(vs[0].row, "change", p)
+            let t = self.type_of(x)
+            if t != none and len(ch_sent(v.s)) > 0 {
+                let of = if t!.k == KStruct {
+                    t!
+                } elif len(t!.args) > 0 {
+                    prune(t!.args[0])
+                } else {
+                    t!
+                }
+                let row = self.type_of(args[0])
+                if of.k == KStruct and row != none and row!.k == KStruct {
+                    for f in of.sdecl!.fields {
+                        if any([g.name == f.name for g in row!.sdecl!.fields]) {
+                            self.sets(vs[0].row, f.name, v, p)
+                            self.applied(x, args[0], f, v, vs[0])
+                        }
+                    }
+                }
+            }
+        }
+        if name in ["update", "setdefault", "pop", "remove", "clear", "append", "extend"] {
+            self.filled(x)
+        }
+        if name in ["append", "extend", "insert"] and len(vs) > 0 {
+            let q = vs[len(vs) - 1]
+            let table = root_table(self.c, x)
+            match x {
+                Field(_, _, col, _) if table != "" => self.sets(self.renamed.get(table) ?? table, col, q, p)
+                _ => {}
+            }
+            if q.row != "" and not q.s.startswith("new ") and q.rows == none {
+                self.touch(q.row, "read", p)
+            }
+            match x {  # the list has elements under the conditions of this place
+                Ident(_, n) if n in self.env => {
+                    let one = if name == "extend" and q.each != none {
+                        q.each!
+                    } elif name == "extend" and q.rows != none {
+                        self.element(q)
+                    } else {
+                        q
+                    }
+                    let holds = ch_and(ch_all(self.pc[self.from:]), if name == "extend" { q.rows ?? q.holds } else { ch_yes })
+                    let now = ch_list([ChAdd(holds, one, true)], "")
+                    now.s = f"({v.s} + {q.s})"
+                    now.show = v.show
+                    now.base = if v.base != "" { v.base } else { v.s }
+                    now.adds = v.adds + [ChAdd(holds, one, true)]
+                    if v.each != none { now.each = self.join(ch_not(holds), v.each!, one) }
+                    if v.each != none { now.holds = ch_or(v.holds, holds) }
+                    self.env[n] = now
+                }
+                _ => {}
+            }
+        }
+        if name in ["sort", "copy", "reverse"] { return v }
+        if name == "join" and ch_constant(v.s) and len(vs) == 1 and vs[0].s.startswith("[") and len(vs[0].parts) > 0 {
+            return ChVal("\"" + ch_inside(v.s).join([ch_inside(q.s) for q in vs[0].parts.values()]) + "\"", f"{v.show}.join({vs[0].show})")
+        }
+        return self.typed(ChVal(f"{v.s}.{name}({", ".join([q.s for q in vs])})", f"{v.show}.{name}({", ".join([q.show for q in vs])})"), self.type_of(e))
+    }
+
+    # query is T.get(...), T.find(...), T.all(...), T.count(...) or T.add(...).
+    fn query(self, e: Expr, p: Pos, name: str, op: str, args: [Expr], named: [NamedArg], info: CallInfo?) -> ChVal {
+        let t = self.renamed.get(name) ?? name
+        if op == "add" {
+            for v in self.exprs(args) {
+                self.leaves(v, p)
+            }
+            let parts: {str: ChVal} = {}
+            for n in named {
+                let v = self.expr(n.x)
+                self.leaves(v, p)
+                self.sets(t, n.name, v, p)
+                parts[self.renamed.get(t + "." + n.name) ?? n.name] = v
+            }
+            self.taken(t, name, parts, p)
+            self.touch(t, "add", p)
+            return ChVal("new " + t, "the new " + name, row=t, parts=parts)
+        }
+        let conds: [(str, ChVal)] = []
+        self.quiet += 1
+        for a in args {
+            conds.append(("id", self.expr(a)))
+        }
+        for n in named {
+            conds.append((self.renamed.get(t + "." + n.name) ?? n.name, self.expr(n.x)))
+        }
+        self.quiet -= 1
+        conds.sort(key=x => x.0)
+        if op == "all" or op == "count" {
+            let row = ChVal(t + "[]", name, row=t)
+            let f = ch_all([self.compare("==", ChVal(f"{t}[].{x.0}", f"{name}.{x.0}"), x.1) for x in conds])
+            self.look(f, p)
+            let out = ChVal(t + "[]", name, row=t, rows=f)
+            if op == "all" { return out }
+            self.leaves(out, p)
+            let n = ch_sum([ChAdd(f, ChVal("1", "1"), false)], t + "[]")
+            n.show = f"{name}.count(...)"
+            return n
+        }
+        return self.row_with(t, name, conds, p)
+    }
+
+    # taken: a new row whose values stand in another one, against a rule `unique` of the table, is refused with 409.
+    fn taken(self, t: str, name: str, parts: {str: ChVal}, p: Pos) {
+        for s in ch_tables(self.c) {
+            if s.name != name { continue }
+            for cols in [[f.name] for f in s.fields if f.unique] + [[x.0 for x in u.cols] for u in s.uniques] {
+                let own = sorted([self.renamed.get(t + "." + c) ?? c for c in cols])
+                if self.ended or not all([c in parts for c in own]) or any(["new " in parts[c].s or ch_calculated(parts[c].s, ch_forms.tables) for c in own]) {
+                    continue
+                }
+                let there = ch_and(ch_not(self.row_with(t, name, [(c, parts[c]) for c in own], p).gone), ch_all([ch_not(parts[c].gone) for c in own]))
+                if there == ch_no or there == ch_yes { continue }
+                let before = self.pc.copy()
+                self.pc.append(there)
+                self.deny(409, f"unique({", ".join(cols)})", p)
+                self.ended = false
+                self.pc = before
+                self.pc.append(ch_not(there))
+            }
+        }
+    }
+
+    # row_with is the row in which these columns have these values, if there is one.
+    fn row_with(self, t: str, name: str, conds: [(str, ChVal)], p: Pos) -> ChVal {
+        # Which row it is, is told by the conditions that do not depend on who asks; the others are conditions on it.
+        let plain = [x for x in conds if not ch_who(x.1 .s)]
+        let keys = [x for x in plain if not ch_constant(x.1 .s)]
+        let on = if len(keys) > 0 { keys } elif len(plain) > 0 { plain } else { conds }
+        let v = ChVal(f"{t}({self.key(on)})", name, row=t)
+        if len(plain) == 0 or ch_who(v.s) {
+            v.show = if ch_who(v.s) and t != "" { f"the caller's {name}" } else { name }
+        }
+        v.which = ", ".join([f"{x.0}={x.1.show}" for x in conds])
+        let there = ch_yes
+        for x in conds {
+            if x in on {
+                let k = f"{v.s}.{x.0} == {x.1.s}"
+                there = ch_and(there, self.atom(k, v.show + " is there"))
+                ch_forms.keys.add(ch_short(k))
+                v.parts[x.0] = ch_there(x.1)
+            } else {
+                there = ch_and(there, self.compare("==", ChVal(f"{v.s}.{x.0}", f"{name}.{x.0}"), x.1))
+            }
+        }
+        self.look(there, p)
+        v.gone = ch_not(there)
+        return v
+    }
+
+    fn key(self, conds: [(str, ChVal)]) -> str {
+        return ", ".join([f"{x.0}={x.1.s}" for x in conds])
+    }
+
+    # --- statements ---
+
+    fn block(self, b: Block) -> ChVal {
+        let last = ChVal("", "")
+        for s in b.stmts {
+            if self.ended { return ChVal("", "") }
+            last = ChVal("", "")
+            match s {
+                ExprS(_, x) => { last = self.expr(x) }
+                _ => self.stmt(s)
+            }
+        }
+        return last
+    }
+
+    fn bind(self, pat: LetPat, v: ChVal) {
+        if len(pat.subs) == 0 {
+            self.env[pat.name] = v
+            return
+        }
+        for i, q in enumerate(pat.subs) {
+            self.bind(q, v.parts.get(str(i)) ?? self.typed(ChVal(f"{v.s}.{i}", if q.name != "" { q.name } else { f"{v.show}.{i}" }), q.t))
+        }
+    }
+
+    # source binds the names of a loop to an element of what it goes through; what holds for the element is added to pc.
+    # It gives the text of what it goes through.
+    fn source(self, names: LetPat, x: Expr, at: Pos) -> str {
+        match x {
+            Call(_, Ident(_, "enumerate"), args, _) if len(names.subs) == 2 => {
+                self.env[names.subs[0].name] = ChVal("#i", names.subs[0].name)
+                return self.source(names.subs[1], args[0], at)
+            }
+            Call(_, Ident(_, "range"), args, _) if len(names.subs) == 0 => {
+                self.quiet += 1
+                let over = ", ".join([self.expr(a).s for a in args])
+                self.quiet -= 1
+                self.env[names.name] = ChVal("#i", names.name)
+                return if over.startswith("len(") {
+                    over[4:].removesuffix(")")
+                } else {
+                    "range " + over
+                }
+            }
+            Call(_, Field(_, m, "items", _), _, _) if len(names.subs) == 2 => {
+                let v = self.source_of(m)
+                self.bind(names.subs[0], self.typed(ChVal(f"{v.s}.key", names.subs[0].name), names.subs[0].t))
+                self.bind(names.subs[1], self.typed(ChVal(f"{v.s}[{v.s}.key]", names.subs[1].name), names.subs[1].t))
+                return v.s
+            }
+            Call(_, Field(_, m, "keys", _), _, _) if len(names.subs) == 0 => {
+                let v = self.source_of(m)
+                self.bind(names, self.typed(ChVal(f"{v.s}.key", names.name), names.t))
+                return v.s
+            }
+            Call(_, Ident(_, w), args, _) if w in ["sorted", "list", "reversed"] and len(args) == 1 => return self.source(names, args[0], at)
+            _ => {}
+        }
+        let v = self.source_of(x)
+        if v.rows != none and len(names.subs) == 0 {
+            self.pc.append(v.rows!)
+            self.env[names.name] = self.element(v)
+            return v.s
+        }
+        if v.each != none {
+            self.bind(names, v.each!)
+            self.pc.append(v.holds)
+            return ch_over(v)
+        }
+        if v.s.startswith("[") and 0 < len(v.parts) <= 8 {
+            let xs = list(v.parts.values())
+            let one = xs[len(xs) - 1]
+            for i in range(len(xs) - 2, -1, -1) {
+                one = self.join(self.atom(f"#i is {i}", f"it is number {i}"), xs[i], one)
+            }
+            self.bind(names, one)
+            return v.s
+        }
+        let t = self.type_of(x)
+        if t != none and t!.k == KMap {
+            self.bind(names, self.typed(ChVal(f"{v.s}.key", names.name), names.t))
+            return v.s
+        }
+        self.bind(names, self.typed(ChVal(f"{v.s}[]", if len(names.subs) == 0 { names.name } else { v.show + "[]" }), names.t))
+        return v.s
+    }
+
+    fn source_of(self, x: Expr) -> ChVal {
+        self.quiet += 1
+        let v = self.expr(x)
+        self.quiet -= 1
+        return v
+    }
+
+    fn stmt(self, s: Stmt) {
+        self.steps -= 1
+        match s {
+            LetS(_, pat, _, x) => self.bind(pat, self.expr(x))
+            AssignS(p, targets, op, x) => {
+                let v = self.expr(x)
+                for i, t in enumerate(targets) {
+                    let one = if len(targets) == 1 {
+                        v
+                    } else {
+                        v.parts.get(str(i)) ?? ChVal(f"{v.s}.{i}", f"{v.show}.{i}")
+                    }
+                    match t {
+                        Ident(_, name) => {
+                            let old = self.env.get(name)
+                            self.env[name] = if op == "=" {
+                                one
+                            } else {
+                                self.plus(old ?? ChVal(name, name), op, one, name)
+                            }
+                        }
+                        Field(_, _, _, _) | Index(_, _, _) => {
+                            self.stored(t, one)
+                            let n = root_table(self.c, t)
+                            if n != "" {
+                                self.touch(self.renamed.get(n) ?? n, "change", p)
+                                match t {
+                                    Field(_, _, col, _) => self.sets(self.renamed.get(n) ?? n, col, one, p)
+                                    _ => {}
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            ExprS(_, x) => self.expr(x)
+            WhileS(p, c, body) => {
+                self.loop(p, () => {
+                    let f = self.cond(c)
+                    self.pc.append(f)
+                    return "while " + ch_tag(f)
+                }, body, true)
+            }
+            ForS(p, pat, x, body) => self.loop(p, () => self.source(pat, x, p), body)
+            ReturnS(p, x) => {
+                let v = if x == none { ChVal("", "") } else { self.expr(x!) }
+                if self.ended { return }
+                if self.quiet == 0 and len(self.stack) == 1 {
+                    self.leaves(v, p)
+                    if v.row != "" and v.rows == none and not v.s.startswith("new ") {
+                        self.touch(v.row, "read", p)
+                    }
+                }
+                if v.deny >= 300 and len(self.stack) == 1 {
+                    let who = any([ch_who(a) for a in self.atoms_here()])
+                    if v.deny >= 400 or who {
+                        self.deny(v.deny, "", p)
+                        return
+                    }
+                }
+                if len(self.stack) == 1 { self.answers(v, p) }
+                self.rets.append((ch_all(self.pc[self.base:]), v))
+                self.end()
+            }
+            BreakS(_) | ContinueS(_) => {
+                self.leaps.append((ch_all(self.pc[self.from:]), self.env.copy()))
+                match s {
+                    BreakS(_) => { self.broke = true }
+                    _ => {}
+                }
+                self.end()
+            }
+            FnS(_, f) => {
+                self.env[f.name] = ChVal("fn", f.name, code=ChCode(f.params, f.body, self.env.copy()))
+            }
+            TryS(p, body, name, handler) => {
+                self.caught.append([])
+                let before = self.pc.copy()
+                let env = self.env.copy()
+                self.block(body)
+                let ended = self.ended
+                let after = self.pc
+                let failed = self.caught.pop()
+                self.pc = before + [if len(failed) == 0 { self.atom(f"failed {pos_key(p)}", "it failed") } else { ch_any([ch_all([f]) for f in failed]) }]
+                let env_a = self.env
+                self.env = env
+                self.env[name] = ChVal("error", "the error")
+                self.ended = false
+                self.block(handler)
+                if self.ended {
+                    self.pc = after
+                    self.env = env_a
+                    self.ended = ended
+                } else {
+                    self.pc = before
+                }
+            }
+            BlockS(_, b) => self.block(b)
+            AssertS(_, x, _, _, _) => { if x != none { self.pc.append(self.cond(x!)) } }
+            _ => {}
+        }
+    }
+
+    # answers notes the status of an answer; 0 is the one of the route.
+    fn answers(self, v: ChVal, at: Pos) {
+        self.out.given = ch_or(self.out.given, self.when())
+        ch_columns(v.s, self.out.told)
+        for x in if len(v.cases) > 0 { [x.1 for x in v.cases] } else { [v] } {
+            if x.deny < 400 { self.out.oks.setdefault(x.deny, at) }
+            self.lists("answer", x, 0)
+        }
+    }
+
+    # lists notes what stands in the lists of an answer.
+    fn lists(self, at: str, v: ChVal, depth: int) {
+        if depth > 6 { return }
+        self.out.seen.add(at)
+        if v.rows != none or v.each != none {
+            self.out.lists[at] = ch_or(self.out.lists.get(at, ch_no), ch_and(self.when(), v.rows ?? v.holds))
+        }
+        if v.each != none { self.lists(at + "[]", v.each!, depth + 1) }
+        if v.row == "" and v.each == none {
+            for k, x in v.parts.items() {
+                self.lists(f"{at}.{k}", x, depth + 1)
+                if x.gone != ch_no {
+                    self.out.hides[f"{at}.{k}"] = ch_or(self.out.hides.get(f"{at}.{k}", ch_no), ch_and(self.when(), x.gone))
+                }
+            }
+            if v.keys != none {
+                self.out.keys.setdefault(at, set()).update(set(v.keys!))
+            } elif v.row == "" and len(v.parts) == 0 and v.rows == none and (v.each == none or v.s.startswith("map of ")) {
+                self.out.free.add(at)
+            }
+        }
+    }
+
+    # plus is what `name op= one` leaves in name.
+    fn plus(self, old: ChVal, op: str, one: ChVal, name: str) -> ChVal {
+        let x = parse_int(old.s)
+        let y = parse_int(one.s)
+        if self.loops == 0 and op in ["+", "-"] and x != none and y != none and abs(x) < 1000000000 and abs(y) < 1000000000 {
+            let n = if op == "+" { x + y } else { x - y }
+            return ChVal(str(n), str(n))
+        }
+        let v = ChVal(f"({old.s} {op} {one.s})", name)
+        if op == "+" {
+            v.base = if old.base != "" { old.base } else { old.s }
+            v.adds = old.adds + [ChAdd(ch_all(self.pc[self.from:]), one, false)]
+        }
+        return v
+    }
+
+    fn atoms_here(self) -> {str} {
+        let out: {str} = set()
+        if len(self.pc) > 0 { ch_atoms(self.pc[len(self.pc) - 1], out) }
+        return out
+    }
+
+    # loop follows the body of a loop once: what it sets holds after it if it holds for some element.
+    fn loop(self, p: Pos, head: fn() -> str, body: Block, again: bool = false) {
+        let before = self.pc.copy()
+        let env = self.env.copy()
+        let had = len(self.rets)
+        let was = (self.from, self.leaps, self.broke)
+        self.from = len(before)
+        self.leaps = []
+        self.broke = false
+        if again {  # what the body changes has another value each time
+            for k in ch_assigned(body) {
+                if k in env { self.env[k] = ChVal("#i " + env[k].s, k) }
+            }
+        }
+        let over = head()
+        for k in ch_grown(body) {
+            if k in env { self.env[k] = ChVal("#i", k) }
+        }
+        if self.ended {
+            self.from, self.leaps, self.broke = was
+            return
+        }
+        self.loops += 1
+        self.block(body)
+        self.loops -= 1
+        let ways = self.leaps
+        if not self.ended { ways.append((ch_all(self.pc[self.from:]), self.env)) }
+        let broke = self.broke or len(self.rets) > had
+        self.from, self.leaps, self.broke = was
+        self.ended = false
+        self.pc = before
+        for r in self.rets[had:] {  # after the loop, none of its returns was taken
+            self.pc.append(ch_not(ch_given(r.0, before)))
+        }
+        for k, old in env.items() {
+            let new = [(w.0, w.1[k]) for w in ways if k in w.1 and w.1[k].s not in [old.s, "#i", "#i " + old.s]]
+            if len(new) == 0 { continue }
+            let from = "#i"
+            if not broke and all([x.1 .base == from for x in new]) {  # every way only adds to it
+                let adds: [ChAdd] = []
+                for x in new {
+                    for y in x.1 .adds {
+                        if not any([y.when == z.when and y.v.s == z.v.s for z in adds]) {
+                            adds.append(y)
+                        }
+                    }
+                }
+                if len(adds) > 0 and all([x.list == adds[0].list for x in adds]) {
+                    env[k] = self.added(old, from, adds, over, k)
+                    continue
+                }
+            }
+            for x in new {
+                env[k] = self.join(x.0, x.1, env[k])
+            }
+        }
+        self.env = env
+    }
+
+    # added is a list or a number after a loop that added to it.
+    fn added(self, old: ChVal, from: str, adds: [ChAdd], over: str, name: str) -> ChVal {
+        let one = if adds[0].list { ch_list(adds, over) } else { ch_sum(adds, over) }
+        for x in adds[1:] {
+            if one.each != none {
+                one.each = self.join(x.when, x.v, one.each!)
+                one.holds = ch_or(one.holds, x.when)
+            }
+        }
+        let empty = if adds[0].list { "[]" } else { "0" }
+        let v = if old.s == empty {
+            one
+        } else {
+            ChVal(f"({old.s} + {one.s})", name, each=one.each ?? old.each, holds=if old.each != none { ch_or(old.holds, one.holds) } else { one.holds }, over=one.over)
+        }
+        if self.loops > 0 {  # inside of another loop, which adds to it by this
+            let out = v.copy()
+            out.base = from
+            out.adds = old.adds + [ChAdd(ch_and(ch_all(self.pc[self.from:]), if adds[0].list { one.holds } else { ch_yes }), if adds[0].list { one.each! } else { one }, adds[0].list)]
+            return out
+        }
+        return v
+    }
+}
+
+# ch_assigned are the variables that a block gives another value.
+fn ch_assigned(b: Block) -> {str} {
+    let out: {str} = set()
+    Walk((s: Stmt) => {
+        match s {
+            AssignS(_, targets, op, _) if op == "=" => {
+                for t in targets {
+                    match t {
+                        Ident(_, n) => out.add(n)
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        return true
+    }, (e: Expr) => true).block(b)
+    return out
+}
+
+# ch_grown are the variables that a block adds to.
+fn ch_grown(b: Block) -> {str} {
+    let out: {str} = set()
+    let note = (x: Expr) => {
+        match x {
+            Ident(_, n) => out.add(n)
+            _ => {}
+        }
+    }
+    Walk((s: Stmt) => {
+        match s {
+            AssignS(_, targets, op, _) if op != "=" => {
+                for t in targets {
+                    note(t)
+                }
+            }
+            _ => {}
+        }
+        return true
+    }, (e: Expr) => {
+        match e {
+            Call(_, Field(_, x, name, _), _, _) if name in ["append", "extend", "insert"] => note(x)
+            _ => {}
+        }
+        return true
+    }).block(b)
+    return out
+}
+
+# ch_given is f where all of `known` holds: without what is said already.
+fn ch_given(f: int, known: [int]) -> int {
+    let to: {int: bool} = {}
+    for k in known {
+        let atoms: {str} = set()
+        ch_atoms(k, atoms)
+        for a in atoms {
+            if ch_and(k, ch_not(ch_atom(a))) == ch_no { to[ch_forms.order[a]] = true }
+            if ch_and(k, ch_atom(a)) == ch_no { to[ch_forms.order[a]] = false }
+        }
+    }
+    return if len(to) == 0 { f } else { ch_forms.fix(f, to, {}) }
+}
+
+fn ch_once(xs: [str]) -> [str] {
+    let out: [str] = []
+    for x in xs {
+        if x not in out { out.append(x) }
+    }
+    return out
+}
+
+# ch_top finds a word that stands outside of all brackets, or gives -1.
+fn ch_top(t: str, word: str) -> int {
+    let i = t.find(word)
+    while i >= 0 {
+        let head = t[:i]
+        if head.count("(") == head.count(")") and head.count("[") == head.count("]") { return i }
+        let next = t[i + 1:].find(word)
+        i = if next < 0 { -1 } else { i + 1 + next }
+    }
+    return -1
+}
+
+# ch_sent are the parts of a request that a value is made from: path0, body.name, query.q
+fn ch_sent(s: str) -> [str] {
+    let out: [str] = []
+    for start in ["path", "body", "query.", "file.", "req.text()", "req.json"] {
+        let rest = s
+        let i = rest.find(start)
+        while i >= 0 {
+            let n = i + len(start)
+            let before = if i == 0 { "" } else { rest[i - 1:i] }
+            while n < len(rest) and (rest[n:n + 1].isalnum() or rest[n:n + 1] in "._") {
+                n += 1
+            }
+            let word = rest[i:n].strip(".")
+            if not before.isalnum() and before not in ["_", "."] and word not in out and (start != "path" or word[4:].isdigit()) {
+                out.append(word)
+            }
+            rest = rest[n:]
+            i = rest.find(start)
+        }
+    }
+    return out
+}
+
+# ch_pattern is the name of a file with "..." for what only a run knows.
+fn ch_pattern(s: str, columns: bool = false) -> str {
+    if s[:1] != "\"" {
+        if not columns { return "..." }
+        let c = s[s.rfind(".") + 1:]
+        let t = s[:max(0, s.find("("))]
+        let row = t != "" and t in ch_forms.tables and s.endswith(")." + c) and ch_close(s, len(t)) == len(s) - len(c) - 2
+        return if row { "{" + t + "." + c + "}" } else { "..." }
+    }
+    let out = ""
+    let i = 1
+    while i < len(s) - 1 {
+        if s[i:i + 1] == "{" {
+            let end = ch_close(s, i)
+            let x = ch_pattern(s[i + 1:end], columns)
+            out += if out.endswith("...") and x.startswith("...") { x[3:] } else { x }
+            i = end
+        } else {
+            out += s[i:i + 1]
+        }
+        i += 1
+    }
+    return out
+}
+
+# ch_columns notes the columns whose values stand in the text of a value: Note[].title, User(id=...).name.
+fn ch_columns(s: str, out: {str}) {
+    for t in ch_forms.tables {
+        for open in ["[]", "("] {
+            let i = s.find(t + open)
+            while i >= 0 {
+                let end = if open == "[]" { i + len(t) + 1 } else { ch_close(s, i + len(t)) }
+                let k = end + 2
+                while k < len(s) and (s[k:k + 1].isalnum() or s[k:k + 1] == "_") {
+                    k += 1
+                }
+                if s[end + 1:end + 2] == "." and k > end + 2 and (i == 0 or not s[i - 1:i].isalnum()) {
+                    out.add(f"{t}.{s[end + 2:k]}")
+                }
+                let next = s[i + len(t):].find(t + open)
+                i = if next < 0 { -1 } else { i + len(t) + next }
+            }
+        }
+    }
+}
+
+# ch_address is the server of an address: https://api.example.com
+fn ch_address(show: str) -> str {
+    let s = ch_pattern(show)
+    if show[:1] != "\"" { return show }
+    let i = s.find("://")
+    if i < 0 { return show.strip("\"") }
+    let rest = s[i + 3:]
+    for end in ["/", "?", "#"] {
+        if end in rest { rest = rest[:rest.find(end)] }
+    }
+    return s[:i + 3] + rest
+}
+
+# ch_route follows one route, its parameters first.
+fn ch_route(c: Checker, r: RouteDecl, renamed: {str: str}, fixed: {str: Expr}) -> ChWalk {
+    ch_forms.room = ch_room
+    let w = ChWalk(c, renamed, fixed=fixed)
+    let binds = c.route_binds.get(pos_key(r.pos)) ?? []
+    ch_forms.filled = set()
+    let filled = (name: str, q: Param) => {
+        if q.te == none { return }
+        let t = ch_type(c, q.te!)
+        if t.k == "opt" { t = ch_type(c, t.of[0]) }
+        if t.k == "str" and (len(t.values) > 0 and "" not in t.values or ch_num(t.lo, 0.0) >= 1.0) {
+            ch_forms.filled.add(f"len({name})")
+        }
+    }
+    let part = (n: str) => {
+        let names = [x.split("}")[0] for x in r.path.split("{")[1:]]
+        return ChVal(f"path{names.index(n)}", n)
+    }
+    for i, q in enumerate(r.params) {
+        let from = binds[i]
+        let v = ChVal(from + "." + q.name, q.name)
+        filled(if from == "field" { "body." + q.name } else { v.s }, q)
+        if from == "body" and q.te != none {
+            for f in ch_type(c, q.te!).fields {
+                filled("body." + f.name, f)
+            }
+        }
+        if from == "call" {
+            let xs: [ChVal] = []
+            for x in q.fills {
+                xs.append(if x.kind == "req" { ChVal("req", "req") } elif x.kind == "param" { w.env[x.from] } elif x.kind == "path" { part(x.p.name) } else { w.expr(x.p.def!) })
+            }
+            w.stack.append("route")
+            v = w.follow(Ident(q.pos, q.name), q.call_fn!, xs)
+            w.stack.pop()
+            v = ChVal(v.s, if ch_who(v.s) and v.row != "" { q.name } else { v.show }, v.f, v.gone, v.parts, v.row, v.rows)
+        } elif from == "path" {
+            v = part(q.name)
+        } elif from == "req" {
+            v = ChVal("req", "req")
+        } elif from == "body" {
+            v = ChVal("body", "body")
+        } elif from == "field" {
+            v = w.typed(ChVal("body." + q.name, "body." + q.name), q.t)
+        } else {
+            v = w.typed(v, q.t)
+        }
+        w.env[q.name] = v
+    }
+    w.stack.append("route")
+    let v = w.block(c.route_fns[pos_key(r.pos)].body)
+    if not w.ended {
+        w.leaves(v, r.pos)
+        w.answers(v, r.pos)
+        if v.row != "" and v.rows == none and not v.s.startswith("new ") {
+            w.touch(v.row, "read", r.pos)
+        }
+    }
+    return w
+}
+
+# --- comparing ---
+
+# ch_loose is the text of a condition without what says which row of a table is meant: the owner of Note(id=path0) and
+# that of Note[], one of a list, are both Note.owner_id. Rows that are found by who asks stay apart.
+fn ch_loose(a: str, tables: {str}) -> str {
+    let out = ""
+    let word = ""
+    let i = 0
+    while i < len(a) {
+        let c = a[i:i + 1]
+        if word in tables and a[i:i + 2] == "[]" {
+            i += 2
+            word = ""
+            continue
+        }
+        if word in tables and c == "(" {
+            let end = ch_close(a, i)
+            let inside = a[i + 1:end]
+            if ch_who(inside) { out += "(" + ch_loose(inside, tables) + ")" }
+            i = end + 1
+            word = ""
+            continue
+        }
+        out += c
+        word = if c.isalnum() or c == "_" { word + c } else { "" }
+        i += 1
+    }
+    return out
+}
+
+# ch_close is where the bracket at i ends.
+fn ch_close(a: str, i: int) -> int {
+    let depth = 0
+    for k in range(i, len(a)) {
+        let c = a[k:k + 1]
+        if c in "([{" { depth += 1 }
+        if c in ")]}" {
+            depth -= 1
+            if depth == 0 { return k }
+        }
+    }
+    return len(a) - 1
+}
+
+# ch_calculated tells whether a condition says more than how columns, parts of the request and constants compare. If one
+# such condition stands in the place of another, both may mean the same.
+fn ch_calculated(a: str, tables: {str}) -> bool {
+    if a[:1] == "#" { return true }
+    let word = ""
+    let text = false
+    let i = 0
+    while i < len(a) {
+        let c = a[i:i + 1]
+        if text {
+            if c == "\"" and a[i - 1:i] != "\\" { text = false }
+            if c == "{" { return true }
+        } elif c == "\"" {
+            text = true
+        } elif c == "(" {
+            let inside = a[i + 1:ch_close(a, i)]
+            if word in tables {
+                if "[]" in inside { return true }
+            } elif word not in ["len", "env", "header", "cookie", "bearer", "sha256"] {
+                return true
+            }
+        } elif c == "[" and a[i:i + 2] != "[]" or c in "{#+*/%" or a[i:i + 3] == " - " {
+            return true
+        }
+        word = if c.isalnum() or c == "_" { word + c } else { "" }
+        i += 1
+    }
+    return false
+}
+
+# ch_identity: the condition compares who asks with something, and is no limit on a number.
+fn ch_identity(a: str) -> bool {
+    return ch_who(a) and ch_top(a, " < ") < 0
+}
+
+struct Change {
+    what: str  # the route, table or column
+    text: str
+    old: str = ""  # file and line
+    new: str = ""
+    breaks: bool = false  # interface: a request that worked is refused or does less, or an answer lacks what it had
+    help: str = ""
+}
+
+struct Changes {
+    diff: int = 1  # the version of this form
+    data: [Change] = []
+    rights: [Change] = []
+    interface: [Change] = []
+    other: {str: int} = {}
+    recording: Json = JNull  # what `zepto diff OLD NEW RECORDING` adds
+}
+
+# ChSide is one of the two programs.
+struct ChSide {
+    c: Checker
+    files: [Source]
+    routes: {str: ChWalk} = {}
+    work: [ChTouch] = []  # what the program does by itself, in `every` and `main`
+    decls: {str: RouteDecl} = {}
+    rest: ChWalk  # main, `every` and the variables outside functions
+    renamed: {str: str} = {}
+
+    fn at(self, p: Pos) -> str {
+        return if p.line == 0 or p.file < 0 or p.file >= len(self.files) {
+            ""
+        } else {
+            f"{self.files[p.file].name}:{p.line}"
+        }
+    }
+}
+
+# ch_route_key is a route without the names of the parts of its path.
+fn ch_route_key(r: RouteDecl) -> str {
+    let out = [x.split("}")[len(x.split("}")) - 1] for x in r.path.split("{")]
+    return f"{r.method} {"{}".join(out)}"
+}
+
+# ch_fixed are the variables outside functions that nothing assigns or changes and that need no run to know.
+fn ch_fixed(c: Checker) -> {str: Expr} {
+    let changed: {str} = set()
+    let root = (x0: Expr) => {
+        let x = x0
+        while true {
+            match x {
+                Ident(_, n) => {
+                    changed.add(n)
+                    return
+                }
+                Field(_, y, _, _) => { x = y }
+                Index(_, y, _) => { x = y }
+                _ => return
+            }
+        }
+    }
+    let w = Walk((s: Stmt) => {
+        match s {
+            AssignS(_, targets, _, _) => {
+                for t in targets {
+                    root(t)
+                }
+            }
+            _ => {}
+        }
+        return true
+    }, (e: Expr) => {
+        match e {
+            Call(_, Field(_, x, name, _), _, _) if name in ["append", "extend", "insert", "add", "pop", "remove", "clear", "sort", "reverse", "update", "setdefault", "discard"] => root(x)
+            _ => {}
+        }
+        return true
+    })
+    for f in c.prog.fns + list(c.route_fns.values()) {
+        if not f.prelude { w.block(f.body) }
+    }
+    for e in c.prog.everys {
+        w.block(e.body)
+    }
+    let out: {str: Expr} = {}
+    for l in c.prog.lets {
+        match l {
+            LetS(_, pat, _, x) if pat.name != "" and pat.name not in changed => {
+                let plain = true
+                Walk((s: Stmt) => true, (e: Expr) => {
+                    match e {
+                        Call(_, Ident(_, "env"), _, _) => {}
+                        Call(_, _, _, _) | Lambda(_, _, _, _) | Comp(_, _, _, _, _) | MapLit(_, _, _) => {
+                            plain = false
+                        }
+                        _ => {}
+                    }
+                    return plain
+                }).expr(x)
+                if plain { out[pat.name] = x }
+            }
+            _ => {}
+        }
+    }
+    return out
+}
+
+fn ch_side(c: Checker, files: [Source], renamed: {str: str}) -> ChSide {
+    let fixed = ch_fixed(c)
+    let s = ChSide(c, files, rest=ChWalk(c, renamed, fixed=fixed), renamed=renamed)
+    let seen: {str} = set()
+    for r in c.prog.routes {
+        let k = ch_route_key(r)
+        s.routes[k] = ch_route(c, r, renamed, fixed)
+        s.decls[k] = r
+        for f in s.routes[k].seen {
+            seen.add(f)
+        }
+    }
+    ch_forms.room = ch_room * 4
+    let w = s.rest
+    w.stack.append("rest")
+    w.quiet = 1
+    for l in c.prog.lets {
+        match l {
+            LetS(_, _, _, x) => w.expr(x)
+            _ => {}
+        }
+    }
+    for e in c.prog.everys {
+        w.ended = false
+        w.env = {}
+        w.block(e.body)
+    }
+    for f in c.prog.fns {
+        if f.name == "main" {
+            w.ended = false
+            w.env = {}
+            w.block(f.body)
+        }
+    }
+    s.work = w.out.touches.copy()
+    for f in c.prog.fns {
+        if f.pos.file >= 0 and not f.prelude and f.name != "main" and fn_key(f) not in seen and fn_key(f) not in w.seen {
+            w.ended = false
+            w.apart(f)
+        }
+    }
+    return s
+}
+
+# ch_kinds are the parts of a request that tell who asks: bearer(), cookie("sid").
+fn ch_kinds(w: ChWalk) -> {str} {
+    let out: {str} = set()
+    for a in w.out.looks.keys() {
+        for x in a.split("req.who.")[1:] {
+            let end = x.find(")")
+            out.add(x[:end + 1].replace("()", " token"))
+        }
+    }
+    return out
+}
+
+# ch_real takes out of a condition that a row is stored under an empty name or key of the one who asks, or under none.
+fn ch_real(f: int) -> int {
+    if f < 2 { return f }
+    let atoms: {str} = set()
+    ch_atoms(f, atoms)
+    let out = f
+    for a in atoms {
+        if not ch_who(a) { continue }
+        let v = if a.startswith("len(") and a.endswith(") < 1") {
+            a[4:len(a) - 5]
+        } elif a.startswith("none ") {
+            a[5:]
+        } else {
+            continue
+        }
+        for k in atoms {
+            if k in ch_forms.keys and v in k {
+                out = ch_and(out, ch_not(ch_and(ch_atom(a), ch_atom(k))))
+            }
+        }
+    }
+    return ch_forms.exact(out)
+}
+
+# ch_needs lists what a condition on who asks demands in every case, in words.
+fn ch_needs(w: ChWalk, f: int) -> [str] {
+    let atoms: {str} = set()
+    ch_atoms(f, atoms)
+    let out: [str] = []
+    for a in sorted_list(atoms) {
+        for x in [ch_atom(a), ch_not(ch_atom(a))] {
+            if ch_and(f, ch_not(x)) == ch_no { out.append(w.text(x)) }
+        }
+    }
+    return out
+}
+
+fn ch_cut(s: str) -> str {
+    return if len(s) > 160 { cut_text(s, 160) } else { s }
+}
+
+struct ChCompare {
+    o: ChSide
+    n: ChSide
+    out: Changes = Changes()
+    tables: {str} = set()
+
+    # sure tells whether two conditions that are not the same also mean something else: not if one is calculated in
+    # another way.
+    fn sure(self, f: int, g: int) -> bool {
+        let a: {str} = set()
+        let b: {str} = set()
+        ch_atoms(f, a)
+        ch_atoms(g, b)
+        let own_a = [x for x in a if x not in b]
+        let own_b = [x for x in b if x not in a]
+        if any(["#i" in x for x in own_a + own_b]) { return false }  # the number of a line: loops count in different ways
+        if len(own_a) == 0 or len(own_b) == 0 { return true }
+        return not any([ch_calculated(x, self.tables) for x in own_a + own_b])
+    }
+
+    # unsure: a refusal may mean the same as those of the other version that stand where it does.
+    fn unsure(self, d: ChDeny, like: [ChDeny]) -> bool {
+        if len(like) == 0 { return false }
+        if like[0].own == d.own { return not self.sure(d.when, like[0].when) }
+        return any([not self.sure(d.own, x.own) for x in like])
+    }
+
+    # same_rows gives the atoms of the new version (b) that are those of the old one (a) but for the way to the row.
+    fn same_rows(self, a: {str}, b: {str}, to: {str: str}) {
+        let of = (xs: {str}) => {
+            let out: {str: [str]} = {}
+            for x in sorted_list(xs) {
+                # the row that another row names is not just any row of its table
+                if x not in ch_forms.keys and any(["[]" in y[:y.find(")") + 1] for t in self.tables for y in x.split(t + "(")[1:]]) {
+                    continue
+                }
+                out.setdefault(ch_loose(x, self.tables), []).append(x)
+            }
+            return out
+        }
+        let olds = of(a)
+        for k, xs in of(b).items() {
+            let ys = olds.get(k) ?? []
+            if len(xs) == 1 and len(ys) == 1 and xs[0] != ys[0] and ch_who(xs[0]) == ch_who(ys[0]) {
+                to[xs[0]] = ys[0]
+            }
+        }
+    }
+
+    fn count(self, what: str, n: int = 1) {
+        if n > 0 { self.out.other[what] = self.out.other.get(what, 0) + n }
+    }
+
+    # route compares what a route asks of those who call it, and the rows it touches.
+    fn rights(self, what: str, o: ChWalk, n: ChWalk) {
+        let wide = (text: str, op: Pos, np: Pos) => {
+            self.out.rights.append(Change(what, text, self.o.at(op), self.n.at(np)))
+        }
+        ch_forms.room = ch_room
+        let was = ch_kinds(o)
+        let now = ch_kinds(n)
+        let at = if len(n.out.looks) > 0 {
+            list(n.out.looks.values())[0]
+        } else {
+            self.n.decls[ch_blank(what)].pos
+        }
+        if len(was) > 0 and len(now) > 0 and len([x for x in was if x in now]) == 0 {
+            wide(f"who asks is told by {", ".join(sorted_list(now))}, and was by {", ".join(sorted_list(was))}", list(o.out.looks.values())[0], at)
+            self.out.interface.append(Change(what, f"needs {", ".join(sorted_list(now))} in place of {", ".join(sorted_list(was))}", breaks=true))
+            return
+        }
+        # The same condition in words with other values behind it: the login is looked up in another way.
+        let atoms_o: {str} = set()
+        let atoms_n: {str} = set()
+        for d in o.out.denies {
+            ch_atoms(d.when, atoms_o)
+        }
+        for t in o.out.touches {
+            ch_atoms(t.when, atoms_o)
+        }
+        for d in n.out.denies {
+            ch_atoms(d.when, atoms_n)
+        }
+        for t in n.out.touches {
+            ch_atoms(t.when, atoms_n)
+        }
+        let to: {str: str} = {}
+        let found = ""
+        self.same_rows(atoms_o, atoms_n, to)
+        for a in sorted_list(atoms_n) {
+            if a in atoms_o or a in to { continue }
+            let same = [b for b in sorted_list(atoms_o) if b not in atoms_n and ch_who(a) == ch_who(b) and o.shows.get(b, b) == n.shows.get(a, a)]
+            if len(same) == 0 { continue }
+            to[a] = same[0]
+            if ch_identity(a) and found == "" {
+                found = n.shows.get(a, a)
+                wide(f"finds another way whether {found}", o.out.looks.get(same[0]) ?? Pos(0, 0), at)
+            }
+        }
+        let denies_o = [ChDeny(d.status, d.msg, ch_forms.exact(d.own), ch_forms.exact(d.when), d.at, d.show) for d in o.out.denies]
+        let denies_n = [ChDeny(d.status, d.msg, ch_forms.exact(ch_rename(d.own, to)), ch_forms.exact(ch_rename(d.when, to)), d.at, d.show) for d in n.out.denies]
+        for a, b in to.items() {
+            n.shows.setdefault(b, n.shows.get(a, a))
+        }
+        let place = self.n.decls[ch_blank(what)].pos
+        # a body without a field that must be sent is refused before
+        o.sent = ch_must(self.o, self.o.decls[ch_blank(what)])
+        n.sent = ch_must(self.n, self.n.decls[ch_blank(what)])
+        let all_o = ch_or(ch_any([d.when for d in o.out.denies]), ch_not(o.sent))
+        let all_n = ch_or(ch_any([d.when for d in denies_n]), ch_not(n.sent))
+        let said = self.refusals(what, o, n, denies_o, denies_n, all_o, all_n, place)
+        if self.hard(o, n) { return }
+        self.lists(what, o, n, to)
+        self.reached(what, o, n, to)
+        # rows that somebody else gets to see or to change
+        for kind, verb in {"read": "reads", "change": "changes", "delete": "deletes", "add": "adds"}.items() {
+            if said { return }
+            let before: {str: int} = {}
+            for t in o.out.touches {
+                if t.kind == kind or t.kind == "sum" and kind == "read" {
+                    before[t.table] = ch_or(before.get(t.table, ch_no), ch_only(if kind == "read" { ch_and(t.when, o.out.given) } else { t.when }))
+                }
+            }
+            for t in n.out.touches {
+                if t.kind != kind or t.table not in before { continue }
+                let f = ch_only(ch_rename(if kind == "read" { ch_and(t.when, n.out.given) } else { t.when }, to))
+                let more = ch_real(ch_and(f, ch_not(before[t.table])))
+                if more == ch_no or self.hard(o, n) { continue }
+                let needs = ch_needs(n, f)
+                let gone = [x for x in ch_needs(o, before[t.table]) if x not in needs]
+                wide(if len(gone) > 0 { f"{verb} rows of {t.table} without the condition {ch_cut(" and ".join(gone))}" } else { f"{verb} rows of {t.table} also if {ch_cut(n.text(more))}" }, Pos(0, 0), t.at)
+                said = true
+                break
+            }
+        }
+        if said { return }
+        for a, p in o.out.looks.items() {
+            let t = o.shows.get(a, a)
+            if a not in n.out.looks and a not in to.values() and t not in n.shows.values() and ch_identity(a) and not ch_calculated(a, self.tables) {
+                wide(f"no longer looks whether {ch_cut(t)}", p, at)
+            }
+        }
+    }
+
+    # lists compares what stands in the lists of an answer, as far as plain conditions tell it.
+    fn lists(self, what: str, o: ChWalk, n: ChWalk, to: {str: str}) {
+        for at, g0 in n.out.lists.items() {
+            let both = ch_and(o.out.given, ch_rename(n.out.given, to))  # where one refuses is said already
+            let f = ch_forms.exact(ch_and(o.out.lists.get(at) ?? ch_no, both))
+            let g = ch_forms.exact(ch_and(ch_rename(g0, to), both))
+            if at not in o.out.lists or f == g or ch_forms.room < 0 { continue }
+            let a: {str} = set()
+            let b: {str} = set()
+            ch_atoms(f, a)
+            ch_atoms(g, b)
+            let is_now = n.text(ch_given(g, [both]))
+            let many = is_now == ch_many and o.text(ch_given(f, [both])) == ch_many
+            if many or any([ch_calculated(x, self.tables) for x in list(a) + list(b) if not (x in a and x in b)]) {
+                self.count("lists that are put together in another way")
+                continue
+            }
+            let place = self.n.at(self.n.decls[ch_blank(what)].pos)
+            self.out.interface.append(Change(what, f"{at} has what fits {ch_cut(is_now)}; it was {ch_cut(o.text(ch_given(f, [both])))}", "", place, ch_and(f, ch_not(g)) != ch_no))
+        }
+    }
+
+    # reached compares the columns that a route reads and that a request can set.
+    fn reached(self, what: str, o: ChWalk, n: ChWalk, to: {str: str}) {
+        let old = {f"{t.name}.{f.name}" for t in ch_tables(self.o.c) for f in t.fields}
+        for c, p in n.out.sets.items() {
+            if c in old and c not in o.out.sets {
+                self.out.rights.append(Change(what, f"a request can set {c} now, which it could not", "", self.n.at(p)))
+            }
+        }
+        for at, f in o.out.hides.items() {
+            let both = ch_and(o.out.given, ch_rename(n.out.given, to))
+            let a = ch_forms.exact(ch_and(f, both))
+            let b = ch_forms.exact(ch_and(ch_rename(n.out.hides.get(at, ch_no), to), both))
+            let more = ch_and(a, ch_not(b))
+            if more == ch_no or self.hard(o, n) or not any([x == at or x.startswith(at + ".") for x in n.out.seen]) {
+                continue
+            }
+            let xs: {str} = set()
+            ch_atoms(more, xs)
+            if any([ch_calculated(x, self.tables) for x in xs]) {
+                self.count("parts of answers that are none in another case")
+                continue
+            }
+            self.out.rights.append(Change(what, f"{at} is told now also if {ch_cut(o.text(ch_given(more, [both])))}", "", self.n.at(self.n.decls[ch_blank(what)].pos)))
+        }
+        for at, was in o.out.keys.items() {
+            let now = n.out.keys.get(at)
+            if now == none or at in o.out.free or at in n.out.free { continue }
+            let place = self.n.at(self.n.decls[ch_blank(what)].pos)
+            for k in sorted(list(was - now)) {
+                self.out.interface.append(Change(what, f"{at}.{k}: is gone", "", place, true))
+            }
+            for k in sorted(list(now - was)) {
+                self.out.interface.append(Change(what, f"{at}.{k}: is new", "", place))
+            }
+        }
+        let ret = self.n.decls[ch_blank(what)].ret
+        if ret == none or not ch_untyped(self.n.c, ret!) { return }
+        let refs = {f"{t.name}.{f.name}" for t in ch_tables(self.o.c) for f in t.fields if f.ref != ""}
+        for c in sorted(list(n.out.told - o.out.told - refs)) {
+            if c in old and c not in o.out.cols and not c.endswith(".id") {
+                self.out.rights.append(Change(what, f"its answer has {c} now", "", self.n.at(n.out.cols.get(c) ?? self.n.decls[ch_blank(what)].pos)))
+            }
+        }
+    }
+
+    # hard tells that the conditions of a route are too many to compare what they mean.
+    fn hard(self, o: ChWalk, n: ChWalk) -> bool {
+        return o.out.lost or n.out.lost or ch_forms.room < 0
+    }
+
+    # refusals compares when a route refuses a request, and tells whether a check of who asks is missing.
+    fn refusals(self, what: str, o: ChWalk, n: ChWalk, was: [ChDeny], now: [ChDeny], all_o: int, all_n: int, place: Pos) -> bool {
+        let said = false
+        let hard = self.hard(o, n)
+        let told: {str} = set()
+        let name = (d: ChDeny) => if d.msg == "" {
+            str(d.status)
+        } else {
+            f"{d.status} \"{d.msg}\""
+        }
+        for d in was {
+            if d.status == 500 or any([x.when == d.when and x.status == d.status for x in now]) {
+                continue
+            }
+            # the check that has taken its place: not one that was there before
+            let like = ch_like(d, was, now)
+            let lost = ch_real(ch_and(ch_and(d.when, o.sent), ch_not(all_n)))
+            if self.hard(o, n) { lost = if len(like) == 0 { ch_yes } else { ch_no } }
+            if lost != ch_no {
+                let who: {str} = set()
+                ch_atoms(d.own, who)
+                let sent = [x for a in who if "sum(" not in a and "list(" not in a and not any([t + "(" in a or t + "[]" in a for t in self.tables]) for x in ch_sent(a) if x in n.out.places]
+                let kept: {str} = set()
+                for x in like {
+                    ch_atoms(x.own, kept)
+                }
+                let unsure = not hard and self.unsure(d, like)
+                let right = d.status in [401, 403, 429] or len(sent) > 0 or any([ch_identity(a) and not (unsure and a in kept) for a in who])
+                if not right and unsure {
+                    self.count("refusals that are calculated in another way")
+                    continue
+                }
+                let usual = if hard { [] } else { ch_needs(o, d.when) }
+                let still = ch_any([x.when for x in like])
+                let extra = if hard or len(like) == 0 {
+                    []
+                } else {
+                    [x for x in ch_needs(n, ch_and(lost, ch_not(still))) if x not in usual and x not in d.show]
+                }
+                if not right and len(like) > 0 and like[0].show != d.show and ch_words(like[0].show) == ch_words(d.show) {
+                    self.count("refusals that are calculated in another way")  # in words the same: another way to the row
+                    continue
+                }
+                let text = f"no longer refuses with {name(d)} if {ch_cut(d.show)}"
+                if len(like) > 0 and like[0].show != d.show {
+                    text = f"refuses with {name(d)} if {ch_cut(like[0].show)}; it was if {ch_cut(d.show)}"
+                } elif len(extra) > 0 {
+                    text += f", when {ch_cut(" and ".join(extra))}"
+                }
+                if len(sent) > 0 { text += f"; it stands in the name of a file or in an address" }
+                if text in told { continue }
+                told.add(text)
+                let more = len(like) > 0 and ch_and(like[0].when, ch_not(all_o)) != ch_no
+                let c = Change(what, text, self.o.at(d.at), self.n.at(if len(like) > 0 { like[0].at } else { place }), more and not right)
+                if right {
+                    self.out.rights.append(c)
+                    said = true
+                } else {
+                    self.out.interface.append(c)
+                }
+            } elif len(like) == 0 {
+                # it is refused still, perhaps with another status
+                let same = ch_any([x.when for x in now if x.status == d.status])
+                let with = [x for x in now if x.status != d.status and ch_and(x.when, d.when) != ch_no]
+                if len(with) > 0 and ch_real(ch_and(d.when, ch_not(same))) != ch_no {
+                    let text = f"answers {name(with[0])} where it answered {name(d)}"
+                    if text not in told {
+                        self.out.interface.append(Change(what, text, self.o.at(d.at), self.n.at(with[0].at), true))
+                    }
+                    told.add(text)
+                } else {
+                    self.count("texts of errors")
+                }
+            }
+        }
+        for d in now {
+            if d.status == 500 or any([x.when == d.when and x.status == d.status for x in was]) {
+                continue
+            }
+            let like = ch_like(d, now, was)
+            let more = ch_real(ch_and(ch_and(d.when, n.sent), ch_not(all_o)))
+            if self.hard(o, n) { more = if len(like) == 0 { ch_yes } else { ch_no } }
+            let text = f"now refuses with {name(d)} if {ch_cut(d.show)}"
+            if more == ch_no or text in told or any([f"refuses with {name(d)} if {ch_cut(d.show)}; it was" in t for t in told]) {
+                continue
+            }
+            told.add(text)
+            if not hard and (self.unsure(d, like) or len(like) > 0 and ch_words(like[0].show) == ch_words(d.show)) {
+                self.count("refusals that are calculated in another way")
+                continue
+            }
+            self.out.interface.append(Change(what, text, "", self.n.at(d.at), true))
+        }
+        return said
+    }
+}
+
+# ch_like finds the refusals of the other version that stand where d does, the best first: the same condition, else the
+# same words, else one that has no such counterpart.
+fn ch_like(d: ChDeny, side: [ChDeny], other: [ChDeny]) -> [ChDeny] {
+    let same = (x: ChDeny) => x.status == d.status and x.msg == d.msg
+    let xs = [x for x in other if same(x)]
+    let found = [x for x in xs if x.own == d.own] + [x for x in xs if x.own != d.own and x.show == d.show]
+    if len(found) > 0 { return found }
+    let mine = [x for x in side if same(x)]
+    if len(mine) == len(xs) {  # as many as before: they have kept their order
+        for i, x in enumerate(mine) {
+            if x.at.line == d.at.line and x.at.col == d.at.col and x.at.file == d.at.file {
+                return [xs[i]]
+            }
+        }
+    }
+    return [x for x in xs if not any([x.own == y.own or x.show == y.show for y in mine])]
+}
+
+# ch_untyped: the type of an answer does not tell what is in it.
+fn ch_untyped(c: Checker, te: TypeExpr) -> bool {
+    let t = ch_type(c, te)
+    if t.k in ["list", "opt", "map"] and len(t.of) > 0 { return ch_untyped(c, t.of[len(t.of) - 1]) }
+    return t.k in ["str", "any", "html", "Response"]
+}
+
+fn ch_blank(what: str) -> str {
+    let out = [x.split("}")[len(x.split("}")) - 1] for x in what.split("{")]
+    return "{}".join(out)
+}
+
+# --- the interface ---
+
+# ChT is a type with its names resolved: the same text of the interface has the same ChT whatever its structs are called.
+struct ChT {
+    k: str  # int float big bool str any html list set map tuple opt struct enum other
+    name: str = ""
+    lo: str = ""
+    hi: str = ""
+    pattern: str = ""
+    format: str = ""
+    values: [str] = []
+    of: [TypeExpr] = []
+    fields: [Param] = []
+    variants: [Variant] = []
+}
+
+fn ch_type(c: Checker, te: TypeExpr) -> ChT {
+    match te {
+        NameT(_, n) => {
+            for a in c.prog.types {
+                if a.name == n { return ch_type(c, a.te) }
+            }
+            for s in c.prog.structs {
+                if s.name == n and s.pos.line > 0 { return ChT("struct", n, fields=s.fields) }
+            }
+            for e in c.prog.enums {
+                if e.name == n and not e.builtin { return ChT("enum", n, variants=e.variants) }
+            }
+            return ChT({"Json": "any", "Html": "html"}.get(n, n), n)
+        }
+        GenT(_, kind, args) => return ChT(kind, of=args)
+        RuleT(_, base, lo, hi, pattern, format, values) => {
+            let t = ch_type(c, base)
+            return ChT(t.k, t.name, lo, hi, pattern, format, values, t.of, t.fields, t.variants)
+        }
+        PartialT(_, of) => {
+            let t = ch_type(c, of)
+            return ChT("partial " + t.k, t.name, of=[of], fields=t.fields)
+        }
+        _ => return ChT("other", te_text(te))
+    }
+}
+
+fn ch_te(f: Param) -> TypeExpr {
+    if f.te != none and f.ref == "" { return f.te! }
+    return ch_te_of(prune(f.t!))
+}
+
+fn ch_te_of(t: Type) -> TypeExpr {
+    let p = Pos(0, 0)
+    return match t.k {
+        KList => GenT(p, "list", [ch_te_of(prune(t.args[0]))])
+        KOpt => GenT(p, "opt", [ch_te_of(prune(t.args[0]))])
+        _ => NameT(p, t.str())
+    }
+}
+
+fn ch_num(s: str, no: float) -> float {
+    return if s == "" { no } else { parse_float(s) ?? no }
+}
+
+# ch_rules tells how the rules of a value differ: the text, and whether values that were fine may now be refused.
+fn ch_rules(a: ChT, b: ChT) -> [(str, bool)] {
+    let out: [(str, bool)] = []
+    let what = if a.k in ["str"] {
+        "length"
+    } elif a.k in ["list", "set", "map"] {
+        "number of elements"
+    } else {
+        "value"
+    }
+    let show = (t: ChT) => if t.lo + t.hi == "" { "any" } else { f"{t.lo}..{t.hi}" }
+    if a.lo != b.lo or a.hi != b.hi {
+        let least = if a.k in ["int", "float", "big"] { -1e300 } else { 0.0 }
+        let less = ch_num(b.lo, least) > ch_num(a.lo, least) or ch_num(b.hi, 1e300) < ch_num(a.hi, 1e300)
+        # fixed values have their own length
+        if len(a.values) == 0 or len(b.values) == 0 {
+            out.append((f"{what} {show(a)} -> {show(b)}", less))
+        }
+    }
+    if a.pattern != b.pattern {
+        out.append((if b.pattern == "" { f"the pattern {json_text(a.pattern)} is gone" } elif a.pattern == "" { f"must match {json_text(b.pattern)} now" } else { f"pattern {json_text(a.pattern)} -> {json_text(b.pattern)}" }, b.pattern != ""))
+    }
+    if a.format != b.format {
+        out.append((if b.format == "" { f"need not be a {a.format} any more" } else { f"must be a {b.format} now" }, b.format != ""))
+    }
+    if a.values != b.values {
+        if len(b.values) == 0 {
+            out.append(("any text is allowed now", false))
+        } elif len(a.values) == 0 {
+            out.append((f"only {" | ".join([json_text(v) for v in b.values])} now", true))
+        } else {
+            let gone = [json_text(v) for v in a.values if v not in b.values]
+            let new = [json_text(v) for v in b.values if v not in a.values]
+            if len(gone) > 0 { out.append((f"no longer {" | ".join(gone)}", true)) }
+            if len(new) > 0 { out.append((f"also {" | ".join(new)}", false)) }
+        }
+    }
+    return out
+}
+
+struct ChTypes {
+    o: Checker
+    n: Checker
+    input: bool  # clients send it; else they read it
+    rules_only: bool = false  # stored values: what else differs is said by the runtime
+    out: [(str, str, bool)] = []  # where, what, whether it breaks a client
+    seen: {str} = set()
+
+    fn say(self, at: str, text: str, breaks: bool) {
+        self.out.append((at, text, breaks))
+    }
+
+    fn compare(self, at: str, x: TypeExpr, y: TypeExpr) {
+        let a = ch_type(self.o, x)
+        let b = ch_type(self.n, y)
+        if a.k == "opt" and b.k != "opt" {
+            if not self.rules_only {
+                self.say(at, if self.input { "may no longer be left out or null" } else { "is never null now" }, self.input)
+            }
+            self.compare(at, a.of[0], y)
+            return
+        }
+        if a.k != "opt" and b.k == "opt" {
+            if not self.rules_only {
+                self.say(at, if self.input { "may be null now" } else { "may be null now" }, not self.input)
+            }
+            self.compare(at, x, b.of[0])
+            return
+        }
+        if a.k != b.k or a.k == "tuple" and len(a.of) != len(b.of) {
+            if self.rules_only { return }
+            let wide = self.input and a.k == "int" and b.k in ["float", "big"] or b.k == "any" and self.input
+            self.say(at, f"{te_text(x)} -> {te_text(y)}", not wide)
+            return
+        }
+        if self.input {
+            for q in ch_rules(a, b) {
+                if q.1 or not self.rules_only { self.say(at, q.0, q.1) }
+            }
+        } elif a.values != b.values {
+            for q in ch_rules(ChT("str", values=a.values), ChT("str", values=b.values)) {
+                self.say(at, q.0, false)
+            }
+        }
+        if len(a.of) > 0 and a.k in ["list", "set", "map", "tuple", "opt"] {
+            for i in range(len(a.of)) {
+                self.compare(at + if a.k == "opt" { "" } elif a.k == "tuple" { f".{i}" } elif a.k == "map" and i == 0 { " (keys)" } else { "[]" }, a.of[i], b.of[i])
+            }
+            return
+        }
+        let key = f"{at.count(".") > 6} {a.name} {b.name}"
+        if a.name != "" {
+            if key in self.seen and at.count(".") > 3 { return }
+            self.seen.add(key)
+        }
+        if a.k in ["struct", "partial struct"] {
+            self.fields(at, a.fields, b.fields, a.k == "partial struct")
+        }
+        if a.k == "enum" {
+            for v in a.variants {
+                let same = [w for w in b.variants if w.name == v.name]
+                if len(same) == 0 {
+                    if not self.rules_only { self.say(at, f"{v.name} is gone", self.input) }
+                } else {
+                    self.fields(f"{at}.{v.name}", v.fields, same[0].fields, false)
+                }
+            }
+            for w in b.variants {
+                if not self.rules_only and not any([v.name == w.name for v in a.variants]) {
+                    self.say(at, f"{w.name} is new", false)
+                }
+            }
+        }
+    }
+
+    fn fields(self, at: str, xs: [Param], ys: [Param], partial: bool, free_new: bool = false) {
+        let dot = if at == "" { "" } else { at + "." }
+        for f in xs {
+            let same = [g for g in ys if g.name == f.name]
+            if len(same) == 0 {
+                if not self.rules_only {
+                    self.say(dot + f.name, if self.input { "is no longer read" } else { "is gone" }, true)
+                }
+                continue
+            }
+            self.compare(dot + f.name, ch_te(f), ch_te(same[0]))
+            let had = f.def != none or prune(f.t!).k == KOpt or partial
+            let has = same[0].def != none or prune(same[0].t!).k == KOpt or partial
+            if self.input and not self.rules_only and prune(f.t!).k != KOpt and had != has and prune(same[0].t!).k != KOpt {
+                self.say(dot + f.name, if had { "must be sent now" } else { "may be left out now" }, had)
+            }
+            if self.input and not self.rules_only and (default_of(f) ?? "") != (default_of(same[0]) ?? "") and had and has {
+                self.say(dot + f.name, f"without it: {default_of(f) ?? "none"} -> {default_of(same[0]) ?? "none"}", true)
+            }
+        }
+        for g in ys {
+            if self.rules_only or any([f.name == g.name for f in xs]) { continue }
+            let free = g.def != none or prune(g.t!).k == KOpt or partial or free_new
+            self.say(dot + g.name, if not self.input { "is new" } elif free { "is new and may be left out" } else { f"is new and must be sent ({te_text(ch_te(g))})" }, self.input and not free)
+        }
+    }
+}
+
+# ch_inputs are the parts of a request that a route reads: a name with its place, the type, and the default.
+fn ch_inputs(s: ChSide, r: RouteDecl) -> ({str: Param}, [Param], Param?) {
+    let query: {str: Param} = {}
+    let body: [Param] = []
+    let whole: Param? = none
+    let names = [x.split("}")[0] for x in r.path.split("{")[1:]]
+    let binds = s.c.route_binds.get(pos_key(r.pos)) ?? []
+    for i, p in enumerate(r.params) {
+        let from = binds[i]
+        if from == "path" { query[f"part {names.index(p.name) + 1} of the path"] = p }
+        if from == "call" {
+            for a in p.fills {
+                if a.kind == "path" {
+                    query.setdefault(f"part {names.index(a.p.name) + 1} of the path", a.p)
+                }
+            }
+        }
+        if from == "query" { query[p.name] = p }
+        if from == "upload" { query["file " + p.name] = p }
+        if from == "field" { body.append(p) }
+        if from == "body" { whole = p }
+    }
+    return (query, body, whole)
+}
+
+# ch_must is the condition that the body has all fields that must be sent, as far as the code asks for them.
+fn ch_must(s: ChSide, r: RouteDecl) -> int {
+    let _, fields, whole = ch_inputs(s, r)
+    if whole != none {
+        let t = ch_type(s.c, ch_te(whole!))
+        fields = fields + if t.k == "struct" { t.fields } else { [] }
+    }
+    let has = [f"body.has(\"{f.name}\")" for f in fields if f.def == none and prune(f.t!).k != KOpt]
+    return ch_all([ch_atom(a) for a in has if a in ch_forms.order])
+}
+
+fn ch_interface(d: ChCompare, what: str, o: RouteDecl, n: RouteDecl) {
+    let op = d.o.at(o.pos)
+    let np = d.n.at(n.pos)
+    let say = (text: str, breaks: bool) => {
+        d.out.interface.append(Change(what, text, op, np, breaks))
+    }
+    let q_o, b_o, w_o = ch_inputs(d.o, o)
+    let q_n, b_n, w_n = ch_inputs(d.n, n)
+    for k, p in q_o.items() {
+        let q = q_n.get(k)
+        if q == none {
+            if not k.startswith("part ") { say(f"parameter {k} is gone (it is ignored now)", true) }
+            continue
+        }
+        let t = ChTypes(d.o.c, d.n.c, true)
+        t.fields("", [Param(k, p.pos, p.te, p.def, t=p.t)], [Param(k, q.pos, q.te, q.def, t=q.t)], false)
+        for x in t.out {
+            if k.startswith("part ") and "left out" in x.1 { continue }  # a path always has all its parts
+            say(f"{if k.startswith("part ") or k.startswith("file ") { "" } else { "parameter " }}{x.0}: {x.1}", x.2)
+        }
+    }
+    for k, q in q_n.items() {
+        if k in q_o or k.startswith("part ") { continue }
+        let free = q.def != none or prune(q.t!).k == KOpt
+        say(f"parameter {k} is new and {if free { "may be left out" } else { "must be sent" }}", not free)
+    }
+    let t = ChTypes(d.o.c, d.n.c, true)
+    let shape = (s: ChSide, w: Param?, fs: [Param]) => {
+        if w == none { return (fs, len(fs) > 0, "") }
+        let x = ch_type(s.c, ch_te(w!))
+        return (x.fields + fs, true, if x.k in ["struct", "partial struct"] { "" } else { x.k })
+    }
+    let fo, has_o, kind_o = shape(d.o, w_o, b_o)
+    let fn_, has_n, kind_n = shape(d.n, w_n, b_n)
+    let part = (s: ChSide, w: Param?) => w != none and ch_type(s.c, ch_te(w!)).k.startswith("partial")
+    if has_o and not has_n {
+        say("reads no body any more", false)
+    } elif has_n and not has_o {
+        let need = [f.name for f in fn_ if f.def == none and prune(f.t!).k != KOpt]
+        say(f"reads a body now" + if len(need) > 0 and not part(d.n, w_n) { f" ({", ".join(need)} must be sent)" } else { "" }, len(need) > 0 and not part(d.n, w_n))
+    } elif kind_o != "" or kind_n != "" {
+        if w_o != none and w_n != none { t.compare("body", ch_te(w_o!), ch_te(w_n!)) }
+    } else {
+        let po = part(d.o, w_o)
+        let pn = part(d.n, w_n)
+        t.fields("body", fo, fn_, po and pn, pn)
+        if po and not pn { say("body: every field that has no default must be sent now", true) }
+        if pn and not po { say("body: every field may be left out now", false) }
+    }
+    for x in t.out {
+        say(f"{x.0}: {x.1}", x.2)
+    }
+    let status = (r: RouteDecl) => if r.status != 0 {
+        r.status
+    } elif r.ret == none {
+        204
+    } else {
+        200
+    }
+    let oks = (s: ChSide, r: RouteDecl, w: ChWalk) => set([if x == 0 { status(r) } else { x } for x in w.out.oks.keys()])
+    let ok_o = oks(d.o, o, d.o.routes[ch_route_key(o)])
+    let ok_n = oks(d.n, n, d.n.routes[ch_route_key(n)])
+    if status(o) == status(n) and len(ok_o) > 0 and len(ok_n) > 0 {
+        for x in sorted(list(ok_o)) {
+            if x not in ok_n { say(f"no longer answers with status {x}", true) }
+        }
+        for x in sorted(list(ok_n)) {
+            if x not in ok_o { say(f"can answer with status {x} now", false) }
+        }
+    }
+    if status(o) != status(n) { say(f"status {status(o)} -> {status(n)}", true) }
+    if o.events != n.events {
+        say(if n.events { "answers with events now" } else { "no longer answers with events" }, true)
+    } elif o.ret != none and n.ret == none {
+        say(f"answers without a body now (it was {te_text(o.ret!)})", true)
+    } elif o.ret == none and n.ret != none {
+        say(f"answers with {te_text(n.ret!)} now", false)
+    } elif o.ret != none and n.ret != none {
+        let t = ChTypes(d.o.c, d.n.c, false)
+        t.compare("answer", o.ret!, n.ret!)
+        for x in t.out {
+            say(f"{x.0}: {x.1}", x.2)
+        }
+    }
+}
+
+# --- the stored data ---
+
+fn ch_tables(c: Checker) -> [StructDecl] {
+    return [s for s in c.prog.structs if s.table]
+}
+
+# ch_renamed gives the names in the old program to the tables and columns of the new one that say `was`.
+fn ch_renamed(o: Checker, n: Checker) -> {str: str} {
+    let had = {s.name: {f.name for f in s.fields} for s in ch_tables(o)}
+    let out: {str: str} = {}
+    for s in ch_tables(n) {
+        let t = if s.name not in had and s.was in had { s.was } else { s.name }
+        if t != s.name { out[s.name] = t }
+        if t not in had { continue }
+        for f in s.fields {
+            if f.name not in had[t] and f.was in had[t] { out[f"{t}.{f.name}"] = f.was }
+        }
+    }
+    return out
+}
+
+# ch_started reads what the runtime said when the new program opened data of the old one.
+fn ch_started(text: str) -> [Change] {
+    let out: [Change] = []
+    # past the plan it looked at the rows, which are only there so that each table has some
+    for x in ["the line can be read, but not as a row of its table", " breaks a rule of the table (", "    change or delete one of them, for example:", " leaves rows ", ", which a float cannot hold exactly"] {
+        if x in text { return out }
+    }
+    for l in text.split("\n") {
+        if l == "" or l.startswith("The program did not start") { continue }
+        let i = l.find("/tables.jsonl: ")
+        if i >= 0 and l[:1] != " " {
+            let t = l[i + 15:].replace("there are 2 stored rows", "there are stored rows").replace("2 stored rows", "stored rows")
+            let names = [x for i, x in enumerate(t.split("`")) if i % 2 == 1]
+            let i = t.find("column `")
+            let col = if i < 0 { "" } else { "." + t[i + 8:].split("`")[0] }
+            out.append(Change(if len(names) > 0 { names[0] + col } else { "" }, t.removesuffix("."), breaks=true))
+        } elif len(out) > 0 {
+            let x = out[len(out) - 1]
+            x.help += if x.help == "" { l } else { "\n" + l }
+        }
+    }
+    return out
+}
+
+# ch_deletes compares which rows are deleted; who may do it is a question of rights.
+fn ch_deletes(d: ChCompare, what: str, xs: [ChTouch], ys: [ChTouch], w: ChWalk) {
+    ch_forms.room = ch_room
+    let of = (ts: [ChTouch], to: {str: str}) => {
+        let out: {str: int} = {}
+        for t in ts {
+            if t.kind != "delete" { continue }
+            let f = ch_rename(t.when, to)
+            let atoms: {str} = set()
+            ch_atoms(f, atoms)
+            let own = ch_forms.change(f, {a: "" for a in atoms if ch_identity(a) or not ch_loose(a, d.tables).startswith(t.table + ".") and " " + t.table + "." not in ch_loose(a, d.tables)}, {})
+            out[t.table] = ch_or(out.get(t.table, ch_no), own)
+        }
+        return out
+    }
+    let a: {str} = set()
+    let b: {str} = set()
+    for t in xs {
+        if t.kind == "delete" { ch_atoms(t.when, a) }
+    }
+    for t in ys {
+        if t.kind == "delete" { ch_atoms(t.when, b) }
+    }
+    let to: {str: str} = {}
+    d.same_rows(a, b, to)
+    let was = of(xs, {})
+    for t, g in of(ys, to).items() {
+        let at = d.n.at([x.at for x in ys if x.kind == "delete" and x.table == t][0])
+        let f = was.get(t)
+        if f == none {
+            d.out.data.append(Change(what, f"deletes rows of {t}, which it did not", "", at))
+            continue
+        }
+        let more = ch_and(ch_forms.exact(g), ch_not(ch_forms.exact(f)))
+        if ch_forms.exact(more) == ch_no or ch_forms.room < 0 { continue }
+        if d.sure(f, g) {
+            let now, had = (ch_cut(w.text(g)), ch_cut(w.text(f)))
+            let row = (ts: [ChTouch]) => [x.show for x in ts if x.kind == "delete" and x.table == t][0]
+            d.out.data.append(Change(what, if g == ch_yes { f"deletes all rows of {t}; it was those with {had}" } elif now != had { f"deletes rows of {t} if {now}; it was if {had}" } else { f"deletes {row(ys)}; it was {row(xs)}" }, "", at))
+        } else {
+            d.count("deletes that are calculated in another way")
+        }
+    }
+}
+
+fn ch_data(d: ChCompare, started: [Change]) {
+    let out = d.out.data
+    out.extend(started)
+    let o = d.o.c
+    let n = d.n.c
+    let old = {s.name: s for s in ch_tables(o)}
+    for x in started {
+        let i = x.text.find("but the program declares it as ")
+        if i < 0 { continue }
+        let name = x.text.split("`")[3]
+        let new = [f for t in ch_tables(n) if t.name == x.what.split(".")[0] for f in t.fields if f.name == name]
+        let had = [f for t in ch_tables(o) if t.name == x.what.split(".")[0] for f in t.fields if f.name == name]
+        if len(new) == 0 or len(had) == 0 or new[0].te == none or had[0].te == none { continue }
+        if te_text(ch_te(new[0])) != te_text(ch_te(had[0])) { continue }
+        let t = ChTypes(o, n, true)
+        t.compare(name, ch_te(had[0]), ch_te(new[0]))
+        let what = ch_once([f"{y.0} {y.1}".replace("must be sent", "has no default").replace("is no longer read", "is gone").replace("may be left out", "has a default") for y in t.out if y.2])
+        if len(what) > 0 {
+            x.text = f"stored rows of `{x.what}` have `{name}` as {te_text(ch_te(had[0]))}, which has changed: {", ".join(what)}"
+        }
+    }
+    let taken: {str} = set()
+    for s in ch_tables(n) {
+        let was = old.get(d.o.renamed.get(s.name) ?? d.n.renamed.get(s.name) ?? s.name)
+        if was == none {
+            d.count("new tables")
+            continue
+        }
+        taken.add(was.name)
+        if was.name != s.name { d.count("renamed tables") }
+        let had = {f.name: f for f in was.fields}
+        for f in s.fields {
+            let g = had.get(d.n.renamed.get(f"{was.name}.{f.name}") ?? f.name)
+            if g == none {
+                d.count("new columns")
+                continue
+            }
+            if g.name != f.name { d.count("renamed columns") }
+            let what = f"{s.name}.{f.name}"
+            let op = d.o.at(g.pos)
+            let np = d.n.at(f.pos)
+            let t = ChTypes(o, n, true, true)
+            if g.te != none and f.te != none { t.compare(what, ch_te(g), ch_te(f)) }
+            for x in t.out {
+                out.append(Change(x.0, f"{x.1}: a stored value that breaks this stops the start", op, np))
+            }
+            if f.unique and not g.unique {
+                out.append(Change(what, "is `unique` now: two stored rows with the same value stop the start", op, np))
+            }
+            if f.ref != "" and g.ref == "" {
+                out.append(Change(what, f"refers to {f.ref} now: a stored number that is the `id` of no row of {f.ref} stops the start", op, np))
+            }
+            if f.cascade and not g.cascade {
+                out.append(Change(what, f"has `cascade` now: deleting a row of {f.ref} also deletes the rows of {s.name} that name it", op, np))
+            }
+            if g.cascade and not f.cascade and f.ref != "" {
+                d.out.interface.append(Change(what, f"has no `cascade` any more: a row of {f.ref} that rows of {s.name} name cannot be deleted (409)", op, np, true))
+            }
+        }
+        let sets = [sorted([d.n.renamed.get(f"{was.name}.{x.0}") ?? x.0 for x in u.cols]) for u in was.uniques]
+        for u in s.uniques {
+            let cols = sorted([d.n.renamed.get(f"{was.name}.{x.0}") ?? x.0 for x in u.cols])
+            if cols not in sets {
+                out.append(Change(s.name, f"`unique({", ".join([x.0 for x in u.cols])})` is new: two stored rows with the same values stop the start", "", d.n.at(u.pos)))
+            }
+        }
+    }
+    for q in n.prog.drops {
+        let was = old.get(d.n.renamed.get(q.table) ?? q.table)
+        if was == none { continue }
+        if q.col == "" and was.name not in taken {
+            out.append(Change(q.table, f"`drop {q.table}` deletes all stored rows at the first start", d.o.at(was.pos), d.n.at(q.pos)))
+        }
+        let col = [f for f in was.fields if f.name == q.col]
+        if q.col != "" and len(col) > 0 and not any([f.name == q.col for s in ch_tables(n) if s.name == q.table for f in s.fields]) {
+            out.append(Change(f"{q.table}.{q.col}", f"`drop {q.table}.{q.col}` deletes the stored values at the first start", d.o.at(col[0].pos), d.n.at(q.pos)))
+        }
+    }
+    let words = (m: MigrateDecl) => " ".join([t.text for t in lex(src_text(m.src), Pos(1, 1, 0)).toks][2:])  # without its name
+    let ran = {m.name: o.migrate_hashes.get(pos_key(m.pos)) ?? "" for m in o.prog.migrates}
+    for m in n.prog.migrates {
+        let hash = ran.get(m.name)
+        if hash == none {
+            let of = if m.row == none {
+                "once, with all tables"
+            } else {
+                f"for every stored row of {prune(m.row!.t!).sdecl!.name}"
+            }
+            let again = [q for q in o.prog.migrates if words(q) == words(m) and not any([q.name == x.name for x in n.prog.migrates])]
+            out.append(if len(again) == 0 { Change(f"migrate {json_text(m.name)}", f"runs at the first start, {of}", "", d.n.at(m.pos)) } else { Change(f"migrate {json_text(m.name)}", f"is {json_text(again[0].name)} under another name, so it runs again, {of}: over values that have been stored since it ran", d.o.at(again[0].pos), d.n.at(m.pos)) })
+        } elif hash != n.migrate_hashes.get(pos_key(m.pos)) ?? "" {
+            out.append(Change(f"migrate {json_text(m.name)}", "has changed, but has run already and will not run again: a change that is needed takes a new name", "", d.n.at(m.pos)))
+        }
+    }
+    if len(old) > 0 and len(ch_tables(n)) == 0 {
+        for t in old.values() {
+            out.append(Change(t.name, "is gone, as are all tables: the new program does not read the stored rows", d.o.at(t.pos), ""))
+        }
+    }
+    # rows that are deleted while the program runs
+    ch_deletes(d, "on its own", d.o.work, d.n.work, d.n.rest)
+    for k, w in d.n.routes.items() {
+        let v = d.o.routes.get(k)
+        if v == none or v.out.lost or w.out.lost { continue }
+        ch_deletes(d, f"{d.n.decls[k].method} {d.n.decls[k].path}", v.out.touches, w.out.touches, w)
+    }
+    let so = d.o.rest.out.serve
+    let sn = d.n.rest.out.serve
+    if len(old) > 0 and len(sn) > 0 and (so.get("data") ?? "") != (sn.get("data") ?? "") {
+        out.append(Change("serve", f"another data folder, {so.get("data") ?? "none"} -> {sn.get("data") ?? "none"}: the service starts without the rows of the old one"))
+    }
+}
+
+# --- all of it ---
+
+# ch_units are the declarations as text without comments and formatting, by kind and name.
+fn ch_units(s: ChSide) -> {str: str} {
+    let x = Context(s.c, s.files, [f.text.split("\n") for f in s.files])
+    for i in range(len(s.files)) {
+        x.collect(i)
+    }
+    let out: {str: str} = {}
+    for it in x.items {
+        let toks = [f"{t.text}" for t in lex(x.text_of_lines(it.file, it.line, it.end), Pos(1, 1, 0)).toks if t.kind != TNL and t.kind != TEOF]
+        let k = f"{it.kind} {it.name}"
+        out[k] = (out.get(k) ?? "") + " " + " ".join(toks)
+    }
+    return out
+}
+
+fn ch_other(d: ChCompare) {
+    let a = ch_units(d.o)
+    let b = ch_units(d.n)
+    let name = {"route": "routes", "fn": "functions", "test": "tests", "type": "types", "let": "variables", "table": "tables"}
+    for k, t in b.items() {
+        let kind = k.split(" ")[0]
+        let what = name.get(kind) ?? "other declarations"
+        if k not in a {
+            if kind not in ["route", "table"] { d.count("new " + what) }
+        } elif a[k] != t {
+            d.count("changed " + what)
+        }
+    }
+    for k in a.keys() {
+        let kind = k.split(" ")[0]
+        if k not in b and kind not in ["route", "table"] {
+            d.count(f"{name.get(kind) ?? "other declarations"} that are gone")
+        }
+    }
+}
+
+# ch_shown are the names of the fields in an answer.
+fn ch_shown(c: Checker, te: TypeExpr, out: {str}, seen: {str}) {
+    let t = ch_type(c, te)
+    if t.name != "" and t.k in ["struct", "enum"] {
+        if t.name in seen { return }
+        seen.add(t.name)
+    }
+    for x in t.of {
+        ch_shown(c, x, out, seen)
+    }
+    for f in t.fields + [f for v in t.variants for f in v.fields] {
+        out.add(f.name)
+        ch_shown(c, ch_te(f), out, seen)
+    }
+}
+
+# ch_leaks finds columns of the old program that no answer had and one has now.
+fn ch_leaks(d: ChCompare) {
+    let had: {str} = set()
+    for r in d.o.decls.values() {
+        if r.ret != none { ch_shown(d.o.c, r.ret!, had, set()) }
+    }
+    let columns: {str: str} = {}
+    for t in ch_tables(d.o.c) {
+        for f in t.fields {
+            if f.name != "id" and f.name not in had { columns.setdefault(f.name, t.name) }
+        }
+    }
+    for t in ch_tables(d.o.c) + ch_tables(d.n.c) {
+        for f in t.fields {
+            if (f.ref != "" or f.name.endswith("_id")) and f.name in columns {
+                columns.remove(f.name)
+            }  # it only says which row
+        }
+    }
+    let tables = {t.name for t in ch_tables(d.o.c)}
+    for key, r in d.n.decls.items() {
+        if r.ret == none { continue }
+        let now: {str} = set()
+        ch_shown(d.n.c, r.ret!, now, set())
+        for x in sorted_list(now) {
+            if x in columns {
+                # the walk may know which column it is: perhaps one of a new table
+                let told = [c.split(".")[0] for c in d.n.routes[key].out.told if c.endswith("." + x)]
+                if len(told) > 0 and not any([t in tables for t in told]) { continue }
+                d.out.rights.append(Change(f"{r.method} {r.path}", f"the answer has `{x}`: a column of {columns[x]} that no answer had", "", d.n.at(r.pos)))
+            }
+        }
+    }
+}
+
+fn ch_compare(o: ChSide, n: ChSide, started: [Change]) -> Changes {
+    let d = ChCompare(o, n, tables={t.name for t in ch_tables(o.c) + ch_tables(n.c)})
+    ch_data(d, started)
+    # what everybody may do with a table in the old program
+    let asked: {str: bool} = {}
+    let private: {str: bool} = {}  # the columns that a route only reads if it asks who it is
+    for w in o.routes.values() {
+        for t in w.out.touches {
+            let k = f"{t.kind} {t.table}"
+            asked[k] = (asked.get(k) ?? true) and len(ch_needs(w, ch_only(t.when))) > 0
+        }
+        for c in w.out.cols.keys() {
+            private[c] = (private.get(c) ?? true) and len(w.out.looks) > 0
+        }
+    }
+    for k, r in n.decls.items() {
+        let what = f"{r.method} {r.path}"
+        let w = n.routes[k]
+        if k in o.decls { continue }
+        let who = len(w.out.looks) > 0
+        d.out.interface.append(Change(what, if who { "is new, and asks who it is" } else { "is new, and open to everybody" }, "", n.at(r.pos)))
+        if not who {
+            let own = [c for c in w.out.cols.keys() if private.get(c) ?? false]
+            if len(own) > 0 {
+                d.out.rights.append(Change(what, f"is new, asks nobody who it is, and reads {", ".join(own)}: every old route that does so asks", "", n.at(r.pos)))
+                continue
+            }
+        }
+        let said: {str} = set()
+        for t in w.out.touches {
+            let q = f"{t.kind} {t.table}"
+            if q in said or not (asked.get(q) ?? false) { continue }
+            if len(ch_needs(w, ch_only(t.when))) == 0 {
+                said.add(q)
+                d.out.rights.append(Change(what, f"is new and {t.kind}s rows of {t.table} without asking who it is; every old route that does so asks", "", n.at(t.at)))
+            }
+        }
+    }
+    for k, r in o.decls.items() {
+        let what = f"{r.method} {r.path}"
+        if k not in n.decls {
+            d.out.interface.append(Change(what, "is gone", o.at(r.pos), "", true))
+            continue
+        }
+        d.rights(what, o.routes[k], n.routes[k])
+        ch_interface(d, what, r, n.decls[k])
+    }
+    ch_leaks(d)
+    # what the program reaches beyond its own data
+    let all = (s: ChSide, get: fn(ChRoute) -> {str: Pos}) => {
+        let out: {str: Pos} = {}
+        for w in list(s.routes.values()) + [s.rest] {
+            for x, p in get(w.out).items() {
+                out.setdefault(x, p)
+            }
+        }
+        return out
+    }
+    ch_files(d, all(o, r => r.files), all(n, r => r.files))
+    for kind, get in [("fetch", (r: ChRoute) => r.fetches), ("env", (r: ChRoute) => r.envs)] {
+        let had = all(o, get)
+        for x, p in all(n, get).items() {
+            if x in had { continue }
+            d.out.rights.append(Change(kind, {"fetch": f"asks {x}, which it did not", "env": f"reads the variable {x}, which it did not"}[kind], "", n.at(p)))
+        }
+        let now = all(n, get)
+        d.count({"fetch": "addresses that are no longer asked", "env": "environment variables that are no longer read"}[kind], len([x for x in had.keys() if x not in now]))
+    }
+    let local = ["\"127.0.0.1\"", "\"localhost\"", "\"::1\""]
+    let host = n.rest.out.serve.get("host") ?? local[0]
+    let had_host = o.rest.out.serve.get("host") ?? local[0]
+    if host != had_host and host not in local {
+        d.out.rights.append(Change("serve", f"listens on {host}, and did on {had_host}"))
+    }
+    for k, v in n.rest.out.serve.items() {
+        let was = o.rest.out.serve.get(k)
+        if k == "data" or was == v { continue }
+        let small = k == "max_body" and ch_num(v, 1e300) < ch_num(was ?? "1000000", 0.0)
+        d.out.interface.append(Change("serve", f"{k}: {was ?? "not given"} -> {v}", breaks=small or k in ["port", "host"]))
+    }
+    for k, v in o.rest.out.serve.items() {
+        if k != "data" and k not in n.rest.out.serve and len(n.rest.out.serve) > 0 {
+            d.out.interface.append(Change("serve", f"{k}: {v} -> not given", breaks=k in ["host", "max_body"]))
+        }
+    }
+    if any([w.out.lost for w in list(o.routes.values()) + list(n.routes.values())]) {
+        d.count("routes too large to follow whole")
+    }
+    ch_other(d)
+    return d.out
+}
+
+# ch_files compares the names of the files that a program uses: "reads .../notes/..."
+fn ch_files(d: ChCompare, old: {str: Pos}, new: {str: Pos}) {
+    let of = (xs: {str: Pos}) => {
+        let out: {str: [str]} = {}
+        for x in xs.keys() {
+            out.setdefault(x[x.find(" ") + 1:], []).append(x[:x.find(" ")])
+        }
+        return out
+    }
+    let was = of(old)
+    let now = of(new)
+    let known = (name: str) => name.strip("./") != ""  # else only a run knows any part of it
+    let gone = [k for k, v in was.items() if k not in now and known(k) and "reads" in v]
+    for k, v in now.items() {
+        let verbs = [x for x in v if x not in (was.get(k) ?? [])]
+        if len(verbs) == 0 or not known(k) and len(was) > 0 { continue }
+        if any([x not in was and x.startswith(k + "/") for x in now.keys()]) { continue }  # only its folder
+        d.out.rights.append(Change("files", f"{" and ".join(verbs)} {k}, which it did not", "", d.n.at(new[f"{verbs[0]} {k}"])))
+    }
+    let moved = any([k not in was for k in now.keys()])
+    for k in gone {
+        if any([x.startswith(k + "/") for x in gone]) { continue }
+        if moved and "writes" in was[k] {
+            d.out.data.append(Change("files", f"{k} is no longer read, and other files are: what is stored there stays there and is not found", d.o.at(old["reads " + k]), ""))
+        } else {
+            d.count("files that are no longer used")
+        }
+    }
+}
+
+# ch_group joins the routes for which the same is to be said.
+fn ch_group(xs: [Change]) -> [(str, Change)] {
+    let by: {str: [Change]} = {}
+    for x in xs {
+        by.setdefault(f"{x.text}\n{x.old}\n{x.new}\n{x.help}\n{x.breaks}", []).append(x)
+    }
+    let loose: {str: [Change]} = {}
+    for g in by.values() {
+        loose.setdefault(f"{g[0].text}\n{g[0].help}\n{g[0].breaks}", []).extend(g)
+    }
+    return [(", ".join([x.what for x in g[:4]]) + if len(g) > 4 { f" and {len(g) - 4} more" } else { "" }, g[0]) for g in loose.values()]
+}
+
+fn ch_place(x: Change) -> str {
+    let ps = (if x.old != "" { ["old " + x.old] } else { [] }) + if x.new != "" {
+        ["new " + x.new]
+    } else {
+        []
+    }
+    return if len(ps) == 0 { "" } else { f" ({", ".join(ps)})" }
+}
+
+fn ch_text(d: Changes) -> str {
+    let out: [str] = []
+    let part = (head: str, xs: [Change], mark: bool) => {
+        if len(xs) == 0 { return }
+        if len(out) > 0 { out.append("") }
+        out.append(head)
+        for what, x in ch_group(xs) {
+            out.append(f"  {if mark and x.breaks { "BREAKS " } else { "" }}{what}: {x.text}{ch_place(x)}")
+            if x.help != "" { out.extend(["    " + l for l in x.help.split("\n")]) }
+        }
+    }
+    let stops = len([x for x in d.data if x.breaks]) > 0
+    part("DATA" + if stops { ": the new program does not start on data of the old one" } else { "" }, d.data, false)
+    part("RIGHTS that are wider or different", d.rights, false)
+    let breaks = [x for x in d.interface if x.breaks]
+    part(f"INTERFACE: {if len(breaks) == 0 { "nothing here breaks a client" } else { f"{len(breaks)} of {len(d.interface)} can break a client" }}", breaks + [x for x in d.interface if not x.breaks], true)
+    if len(d.other) > 0 {
+        if len(out) > 0 { out.append("") }
+        out.append("Also, not looked into: " + ", ".join([f"{n} {if n == 1 { ch_one(k) } else { k }}" for k, n in d.other.items()]))
+    }
+    return if len(out) == 0 {
+        "No difference (formatting, comments, and the order and files of declarations do not count)."
+    } else {
+        "\n".join(out)
+    }
+}
+
+fn ch_one(k: str) -> str {
+    let out = k.replace("that are", "that is").replace("are no longer", "is no longer")
+    for a, b in {"routes": "route", "functions": "function", "tests": "test", "types": "type", "variables": "variable", "tables": "table", "columns": "column", "declarations": "declaration", "addresses": "address", "files": "file", "texts": "text", "refusals": "refusal", "lists": "list", "deletes": "delete"}.items() {
+        out = out.replace(a, b)
+    }
+    return out
+}
+
+# --- the command ---
+
+let changes_harness = """
+fn zx_rt_data_open(dir: str) {}
+
+fn zx_main() {
+    zx_rt_data_open(args()[0])
+}
+"""
+
+# build_start makes the program that opens a data folder as the program in `files` does at its start: the runtime
+# compares the stored tables with the declared ones. No code of the program itself runs.
+fn build_start(files: [Source], out: str) {
+    let rt_path = env("ZEPTO_RT") ?? "native/rt/rt_arm64.elf"
+    let rt = read_runtime(rt_path)
+    let res = compile_source(files + [Source("harness.zepto", changes_harness)], true, (name: str) => "", rt.syms, true, places=false)
+    if res.errors != "" {
+        eprint(res.errors, end="")
+        exit(2)
+    }
+    let m = res.m!
+    m.target = host_target()
+    let p = Patcher(m, len(files))
+    for f in m.funcs {
+        if p.of_harness(f) {
+            p.stub(f)
+        } elif f.name.startswith("migrate_") {
+            f.blocks = [IrBlock(0, [Ins("ret", a=-1)])]
+        }
+    }
+    m.main_fn = "f_zx_main"
+    m.init_fn = "test_noop_init"
+    write_executable(out, read_ir(ir_text(m, m.target)), rt, rt_path, "")
+}
+
+# ch_stored is everything that decides how a program reads its data.
+fn ch_stored(c: Checker) -> str {
+    let out: [str] = []
+    let types: [str] = []
+    for s in ch_tables(c) {
+        out.append(f"{s.name} was {s.was}: " + "; ".join([f"{f.name} {f.t!.str()} {f.unique} {f.was} {f.def != none}" for f in s.fields]))
+    }
+    for s in c.prog.structs {
+        if not s.table and s.pos.line > 0 {
+            types.append(f"{s.name}: " + "; ".join([f"{f.name} {f.t!.str()} {f.def != none}" for f in s.fields]))
+        }
+    }
+    for e in c.prog.enums {
+        types.append(f"{e.name}: " + "; ".join([f"{v.name} {", ".join([f"{f.name} {f.t!.str()}" for f in v.fields])}" for v in e.variants]))
+    }
+    return "\n".join(out + sorted(types) + [f"drop {d.table}.{d.col}" for d in c.prog.drops] + [f"migrate {m.name} {c.migrate_hashes.get(pos_key(m.pos)) ?? ""}" for m in c.prog.migrates])
+}
+
+fn ch_load(path: str, which: str, alone: bool) -> (Checker, [Source]) {
+    let files, dir = load_files(path)
+    let c, d = check_sources(files, dir, if dir or alone { (name: str) => "" } else { elsewhere(path) })
+    if c == none or len(d.list) > 0 {
+        eprint(f"zepto diff: the {which} program does not compile")
+        eprint(d.render(files), end="")
+        exit(2)
+    }
+    return (c!, files)
+}
+
+fn changes_command(a: [str]) -> int {
+    let as_json = "--json" in a
+    let alone = "--alone" in a  # for mcp.sh: files next to a program of one file are not read for hints
+    let xs = [x for x in a[1:] if x not in ["--json", "--alone"]]
+    if len(xs) != 4 or xs[0] not in ["plan", "show"] {
+        eprint("usage: zepto diff [--json] OLD NEW   what the two versions of a program tell: data that would be lost, wider rights, the interface")
+        return 2
+    }
+    let co, fo = ch_load(xs[1], "old", alone)
+    let cn, fn_ = ch_load(xs[2], "new", alone)
+    if xs[0] == "plan" {
+        let tables = ch_tables(co)
+        if len(tables) > 0 and len(ch_tables(cn)) > 0 and ch_stored(co) != ch_stored(cn) {
+            build_start(fo, xs[3] + "/old")
+            build_start(fn_, xs[3] + "/new")
+            write_file(xs[3] + "/rows", "".join(["[" + ", ".join([f"[{json_text(t.name)}, \{\"id\": {i}\}]" for t in tables]) + "]\n" for i in [1, 2]]))
+        }
+        return 0
+    }
+    let said = xs[3] + "/said"
+    let started = if file_exists(said) { ch_started(read_file(said)) } else { [] }
+    ch_forms.tables = {t.name for t in ch_tables(co)}
+    for new in ch_tables(cn) {
+        ch_forms.tables.add(new.name)
+    }
+    let d = ch_compare(ch_side(co, fo, {}), ch_side(cn, fn_, ch_renamed(co, cn)), started)
+    print(if as_json { to_json(d, indent=1) } else { ch_text(d) })
+    return if len(d.data) + len(d.rights) + len(d.interface) + len(d.other) > 0 { 1 } else { 0 }
+}

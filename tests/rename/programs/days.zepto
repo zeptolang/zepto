@@ -1,0 +1,20 @@
+# The hidden date code beside functions of the program's own with every kind of argument; hardly any built-in function is used.
+struct Day_note { words: str, count_of: int }
+fn one_text(words: str) -> int { return 7 }
+fn text_text(words: str) -> str { return "<" + words + ">" }
+fn list_no(items: [str]) -> int { return -1 }
+fn number_text(amount: int) -> str { return "n" }
+fn number_no(amount: int) -> int { return amount * 100 }
+fn two_numbers(left: int, right: int) -> int { return left - right }
+fn text_yes(words: str) -> bool { return false }
+fn nothing_no() -> int { return 5 }
+fn nothing_text() -> str { return "none" }
+fn day_of(words: str) -> Day_note { return Day_note(words, 3) }
+
+fn main() {
+    for words in ["2026-02-03", "2026-02-30", "2024-02-29", "2023-02-29", "2026-12-31", "2026-04-31", "20260203", "x", "", "2026-1-2", "0000-01-01"] {
+        let found = parse_date(words)
+        if found != none { print(words, found, found.year, found.month, found.day, found.str(), f"{found}") } else { print(words, "no") }
+    }
+    print(one_text("5"), text_text("5"), list_no(["a"]), number_text(5), number_no(5), two_numbers(5, 3), text_yes("5"), nothing_no(), nothing_text(), day_of("5"))
+}

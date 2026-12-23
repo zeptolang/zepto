@@ -4,7 +4,7 @@
 ARM64.ll is the runtime as one module, ARM64.module the symbols of its object file with their sizes, ARM64.image those of
 native/rt/rt_arm64.elf; the same for AMD64. OUT.ll has the functions that are the same text for both processors.
 
-It is read by zc (selfll/inline.zepto): blocks that start with `;;NAME USES...`, where USES are the blocks that this one
+It is read by zc (compiler/llvm/inline.zepto): blocks that start with `;;NAME USES...`, where USES are the blocks that this one
 needs. A function that programs can call is `available_externally`: LLVM inlines it or calls the one of the image. What
 such a function uses must be in the image too:
   - a function that other files can call, and data whose name stands once there and has the same size: by its name. A static
@@ -17,7 +17,7 @@ out, and a function that needs something newer is not offered.
 import hashlib, re, sys
 
 LIMIT = 25  # instructions: more made programs slower to compile and not faster to run (wt/handoff/build-time.md)
-LONGER = {"rt_alloc", "strSlice"}  # little is left of them with the constants that programs give them
+LONGER = {"rt_alloc", "strSlice", "strSlice_at", "strSub_at", "list_new_in", "map_new_at", "list_for"}  # little is left of them with the constants that programs give them
 CONSTANT = 256  # bytes of a constant that is copied
 INTRINSICS = re.compile(r"llvm\.(memcpy|memmove|memset|[su](add|sub|mul)\.with\.overflow|[su](min|max)|abs|ct[lt]z|ctpop|bswap|fsh[lr]|"
                         r"fabs|sqrt|floor|ceil|trunc|copysign|fma|minimum|maximum|expect)\.")
@@ -73,6 +73,21 @@ class Runtime:
         self.blocks = {}  # name: (text, uses)
         self.known = {}  # what a name becomes, or None
 
+    def memory(self, l):
+        """What the function of this line does with memory, `memory(...)` or nothing. Without it a loop loads everything again behind
+        every call that only reads. LLVM 18 does not know every kind: one that is touched less than the rest is left out, with
+        one that is touched more nothing is said."""
+        g = re.search(r"#\d+", l); m = g and re.search(r"\bmemory\(([^()]*)\)", self.groups[g.group(0)])
+        if not m: return ""
+        rank = {"none": 0, "read": 1, "write": 1, "readwrite": 2}
+        rest, kinds = "none", []
+        for x in m.group(1).split(", "):
+            if ": " not in x: rest = x; continue
+            kind, how = x.split(": ")
+            if kind in ("argmem", "inaccessiblemem"): kinds.append(x)
+            elif how != rest and rank[how] >= rank[rest]: return ""
+        return "memory(" + ", ".join(([rest] if rest != "none" or not kinds else []) + kinds) + ")"
+
     def group(self, m): return " ".join(a for a in re.sub(r'"[^"]*"(="[^"]*")?|\w+\([^()]*\)', " ", self.groups[m.group(0)]).split() if a in KEEP)
 
     def static(self, n): return re.match(r"define (dso_local )?internal ", self.funcs[n][0])
@@ -82,7 +97,8 @@ class Runtime:
         made by GCC, and there neither side may expect it of the other; for x86-64 the callee expects it."""
         h = plain(re.sub(r"#\d+", self.group, self.funcs[n][0]))
         at = h.index("@" + n + "(") + len(n) + 2; end = bracket(h, at)
-        return h[:h.index("@")].split()[-1], h[at:end], " ".join(a for a in h[end:].split() if a in KEEP)
+        attrs = [a for a in h[end:].split() if a in KEEP] + [self.memory(self.funcs[n][0])]
+        return h[:h.index("@")].split()[-1], h[at:end], " ".join(attrs).strip()
 
     def body(self, n):
         ls = []
@@ -92,7 +108,7 @@ class Runtime:
             l = re.sub(r"(, | )![\w.]+ ![\d{}]+", "", l)
             if prof and self.mds[prof.group(1)].startswith('!{!"branch_weights"'): l += ", !prof " + self.mds[prof.group(1)].replace('!"expected", ', "")
             l = plain(re.sub(r"#\d+", self.group, l)).rstrip()
-            # as the calls that selfll/llgen.zepto writes: one that fails says from which line it was made, and a function
+            # as the calls that compiler/llvm/llgen.zepto writes: one that fails says from which line it was made, and a function
             # of the runtime is not the one of the C library with the same name
             if m := re.search(r"\bcall [^@]*@(?!llvm\.)[\w.$]+\(", l):
                 at = bracket(l, m.end())
@@ -117,7 +133,7 @@ class Runtime:
         t = NAME.sub(lambda m: "@" + new[m.group(1)], t)
         kind = "internal" if self.static(n) else "available_externally hidden"
         if n in LONGER: attrs = attrs.replace("alwaysinline", "")  # LLVM sees what is left of it, and decides
-        # #0 is the group of the program's own functions in selfll/llgen.zepto: each keeps a frame record, also one that never
+        # #0 is the group of the program's own functions in compiler/llvm/llgen.zepto: each keeps a frame record, also one that never
         # returns, or the calls that led to an error could not be named
         self.add(name, f"define {kind} {result} @{name}({params} {attrs.replace('nounwind', '')}".rstrip() + " #0 {\n" + t)
         return name
@@ -158,7 +174,7 @@ class Runtime:
             if n not in self.image: return None
             d = plain(re.sub(r"#\d+", self.group, self.decls[n])); at = bracket(d, d.index("(") + 1)
             result = d[:d.index("@")].split()[-1]
-            self.add(n, f"declare hidden {result} {d[d.index('@'):at]} {' '.join(a for a in d[at:].split() if a in KEEP)}".rstrip())
+            self.add(n, f"declare hidden {result} {d[d.index('@'):at]} {' '.join(a for a in d[at:].split() if a in KEEP)} {self.memory(self.decls[n])}".rstrip())
             return n
         rest = re.sub(r"^((internal|private|common|hidden|dso_local|local_unnamed_addr|unnamed_addr) )*", "", self.globs[n])
         kind, rest = rest.split(" ", 1)

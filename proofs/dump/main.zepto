@@ -1,5 +1,5 @@
 # irdump IR OUT: what the back half of the compiler does to every function of a module, as text for the checker in Lean
-# (proofs/README.md). The code that runs is that of selfnative/, copied by proofs/dump/build.sh; nothing is written again here.
+# (proofs/README.md). The code that runs is that of compiler/native/, copied by proofs/dump/build.sh; nothing is written again here.
 # For every function: the instructions before optimize, those after it, the homes of the registers, and the machine code.
 
 let dump_code: [Code] = []  # what compile_arm64 worked with (build.sh adds the line that fills it)
@@ -34,10 +34,16 @@ fn dump_function(out: [str], f: Func, opt: bool) {
     out.append(f"place {dump_nums([b.id for b in old])}\n")  # where the blocks from before are now: optimize numbers them anew
     out.append("after\n")
     dump_blocks(out, f)
+    old = [b for b in f.blocks]
+    if opt { tidy(f) }
+    # a block that tidy dropped keeps a number that says nothing
+    out.append(f"place2 {dump_nums([if b.id < len(f.blocks) and f.blocks[b.id] == b { b.id } else { -1 } for b in old])}\n")
+    out.append("tidy\n")
+    dump_blocks(out, f)
     dump_code.clear()
     let done = compile_arm64(f)
     let c = dump_code[0]
-    out.append(f"home {dump_nums(c.home)}\nout {c.out}\nslots {c.nslots}\nsaved {dump_nums(c.saved)}\nat {dump_nums(c.block_at)}\n")
+    out.append(f"home {dump_nums(c.home)}\nout {c.out}\nslots {c.nslots}\nsaved {dump_nums(c.saved)}\nenter {c.enter}\nlow {c.low // 8}\nat {dump_nums(c.block_at)}\n")
     out.append(f"code {dump_nums(done.w)}\n")
     for r in done.rels {
         out.append(f"rel {r.at} {r.kind} {r.sym} {r.add}\n")

@@ -1,0 +1,93 @@
+# Sorts a list that is large for the limit (sorts.py says which), in main or in a route, and prints what one can see of the order.
+let cache: {int: str} = {}
+let base: [int] = []
+
+struct Rnd {
+    s: int
+
+    fn next(self) -> int {
+        self.s = (self.s * 1103515245 + 12345) % 2147483648
+        return self.s
+    }
+}
+
+fn floats(n: int, odd: bool) -> int {
+    let r = Rnd(99)
+    let xs: [float] = []
+    for i in range(n) {
+        let x = r.next()
+        xs.append(if odd and x % 1000 < 3 {
+            if x % 1000 == 0 {
+                -0.0
+            } else {
+                0.0
+            }
+        } else { float(x) / 7.0 - 1.0e8 })
+    }
+    xs.sort()
+    let h = 0
+    let last = xs[0]
+    for x in xs {
+        if x < last { return -1 }
+        last = x
+        h = (h * 31 + int(x) + (if x == 0.0 and str(x) == "-0.0" { 1 } else { 0 })) % 1000000007
+    }
+    return h
+}
+
+fn ints(n: int) -> int {
+    let r = Rnd(99)
+    let xs: [int] = []
+    for i in range(n) {
+        xs.append(r.next() * 977 - 1000000)
+    }
+    xs.sort(reverse=true)
+    let h = 0
+    let last = xs[0]
+    for x in xs {
+        if x > last { return -1 }
+        last = x
+        h = (h * 31 + x) % 1000000007
+    }
+    return h
+}
+
+fn sorted_as(kind: str, n: int) -> int {
+    return if kind == "ints" { ints(n) } else { floats(n, kind == "odd") }
+}
+
+route GET "/sort" (kind: str, n: int) -> int {
+    return sorted_as(kind, n)
+}
+
+route GET "/median" () -> int {
+    let ys = sorted(base)
+    return ys[len(ys) // 2]
+}
+
+# beside sorts in a service that has much in its globals, which no request holds.
+fn beside(times: int) {
+    for i in range(900000) {
+        cache[i] = f"value {i}"
+    }
+    let r = Rnd(99)
+    for i in range(1000000) {
+        base.append(r.next() * 977 - 1000000)
+    }
+    let last = ""
+    for i in range(times) {
+        last = call("GET", "/median").body
+    }
+    print(len(cache), last)
+}
+
+fn main() {
+    let a = args()
+    if a[0] == "beside" { return beside(int(a[1])) }
+    if a[0] == "main" {
+        print(sorted_as(a[1], int(a[2])))
+    } else {
+        let r = call("GET", f"/sort?kind={a[1]}&n={a[2]}")
+        print(r.status, r.body)
+    }
+}

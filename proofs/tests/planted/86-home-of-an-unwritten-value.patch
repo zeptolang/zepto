@@ -1,0 +1,14 @@
+The IR beside this patch is from before 23 Dec 2026: a match over all kinds still tested the last one, with a way for "none of them" on which the
+result is read and was never written. So its register is alive at the start, and a block before the frame may not put a value there.
+--- a/compiler/native/arm64.zepto
++++ b/compiler/native/arm64.zepto
+@@ -526,9 +526,6 @@
+         home[p] = r
+         here.append(p)
+     }
+-    for r in first {
+-        if home[r] == NOWHERE and c.home[r] in free[f.cls[r]] { free[f.cls[r]] = [m for m in free[f.cls[r]] if m != c.home[r]] }
+-    }
+     for id in parts {
+         for i in f.blocks[id].ins {
+             if i.dst < 0 { continue }

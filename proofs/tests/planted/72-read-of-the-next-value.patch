@@ -1,0 +1,11 @@
+--- a/compiler/native/tidy.zepto
++++ b/compiler/native/tidy.zepto
+@@ -461,7 +461,7 @@
+                 }
+             }
+             if i.c >= 0 and repl[i.c] >= 0 { i.c = repl[i.c] }
+-            if i.dst >= 0 { read[i.dst] = -1 }  # what is read further down is another value
++            if false { read[i.dst] = -1 }  # what is read further down is another value
+             if i.a >= 0 { read[i.a] = bi }
+             if i.b >= 0 { read[i.b] = bi }
+             if i.c >= 0 { read[i.c] = bi }

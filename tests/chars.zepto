@@ -1,0 +1,327 @@
+# A single character is kept as a number where it can be (compiler/ir/chars.zepto): every way to get one and to use one, with
+# characters of 1 to 4 bytes, broken UTF-8 and the empty text. The answers are those of whole texts.
+
+fn texts() -> [str] {
+    return ["", "a", "Zz 09_+-", "\t\n\r\x0b\x0c\x00\x7f", "héß ЖяЁ", "日本。 \u00a0x", "😀a\u{10ffff}", bytes([255, 65, 128, 194, 227, 129, 240, 159, 152]), "((a+b)*12)-x9", "?!\x7f@"]
+}
+
+fn show(s: str) -> str { return f"{s.bytes()}" }
+
+fn classes(s: str) {
+    let out: [str] = []
+    for c in s {
+        let k = ""
+        if c.isdigit() { k += "d" }
+        if c.isalpha() { k += "a" }
+        if c.isalnum() { k += "n" }
+        if c.isspace() { k += "s" }
+        if c.isupper() { k += "U" }
+        if c.islower() { k += "l" }
+        if c in "+-*/" { k += "+" }
+        if c not in "abcxyz" { k += "!" }
+        if c in "" { k += "E" }
+        if c in "é日😀x" { k += "w" }
+        if c in ["(", ")"] { k += "(" }
+        if c in ["0", "9", "x"] { k += "L" }
+        if c in {"a", "b"} { k += "S" }
+        if c in "?\x7f!" { k += "?" }
+        if c in ["?", "\x7f", "@"] { k += "Q" }
+        if "a" <= c <= "z" { k += "r" }
+        if c >= "0" and c <= "9" { k += "D" }
+        if "A" <= c and c < "[" { k += "R" }
+        if c > "é" { k += ">" }
+        if c == "é" or c == "日" or c == "😀" { k += "=" }
+        if c != "a" { k += "~" }
+        if "0" < c < "a" <= c { k += "never" }
+        out.append(k)
+    }
+    print(out)
+}
+
+fn numbers(s: str) {
+    let t = 0
+    for c in s {
+        t = t * 31 + ord(c) & 0xffffff
+        if c.isdigit() { t += int(c) }
+        t += len(c)
+    }
+    let u = [ord(c) for c in s if ord(c) < 128]
+    print(t, u, [ord(c) for c in s])
+}
+
+fn at_places(s: str) {
+    let i = 0
+    let n = 0
+    while i < len(s) {
+        let c = s[i]
+        if c == "(" or s[i] == ")" { n += 1 }
+        if s[i].isdigit() and s[-1] != "x" { n += int(s[i]) }
+        if s[i] in "+-" { n += 100 }
+        if s[i] in [" ", "_"] { n += 1000 }
+        if ord(s[i]) > 200 { n += 10000 }
+        if s[i] < "0" { n += 100000 }
+        if "a" <= s[i] <= "f" { n += 1000000 }
+        let d = c
+        if d == s[0] { n += 3 }
+        if i > 0 and s[i] == s[i - 1] { n += 7 }
+        if i > 0 and s[i] < s[i - 1] { n += 11 }
+        i += 1
+    }
+    print(n)
+}
+
+fn runs(s: str) -> [str] {
+    let out: [str] = []
+    let last = ""
+    let k = 0
+    for c in s {
+        if c == last {
+            k += 1
+        } else {
+            if last != "" { out.append(f"{last}{k}") }
+            last = c
+            k = 1
+        }
+    }
+    if last != "" { out.append(last + str(k)) }
+    return out
+}
+
+fn kinds(s: str) -> str {
+    let out = ""
+    for c in s {
+        out += match c {
+            "a" => "A"
+            "é" | "日" => "wide"
+            "" => "none"
+            "long" => "never"
+            "+" | "-" => "sign"
+            _ => "."
+        }
+        match c {
+            "(" => { out += "<" }
+            d if d == ")" => { out += ">" }
+            _ => {}
+        }
+    }
+    return out
+}
+
+fn quoted(s: str) -> str {
+    let quote = ""
+    let out = ""
+    for c in s {
+        if quote != "" {
+            if c == quote { quote = "" } else { out += c }
+        } elif c == "'" or c == "\"" {
+            quote = c
+        } elif c in quote {
+            out += "?"
+        } else {
+            out += "."
+        }
+        if quote in "'" { out += "|" }
+        if quote < "'" { out += "<" }
+        if quote.isdigit() or quote.isspace() { out += "never" }
+    }
+    return out + quote + "$"
+}
+
+fn moved(c: str, by: int) -> str {
+    if "a" <= c <= "z" { return chr((ord(c) - 97 + by) % 26 + 97) }
+    let r = chr(ord(c) + by)
+    if r == "b" or r in "éЖ" { return "[" + r + "]" }
+    return r
+}
+
+fn kept(s: str) {
+    let seen: {str: int} = {}
+    let first: str? = none
+    let fns: [fn() -> str] = []
+    for c in s {
+        seen[c] = seen.get(c, 0) + 1
+        if first == none { first = c }
+        let k = c
+        fns.append(() => k + "!")
+    }
+    let ks = [k for k in seen.keys()]
+    ks.sort()
+    print([show(k) for k in ks], [seen[k] for k in ks], first == none, [show(f()) for f in fns])
+    let w = {c for c in s if c != "a"}
+    print(len(w), "".join(sorted(list(w))) == "".join(sorted(list(set([c for c in s if c != "a"])))))
+}
+
+fn text_of(c: str) -> str { return c }
+
+fn mixed(s: str) {
+    let n = 0
+    let words = ["a", "é", "Z", "", "日", "aa"]
+    let c = "x"
+    for i in range(len(s)) {
+        for w in words {
+            if s[i] == w { n += 1 }
+            if w == s[i] { n += 1 }
+        }
+        c = s[i]
+        for w in words {
+            if c == w { n += 10 }
+            if w != c { n += 100 }
+            if c in w { n += 1000 }
+            if c < w { n += 10000 }
+        }
+    }
+    for q in s {
+        for w in words {
+            if q == w { n += 3 }
+            if q in w { n += 5 }
+            if q < w { n += 7 }
+        }
+        if text_of(q) != q { n += 1 << 40 }
+    }
+    print(n, show(c))
+}
+
+fn changed(s: str) -> int {
+    # the variable gets other values while a comparison runs
+    let c = s[0]
+    let n = 0
+    for i in range(1, len(s)) {
+        let old = c
+        if c == if i > 0 {
+            c = s[i]
+            c
+        } else { "" } { n += 1 }
+        if old < if i > 0 {
+            old = "a"
+            "b"
+        } else { "" } { n += 10 }
+        let three = [c, if i > 0 {
+            c = "z"
+            c
+        } else { "" }, c]
+        if three == [s[i], "z", "z"] { n += 100 }
+        c = s[i]
+    }
+    return n
+}
+
+fn failing(f: fn()) {
+    try { f() } catch e { print("error:", e) }
+}
+
+# A text beside a literal: only one of the same length is looked at.
+fn literals(s: str) -> str {
+    let k = ""
+    if s == "" { k += "0" }
+    if s == "a" { k += "1" }
+    if s == "0x" { k += "2" }
+    if "xyz" == s { k += "3" }
+    if s == "four" { k += "4" }
+    if s != "seven77" { k += "7" }
+    if s == "eight888" { k += "8" }
+    if s == "nine99999" { k += "9" }
+    if s == "é日" or s == "\xff\x80zzzz\xff\xff" { k += "w" }
+    if not (s == "zz" or s != "ab") and s != "" { k += "never" }
+    k += f"{[s == "", s != "", s == "a", s == "0x", s != "xyz", s == "four", s == "seven77", (s + "x") == "0x", s[:2] == "0x"]}"
+    return k + match s {
+        "" => " none"
+        "a" | "0x" => " short"
+        "xyz" | "\xff\x80zzzz\xff\xff" => " some"
+        "four" | "nine99999" => " long"
+        _ => " other"
+    }
+}
+
+fn main() {
+    whole("xéyab")
+    order()
+    for x in ["ab", "cd"] { if x == "cd" { x = "q"[0] }; print(x) }
+    for s in ["", "a", "0x", "xyz", "four", "seven77", "eight888", "nine99999", "é日", "\xff\x80zzzz\xff\xff", "b", "0y", "1x", "0X", "xy", "xzz", "xya", "foul", "gour", "seven78", "ieight88", "eight889", "\xff\x80zzzz\xff\x7f"] {
+        print(show(s), literals(s))
+    }
+    for s in texts() {
+        print("---", show(s))
+        classes(s)
+        numbers(s)
+        at_places(s)
+        print([show(r) for r in runs(s + s + "aab")])
+        print(kinds(s), show(quoted("'" + s + "'\"it's\" " + s)))
+        kept(s)
+        mixed(s)
+        if s != "" { print(changed(s)) }
+        for c in s {}
+        for _ in s { print("_", end="") }
+        print()
+    }
+    print([show(moved(c, 3)) for c in "azb!é~Ѓ"])
+    failing(() => {
+        let c = ""
+        if len(args()) == 0 { c = "abc"[args_len()] }
+        print(ord(c))
+    })
+    failing(() => {
+        let c = ""
+        if args_len() > 5 { c = "abc"[1] }
+        print(ord(c))
+    })
+    failing(() => {
+        let c = "xyz"[args_len()]
+        print(int(c))
+    })
+    failing(() => print("abc"[args_len() + 7] == "a"))
+    failing(() => print("abc"[args_len() + 7] in "abc"))
+    failing(() => print(ord("abc"[-9 - args_len()])))
+    failing(() => {
+        let c = chr(-1 - args_len())
+        print(c == "a")
+    })
+    failing(() => {
+        let c = chr(0x110000 + args_len())
+        print(c == "a")
+    })
+    let c = chr(8364 + args_len())
+    print(c == "€", c in "a€", ord(c), c, c < "z", c > "z")
+}
+
+fn whole(xs: str) {
+    let c = "a"
+    let d = "b"
+    for x in xs { c = x; c, d = d, c; print(c, d, c == "b", c < d, c >= d) }
+    let k = ""
+    for x in xs { k = x; k += "zz"; print(k) }
+    let w = ""
+    for x in xs {
+        w = x
+        print(match w { "a" if (if true { w = "z"; false } else { true }) => "1", "z" => "no", "b" | "a" => "yes", _ => "?" }, w)
+    }
+    for x in xs { w = x; print(w in ["", "a"], w in ["", "b"], w in "ab", w not in "") }
+    w = "x"
+    for x in xs { if x == "z" { w = x } }
+    print(w in ["", "a"], "" in ["", "a"], (if w == "x" { w = ""; w } else { w }) in ["", "q"])
+    let t = "a"
+    for x in xs { w = x; if t == (if true { t = "q"; w } else { w }) { print("held") }; print(t); t = "é" }
+}
+
+# The order of characters is that of their texts, also for the single bytes of a broken one.
+fn order() {
+    let all = "a\x7f\0é߿ࠀ日😀" + bytes([0xC3]) + "b" + bytes([0xE6]) + "c" + bytes([0xFF, 0x80, 0xF0])
+    let texts = list(all)
+    for i, x in enumerate(all) {
+        for j, y in enumerate(all) {
+            assert (x < y) == (texts[i] < texts[j]) and (x <= y) == (texts[i] <= texts[j]) and (x > y) == (texts[i] > texts[j])
+            assert (x == y) == (texts[i] == texts[j]) and (x < y < "z") == (texts[i] < texts[j] and texts[j] < "z")
+            assert (all[0] <= x < y) == (texts[0] <= texts[i] and texts[i] < texts[j])
+        }
+    }
+    let seen: {str: int} = {}
+    let last = ""
+    let ups = 0
+    for x in (all + "日本語の文章、これは試験です。") * 3000 {
+        seen[x] = seen.get(x, 0) + 1
+        if x > last { ups += 1 }
+        last = x
+    }
+    print(len(seen), ups, [seen[k] for k in sorted(seen.keys())][:5], last)
+}
+
+fn args_len() -> int { return len(args()) }

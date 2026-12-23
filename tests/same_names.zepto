@@ -1,0 +1,87 @@
+# Methods and variants whose names are the same once type and name are joined.
+struct A_b {
+    x: int
+
+    fn c(self) -> int {
+        return self.x
+    }
+
+    fn value(self) -> str {
+        return "A_b.value"
+    }
+}
+
+struct A {
+    x: int = 3
+
+    fn b(self) -> str {
+        return "A.b"
+    }
+
+    fn b_c(self) -> int {
+        return self.x + 1000
+    }
+
+    fn b_value(self) -> str {
+        return "A.b_value"
+    }
+
+    fn b_fails(self, xs: [int]) -> int {
+        return A_b(1).c() + E_f.g.fails(xs)
+    }
+}
+
+enum E_f {
+    e
+    g
+
+    fn h(self) -> str {
+        return "E_f.h"
+    }
+
+    fn fails(self, xs: [int]) -> int {
+        return xs[self.at()]
+    }
+
+    fn at(self) -> int {
+        return 7
+    }
+}
+
+enum E {
+    f_g
+    f_h(n: int)
+    f_e
+
+    fn f_h2(self) -> str {
+        return "E.f_h2"
+    }
+
+    fn f_at(self) -> int {
+        return 8
+    }
+}
+
+struct E_f_h2 { x: int }
+
+fn main() {
+    print(A_b(1).c(), A(2).b_c(), A().b(), A_b(1).value(), A().b_value())
+    print(E_f.e, E_f.g, E.f_g, E.f_e, E.f_h(5), E_f.g == E_f.g, E_f.g.h(), E.f_g.f_h2(), E.f_g.f_at())
+    for v in [E.f_g, E.f_h(6), E.f_e] {
+        print(match v {
+            f_g => "f_g"
+            f_h(n) => f"f_h {n}"
+            f_e => "f_e"
+        }, to_json(v))
+    }
+    for v in [E_f.e, E_f.g] {
+        print(match v {
+            e => "e"
+            g => "g"
+        }, to_json(v))
+    }
+    let back: [E] = parse_json(to_json([E.f_e, E.f_g, E.f_h(9)]))
+    let a: A = parse_json("{}")
+    print(back, a, E_f_h2(4))
+    A().b_fails([1, 2])
+}

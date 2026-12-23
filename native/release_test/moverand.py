@@ -36,7 +36,7 @@ class Gen:
         self.heavy = {k: r.random() < .3 for k in self.structs}  # a text in the struct
         self.fns = {}  # name: (parameters, result, body)
         self.sigs = {f'g{i}': ([r.choice(['L', 'L', 'S0']) for _ in range(r.randint(1, 3))], r.choice(['L', 'L', 'S0', ''])) for i in range(r.randint(2, 5))}
-        self.helped = r.choice([0, .3, .8])
+        self.helped, self.renewed = r.choice([0, .3, .8]), r.choice([0, 0, .3, .7])
         self.leaky = r.random() < .2  # fields are given away
         self.slips = r.choice([0, 1, 1, 1, 1, 2, 999])  # how often a list that was handed on is used again: mostly once, for more hide each other
         self.hot = None  # the list of the last slip: what follows changes it and looks at it
@@ -100,6 +100,10 @@ class Gen:
 
     def make(self, t, vs, deep):
         a = [self.value('L', vs, deep + 1) for _ in self.structs[t]]; fs = self.structs[t]
+        if self.r.random() < self.renewed:  # by one that takes something new instead of its first argument, sometimes
+            c = self.cond(vs); xs = self.r.choice([[], [], [5, 6]])
+            def make(e): v = [x[1](e) for x in a]; return S(t, dict(zip(fs, [self.new(xs)[1]] + v[1:] if c[1](e) else v)))
+            return f'or{t}{len(xs)}({", ".join(x[0] for x in a)}, {c[0]})', make
         by = f'new{t}' if self.r.random() < self.helped else t  # by a function that does nothing else: the parameters move on into the struct
         return f'{by}({", ".join(x[0] for x in a)})', lambda e: S(t, dict(zip(fs, [x[1](e) for x in a])))
 
@@ -267,6 +271,7 @@ class Gen:
         for k, xs in self.all.items(): self.out += [self.show(x) for x in xs]
         head = [f'struct {k} {{ ' + ', '.join([f'{f}: {self.type}' for f in fs] + (['note: str = "n"'] if self.heavy[k] else [])) + ' }' for k, fs in self.structs.items()]
         head += [f'fn new{k}({", ".join(f"{f}: {self.type}" for f in fs)}) -> {k} {{ return {k}({", ".join(fs)}) }}' for k, fs in self.structs.items()]
+        head += [f'fn or{k}{len(xs)}({", ".join(f"{f}: {self.type}" for f in fs)}, fresh: bool) -> {k} {{\n    if fresh {{ {fs[0]} = {self.new(xs)[0]} }}\n    return {k}({", ".join(fs)})\n}}' for k, fs in self.structs.items() for xs in ([], [5, 6])]
         head += [f'let all{k}: [{k}] = []' for k in self.structs] + ['let count = 0'] + self.text
         tail = [f'    for x in all{k} {{ print(x) }}' for k in self.structs]
         body = ['fn work() {', f'    let xs = {self.new([1, 2, 3])[0]}', '    let d = 3'] + self.main[0] + ['}', 'fn main() {', '    try { work() } catch _ {}'] + tail + ['}', '']

@@ -502,8 +502,11 @@ fn own_constant(s: OwnFn, r: int) -> bool {
 }
 
 # own_direct: a list or map that was made empty for this constructor, and that nobody has looked at since, is made in its place.
+# (A parameter has no instruction that makes it: `if fresh { m = {} }` before the constructor does not mean that m is always new.)
 fn own_direct(s: OwnFn, put: Ins) {
-    let p = s.head[own_root(s, put.args[1])]
+    let x = own_root(s, put.args[1])
+    if any([own_root(s, r) == x for r in s.f.params]) { return }
+    let p = s.head[x]
     let made: Ins? = none
     while p >= 0 {
         let i = s.ins[s.at[p]]

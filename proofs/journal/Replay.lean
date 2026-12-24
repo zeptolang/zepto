@@ -26,8 +26,8 @@ def File.text (f : File Nat) : String :=
   let b (x : Bool) := if x then "1" else "0"
   ";".intercalate [",".intercalate (cellsText f.cells), ",".intercalate (cellsText f.base), ",".intercalate (f.pend.map FOp.text), b f.lies, b f.safe]
 
-def J.text (j : J) : String :=
-  s!"{j.size} {j.seq} {j.done} {j.doneSize} {j.lostFrom} {j.lostTo} {if j.broken then 1 else 0} {j.losses}"
+def J.text (j : J Nat) : String :=
+  s!"{j.size} {j.seq} {j.done} {j.doneSize} {j.lostFrom} {j.lostTo} {if j.broken then 1 else 0} {j.losses} {j.kept.length} {if j.keptLost then 1 else 0}"
 
 def result (w : String) : Option Res :=
   if w.endsWith "+" then some .ok else if w.endsWith "-" then some (.no false) else if w.endsWith "/" then some (.no true) else none
@@ -71,10 +71,15 @@ def Run.step (fx : Fixes) (r : Run) (what : List String) (e : Array String) : Ex
   let go {α} (c : Code Nat α) (show' : α → String) := follow (e[1]! == "killed") show' c s.disk calls
   let h := s.mem.getD []
   let mut texts := r.texts
+  let mut inWrite := false -- killed in the middle of writing what is kept, where nothing else would have followed in `tx_commit`: that is this step and a kill
   let (a, ends) ← match what with
     | ["commit", t] =>
       texts := texts.insert (h ++ [t.toNat!]) e[6]!
-      pure (Act.commit t.toNat! rs, ← go (journalWrite fx s.j t.toNat!) (toString ·.2))
+      -- which way the C code went is seen from its calls: the theorems hold for each
+      let way : Way := if calls.any (fun c => (c.dropEnd 1).toString == s!"write {t}") then .direct else if calls.any (·.startsWith "write") then .flush else .keep
+      let ends ← go (journalWrite fx s.j t.toNat! way) (toString ·.2)
+      inWrite := e[1]! == "killed" && ends == "-2" && way == .flush && (calls.getLast?.getD "").endsWith "/"
+      pure (Act.commit t.toNat! way rs, if inWrite then "killed" else ends)
     | ["compact"] => pure (.compact rs, ← go (Journal.compact fx s.j h) fun j => if j.isSome then "ok" else "exit")
     | ["sync"] => pure (.sync rs, ← go (dataSync fx s.j) (toString ·.2))
     | ["read"] => pure (.read, "ok")
@@ -87,7 +92,7 @@ def Run.step (fx : Fixes) (r : Run) (what : List String) (e : Array String) : Ex
     | ["power", f, o] => pure (.power (f.toList.map fun c => if c == 'd' then .done else if c == 't' then .torn else .bad) o.toNat!, "ok")
     | _ => throw "no such step"
   same "end" ends e[1]!
-  let some s' := Journal.step fx s a | throw "the model does not accept the step"
+  let some s' := (Journal.step fx s a).bind (fun s => if inWrite then Journal.step fx s .kill else some s) | throw "the model does not accept the step"
   same "variables" (if s'.mem.isSome then s'.j.text else "-") e[2]!
   same "file" s'.disk.main.text e[3]!
   same "old files" (if s'.disk.old.isEmpty then "-" else " ".intercalate (s'.disk.old.map File.text)) e[4]!

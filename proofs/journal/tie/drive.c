@@ -24,10 +24,11 @@ void pack_new_process(void);
 static void pack_new_process(void) {}
 #endif
 #ifdef JPROC
-void jproc_new_process(void);
+void jproc_new_process(void), tie_kept(i64 *vars); // build.sh: the bytes and the lines that are kept, and whether they could not be written
 static void forget_folders(void) { folders = 0, nfolders = 0; }
 #else
 static void forget_folders(void) {}
+static void tie_kept(i64 *vars) { (void)vars; }
 static void jproc_new_process(void) {}
 #endif
 Str *showInt(i64 v);
@@ -147,7 +148,7 @@ static i64 write_new(i64 fd, const u8 *p, i64 n) {
     put(newer, fds[fd].pos, p, k), fds[fd].pos += k, newer->written = true;
     return k;
 }
-static i64 write_line(i64 fd, const u8 *p, i64 n) {
+static i64 write_line(i64 fd, const u8 *p, i64 n) { // one line or the rest of one
     if (!(part.left == n && part.p == p)) { // not the rest of a line
         char *no = strstr((char *)p, "\"no\": "), text[40];
         i64 t = no ? atoi(no + 6) : 0;
@@ -167,6 +168,21 @@ static i64 write_line(i64 fd, const u8 *p, i64 n) {
     if (chance(4 * deadly)) say("write %lld/", (long long)part.t), longjmp(server, KILLED);
     part.p = p + k, part.left = n - k;
     return k;
+}
+
+static struct { const u8 *p; i64 error; } owed; // some lines went, and the call that goes on from here fails
+static i64 write_lines(i64 fd, const u8 *p, i64 n) { // one call for all lines of a turn: it may end early, within a line or between two
+    for (i64 at = 0; at < n;) {
+        const u8 *q = p + at, *end = memchr(q, '\n', n - at);
+        if (owed.p == q) return owed.p = 0, owed.error;
+        if (at && chance(50)) return at;
+        i64 m = part.left && part.p == q ? part.left : end ? end + 1 - q : n - at, k = write_line(fd, q, m);
+        if (k <= 0 && at) return owed.p = q, owed.error = k, at;
+        if (k <= 0) return k;
+        at += k;
+        if (k < m) return at;
+    }
+    return n;
 }
 
 i64 sim_call(i64 n, i64 a, i64 b, i64 c, i64 d) {
@@ -208,7 +224,14 @@ i64 sim_call(i64 n, i64 a, i64 b, i64 c, i64 d) {
         if (k > 0) memcpy((u8 *)b, f->now + fds[a].pos, k), fds[a].pos += k;
         return k > 0 ? k : 0;
     }
-    case 64: return fds[a].f == newer ? write_new(a, (u8 *)b, c) : write_line(a, (u8 *)b, c);
+    case 64: return fds[a].f == newer ? write_new(a, (u8 *)b, c) : write_lines(a, (u8 *)b, c);
+    case 222: {                                                                                // mmap: the place for the lines of a turn
+        static u8 *place;
+        free(place), place = 0;
+        return chance(50) ? -12 : (i64)(place = malloc(b));
+    }
+    case 261: ((u64 *)d)[0] = chance(5) ? 0 : 1ull << 40; return 0;                            // prlimit64: ulimit -f
+    case 47: return chance(20) ? -4 : chance(10) ? -95 : fails(WRITE) ? -28 : 0;               // fallocate: room behind the end, which nobody sees
     case 46: {                                                                                 // ftruncate
         File *f = fds[a].f;
         i64 k = lines_to(f, b);
@@ -348,12 +371,16 @@ static char *tables(void) {
 // --- the server ---
 
 static i64 waiting[1000], nwaiting; // the numbers of the answers that have not left
+static bool in_turn; // of the loop: data_rest was called, and data_sync will be
 static char *before; // the tables when tx_commit was called
 static void step(int s, const char *f, ...) { va_list ap; va_start(ap, f), vsnprintf(what, sizeof what, f, ap), va_end(ap); step_ = s, calls[0] = 0; }
 static void done(const char *end, const char *answers, const char *tried) {
     printf("%s\t%s\t%s\t", what, calls, end);
-    i64 vars[] = {lines_to(file, journal.size), journal.seq, journal.done, lines_to(file, journal.done_size),
-                  journal.lost_from, journal.lost_to, journal.broken, journal.losses};
+    i64 kept[3] = {0}; // bytes, lines, whether writing them has failed
+    tie_kept(kept);
+    if (running && !in_turn && kept[0]) printf("%lld lines are kept outside of a turn\n", (long long)kept[1]);
+    i64 vars[] = {lines_to(file, journal.size - kept[0]) + kept[1], journal.seq, journal.done, lines_to(file, journal.done_size),
+                  journal.lost_from, journal.lost_to, journal.broken, journal.losses, kept[1], kept[2]};
     for (i64 i = 0; i < (running ? N(vars) : 0); i++) printf(i ? " %lld" : "%lld", (long long)vars[i]);
     if (!running) printf("-");
     printf("\t"), show_file(file), printf(nold ? "\t" : "\t-");
@@ -361,7 +388,7 @@ static void done(const char *end, const char *answers, const char *tried) {
     printf("\t%s\t%s\t%s\n", answers, tried, running ? tables() : "-");
 }
 static void over(void) { // the program has ended
-    running = locked = false, nwaiting = part.left = 0, memset(fds, 0, sizeof fds);
+    running = locked = in_turn = false, nwaiting = part.left = 0, owed.p = 0, memset(fds, 0, sizeof fds);
     if (newer) newer->written = false;
 }
 static bool ran(void (*f)(void)) { // or it was killed, or has ended itself
@@ -417,6 +444,7 @@ static void transaction(void) {
 static void sync_and_answer(void) {
     char answers[8000] = "", no[24];
     i64 r = data_sync();
+    in_turn = false;
     for (i64 i = 0; i < nwaiting; i++) {
         i64 w = waiting[i];
         sprintf(answers + strlen(answers), "%s%lld%c", i ? "," : "", (long long)w, r < 0 ? data_lost(w) ? '-' : '+' : w <= r ? '+' : '?');
@@ -435,10 +463,12 @@ static void run(i64 no) {
     file = files, newer = 0, nold = 0, over(), memset(line, 0, sizeof line), stormy = 0;
     file->there = file->lies = false, file->safe = true, file->start = file->len = file->blen = file->nops = 0;
     ordered = chance(700), calm = chance(300) ? 0 : 10, deadly = chance(300) ? 0 : 15, compacting = chance(300) ? 0 : 100;
+    i64 turns = chance(200) ? 0 : 900; // how often the loop begins a turn before something else happens
     new_program(), tables_opened(), printf("run %lld %d\t%s\n", (long long)no, ordered, tables());
     now_t = 0;
     for (i64 n = 8 + rnd(60); n > 0; n--) {
         weather();
+        if (running && !in_turn && chance(turns)) data_rest(), in_turn = true;
         i64 dice = n == 3 ? 60 : n == 2 ? 99 : rnd(100); // at the end: data_sync, a power loss, a start
         if (dice >= 96) {
             char fates[NOPS + 1];

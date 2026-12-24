@@ -22,13 +22,18 @@ if [ $# = 1 ]; then
     sed 's/ + 1000; }/ + tie_limit(); }/; s/^static bool mostly_history/i64 tie_limit(void);\n&/; s/o\.b\.n >= 1 << 20/o.b.n >= 200/' src/journal.c >today/journal.c &&
         rm src/journal.c
     [ "$(grep -c -e 'tie_limit(); }' -e 'o\.b\.n >= 200' today/journal.c)" = 2 ] || { echo "the two limits were not found in journal.c"; exit 1; }
+    if [ -f src/jproc.c ]; then # a turn writes 400 bytes at once, not 256 KB, so that what is kept is often too much
+        sed 's/^#define KEPT .*/#define KEPT 400/' src/jproc.c >src/jproc.new && mv src/jproc.new src/jproc.c
+        [ "$(grep -c '^#define KEPT 400$' src/jproc.c)" = 1 ] || { echo "KEPT was not found in jproc.c"; exit 1; }
+    fi
     cp today/journal.c fixed/journal.c && both=today
     if grep -q '^static bool repair' fixed/journal.c; then both=; rm -f drive-today; else patch -s fixed/journal.c "$here/journal-fix.patch" || exit 1; fi
     if [ -f src/pack.c ]; then
         more=', copy_cache = 0, ncopy_cache = capcopy_cache = 0, rule_cache = 0, nrule_cache = caprule_cache = 0, all_tables = 0'
         echo 'void pack_new_process(void) { memset(&links, 0, sizeof links), memset(&image, 0, sizeof image), memset(&jobs, 0, sizeof jobs); }' >>src/pack.c
     fi
-    [ ! -f src/jproc.c ] || echo 'void jproc_new_process(void) { memset(&P, 0, sizeof P), kept.n = kept.lost = 0, kept.on = false; }' >>src/jproc.c
+    [ ! -f src/jproc.c ] || echo 'void jproc_new_process(void) { memset(&P, 0, sizeof P), memset(&kept, 0, sizeof kept); }
+void tie_kept(i64 *v) { v[0] = kept.n, v[1] = 0, v[2] = kept.lost != 0; for (i64 i = 0; i < kept.n; i++) v[1] += kept.p[i] == 10; }' >>src/jproc.c
     echo "void tx_new_process(void) { memset(&tx, 0, sizeof tx), data_is_open = false$more; }" >>src/table.c
     for f in $rest; do echo "src/$f"; done | xargs -P 2 -I F $cc -c F.c -o F.o && { [ -z "$both" ] || drive today; } && drive fixed
 else

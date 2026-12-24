@@ -2206,13 +2206,20 @@ static __attribute__((noinline)) void jbuf_str_long(Buf *b, const u8 *sp, i64 sl
             i += 16;
             continue;
         }
-        i += v_at(m);
-        if (sp[i] >= 0x80 && !asked) {
-            asked = true, wide = utf8_all(sp + i, slen - i);
-            if (wide) continue;
+        i64 block = i;
+        for (m &= V_ONES; m; m &= m - 1) { // each place of this block
+            i64 at = block + v_at(m);
+            if (at < i) continue; // in the character before
+            if (sp[at] >= 0x80 && !asked) {
+                asked = true, wide = utf8_all(sp + at, slen - at);
+                if (wide) { // look at the block again, from here
+                    block = (i = at) - 16;
+                    break;
+                }
+            }
+            i = jbuf_look(b, sp, slen, at, &start, stored);
         }
-        do i = jbuf_look(b, sp, slen, i, &start, stored);
-        while (!wide && i < slen && sp[i] >= 0x80);
+        if (i < block + 16) i = block + 16;
     }
     while (wide && i < slen && (sp[i] & 0xC0) == 0x80) i++; // to the end of the character
     jbuf_str_short(b, sp, slen, start, i, stored);

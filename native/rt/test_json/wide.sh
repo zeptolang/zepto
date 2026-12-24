@@ -10,7 +10,7 @@ n=${1:-300000} seed=${2:-1}
 echo '#include <stdlib.h>' >"$t/rest.c"
 for f in badIndex bigAdd bigDiv bigLit bigMod bigOf cmpBig clock_before clock_told eqMap eqSet fail failc failf iadd idiv imod list_new_far map_has map_key map_new \
     map_next map_set map_val pw_keep_token pw_token rec_date rec_sha rec_text rec_time rec_token rt_begins rt_carry rt_clock_linux rt_extend \
-    rt_now rt_plenty rt_show_map rt_sprintf setFrom showBig showInt value_copy; do echo "void $f(void) { abort(); }"; done >>"$t/rest.c"
+    rt_now rt_plenty rt_show_map rt_sprintf setFrom showBig showInt text_own value_copy; do echo "void $f(void) { abort(); }"; done >>"$t/rest.c"
 for v in rec_on rec_run rt_os rt_stack_hi rt_stack_lo; do echo "long long $v;"; done >>"$t/rest.c"
 one() { # NAME CASES SEED FLAGS...
     name=$1 cases=$2 s=$3; shift 3

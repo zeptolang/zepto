@@ -227,6 +227,7 @@ fn compile_module(m: Module, stub: Code) -> MachProgram {
         }
         p.all.append(Placed(len(p.text), out.rels))
         p.text.extend(out.w)
+        f.blocks = []  # nobody needs them any more, and all functions together are most of the memory
     }
     line_table(m, lines)
     return p

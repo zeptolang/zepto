@@ -5,7 +5,9 @@
 // length, and of all others 56 bits of the hash. The codes stand in front of the entries, from there backwards: es[-1] is
 // the code of entry 0. So a text of up to 7 bytes is found, and any key is given a new place, without reading the keys.
 //
-// Up to 8 entries have no index: a word in the head has a tag of 7 bits for each of them, compared all at once.
+// Up to 8 entries have no index: a word in the head has a tag of 7 bits for each of them, compared all at once. So a small
+// map is a head of four words (map.h) and one block with its entries. One that never had more than one entry has it in the
+// head, without a code, and no block at all.
 // More have an index: an open table of 4-byte slots, at most half full. A slot is 0 (empty), 1 (removed), or has the number
 // of an entry and above it bits of the hash. The hash of a key names 8 slots, and nearly every entry is in one of them; else
 // it is in the next 8 (quadratic steps). A search compares 8 slots at once (NEON, SSE2): so there is no branch in it that the
@@ -15,6 +17,7 @@
 // nothing in a map.
 #include "desc.h"
 #include "escape.h"
+#include "map.h"
 #include "strings.h"
 #include "sys.h"
 #if defined(__aarch64__)
@@ -27,30 +30,25 @@
 
 Str *showInt(i64 v);
 
-typedef struct Map { // table.c, pack.c and parts.c read it as MapHead (store.h)
-    i64 count;       // entries that are not removed; compiled programs read it here
-    u32 n, cap;      // entries with the removed ones, and the room for them
-    u64 *es;         // the entries; their codes in front of them
-    u32 *idx;        // the slots, 0 if there are none
-    u64 *dead;       // a bit for every removed entry, or 0 while there are none between the others
-    Desc *kd;
-    u32 isize;       // slots: 0 without an index, else a power of 2
-    u8 how;          // how keys are hashed and compared
-    u8 pair;         // 1 if entries have values (decided by the first one)
-    u8 kkind, vkind; // SCAN or ATOMIC, for the lists that keys() and values() make
-    union {
-        u32 used;    // slots that are not empty
-        u64 tags;    // without an index: a byte for every entry (tag_of), 0 for a removed one or none
-    };
-} Map;
-// The same head is in store.h (MapHead) and in table.c (Map), and tools/harness/rt.zepto reads count and kd by their places (zx_keys).
-_Static_assert(__builtin_offsetof(Map, count) == 0 && __builtin_offsetof(Map, n) == 8 && __builtin_offsetof(Map, es) == 16 && __builtin_offsetof(Map, idx) == 24 && __builtin_offsetof(Map, dead) == 32
-               && __builtin_offsetof(Map, kd) == 40 && __builtin_offsetof(Map, isize) == 48 && __builtin_offsetof(Map, how) == 52 && __builtin_offsetof(Map, used) == 56 && sizeof(Map) == 64, "store.h, table.c, zx_keys");
+// Of a map with an index, a large one, the block of the entries holds more: two words in front of the first entry, so the codes
+// begin that much further down, and behind the last one a bit for every entry, set if it is removed.
+typedef struct Room {
+    u32 cap;  // room for so many entries
+    u32 end;  // so many places can be taken for sure before the entries or the index need more room (set_room)
+    u32 dead; // slots of the index whose entry was removed
+    u32 bits; // so many words behind the first entry are the bits of the removed ones
+} Room;
+enum { ROOM_WORDS = 2 };
+#define ROOM(es) ((Room *)((es) - ROOM_WORDS))
+#define BITS(es) ((es) + ROOM(es)->bits)
+#define CODE(es, i, large) (es)[-1 - ((large) ? ROOM_WORDS : 0) - (i64)(i)] // (signed: below es, not far above it)
 
 // how a map hashes and compares its keys: an int, bool or enum by its word, a str, a tuple of up to 7 such words and texts
-// (FIELDS and a bit for every field that is a text), and all others by their description. SHORT is a str of up to 7 bytes.
-enum { WORD, STR, OTHER, SHORT, FIELDS = 0x80 };
-enum { SMALL = 8 };    // so many entries have no index
+// (FIELDS and a bit for every field that is a text; PAIR for two words), and all others by their description. SHORT is a str of
+// up to 7 bytes.
+enum { WORD, STR, OTHER, SHORT, PAIR, FIELDS = 0x80 };
+enum { SMALL = 16 };   // so many entries have no index
+enum { SECOND = 4 };   // room for so many comes with the second one, if there is not one in the frame
 enum { GROUP_SZ = 8 }; // slots read at once
 #define INLINE static inline __attribute__((always_inline))
 #define NOINLINE static __attribute__((noinline))
@@ -77,8 +75,14 @@ INLINE u64 mum(u64 a, u64 b) {
     return (u64)r ^ (u64)(r >> 64);
 }
 
+INLINE const u64 *seeds(void) {
+    const u64 *s = seed;
+    __asm__("" : "+r"(s)); // its address once, both words with one instruction (on both processors, or release/rt_inline.py takes no map_find)
+    return s;
+}
 INLINE u64 hash_word(u64 x) {
-    u64 s0 = seed[0], s1 = seed[1];
+    const u64 *s = seeds();
+    u64 s0 = s[0], s1 = s[1];
     return mum(mum(x ^ s0, s1), s1); // (once is bad for keys in steps of 2^n)
 }
 
@@ -132,7 +136,8 @@ NOINLINE u64 hash_far(const u8 *p, i64 len) { // of more than 16 bytes
 }
 INLINE u64 hash_long(const u8 *p, i64 n) { // of 8 bytes and more
     if (UNLIKELY(n > 16)) return hash_far(p, n);
-    u64 s0 = seed[0], s1 = seed[1];
+    const u64 *s = seeds();
+    u64 s0 = s[0], s1 = s[1];
     return mum(mum(load8(p) ^ s1, load8(p + n - 8) ^ s0) ^ (u64)n, s1);
 }
 
@@ -144,12 +149,12 @@ INLINE u64 long_hash(u64 c) { return c >> 32 | c << 32; } // the byte 0xff is wh
 INLINE u64 code_hash(u64 c) { return is_long(c) ? long_hash(c) : hash_word(c); }
 
 // rt_hash is the same for values that are equal by rt_eq.
-static u64 nans; // a NaN is never found again, so each gets a place of its own instead of all the same
+static u64 nans; // a NaN is never found again, so each gets a place of its own instead of all the same: whoever adds a key counts on
 
 static u64 hash_value(Desc *d, u64 v) {
     switch (d->kind) {
     case K_FLOAT:
-        if (bits_float(v) != bits_float(v)) return hash_word(++nans);
+        if (bits_float(v) != bits_float(v)) return hash_word(nans);
         return hash_word(bits_float(v) == 0 ? 0 : v); // 0.0 and -0.0 are one key
     case K_STR: {
         Str *s = (Str *)v;
@@ -166,8 +171,16 @@ static u64 hash_value(Desc *d, u64 v) {
     }
     case K_ENUM:
         return hash_word(*enum_block(v)); // the number of the variant
+    case K_BIG: { // equal numbers have equal limbs (rt.h)
+        Big *b = (Big *)v;
+        return b->n ? hash_long((const u8 *)b->d, 8 * b->n) ^ (u64)(b->neg != 0) : hash_word(0);
     }
-    return hash_word(v);
+    case K_OPT: { // in a tuple of a table (index.c looks into the others itself)
+        i64 k = d->args[0]->kind;
+        return v ? hash_value(d->args[0], k == K_INT || k == K_FLOAT || k == K_BOOL || k == K_OPT ? *(u64 *)v : v) : hash_word(0);
+    }
+    }
+    return hash_word(v); // lists, maps, sets and structs have no hash of their own: the compiler lets nobody look for one
 }
 
 void hash_seed(void) { // before other processes are forked that look at the same tables
@@ -175,6 +188,7 @@ void hash_seed(void) { // before other processes are forked that look at the sam
 }
 
 u64 rt_hash(Desc *d, u64 v) {
+    nans++;
     if (!seed[1]) make_seed();
     return hash_value(d, v);
 }
@@ -191,9 +205,17 @@ INLINE u64 hash_fields(u64 *p, i64 n, int how) {
 NOINLINE u64 hash_tuple(u64 *p, i64 n, int how) { return hash_fields(p, n, how); }
 
 INLINE u64 hash_as(u64 c, int how) { return how == WORD || how == SHORT ? hash_word(c) : long_hash(c); }
-INLINE u64 code_other(Map *m, u64 k, int how) { // FIELDS or OTHER
-    i64 n = m->kd->n;
-    return long_code(how == OTHER ? hash_value(m->kd, k) : n == 2 ? hash_fields((u64 *)k, 2, how) : hash_tuple((u64 *)k, n, how));
+INLINE int fields_of(Map *m) { // `how` of a map whose keys are tuples of words and texts, but not of two words
+    int how = m->how;
+    if (how < FIELDS) __builtin_unreachable();
+    return how;
+}
+INLINE u64 code_pair(u64 k) { return long_code(hash_fields((u64 *)k, 2, FIELDS)); }
+INLINE u64 code_other(Map *m, u64 k, int how) { // FIELDS, PAIR or OTHER
+    if (how == PAIR) return code_pair(k);
+    Desc *d = map_kd(m);
+    i64 n = d->n;
+    return long_code(how == OTHER ? hash_value(d, k) : n == 2 ? hash_fields((u64 *)k, 2, how) : hash_tuple((u64 *)k, n, how));
 }
 INLINE u64 code_key(Map *m, u64 k, int how) { // a word is its own code
     return how == WORD ? k : how == STR ? code_str((Str *)k) : code_other(m, k, how);
@@ -236,49 +258,120 @@ static bool same_value(Desc *d, u64 a, u64 b) { // rt_eq, quicker for tuples
 
 // --- entries ---
 
-INLINE u64 *entry(Map *m, i64 i) { return m->es + (i << m->pair); }
+INLINE bool is_large(Map *m) { return m->rest & MAP_LARGE; }
+INLINE bool is_one(Map *m) { return m->rest & MAP_ONE; }
+INLINE bool is_far(Map *m) { return m->rest & MAP_FAR; }
+INLINE int pair_of(Map *m) { return m->more & MAP_PAIR; } // 1 if entries have values (decided by the first one)
+INLINE u64 *entry(Map *m, i64 i) { return map_entries(m) + (i << pair_of(m)); }
 INLINE bool coded(Map *m) { return m->how != WORD; }
-#define CODE(es, i) (es)[-1 - (i64)(i)] // (signed: below es, not far above it)
+INLINE u32 slots_of(Map *m) { return 1u << (m->rest >> 59); } // of a large map
+INLINE i64 cap_of(Map *m) { return is_large(m) ? ROOM(m->es)->cap : (i64)(m->rest >> 59); }
 
-// same_as says whether two keys are the same: how is WORD, FIELDS or OTHER.
+INLINE u64 *tags_at(Map *m, i64 i) { return (is_far(m) ? m->far : &m->tags) + (i >> 3); } // of a small map: the word with that of entry i
+
+// same_as says whether two keys are the same: how is WORD, FIELDS, PAIR or OTHER.
 INLINE bool same_as(Map *m, u64 a, u64 b, int how) {
     if (how == WORD) return a == b;
-    i64 n = m->kd->n;
-    if (how == OTHER) return same_value(m->kd, a, b); // a NaN equals nothing, as in Go
+    if (how == PAIR) return ((u64 *)a)[0] == ((u64 *)b)[0] && ((u64 *)a)[1] == ((u64 *)b)[1];
+    Desc *d = map_kd(m);
+    i64 n = d->n;
+    if (how == OTHER) return same_value(d, a, b); // a NaN equals nothing, as in Go
     return n == 2 ? same_fields((u64 *)a, (u64 *)b, 2, how) : same_tuple((u64 *)a, (u64 *)b, n, how);
 }
-// live returns the number of the first entry from i on that is not removed, or n or more at the end.
-static inline i64 live(Map *m, i64 i) {
-    if (!m->dead) return i;
-    while (i < m->n) {
-        u64 w = ~m->dead[i >> 6] >> (i & 63);
-        if (w) return i + __builtin_ctzll(w);
-        i = (i | 63) + 1;
+// live_from returns the number of the first entry from i on that is not removed, or the number of all or more at the end.
+INLINE i64 live_from(Map *m, i64 i) {
+    i64 n = map_places(m);
+    if (i >= n) return i;
+    u64 *w = is_large(m) ? BITS(m->es) : tags_at(m, 0), x;
+    if (is_large(m)) {
+        while (UNLIKELY(!(x = ~w[i >> 6] >> (i & 63))))
+            if ((i = (i | 63) + 1) >= n) return i;
+        return i + __builtin_ctzll(x);
     }
-    return i;
+    while (UNLIKELY(!(x = w[i >> 3] >> 8 * (i & 7))))
+        if ((i = (i | 7) + 1) >= n) return i;
+    return i + (__builtin_ctzll(x) >> 3);
 }
-#define EACH(m, i) for (i64 i = live(m, 0); i < (m)->n; i = live(m, i + 1))
+NOINLINE i64 live_after(Map *m, i64 i) { return live_from(m, i); }
+INLINE i64 live(Map *m, i64 i) { return LIKELY(!m->gone) ? i : live_after(m, i); }
+#define EACH(m, i) for (i64 i = live(m, 0), places_ = map_places(m); i < places_; i = live(m, i + 1))
+bool map_is_gone(Map *m, i64 i) { return m->gone && live_after(m, i) != i; }
 
-INLINE i64 room_bytes(Map *m, i64 cap) { return (cap * 8 << m->pair) + (coded(m) ? cap * 8 : 0); }
-static u64 *new_entries(Map *m, i64 cap) {
-    u64 *b = rt_alloc(room_bytes(m, cap), m->kkind && (!m->pair || m->vkind));
-    return coded(m) ? b + cap : b;
+// --- the block of the entries ---
+
+INLINE i64 words_of(Map *m) { return 1 + pair_of(m) + coded(m); } // of an entry with its code
+INLINE i64 block_bytes(Map *m, i64 cap, bool large) { return 8 * (cap * words_of(m) + (large ? ROOM_WORDS + (cap + 63) / 64 : cap > 8 ? 2 : 0)); }
+INLINE u64 *block_of(Map *m) { return m->es - (is_large(m) ? ROOM_WORDS : 0) - (coded(m) ? cap_of(m) : 0); }
+static u64 *new_entries(Map *m, i64 cap, bool large) {
+    u64 *b = rt_alloc(block_bytes(m, cap, large), map_kkind(m) && (!pair_of(m) || map_vkind(m)));
+    if (coded(m)) b += cap;
+    if (!large) return b;
+    ((Room *)b)->cap = (u32)cap, ((Room *)b)->bits = (u32)(cap << pair_of(m));
+    return b + ROOM_WORDS;
 }
-static void copy_entries(Map *m, u64 *to, u64 *from, i64 n) {
-    memcpy(to, from, n * 8 << m->pair);
-    if (coded(m)) memcpy(to - n, from - n, n * 8);
+// set_room says when a large map needs more room: when its entries have none, when half of the slots are not empty (or would not be
+// enough for the places). A slot that is used again leaves more room than this says, so make_room calls it once more.
+static void set_room(Map *m, u32 dead) {
+    Room *r = ROOM(m->es);
+    i64 half = slots_of(m) / 2, end = map_places(m) + half - m->count - dead;
+    if (end > half) end = half;
+    r->dead = dead, r->end = end < r->cap ? (u32)end : r->cap;
+}
+static void free_entries(Map *m) { rt_free(block_of(m), block_bytes(m, cap_of(m), is_large(m))); }
+// The room of a large map is that of 16, 32, 64 ... entries, and of as many more as the block of the heap for them has anyway.
+static i64 large_room(Map *m, i64 least) {
+    i64 want = 2 * SMALL;
+    while (want < least) want *= 2;
+    return ((i64)rt_gives(block_bytes(m, want, true)) / 8 - ROOM_WORDS) * 64 / (64 * words_of(m) + 1);
+}
+INLINE void set_more(Map *m, u64 form, u64 n) { m->rest = (m->rest & ~(31ull << 59 | MAP_LARGE | MAP_ONE | MAP_FAR)) | n << 59 | form; } // n: see `more`
+INLINE void set_small(Map *m, u64 *es, i64 cap, u64 tags0, u64 tags1) { // these entries, and their tags
+    m->es = es;
+    if (cap <= 8) set_more(m, 0, (u64)cap), m->tags = tags0;
+    else set_more(m, MAP_FAR, (u64)cap), m->far = es + (cap << pair_of(m)), m->far[0] = tags0, m->far[1] = tags1;
+}
+INLINE void set_one(Map *m, u64 *e) { // gives a map without entries this one
+    m->one[0] = e[0];
+    if (pair_of(m)) m->one[1] = e[1];
+    set_more(m, MAP_ONE, 1), m->count = 1;
+}
+
+// copy_entries copies those that are there, or their places too if they are kept, and says how many places that makes.
+static i64 copy_entries(Map *m, u64 *to, bool large, bool places) {
+    u64 *es = map_entries(m);
+    int pair = pair_of(m);
+    if (is_one(m)) {
+        memcpy(to, es, 8 << pair);
+        if (coded(m)) CODE(to, 0, large) = code_key(m, es[0], m->how);
+        return 1;
+    }
+    bool from = is_large(m);
+    if (!m->gone || places) {
+        i64 n = map_places(m);
+        memcpy(to, es, n * 8 << pair);
+        if (coded(m)) memcpy(&CODE(to, n - 1, large), &CODE(es, n - 1, from), n * 8);
+        return n;
+    }
+    i64 n = 0;
+    EACH(m, i) {
+        to[n << pair] = es[i << pair];
+        if (pair) to[2 * n + 1] = es[2 * i + 1];
+        if (coded(m)) CODE(to, n, large) = CODE(es, i, from);
+        n++;
+    }
+    return n;
 }
 
 INLINE bool is_word(i64 k) { return k == K_INT || k == K_BOOL || k == K_ENUM; } // (an enum key is one object per variant)
 
-__attribute__((noinline)) int how_of_tuple(Desc *d) { // map_new calls it: not static
+static int how_of_tuple(Desc *d) {
     int how = FIELDS;
     for (i64 i = 0; i < d->n; i++) {
         i64 k = d->args[i]->kind;
         if (i == 7 || (k != K_STR && !is_word(k))) return OTHER;
         how |= (k == K_STR) << i;
     }
-    return how;
+    return d->n == 2 && how == FIELDS ? PAIR : how;
 }
 
 INLINE int how_of(Desc *d) {
@@ -286,13 +379,15 @@ INLINE int how_of(Desc *d) {
     return k == K_STR ? STR : is_word(k) ? WORD : k == K_TUPLE ? how_of_tuple(d) : OTHER;
 }
 
-Map *map_new(Desc *kd, i64 kkind, i64 vkind) {
-    if (UNLIKELY(!seed[1])) make_seed();
+// An empty map. What a program says of its keys and values is known when it is compiled: `bits` are the upper 16 bits of `rest`
+// (compiler/ir/obj.zepto: map_bits). The random numbers come with the first entry (add_growing).
+Map *map_empty(Desc *kd, u64 bits) {
     Map *m = rt_alloc(sizeof(Map), SCAN);
-    m->kd = kd, m->kkind = (u8)kkind, m->vkind = (u8)vkind;
-    m->how = (u8)how_of(kd);
+    m->rest = (u64)kd | bits;
     return m;
 }
+u64 map_bits(Desc *kd, i64 kkind, i64 vkind) { return (u64)how_of(kd) << 48 | (u64)kkind << 57 | (u64)vkind << 58; }
+Map *map_new(Desc *kd, i64 kkind, i64 vkind) { return map_empty(kd, map_bits(kd, kkind, vkind)); }
 
 // --- a few entries ---
 
@@ -307,7 +402,6 @@ INLINE u32 slot_tag(u64 h) { return (u32)((h | 1ull << 63) >> 32); } // the bits
 
 #if defined(__aarch64__)
 #define GRP_SHIFT 3
-#define GRP_LANE_MASK 0xffull
 typedef struct { uint32x4_t v0, v1; } Grp;
 INLINE Grp grp_load(const u32 *p) { Grp g = {vld1q_u32(p), vld1q_u32(p + 4)}; return g; }
 INLINE u64 grp_pack(uint32x4_t m0, uint32x4_t m1) {
@@ -323,9 +417,18 @@ INLINE u64 grp_avail(Grp g) {
     int32x4_t z = vdupq_n_s32(0);
     return grp_pack(vcgeq_s32(vreinterpretq_s32_u32(g.v0), z), vcgeq_s32(vreinterpretq_s32_u32(g.v1), z));
 }
+#define TAG_SHIFT 2
+#define TAG_LANE 0xfull
+INLINE u64 tags_match(const u64 *p, u8 tag) { // 16 tags at once
+    return vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(vceqq_u8(vld1q_u8((const u8 *)p), vdupq_n_u8(tag))), 4)), 0);
+}
 #elif defined(__x86_64__)
+#define TAG_SHIFT 0
+#define TAG_LANE 1ull
+INLINE u64 tags_match(const u64 *p, u8 tag) {
+    return (u32)_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_loadu_si128((const __m128i *)p), _mm_set1_epi8((char)tag)));
+}
 #define GRP_SHIFT 0
-#define GRP_LANE_MASK 1ull
 typedef struct { __m128i v0, v1; } Grp;
 INLINE Grp grp_load(const u32 *p) {
     Grp g = {_mm_loadu_si128((const __m128i *)p), _mm_loadu_si128((const __m128i *)(p + 4))};
@@ -355,37 +458,47 @@ INLINE u64 *value(Map *m, i64 i, int pair) { return m->es + (i << pair) + pair; 
 
 // same_entry compares k, whose code is c, with entry i, whose tag or slot has the same bits of the hash. They say nearly as much
 // as a code that is one, so the code is only read if it is all there is to compare.
-INLINE bool same_entry(Map *m, u64 *es, i64 i, int pair, u64 k, u64 c, int how) {
-    if (how == SHORT) return CODE(es, i) == c;
+INLINE bool same_entry(Map *m, u64 *es, i64 i, int pair, u64 k, u64 c, int how, bool large) {
+    if (how == SHORT) return CODE(es, i, large) == c;
     if (how == STR) return same_long((Str *)es[i << pair], (Str *)k);
     return same_as(m, es[i << pair], k, how);
 }
 
 // how is SHORT or STR for a text from here on, never STR for a short one.
 INLINE u64 *scan(Map *m, u64 k, u64 c, int how, int pair) { // of a map without an index
-    u64 *es = m->es, x = m->tags ^ BYTES * tag_of(c); // a byte of 0 where the tag is the same
+    u64 *es = m->es;
+    if (is_far(m)) {
+        for (u64 hit = tags_match(m->far, (u8)tag_of(c)); hit;) {
+            i64 i = __builtin_ctzll(hit) >> TAG_SHIFT;
+            if (LIKELY(same_entry(m, es, i, pair, k, c, how, false))) return value(m, i, pair);
+            hit &= ~(TAG_LANE << (i << TAG_SHIFT));
+        }
+        return 0;
+    }
+    u64 x = m->tags ^ BYTES * tag_of(c); // a byte of 0 where the tag is the same
     for (u64 hit = (x - BYTES) & ~x & BYTES << 7; hit; hit &= hit - 1) { // (or of 1, above such a one)
         i64 i = __builtin_ctzll(hit) >> 3;
-        if (LIKELY(same_entry(m, es, i, pair, k, c, how))) return value(m, i, pair);
+        if (LIKELY(same_entry(m, es, i, pair, k, c, how, false))) return value(m, i, pair);
     }
     return 0;
 }
 
 // Of one with an index. If slot is not 0, *slot becomes the number of the slot of the entry found.
 INLINE u64 *search_slot(Map *m, u64 k, u64 c, u64 h, int how, int pair, u64 *slot) {
-    u32 *idx = m->idx, isize = m->isize, mask = isize - 1, tag = slot_tag(h) & ~mask;
-    u64 *es = m->es, gmask = (u64)mask & ~(u64)(GROUP_SZ - 1);
+    u32 *idx = m->idx, isize = slots_of(m), mask = isize - 1, tag = slot_tag(h) & ~mask;
+    u64 *es = m->es, gmask = isize - GROUP_SZ;
     for (u64 g = h & gmask, step = 0;; step += GROUP_SZ, g = (g + step) & gmask) {
         Grp grp = grp_load(idx + g);
         u64 hit = grp_match(grp, tag, isize);
         while (hit) {
             u64 j = (u64)__builtin_ctzll(hit) >> GRP_SHIFT;
             u32 x = idx[g + j] ^ tag;
-            if (LIKELY(same_entry(m, es, x, pair, k, c, how))) {
+            if (LIKELY(same_entry(m, es, x, pair, k, c, how, true))) {
                 if (slot) *slot = g + j;
                 return value(m, x, pair);
             }
-            hit &= ~(GRP_LANE_MASK << (j << GRP_SHIFT));
+            u64 low = hit & -hit; // the slot is done
+            hit -= (low << (1 << GRP_SHIFT)) - low;
         }
         if (LIKELY(grp_has_empty(grp))) return 0;
     }
@@ -393,38 +506,57 @@ INLINE u64 *search_slot(Map *m, u64 k, u64 c, u64 h, int how, int pair, u64 *slo
 
 INLINE u64 *search(Map *m, u64 k, u64 c, u64 h, int how, int pair) { return search_slot(m, k, c, h, how, pair, 0); }
 
+// Of one with its entry in the head.
+INLINE u64 *look(Map *m, u64 k, u64 c, int how, int pair) {
+    if (!m->count) return 0;
+    u64 is = m->one[0];
+    Str *a = (Str *)is, *b = (Str *)k;
+    bool same = how == SHORT ? a->len == b->len && short_code(a->p, a->len) == c : how == STR ? same_long(a, b) : same_as(m, is, k, how);
+    return same ? &m->one[pair] : 0;
+}
 INLINE u64 *find_slot(Map *m, u64 k, u64 c, int how, int pair, u64 *slot) {
-    return m->isize ? search_slot(m, k, c, hash_as(c, how), how, pair, slot) : scan(m, k, c, how, pair);
+    if (is_large(m)) return search_slot(m, k, c, hash_as(c, how), how, pair, slot);
+    return is_one(m) ? look(m, k, c, how, pair) : scan(m, k, c, how, pair);
 }
 INLINE u64 *find_as(Map *m, u64 k, u64 c, int how, int pair) { return find_slot(m, k, c, how, pair, 0); }
 
 NOINLINE u64 *find_far(Map *m, u64 k) { // a text of more than 16 bytes
     u64 c = long_code(hash_far(((Str *)k)->p, ((Str *)k)->len));
-    return find_as(m, k, c, STR, m->pair);
+    return find_as(m, k, c, STR, pair_of(m));
 }
 
-INLINE u64 *find_str(Map *m, u64 k, int pair) {
+INLINE u64 *find_text(Map *m, u64 k, int pair, bool large) {
     Str *s = (Str *)k;
     i64 n = s->len;
     if (LIKELY(n < 8)) {
         u64 c = short_code(s->p, n);
-        return find_as(m, k, c, SHORT, pair);
+        return large ? search(m, k, c, hash_as(c, SHORT), SHORT, pair) : scan(m, k, c, SHORT, pair);
     }
     if (UNLIKELY(n > 16)) return find_far(m, k);
     u64 c = long_code(hash_long(s->p, n));
-    return find_as(m, k, c, STR, pair);
+    return large ? search(m, k, c, hash_as(c, STR), STR, pair) : scan(m, k, c, STR, pair);
+}
+INLINE u64 *find_str(Map *m, u64 k, int pair) { // which form the map has comes first, for shorter ways
+    if (is_large(m)) return find_text(m, k, pair, true);
+    if (is_one(m)) return m->count && same_str((Str *)m->one[0], (Str *)k) ? &m->one[pair] : 0; // without a code: often it is the same text
+    return find_text(m, k, pair, false);
 }
 
 // Those that programs and the functions below call: for a map, for a set, and for the other keys of both.
 #define FINDER __attribute__((noinline)) u64 *
+#define READS __attribute__((pure)) // it only reads, and never fails: the compiler does not see that (load_over, rt_eq), and that of a program (--release) can use it
 FINDER map_find_word(Map *m, u64 k) { return find_as(m, k, k, WORD, 1); }
-FINDER map_find_str(Map *m, u64 k) { return find_str(m, k, 1); }
+READS FINDER map_find_str(Map *m, u64 k) { return find_str(m, k, 1); }
 FINDER set_find_word(Map *m, u64 k) { return find_as(m, k, k, WORD, 0); }
-FINDER set_find_str(Map *m, u64 k) { return find_str(m, k, 0); }
-FINDER map_find_other(Map *m, u64 k) {
-    int how = m->how;
-    u64 c = code_other(m, k, how);
-    return find_as(m, k, c, how, m->pair);
+READS FINDER set_find_str(Map *m, u64 k) { return find_str(m, k, 0); }
+FINDER map_find_pair(Map *m, u64 k) { return find_as(m, k, code_pair(k), PAIR, pair_of(m)); }
+static READS FINDER find_fields(Map *m, u64 k) {
+    int how = fields_of(m);
+    return find_as(m, k, code_other(m, k, how), how, pair_of(m));
+}
+static READS FINDER find_value(Map *m, u64 k) { return find_as(m, k, code_other(m, k, OTHER), OTHER, pair_of(m)); }
+READS FINDER map_find_other(Map *m, u64 k) { // (one case for all of them where map_find is in line in programs)
+    return m->how == PAIR ? map_find_pair(m, k) : m->how == OTHER ? find_value(m, k) : find_fields(m, k);
 }
 
 u64 *map_find(Map *m, u64 k) { // of a map
@@ -436,7 +568,7 @@ INLINE u64 *set_find(Map *m, u64 k) {
     return LIKELY(how == WORD) ? set_find_word(m, k) : LIKELY(how == STR) ? set_find_str(m, k) : map_find_other(m, k);
 }
 
-i64 map_has(Map *m, u64 k) { return (m->pair ? map_find(m, k) : set_find(m, k)) != 0; }
+i64 map_has(Map *m, u64 k) { return (pair_of(m) ? map_find(m, k) : set_find(m, k)) != 0; }
 
 u64 map_getOr(Map *m, u64 k, u64 d) {
     u64 *v = map_find(m, k);
@@ -468,7 +600,7 @@ static Str *key_text(Desc *d, u64 k, bool top) { // as fmt.Sprint of the Go valu
 }
 
 _Noreturn void map_at_fail(Map *m, u64 k) {
-    failf("key %s is not in the map", key_text(m->kd, k, true));
+    failf("key %s is not in the map", key_text(map_kd(m), k, true));
 }
 
 u64 map_at(Map *m, u64 k) {
@@ -480,13 +612,13 @@ u64 map_at(Map *m, u64 k) {
 // --- adding ---
 
 static i64 index_size(i64 n) { // slots for n entries, so that some can come before the next time
-    if (n < SMALL) return 0;
     i64 size = 32;
     while (size < n * 2 + n / 4 + 2) size *= 2;
     return size;
 }
 
-INLINE void put_slot(u32 *idx, u32 mask, u64 h, i64 i, u32 *used) { // the first one of the hash if it is free, or the first free one
+// put_slot takes the first slot of the hash if it is free, or the first free one, and says whether that had an entry once.
+INLINE bool put_slot(u32 *idx, u32 mask, u64 h, i64 i) {
     u64 p = h & mask, gmask = (u64)mask & ~(u64)(GROUP_SZ - 1);
     if (UNLIKELY(idx[p] >> 31))
         for (u64 g = h & gmask, step = 0;; step += GROUP_SZ, g = (g + step) & gmask) {
@@ -496,146 +628,194 @@ INLINE void put_slot(u32 *idx, u32 mask, u64 h, i64 i, u32 *used) { // the first
                 break;
             }
         }
-    *used += idx[p] == 0;
+    bool was = idx[p];
     idx[p] = (slot_tag(h) & ~mask) | (u32)i;
+    return was;
 }
 
-// fill_index puts the entries there are into an empty index, or makes the tags of those without one.
-static void fill_index(Map *m) {
-    u32 *idx = m->idx, mask = m->isize - 1, used = 0;
-    u64 *es = m->es;
-    u8 how = m->how, pair = m->pair;
-    m->tags = 0;
-    if (!m->isize) {
-        EACH(m, i) m->tags |= tag_of(how == WORD ? es[i << pair] : CODE(es, i)) << 8 * i;
-        return;
-    }
-    if (how == WORD) EACH(m, i) put_slot(idx, mask, hash_word(es[i << pair]), i, &used);
-    else EACH(m, i) put_slot(idx, mask, code_hash(CODE(es, i)), i, &used);
-    m->used = used;
-}
-
-// index_for gives an index of this size, which may be the one there is. This can fail, and the map stays as it was.
-static u32 *index_for(Map *m, i64 size) {
+// new_index gives an index of this size, which may be the one there is. This can fail, and the map stays as it was.
+static u32 *new_index(Map *m, i64 size) {
     if (size > (i64)1 << 31) failc("out of memory");
-    return size == 0 ? 0 : size == m->isize ? m->idx : rt_alloc(size * 4, ATOMIC);
+    return is_large(m) && size == slots_of(m) ? m->idx : rt_alloc(size * 4, ATOMIC);
 }
-// use_index fills it for the entries there are.
-static void use_index(Map *m, u32 *idx, i64 size) {
-    if (size && size == m->isize) memset(idx, 0, size * 4);
-    else if (m->isize) rt_free(m->idx, (u64)m->isize * 4);
-    m->idx = idx, m->isize = (u32)size;
-    fill_index(m);
+// make_large gives a map these entries (with their Room) and this index, which it fills, in place of what it had.
+static void make_large(Map *m, u64 *es, u32 *idx, i64 size) {
+    if (is_large(m) && idx == m->idx) memset(idx, 0, size * 4);
+    else if (is_large(m)) rt_free(m->idx, slots_of(m) * 4ull);
+    m->es = es, m->idx = idx;
+    set_more(m, MAP_LARGE, (u64)__builtin_ctzll((u64)size));
+    u32 mask = (u32)size - 1;
+    int pair = pair_of(m);
+    if (!coded(m)) EACH(m, i) put_slot(idx, mask, hash_word(es[i << pair]), i);
+    else EACH(m, i) put_slot(idx, mask, code_hash(CODE(es, i, true)), i);
+    set_room(m, 0);
 }
-static void reindex(Map *m) { // with room for at least one more
-    i64 size = index_size(m->n);
-    use_index(m, index_for(m, size), size);
+// make_small gives it these entries, at most 16, and their tags.
+static void make_small(Map *m, u64 *es, i64 cap) {
+    if (is_large(m)) rt_free(m->idx, slots_of(m) * 4ull);
+    set_small(m, es, cap, 0, 0);
+    int pair = pair_of(m);
+    for (i64 i = 0; i < m->count; i++) *tags_at(m, i) |= tag_of(coded(m) ? CODE(es, i, false) : es[i << pair]) << 8 * (i & 7); // (none is removed)
 }
 
 // A map that does not leave its function: its head and its first four entries lie in the frame (compiler/ir/escape.zepto).
 typedef struct MapPlace { Map m; u64 words[12]; } MapPlace;
-_Static_assert(sizeof(MapPlace) == 20 * 8, "ESC_WORDS of compiler/ir/escape.zepto");
-NOINLINE void map_drop_blocks(Map *m) {
-    if (m->isize) rt_free(m->idx, m->isize * 4ull);
-    if (m->cap > 4) rt_free(coded(m) ? m->es - m->cap : m->es, room_bytes(m, m->cap));
-}
-// The first four entries lie in the place, and they move away or go: the collector reads the stack, which must keep nothing of them alive.
-// (Entries of a block in the heap right behind their head would be cleared too, if in_frame said yes for it: they are copied or given up already.)
-static void room_left(Map *m) {
+_Static_assert(sizeof(MapPlace) == 16 * 8, "ESC_WORDS of compiler/ir/escape.zepto");
+INLINE bool in_its_place(Map *m) { // (the block of a map in the heap can lie right behind its head)
     u64 *w = ((MapPlace *)m)->words;
-    if (m->es != (coded(m) ? w + 4 : w) || !in_frame(m)) return;
-    for (i64 i = 0, n = room_bytes(m, 4) / 8; i < n; i += 4) w[i] = w[i + 1] = w[i + 2] = w[i + 3] = 0; // (nor more: map_copy makes such blocks)
+    return !is_one(m) && !is_large(m) && m->es == (coded(m) ? w + 4 : w) && in_frame(m);
 }
-// Gives back what a map in the frame holds (cap is 0 if there is none), and the stack keeps nothing of it alive.
-__attribute__((noinline)) void map_drop_full(Map *m) {
-    if (UNLIKELY(m->cap > 4)) map_drop_blocks(m);
-    if (m->cap == 4 && !(m->kkind & m->vkind & ATOMIC)) room_left(m);
-    m->cap = 0, m->es = 0, m->idx = 0, m->dead = 0;
-}
-void map_drop(Map *m) { // in line in release programs: most small maps stay empty
-    if (m->cap) map_drop_full(m);
-}
-static const u8 HOW[16] = {[K_INT] = WORD + 1, [K_BOOL] = WORD + 1, [K_ENUM] = WORD + 1, [K_STR] = STR + 1}; // 0: how_of says it
-__attribute__((noinline)) Map *map_new_rare( // not static: map_new_at is in line in release programs
-    MapPlace *to, Desc *kd, i64 kkind, i64 vkind) {
-    if (!seed[1]) make_seed();
-    Map *m = &to->m;
-    memset(m, 0, sizeof *m);
-    m->es = to->words, m->kd = kd, m->how = (u8)how_of(kd), m->kkind = (u8)kkind, m->vkind = (u8)vkind;
-    return m;
-}
-Map *map_new_at(MapPlace *to, Desc *kd, i64 kkind, i64 vkind) { // often one for every attempt, and most stay empty: as few stores as can be
-    int how = (u64)kd->kind < sizeof HOW ? HOW[kd->kind] : 0;
-    if (UNLIKELY(!seed[1] || !how)) return map_new_rare(to, kd, kkind, vkind);
-    Map *m = &to->m;
-    __builtin_memset(m, 0, 16), m->es = to->words; // count, n, cap; for all of the head it would be a call, and 8 stores make vectors, which
-    __builtin_memset(&m->idx, 0, 16), m->kd = kd, m->tags = 0; // release/rt_inline.py leaves out; idx, dead
-    typedef u64 __attribute__((may_alias)) Word;
-    ((Word *)m)[6] = (u64)(how - 1) << 32 | (u64)kkind << 48 | (u64)vkind << 56; // isize, how, pair, kkind, vkind
-    return m;
-}
-_Static_assert(offsetof(Map, isize) == 48 && offsetof(Map, how) == 52 && offsetof(Map, pair) == 53 && offsetof(Map, kkind) == 54 && offsetof(Map, vkind) == 55, "map_new_at");
-
-static void grow(Map *m) {
-    if (m->cap == 0 && m->es) { // only map_new_at makes that (in_frame may say yes for a block of the heap)
-        u64 *w = ((MapPlace *)m)->words;
-        for (int i = 0; i < 12; i += 4) w[i] = w[i + 1] = w[i + 2] = w[i + 3] = 0;
-        m->es = coded(m) ? w + 4 : w, m->cap = 4;
+// The entries move away or go. In the frame they are cleared: the collector reads the stack, which must keep nothing of them alive.
+static void leave_entries(Map *m) {
+    if (is_one(m)) return;
+    if (!in_its_place(m)) {
+        free_entries(m);
         return;
     }
-    i64 cap = m->cap ? (i64)m->cap * 2 : 4;
-    u64 *es = new_entries(m, cap), *dead = 0;
-    if (m->dead) dead = rt_alloc((cap + 63) / 64 * 8, ATOMIC);
-    if (m->n) copy_entries(m, es, m->es, m->n);
-    if (m->dead) memcpy(dead, m->dead, ((i64)m->n + 63) / 64 * 8);
-    if (m->cap == 4) room_left(m);
-    if (m->cap) rt_free(coded(m) ? m->es - m->cap : m->es, room_bytes(m, m->cap));
-    m->es = es, m->cap = (u32)cap, m->dead = dead;
+    u64 *w = ((MapPlace *)m)->words;
+    for (i64 i = 0, n = block_bytes(m, 4, false) / 8; i < n; i += 4) w[i] = w[i + 1] = w[i + 2] = w[i + 3] = 0; // (nor more: the others were never written)
+}
+// Gives back what a map in the frame holds (es and tags are 0 then), and the stack keeps nothing of it alive.
+__attribute__((noinline)) void map_drop_full(Map *m) {
+    if (is_large(m)) rt_free(m->idx, slots_of(m) * 4ull);
+    leave_entries(m);
+    set_more(m, 0, 0);
+    m->es = 0, m->tags = 0;
+}
+void map_drop(Map *m) { // in line in release programs: most small maps stay empty
+    if (m->rest >> 59) map_drop_full(m);
+}
+Map *map_empty_at(MapPlace *to, Desc *kd, u64 bits) { // often one for every attempt, and most stay empty: as few stores as can be
+    Map *m = &to->m;
+    m->both = 0, m->es = to->words, m->tags = 0;
+    m->rest = (u64)kd | bits;
+    return m;
+}
+// The head of a map that is part of a struct: `at` lies in a block that has just been made, so all else is 0.
+void map_empty_in(Map *at, Desc *kd, u64 bits) { at->rest = (u64)kd | bits; }
+// The same for a map that exists, in the heap or in a frame: its entries move to `at`, and nobody uses `from` afterwards.
+__attribute__((noinline)) void map_put_full(Map *at, Map *from) {
+    u64 *es = 0;
+    if (in_its_place(from)) { // entries in a frame cannot stay where they are
+        es = new_entries(from, 4, false);
+        copy_entries(from, es, false, true);
+        leave_entries(from);
+    }
+    *at = *from;
+    if (es) at->es = es;
+    from->both = 0, from->es = 0, from->tags = 0, set_more(from, 0, 0);
+}
+void map_put(Map *at, Map *from) {
+    if (from->rest >> 59) map_put_full(at, from);
+    else at->rest = from->rest; // empty, as most are
 }
 
-INLINE bool full(Map *m) { // whether there is no room for one more, or none in the index
-    i64 n = m->n;
-    return n == m->cap || (m->isize == 0 ? n >= SMALL : ((m->used > n ? m->used : n) + 1) * 2 > m->isize);
+INLINE i64 end_of(Map *m) { return is_large(m) ? ROOM(m->es)->end : (i64)(m->rest >> 59); } // so many places need no more room
+// The first entries of a map that is written out in a program: room for as many as there are. (Its `bits` say whether it has values.)
+void map_room(Map *m, i64 n) {
+    if (UNLIKELY(!seed[1])) make_seed();
+    if (n < 2 || (m->es && n <= 4)) return; // it needs no block
+    bool large = n > SMALL;
+    u64 *es = new_entries(m, large ? large_room(m, n) : n, large);
+    if (!large) make_small(m, es, n);
+    else make_large(m, es, new_index(m, index_size(n)), index_size(n));
 }
+// make_room gives a full map room for at least one more. What needs memory comes before anything changes.
+static void make_room(Map *m) {
+    i64 n = map_places(m), cap = cap_of(m);
+    if (is_large(m)) {
+        set_room(m, ROOM(m->es)->dead);
+        if (n < end_of(m)) return;
+    } else if (n < SMALL) {
+        if (cap == 0 && m->es) { // only map_empty_at makes that
+            u64 *w = ((MapPlace *)m)->words;
+            for (int i = 0; i < 12; i += 4) w[i] = w[i + 1] = w[i + 2] = w[i + 3] = 0;
+            m->es = coded(m) ? w + 4 : w, set_more(m, 0, 4);
+            return;
+        }
+        if (cap == 0) {
+            set_more(m, MAP_ONE, 1);
+            return;
+        }
+        i64 more = cap < SECOND ? SECOND : cap * 2 < SMALL ? cap * 2 : SMALL;
+        u64 *es = new_entries(m, more, false);
+        copy_entries(m, es, false, true);
+        if (is_one(m)) {
+            make_small(m, es, more);
+            return;
+        }
+        u64 *tags = tags_at(m, 0), tags0 = tags[0], tags1 = is_far(m) ? tags[1] : 0;
+        leave_entries(m);
+        set_small(m, es, more, tags0, tags1);
+        return;
+    }
+    if (n == cap) {
+        cap = large_room(m, cap + 1);
+        u64 *es = new_entries(m, cap, true), *dead = BITS(es);
+        u32 *idx = is_large(m) ? 0 : new_index(m, index_size(n));
+        copy_entries(m, es, true, true);
+        if (m->gone && !idx) memcpy(dead, BITS(m->es), (n + 63) / 64 * 8);
+        if (m->gone && idx) for (i64 i = 0; i < n; i++) *dead |= (u64)!(*tags_at(m, i) >> 8 * (i & 7) & 0xff) << i;
+        u32 gone = is_large(m) ? ROOM(m->es)->dead : 0;
+        leave_entries(m);
+        m->es = es;
+        if (idx) make_large(m, es, idx, index_size(n));
+        else set_room(m, gone);
+        if (n < end_of(m)) return;
+    }
+    i64 size = index_size(n);
+    make_large(m, m->es, new_index(m, size), size);
+}
+
 // A map keeps its keys for long. A short piece of a longer text gets its own bytes: `seen.add(line.split(" ")[0])` would
 // keep the whole input alive. So does a text in a frame (escape.h).
 NOINLINE Str *own_text(Str *s) { return s->len <= PLACE_TEXT ? str_new(s->p, s->len) : text_own(s); }
-INLINE void append(Map *m, u64 k, u64 v, u64 c, u64 h) {
+INLINE void append(Map *m, u64 k, u64 v, u64 c, u64 h, bool large) {
     if (m->how == STR) { // literals and the texts of str_new and of JSON have their bytes behind the head: nothing to do
         Str *s = (Str *)k;
         if (s->p != (u8 *)(s + 1) || in_frame(s)) k = (u64)own_text(s);
     }
-    i64 i = m->n;
-    u64 *es = m->es;
-    if (m->isize) put_slot(m->idx, m->isize - 1, h, i, &m->used);
-    else m->tags |= tag_of(c) << 8 * i;
-    if (coded(m)) CODE(es, i) = c;
-    es[i << m->pair] = k;
-    if (m->pair) es[2 * i + 1] = v;
-    m->n++, m->count++;
+    i64 i = map_places(m);
+    u64 *es = large ? m->es : map_entries(m);
+    int pair = pair_of(m);
+    if (large) {
+        if (UNLIKELY(put_slot(m->idx, slots_of(m) - 1, h, i))) ROOM(es)->dead--;
+        if (coded(m)) CODE(es, i, true) = c;
+    } else if (!is_one(m)) {
+        *tags_at(m, i) |= tag_of(c) << 8 * (i & 7);
+        if (coded(m)) CODE(es, i, false) = c;
+    }
+    es[i << pair] = k;
+    if (pair) es[2 * i + 1] = v;
+    m->both++;
 }
 NOINLINE void add_growing(Map *m, u64 k, u64 v, u64 c) {
-    if (m->n == m->cap) grow(m);
-    if (full(m)) reindex(m);
-    append(m, k, v, c, m->how == WORD ? hash_word(c) : code_hash(c));
+    if (UNLIKELY(!seed[1])) make_seed(), c = code_key(m, k, m->how); // the first entry of all maps
+    make_room(m);
+    if (is_large(m)) append(m, k, v, c, coded(m) ? code_hash(c) : hash_word(c), true);
+    else append(m, k, v, c, 0, false);
 }
 // add appends an entry for a key that is not there; c is its code, h its hash if there is an index, and v its value if entries
 // have values.
 NOINLINE void add(Map *m, u64 k, u64 v, u64 c, u64 h) {
-    if (UNLIKELY(full(m))) add_growing(m, k, v, c);
-    else append(m, k, v, c, h);
+    i64 n = map_places(m);
+    if (UNLIKELY(n == end_of(m))) add_growing(m, k, v, c);
+    else if (is_large(m)) append(m, k, v, c, h, true);
+    else append(m, k, v, c, h, false);
 }
 
 // Setting goes the ways of finding.
 INLINE void set_as(Map *m, u64 k, u64 v, u64 c, int how, int pair) {
-    u64 h = m->isize ? hash_as(c, how) : 0, *at = m->isize ? search(m, k, c, h, how, pair) : scan(m, k, c, how, pair);
+    bool large = is_large(m);
+    u64 h = large ? hash_as(c, how) : 0;
+    u64 *at = large ? search(m, k, c, h, how, pair) : is_one(m) ? look(m, k, c, how, pair) : scan(m, k, c, how, pair);
     if (!at) add(m, k, v, c, h);
     else if (pair) *at = v;
 }
 
 NOINLINE void set_far(Map *m, u64 k, u64 v) { // a text of more than 16 bytes
     u64 c = long_code(hash_far(((Str *)k)->p, ((Str *)k)->len));
-    if (m->pair) set_as(m, k, v, c, STR, 1);
+    if (pair_of(m)) set_as(m, k, v, c, STR, 1);
     else set_as(m, k, v, c, STR, 0);
 }
 INLINE void set_str(Map *m, u64 k, u64 v, int pair) {
@@ -657,22 +837,31 @@ SETTER map_set_word(Map *m, u64 k, u64 v) { set_as(m, k, v, k, WORD, 1); }
 SETTER map_set_str(Map *m, u64 k, u64 v) { set_str(m, k, v, 1); }
 SETTER set_add_word(Map *m, u64 k) { set_as(m, k, 0, k, WORD, 0); }
 SETTER set_add_str(Map *m, u64 k) { set_str(m, k, 0, 0); }
+SETTER map_set_pair(Map *m, u64 k, u64 v) { set_as(m, k, v, code_pair(k), PAIR, pair_of(m)); }
+static SETTER set_fields(Map *m, u64 k, u64 v) {
+    int how = fields_of(m);
+    set_as(m, k, v, code_other(m, k, how), how, pair_of(m));
+}
+static SETTER set_value(Map *m, u64 k, u64 v) {
+    nans++;
+    set_as(m, k, v, code_other(m, k, OTHER), OTHER, pair_of(m));
+}
 SETTER map_set_other(Map *m, u64 k, u64 v) {
-    int how = m->how;
-    u64 c = code_other(m, k, how);
-    set_as(m, k, v, c, how, m->pair);
+    if (m->how == PAIR) map_set_pair(m, k, v);
+    else if (m->how == OTHER) set_value(m, k, v);
+    else set_fields(m, k, v);
 }
 
 void set_add(Map *s, u64 x);
 
 void map_set(Map *m, u64 k, u64 v) {
     u8 how = m->how;
-    if (UNLIKELY(!m->pair)) {
-        if (m->cap) { // a set
+    if (UNLIKELY(!pair_of(m))) {
+        if (m->rest >> 59) { // a set
             set_add(m, k);
             return;
         }
-        m->pair = 1;
+        m->more |= MAP_PAIR;
     }
     if (LIKELY(how == WORD)) map_set_word(m, k, v);
     else if (LIKELY(how == STR)) map_set_str(m, k, v);
@@ -689,32 +878,25 @@ u64 map_setdefault(Map *m, u64 k, u64 d) {
 // --- removing ---
 
 // squeeze removes the entry gone and gives up the places of all the removed ones. If there is no memory for it, nothing has changed.
-static void squeeze(Map *m, i64 gone) {
-    i64 count = m->count - 1, cap = count + count / 2 + 1, n = 0;
-    u64 *es = m->es, *from = es;
-    if (cap < m->cap / 4) es = new_entries(m, cap);
-    else cap = m->cap;
-    i64 size = index_size(count);
-    u32 *idx = index_for(m, size);
-    int pair = m->pair;
-    m->dead[gone >> 6] |= (u64)1 << (gone & 63);
-    EACH(m, i) {
-        u64 *e = from + (i << pair);
-        if (coded(m)) CODE(es, n) = CODE(from, i);
-        es[n << pair] = e[0];
-        if (pair) es[2 * n + 1] = e[1];
-        n++;
-    }
-    if (es == from) memset(es + (n << pair), 0, (m->n - n) * 8 << pair);
-    m->es = es, m->count = n, m->n = (u32)n, m->cap = (u32)cap, m->dead = 0;
-    use_index(m, idx, size);
+static void squeeze(Map *m, i64 gone) { // (of a large map)
+    i64 count = m->count - 1, cap = count + count / 2 + 1, few = cap < SMALL ? cap : SMALL, old = ROOM(m->es)->cap, size = index_size(count);
+    bool same = cap >= old / 4, small = !same && count < SMALL;
+    u64 *from = m->es, *es = same ? from : new_entries(m, small ? few : cap, !small);
+    u32 *idx = small ? 0 : new_index(m, size);
+    u64 *dead = BITS(from);
+    i64 n = map_places(m);
+    dead[gone >> 6] |= (u64)1 << (gone & 63), m->count--, m->gone++;
+    copy_entries(m, es, !small, false);
+    if (same) memset(es + (count << pair_of(m)), 0, (n - count) * 8 << pair_of(m)), memset(dead, 0, (n + 63) / 64 * 8);
+    else free_entries(m);
+    m->gone = 0;
+    if (small) make_small(m, es, few);
+    else make_large(m, es, idx, size);
 }
-
-NOINLINE void need_dead(Map *m) { m->dead = rt_alloc(((i64)m->cap + 63) / 64 * 8, ATOMIC); }
 
 // find_to_cut finds the entry of k and its slot, if there is an index.
 NOINLINE u64 *find_to_cut(Map *m, u64 k, u64 *slot) {
-    int how = m->how, pair = m->pair;
+    int how = m->how, pair = pair_of(m);
     if (LIKELY(how == WORD)) return find_slot(m, k, k, WORD, pair, slot);
     if (LIKELY(how == STR)) {
         Str *s = (Str *)k;
@@ -728,27 +910,32 @@ NOINLINE u64 *find_to_cut(Map *m, u64 k, u64 *slot) {
 static bool cut(Map *m, u64 k, u64 *v) {
     u64 slot, *at = find_to_cut(m, k, &slot);
     if (UNLIKELY(!at)) return false;
-    i64 i = (at - m->es) >> m->pair;
-    bool last = i == (i64)m->n - 1;
+    int pair = pair_of(m);
     *v = *at;
-    if (!last) { // whatever needs memory comes before anything changes
-        if (UNLIKELY(!m->dead)) need_dead(m);
-        if (m->n > 16 && m->count - 1 < m->n / 2) { // when version 0.2.6 did it: a loop that removes and adds keys can see it
+    if (is_one(m)) {
+        m->one[0] = m->one[1] = 0, m->count = 0;
+        return true;
+    }
+    i64 i = (at - m->es) >> pair, n = map_places(m);
+    bool last = i == n - 1;
+    if (!is_large(m)) *tags_at(m, i) &= ~(0xffull << 8 * (i & 7));
+    else {
+        if (!last && n > 16 && m->count - 1 < n / 2) { // when version 0.2.6 did it: a loop that removes and adds keys can see it
             squeeze(m, i);
             return true;
         }
-        m->dead[i >> 6] |= (u64)1 << (i & 63);
+        if (!last) BITS(m->es)[i >> 6] |= (u64)1 << (i & 63);
+        m->idx[slot] = 1;
     }
-    if (m->isize) m->idx[slot] = 1;
-    else m->tags &= ~(0xffull << (8 * i & 63));
     *entry(m, i) = *at = 0;
-    m->count--, m->n -= last;
+    m->both += ((u64)!last << 32) - 1;
+    if (is_large(m)) set_room(m, ROOM(m->es)->dead + 1);
     return true;
 }
 
 u64 map_pop(Map *m, u64 k) {
     u64 v;
-    if (!cut(m, k, &v)) failf("key %s is not in the map", key_text(m->kd, k, true));
+    if (!cut(m, k, &v)) failf("key %s is not in the map", key_text(map_kd(m), k, true));
     return v;
 }
 
@@ -758,52 +945,51 @@ u64 map_popOr(Map *m, u64 k, u64 d) {
 }
 
 void map_clear(Map *m) {
-    if (m->cap == 4) room_left(m);
-    m->count = m->n = m->cap = m->isize = 0, m->tags = 0;
-    m->es = 0, m->idx = 0, m->dead = 0;
+    if (m->es && in_its_place(m)) leave_entries(m); // (blocks of the heap stay: a loop over the map may be running)
+    m->count = m->gone = 0, m->es = 0, m->tags = 0, set_more(m, 0, 0);
 }
 
 // --- going over all entries ---
 
 // map_next returns the number of the first entry from i on, or -1 at the end. n is the size of the map when the loop began.
 __attribute__((noinline)) i64 map_next_live(Map *m, i64 i) {
-    i = live(m, i);
-    return i < m->n ? i : -1;
+    i = live_from(m, i);
+    return i < map_places(m) ? i : -1;
 }
 _Noreturn NOINLINE void changed(void) { failc("the map or set changed size during the loop (loop over a copy: list(m))"); }
 i64 map_next(Map *m, i64 i, i64 n) { // (short, so that it is inlined into programs)
     if (UNLIKELY(m->count != n)) changed();
-    if (UNLIKELY(m->dead)) return map_next_live(m, i);
-    return i < m->n ? i : -1;
+    if (UNLIKELY(m->gone)) return map_next_live(m, i);
+    return i < n ? i : -1;
 }
 
 u64 map_key(Map *m, i64 i) { return *entry(m, i); }
-u64 map_val(Map *m, i64 i) { return entry(m, i)[m->pair]; }
+u64 map_val(Map *m, i64 i) { return entry(m, i)[pair_of(m)]; }
 
 INLINE void column(Map *m, u64 *to, i64 at) { // word `at` of every entry
-    u64 *e = m->es + at;
-    int pair = m->pair;
-    if (m->dead) EACH(m, i) *to++ = e[i << pair];
-    else if (pair) for (i64 i = 0, n = m->n; i < n; i++) to[i] = e[2 * i];
-    else memcpy(to, e, (i64)m->n * 8);
+    u64 *e = map_entries(m) + at;
+    int pair = pair_of(m);
+    if (m->gone) EACH(m, i) *to++ = e[i << pair];
+    else if (pair) for (i64 i = 0, n = m->count; i < n; i++) to[i] = e[2 * i];
+    else memcpy(to, e, (i64)m->count * 8);
 }
 
 List *map_keys(Map *m) {
-    if (m->kd->kind == K_BOOL) {
-        List *l = list_new(m->count, 1, m->kkind);
+    if (map_kd(m)->kind == K_BOOL) {
+        List *l = list_new(m->count, 1, (int)map_kkind(m));
         u8 *d = l->data;
         EACH(m, i) *d++ = (u8)*entry(m, i);
         return l;
     }
-    List *l = list_new(m->count, 8, m->kkind);
+    List *l = list_new(m->count, 8, (int)map_kkind(m));
     if (m->count) column(m, l->data, 0);
     return l;
 }
 
 List *map_values(Map *m, i64 esz) {
-    List *l = list_new(m->count, esz, m->vkind);
-    if (esz == 1) { u8 *d = l->data; EACH(m, i) *d++ = (u8)entry(m, i)[m->pair]; }
-    else if (m->count) column(m, l->data, m->pair);
+    List *l = list_new(m->count, esz, (int)map_vkind(m));
+    if (esz == 1) { u8 *d = l->data; EACH(m, i) *d++ = (u8)entry(m, i)[pair_of(m)]; }
+    else if (m->count) column(m, l->data, pair_of(m));
     return l;
 }
 
@@ -811,7 +997,7 @@ List *mapItems(Map *m) {
     List *l = list_new(m->count, 8, SCAN);
     i64 j = 0;
     EACH(m, i) {
-        u64 *t = rt_alloc(16, m->kkind && m->vkind), *e = entry(m, i);
+        u64 *t = rt_alloc(16, map_kkind(m) && map_vkind(m)), *e = entry(m, i);
         t[0] = e[0], t[1] = e[1];
         ((u64 **)l->data)[j++] = t;
     }
@@ -819,99 +1005,111 @@ List *mapItems(Map *m) {
 }
 
 void map_update(Map *m, Map *o) { // of two sets as well: s |= t
-    i64 n = o->n; // o may be m, and a nan in it is added once more: go over the entries it has now
+    i64 n = map_places(o); // o may be m, and a nan in it is added once more: go over the entries it has now
     for (i64 i = live(o, 0); i < n; i = live(o, i + 1)) {
         u64 *e = entry(o, i);
-        if (o->pair) map_set(m, e[0], e[1]);
+        if (pair_of(o)) map_set(m, e[0], e[1]);
         else set_add(m, e[0]);
     }
 }
 
 Map *map_copy(Map *m) {
-    Map *r = map_new(m->kd, m->kkind, m->vkind);
-    r->pair = m->pair;
-    if (!m->count) return r;
-    i64 n = m->n, cap = m->count;
-    r->es = new_entries(r, cap), r->cap = (u32)cap;
-    if (!m->dead) {
-        copy_entries(m, r->es, m->es, n);
-        if (m->isize) {
-            r->idx = rt_alloc((u64)m->isize * 4, ATOMIC);
-            memcpy(r->idx, m->idx, (u64)m->isize * 4);
-        }
-        r->count = n, r->n = (u32)n, r->isize = m->isize, r->tags = m->tags;
+    Map *r = rt_alloc(sizeof(Map), SCAN);
+    r->rest = m->rest, set_more(r, 0, 0);
+    i64 n = m->count;
+    if (n == 0) return r;
+    if (n == 1) {
+        set_one(r, entry(m, live(m, 0)));
         return r;
     }
-    EACH(m, i) {
-        u64 *e = entry(m, i), *to = entry(r, r->n);
-        to[0] = e[0], to[r->pair] = e[r->pair];
-        if (coded(m)) CODE(r->es, r->n) = CODE(m->es, i);
-        r->n++;
+    bool large = n > SMALL;
+    u64 *es = new_entries(r, n, large);
+    copy_entries(m, es, large, false);
+    if (!large) {
+        r->count = (u32)n;
+        make_small(r, es, n);
+        return r;
     }
-    r->count = r->n;
-    reindex(r);
+    if (m->gone || !is_large(m)) {
+        i64 size = index_size(n);
+        u32 *idx = new_index(r, size);
+        r->count = (u32)n;
+        make_large(r, es, idx, size);
+        return r;
+    }
+    r->idx = rt_alloc(slots_of(m) * 4ull, ATOMIC);
+    memcpy(r->idx, m->idx, slots_of(m) * 4ull);
+    r->count = (u32)n, r->es = es, r->rest = m->rest, set_room(r, ROOM(m->es)->dead);
     return r;
 }
 
-// For values in tables (pack.c): map_pack writes the map as one block of map_packed(m) bytes: this struct, the codes, the
-// entries that are not removed, the index. Its pointers are right for a block at out. Nothing is allocated.
-u64 map_packed(Map *m) {
-    if (m->count == 0) return sizeof(Map);
-    return sizeof(Map) + room_bytes(m, m->count) + (m->dead ? index_size(m->count) : m->isize) * 4;
-}
+// For values in tables (pack.c): map_pack writes the map as one block of map_packed(m) bytes: the head, the block of the entries,
+// without room for more, and the index. Its pointers are right for a block at out. Nothing is allocated.
+static i64 packed_slots(Map *m) { return m->count <= SMALL ? 0 : m->gone ? index_size(m->count) : (i64)slots_of(m); }
+u64 map_packed(Map *m) { return m->count == 1 ? sizeof(Map) : sizeof(Map) + block_bytes(m, m->count, m->count > SMALL) + packed_slots(m) * 4; }
 
 void map_pack(Map *m, u8 *out) {
     Map *r = (Map *)out;
-    *r = *m;
-    i64 cap = m->count;
-    r->n = (u32)m->count, r->cap = (u32)cap, r->dead = 0;
-    if (r->n == 0) { // no index stays from the entries there were: pack.c does not look for one
-        r->es = 0, r->idx = 0, r->isize = 0, r->tags = 0;
+    i64 n = m->count, size = packed_slots(m);
+    bool large = n > SMALL;
+    *r = (Map){.rest = m->rest};
+    set_more(r, 0, 0);
+    if (n == 0) return;
+    if (n == 1) {
+        set_one(r, entry(m, live(m, 0)));
         return;
     }
-    memset(r + 1, 0, room_bytes(m, cap));
-    r->es = (u64 *)(r + 1) + (coded(m) ? cap : 0);
-    u32 *idx = (u32 *)(r->es + (cap << r->pair));
-    if (m->dead) {
-        i64 n = 0;
-        EACH(m, i) {
-            u64 *e = entry(m, i), *to = entry(r, n);
-            to[0] = e[0], to[r->pair] = e[r->pair];
-            if (coded(m)) CODE(r->es, n) = CODE(m->es, i);
-            n++;
-        }
-        r->isize = (u32)index_size(n);
-        r->idx = r->isize ? idx : 0;
-        if (r->isize) memset(idx, 0, (u64)r->isize * 4);
-        fill_index(r);
+    i64 bytes = block_bytes(m, n, large);
+    memset(r + 1, 0, bytes);
+    u64 *es = (u64 *)(r + 1) + (coded(m) ? n : 0) + (large ? ROOM_WORDS : 0);
+    if (large) ROOM(es)->cap = (u32)n, ROOM(es)->bits = (u32)(n << pair_of(m));
+    copy_entries(m, es, large, false);
+    r->count = (u32)n;
+    if (!large) {
+        make_small(r, es, n);
         return;
     }
-    if (r->n) copy_entries(m, r->es, m->es, r->n);
-    r->idx = r->isize ? idx : 0;
-    if (r->isize) memcpy(idx, m->idx, (u64)r->isize * 4);
+    u32 *idx = (u32 *)((u8 *)(r + 1) + bytes);
+    if (m->gone) {
+        memset(idx, 0, size * 4);
+        make_large(r, es, idx, size);
+        return;
+    }
+    memcpy(idx, m->idx, size * 4);
+    r->es = es, r->idx = idx, r->rest = m->rest, set_room(r, ROOM(m->es)->dead);
 }
 
 // Gives the entries of a map without removed ones the places that they had among n, where dead has a bit for every removed one.
 // If there is no memory for it, nothing has changed.
 void map_spread(Map *m, const u64 *dead, i64 n) {
-    u64 *es = new_entries(m, n), *bits = rt_alloc((n + 63) / 64 * 8, ATOMIC);
+    bool large = n > SMALL;
+    int pair = pair_of(m);
+    u64 *es = new_entries(m, n, large), *old = map_entries(m);
     i64 size = index_size(n); // (it had an index of this size once)
-    u32 *idx = size ? rt_alloc(size * 4, ATOMIC) : 0;
-    memcpy(bits, dead, (n + 63) / 64 * 8);
+    u32 *idx = large ? rt_alloc(size * 4, ATOMIC) : 0;
+    u64 tags[2] = {0};
     for (i64 i = 0, from = 0; i < n; i++)
         if (!(dead[i >> 6] >> (i & 63) & 1)) {
-            if (coded(m)) CODE(es, i) = CODE(m->es, from);
-            memcpy(&es[i << m->pair], entry(m, from++), 8 << m->pair);
+            u64 *e = &old[from << pair], c = !coded(m) ? *e : is_one(m) ? code_key(m, *e, m->how) : CODE(old, from, is_large(m));
+            if (coded(m)) CODE(es, i, large) = c;
+            if (!large) tags[i >> 3] |= tag_of(c) << 8 * (i & 7);
+            memcpy(&es[i << pair], e, 8 << pair), from++;
         }
-    m->es = es, m->dead = bits, m->n = m->cap = (u32)n, m->isize = 0; // the index there is lies in the block of the packed value
-    use_index(m, idx, size);
+    m->gone = (u32)(n - m->count);
+    if (!large) {
+        set_small(m, es, n, tags[0], tags[1]);
+        return;
+    }
+    memcpy(BITS(es), dead, (n + 63) / 64 * 8);
+    set_more(m, 0, 0), m->es = es; // the index there is lies in the block of the packed value
+    make_large(m, es, idx, size);
 }
 
 i64 eqMap(Map *a, Map *b, Desc *vd) {
     if (a->count != b->count) return 0;
     EACH(a, i) {
         u64 *e = entry(a, i), *v = map_find(b, e[0]);
-        if (!v || !rt_eq(vd, e[a->pair], *v)) return 0;
+        if (!v || !rt_eq(vd, e[pair_of(a)], *v)) return 0;
     }
     return 1;
 }
@@ -920,12 +1118,12 @@ i64 eqMap(Map *a, Map *b, Desc *vd) {
 
 void set_add(Map *s, u64 x) {
     u8 how = s->how;
-    if (UNLIKELY(s->pair)) {
-        if (s->cap) { // a set that was filled by map_set
+    if (UNLIKELY(pair_of(s))) {
+        if (s->rest >> 59) { // a set that was filled by map_set
             map_set(s, x, 0);
             return;
         }
-        s->pair = 0;
+        s->more &= (u8)~MAP_PAIR;
     }
     if (LIKELY(how == WORD)) set_add_word(s, x);
     else if (LIKELY(how == STR)) set_add_str(s, x);
@@ -933,7 +1131,7 @@ void set_add(Map *s, u64 x) {
 }
 void set_remove(Map *s, u64 x) {
     u64 v;
-    if (!cut(s, x, &v)) failf("%s is not in the set", key_text(s->kd, x, true));
+    if (!cut(s, x, &v)) failf("%s is not in the set", key_text(map_kd(s), x, true));
 }
 void set_discard(Map *s, u64 x) { map_popOr(s, x, 0); }
 
@@ -952,12 +1150,12 @@ Map *set_copy(Map *s) { return map_copy(s); }
 u64 set_pop(Map *s) {
     if (s->count == 0) failc("pop from an empty set");
     u64 k = *entry(s, live(s, 0)), v;
-    if (!cut(s, k, &v)) failf("%s is not in the set", key_text(s->kd, k, true)); // a NaN
+    if (!cut(s, k, &v)) failf("%s is not in the set", key_text(map_kd(s), k, true)); // a NaN
     return k;
 }
 
 static Map *pick(Map *s, Map *o, bool want) { // the elements of s that are (or are not) in o
-    Map *r = map_new(s->kd, s->kkind, ATOMIC);
+    Map *r = map_new(map_kd(s), map_kkind(s), ATOMIC);
     EACH(s, i) if (map_has(o, *entry(s, i)) == want) set_add(r, *entry(s, i));
     return r;
 }

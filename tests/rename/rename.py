@@ -428,7 +428,7 @@ class Trials:
                     to[old] = other; used.add(other)
                 continue
             if way <= 2 and len(owners) >= 2:
-                s, t = R.sample(owners, 2); ms, ts = [m for m in prog.owners[s] if m in prog.free], [m for m in prog.owners[t] if m in prog.free]
+                s, t = R.sample(owners, 2); ms, ts = [m for m in sorted(prog.owners[s]) if m in prog.free], [m for m in sorted(prog.owners[t]) if m in prog.free]
                 same = lambda k: [m for m in k if prog.roles[m] & ({"method"} if way else {"method", "variant", "field", "column"})]
                 ms, ts = same(ms), same(ts)
                 if ms and ts:
@@ -436,7 +436,7 @@ class Trials:
                     if m != k and all(x not in to for x in (s, t, m, k)) and all(self.allowed(prog, o, n, used) for o, n in ((s, f"{a}_{b}"), (m, c), (t, a), (k, f"{b}_{c}"))):
                         give(s, f"{a}_{b}"); give(m, c); give(t, a); give(k, f"{b}_{c}")
             elif way == 3 and owners and fns:
-                s = R.choice(owners); ms = [m for m in prog.owners[s] if m in prog.free]
+                s = R.choice(owners); ms = [m for m in sorted(prog.owners[s]) if m in prog.free]
                 if ms and give(s, a) and give(R.choice(ms), b): give(R.choice(fns), R.choice([f"{a}_{b}", f"m_{a}_{b}", f"v_{a}_{b}", f"{a}__{b}"]))
             elif way == 4 and len(fns) >= 2:
                 f, g = R.sample(fns, 2)

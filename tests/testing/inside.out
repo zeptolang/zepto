@@ -1,0 +1,53 @@
+ok    main.zepto:55  bodies
+    > POST /people {"name": "a", "roles": ["admin"], "kind": {"Level": {"n": 3}}, "at": [3, "x"]}
+    >     201 1
+    > POST /people {"name": "b", "roles": ["admin", "boss"]}
+    >     400 {"error": "roles [1] must be one of: admin, member"}
+    > POST /people {"name": "b", "kind": {"Level": {"n": 4}}}
+    >     400 {"error": "kind Level.n must be from 1 to 3"}
+    > POST /people {"name": "b", "kind": {"Pair": [0, "x"]}}
+    >     400 {"error": "kind Pair[0] must be from 1 to 3"}
+    > POST /people {"name": "b", "at": [4, "x"]}
+    >     400 {"error": "at [0] must be from 1 to 3"}
+    > PATCH /people/1 {"roles": ["member"]}
+    >     200 ({'member'}, Level(3), (3, 'x'))
+    > PATCH /people/1 {"roles": ["boss"]}
+    >     400 {"error": "roles [0] must be one of: admin, member"}
+    > PATCH /people/1 {"kind": {"Level": {"n": 0}}}
+    >     400 {"error": "kind Level.n must be from 1 to 3"}
+    > PATCH /people/1 {"at": [9, ""]}
+    >     400 {"error": "at [0] must be from 1 to 3"}
+    > PATCH /people/1 {"kind": "Plain"}
+    >     200 ({'member'}, Plain, (3, 'x'))
+    > POST /one {"kind": "Plain", "roles": ["boss"]}
+    >     400 {"error": "roles [0] must be one of: admin, member"}
+    > POST /one {"kind": {"Level": {"n": 9}}, "roles": []}
+    >     400 {"error": "kind Level.n must be from 1 to 3"}
+    > POST /one {"kind": {"Level": {"n": 1}}, "roles": ["admin"]}
+    >     200 (Level(1), {'admin'})
+    > POST /mail {"kinds": {"a": "Plain", "b": {"Level": {"n": 9}}}}
+    >     400 {"error": "kinds Level.n must be from 1 to 3"}
+    > POST /mail {"sets": [[1], [2, 7]]}
+    >     400 {"error": "sets [1] [1] must be from 1 to 3"}
+    > POST /mail {"kinds": {"a": "Plain"}, "sets": [[1], [2]]}
+    >     200 1
+    > POST /raw ["Plain", {"Level": {"n": 9}}]
+    >     500 {"error": "internal error"}
+    > POST /raw ["Plain", {"Level": {"n": 2}}]
+    >     200 2
+    > 1
+ok    main.zepto:73  queries
+    > role=admin&n=3 200 ('admin', 3)
+    > role=boss 400 {"error": "role must be one of: admin, member"}
+    > n=4 400 {"error": "n must be from 1 to 3"}
+ok    main.zepto:80  rows
+    > roles [0] must be one of: admin, member
+    > kind Level.n must be from 1 to 3
+    > at [0] must be from 1 to 3
+    > roles [1] must be one of: admin, member
+    > roles [1] must be one of: admin, member
+    > kind Pair[0] must be from 1 to 3
+    > at [0] must be from 1 to 3
+    > 1 ['admin', 'member'] Pair(3, '') (3, '')
+3 tests, 0 failed
+exit 0

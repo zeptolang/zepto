@@ -7,6 +7,7 @@
 //     route has used up everything.
 //   - The tables stop growing an eighth before it: when they are full, routes that read still have room, and those that
 //     delete too, which need some for what an undo would bring back. Reading the data at the start may use all of it.
+//     Who finds no room for an index that a delete, a change or a search needs goes through all rows (table.c: row_scan, Look).
 //   - One request may hold a quarter (gc.c: rt_gc_from finds out what only the running route holds).
 // Who finds no room collects, gives back what is not used, and only then fails: 500, and the changes of the route are undone.
 //

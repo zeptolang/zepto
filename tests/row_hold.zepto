@@ -1,0 +1,186 @@
+# A method that is called on a part of a row works on this part, whatever its arguments do: they may change the row, put another part
+# in its place, or leave with return, break or continue. Then nothing of the row stays open.
+
+struct P {
+    n: int
+
+    fn plus(self, k: int) -> int {
+        return self.n + k
+    }
+}
+
+table Box { ps: [P] = [], last: P? = none, xs: [int] = [] }
+
+fn fresh() -> Box {
+    return Box.add(ps=[P(1), P(2), P(3)], last=P(4), xs=[1, 2])
+}
+
+fn put(b: Box) -> int {
+    b.last = P(100)
+    b.xs = [9]
+    return 2
+}
+
+fn a(b: Box, go: bool) -> int {
+    return b.last!.plus(if go { put(b) } else { return -1 })
+}
+
+fn a2(b: Box, go: bool) -> int {
+    return b.ps[1].plus(if go { b.ps.pop(0).n } else { return -1 })
+}
+
+fn a3(b: Box) -> int {
+    return b.last!.plus(if len(b.xs) > 0 {
+        let s = 0
+        for i in range(5) {
+            if i == 2 { break }
+            s += put(b)
+        }
+        s
+    } else { 0 })
+}
+
+fn a4(b: Box) -> int {
+    return b.ps[1].plus(if len(b.xs) > 0 {
+        let s = 0
+        for i in range(5) {
+            if i == 2 { continue }
+            s += i
+        }
+        b.ps.pop(0).n + s
+    } else { 0 })
+}
+
+fn a5(b: Box) {
+    b.xs += if len(b.xs) > 0 {
+        for i in range(5) {
+            if i == 2 { break }
+        }
+        [put(b)]
+    } else { [0] }
+    print("a5", b.xs)
+}
+
+fn leaving() {
+    print("a", a(fresh(), true))
+    print("a3", a3(fresh()))
+    a5(fresh())
+    try {
+        print("a2", a2(fresh(), true))
+    } catch e {
+        print(e)
+    }
+    try {
+        print("a4", a4(fresh()))
+    } catch e {
+        print(e)
+    }
+}
+
+# the arguments put another part in the place
+struct Part {
+    n: int
+    t: [int] = [5, 6, 7]
+
+    fn bump(self, k: int) -> int {
+        self.n += k
+        return self.n
+    }
+
+    fn total(self, k: int) -> int {
+        return sum(self.t) + k
+    }
+
+    fn joined(self, k: int) -> [int] {
+        return self.t + [k]
+    }
+
+    fn copyt(self, k: int) -> [int] {
+        let t = self.t
+        return t
+    }
+
+    fn handed(self, k: int) -> int {
+        return len_of(self.t) + k
+    }
+
+    fn show(self, k: int) {
+        print(self, k)
+    }
+
+    fn str(self) -> str {
+        return f"Part{self.n}{self.t}"
+    }
+}
+
+fn len_of(t: [int]) -> int {
+    return len(t)
+}
+
+table Row {
+    ps: [Part] = [Part(1), Part(2), Part(3)]
+    o: Part? = Part(4)
+    one: Part = Part(9)
+}
+
+fn putn(b: Row) -> int {
+    b.o = Part(100, [])
+    b.one = Part(100, [])
+    return 1
+}
+
+fn changing() {
+    let b = Row.add()
+    print("bump", b.o!.bump(putn(b)), b.o)
+    b = Row.add()
+    print("bump", b.one.bump(putn(b)), b.one)
+    b = Row.add()
+    print("total", b.one.total(putn(b)), b.one)
+    b = Row.add()
+    print("joined", b.one.joined(putn(b)), b.one)
+    b = Row.add()
+    print("copyt", b.one.copyt(putn(b)), b.one)
+    b = Row.add()
+    print("handed", b.one.handed(putn(b)), b.one)
+    b = Row.add()
+    b.one.show(putn(b))
+    b = Row.add()
+    print(b.one, putn(b), b.one)
+    b = Row.add()
+    print(f"{b.one} {putn(b)} {b.one}")
+}
+
+# the arguments change the row in the middle of a change that keeps a rule only at its end
+struct Sum {
+    n: int(0..)
+    t: [int] = []
+
+    fn see(self, k: int) -> int {
+        return len(self.t) + k
+    }
+
+    fn pay(self, b: Account, k: int) {
+        self.n -= k
+        let more = b.a.see(limit(b))
+        self.n += more
+    }
+}
+
+table Account { a: Sum }
+
+fn limit(b: Account) -> int {
+    if len(b.a.t) == 0 { b.a.t.append(1) }
+    return 10
+}
+
+fn ruled() {
+    let b = Account.add(a=Sum(5, [1]))
+    b.a.pay(b, 7)
+    print(b)
+}
+
+fn main() {
+    leaving()
+    changing()
+    ruled()
+}

@@ -47,6 +47,7 @@ bool table_read(TableDecl *t, Parser *p, bool put); // the same for the text of 
 void table_drop(TableDecl *t, i64 id);      // deletes the row if it is there; the id is never used again
 void tables_empty(void);                    // no row is left, and what the program has changed belongs to no folder: the next one can be read
 void tables_opened(void);                   // from here on programs may use tables
+void tables_serving(bool yes);              // the data has been read, migrates and checks are done: from here on requests are answered
 extern bool tables_migrating;               // rules are not checked while migrates run
 
 // Two rows with the same value in a unique column, or with the same values in the columns of unique(a, b).
@@ -55,7 +56,17 @@ typedef struct Clash {
     i64 a, b;
 } Clash;
 enum { MAX_CLASHES = 10 };
-i64 table_collisions(TableDecl *t, Clash *out); // how many, at most MAX_CLASHES
+// How many, at most MAX_CLASHES. old: those of columns with COL_DOUBLES, which stay as they are; if not, all others, also
+// those that a migrate has made in such a column.
+i64 table_collisions(TableDecl *t, Clash *out, bool old);
+
+// Up to 0.2.7 `unique` did nothing for a column of type big, or with a big or a T? in a tuple, so a file may hold equal
+// values there. The program starts with them all the same, says so, and lets no new ones in. Before the rows are read,
+// for every column: was_unique says whether the file has it as `unique`, or cannot say (0.1). After that table_doubles
+// forgets the columns where all values differ, and remembers which rows have the others if migrates are to run.
+void table_may_double(TableDecl *t, i64 col, bool was_unique);
+void table_doubles(TableDecl *t, bool migrates);
+void table_doubles_done(TableDecl *t); // after the migrates
 
 // The first row that refers to nothing or breaks a rule of a column: what is wrong, and a migrate that would change it.
 bool table_broken(TableDecl *t, i64 *id, Str **why, Str **fix);
@@ -158,7 +169,7 @@ Str *journal_read(Str *path, i64 limit, JournalReader f, void *with, i64 *whole)
 // data_open calls it when the stored rows may not be what the program declares: the schema differs, migrates have not
 // run, or the file has no header (Zepto 0.1) or one without the names of the migrates. Before that it has locked the
 // folder, read every line of the file once (none is damaged), and refused what no change of tables can help; the tables
-// are empty. schema_change fills them, runs the migrates, calls data_check, writes the file with journal_rewrite and
+// are empty. schema_change fills them, runs the migrates, calls data_check and data_fits, writes the file with journal_rewrite and
 // returns its length; or it ends the program with journal_refuse and leaves the file as it is. A failure of table_load
 // ("JSON: ...") that nobody catches becomes such a refusal by itself; any other failure is a runtime error as usual.
 typedef struct SchemaChange {
@@ -172,6 +183,7 @@ typedef struct SchemaChange {
 i64 schema_change(SchemaChange *c);
 
 void data_check(Str *path); // refuses data that breaks `unique`, a rule or a reference
+void data_fits(void);       // refuses data that leaves no room for requests
 
 // Writes the whole file from the tables and puts it in the place of the old one. keep, or 0, is called when the new file
 // is complete and before it gets the name: it copies the old file. Returns the length. Fails if it cannot be written.

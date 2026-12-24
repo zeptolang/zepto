@@ -18,6 +18,7 @@ Everything depends only on the seed, so every result can be repeated with one co
 
 ## Sources
 
+- `inplace.py`: `x op= y` on lists and sets in every place that can hold one, also parts of rows, against Python; runs alone.
 - `progen.py`: a grammar generator of programs that are correct by SPEC.md: structs with defaults and methods, enums
   with payloads and `match`, functions with default parameters, closures and nested `fn`, `if`/`while`/`for` over
   lists, strings, maps, `enumerate`, `zip`, `try`/`catch`/`fail`, optionals with narrowing, tuple unpacking,

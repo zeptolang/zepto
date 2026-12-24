@@ -38,6 +38,7 @@ attributes #0 = { nounwind "frame-pointer"="non-leaf" "disable-tail-calls"="true
 attributes #1 = { nounwind noinline "frame-pointer"="non-leaf" "disable-tail-calls"="true" }
 attributes #2 = { returns_twice nounwind }
 attributes #3 = { nobuiltin nomerge }
+attributes #4 = { nobuiltin nomerge noinline }
 !0 = !{!"branch_weights", i32 1, i32 1048575}
 !1 = !{!"zepto"}
 !2 = !{!"header", !1, i64 0}
@@ -514,6 +515,7 @@ struct LLGen {
 
     # call writes a call. nobuiltin (#3) says that a function of the runtime is not the one of the C library with
     # the same name: fmod is the % of Zepto, and LLVM would compute the fmod of C when it knows the arguments.
+    # noinline (#4): owned.zepto, own_apart.
     fn call(self, i: Ins) {
         if self.at_ins in self.fused {
             self.fused_call(self.fuses[self.fused[self.at_ins]], i)
@@ -570,7 +572,7 @@ struct LLGen {
         for a in i.args {
             arg(a, ll_type(self.f.cls[a]))
         }
-        let v = self.tmp("call " + ret + " " + fn_ + "(" + ", ".join(as) + ") #3" + ll_at(self, i))
+        let v = self.tmp("call " + ret + " " + fn_ + "(" + ", ".join(as) + (if i.op == "call" and i.cond == OWN_APART { ") #4" } else { ") #3" }) + ll_at(self, i))
         if i.dst != -1 { self.put(i.dst, self.convert(v, ret, ll_type(self.f.cls[i.dst]))) }
     }
 

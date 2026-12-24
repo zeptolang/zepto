@@ -22,6 +22,10 @@ typedef struct Rec {
     bool loose;   // deleted while it was open: r may point to the heap, was holds the values that belong to it
     bool doomed, fresh; // while table_delete collects what goes; fresh: it is not in the transaction yet
     struct Rec *also;
+    union {
+        struct Below *below; // who refers to it and goes too (in_order)
+        u64 no;              // its place among those that go
+    };
     u64 *was, *old; // the values before the change that goes on; before the first change of the transaction
     u64 *spare;
     struct Parts *parts; // while a change goes on inside of another one: the parts of the row when was was made, or 0
@@ -129,10 +133,14 @@ typedef struct Table {
     i64 last; // the highest id ever used
     i64 tx_no, tx_last; // the last transaction that has added rows, and `last` before it
     Index **index; // per column, 0 until it is first searched
+    u8 *wait;      // per column: so many searches go through all rows before the index that found no room is tried again
     u8 *how;       // per column
     bool ruled;    // a column, or a struct in one, has a rule
+    struct Named **named; // per column, mostly 0
+    bool naming;   // a column has had one
     i64 npointers; // columns of any table that refer to this one
-    struct Pointer { struct Table *from; i64 col; bool cascade; } *pointers;
+    struct Pointer { struct Table *from; i64 col; bool cascade; u64 looked; Rec *kept; Row by; } *pointers; // the last three: table_delete
+    struct Held *held; // per column, while migrates run: the equal values from before (table_doubles); or 0
     struct { // view.c
         i64 no;           // its place in a version
         const void *part; // the table there, as the view began
@@ -173,6 +181,7 @@ void index_free(Index *x);
 bool index_add(Index *x, u64 v, Row r); // false, and nothing has changed, if there is no memory
 void index_cut(Index *x, u64 v, Row r); // needs no memory
 void index_rows(Index *x, u64 v, Rows *out);
+bool rows_hold(const Rows *rows, Row r);
 bool reflexive(Desc *d, u64 v);         // v == v; what holds a NaN is not
 bool index_single(Index *x, i64 rows); // surely no value stands in two of so many rows
 u64 hash_of(Desc *d, u64 v);

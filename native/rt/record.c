@@ -21,6 +21,7 @@
 #include "files.h"
 #include "journal.h"
 #include "limit.h"
+#include "map.h"
 #include "strings.h"
 #include "sys.h"
 #include "table.h"
@@ -2183,7 +2184,7 @@ Response *rec_fetch(Str *url, Str *method, Str *body, void *headers, f64 timeout
         Small b = {0};
         num(&b, (u64)r->status), put_small(&b);
         put_str(r->type), put_str(r->body);
-        i64 n = *(i64 *)r->headers;
+        i64 n = map_len(r->headers);
         for (i64 i = map_next(r->headers, 0, n); i >= 0; i = map_next(r->headers, i + 1, n)) put_str((Str *)map_key(r->headers, i)), put_str((Str *)map_val(r->headers, i));
         end();
     }

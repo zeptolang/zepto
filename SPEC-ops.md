@@ -8,7 +8,7 @@ An addition to [SPEC.md](SPEC.md): details that most programs do not need.
 
 **`--release`** lets LLVM optimize the program. Results and errors are the same, except right at the limit for memory (see Memory); plain code is up to twice as fast. It takes longer than the ordinary build, about a tenth of a second for a small program, and needs clang, version 18 or newer (Apple's 17); `ZEPTO_CLANG` names another one than that in `PATH`. With `--target` every system compiles for every other.
 
-**`--target linux/arm64`, `linux/amd64` or `darwin/arm64`** builds for another system. Together with `--release`, `darwin/arm64` needs a Mac.
+**`--target linux/arm64`, `linux/amd64` or `darwin/arm64`** builds for another system, also together with `--release`.
 
 ## Checking
 
@@ -26,7 +26,7 @@ An addition to [SPEC.md](SPEC.md): details that most programs do not need.
 
 **The file is written anew** when it is mostly history, also while the service runs: a complete new file takes the place of the old one in one step. Until then a deleted row, and the old value of a changed one, can still be read in `tables.jsonl`. Every request that changes something adds one line, and the file is written anew at more than 1,000 lines plus twice the number of rows, so in a service that mostly adds perhaps never. No command does it on request, but the next start does if the program has a new `migrate` with nothing in it: `migrate "forget deleted rows, December 2026" {}`. Copies keep the old lines until you delete them: those of `zepto backup`, and `tables.jsonl.before-*`.
 
-**Changed tables.** When a start changes stored rows, the file as it was is kept as `tables.jsonl.before-<unix time>`; delete these files when you no longer need them. An older build of the program does not start on data of a newer one unless it says what to do with the new columns. A program of Zepto 0.1 stops at a file of 0.2; a file of 0.1 is converted at the first start of 0.2. Programs built with 0.2.6 and 0.2.7 open each other's files.
+**Changed tables.** When a start changes stored rows, the file as it was is kept as `tables.jsonl.before-<unix time>`; delete these files when you no longer need them. An older build of the program does not start on data of a newer one unless it says what to do with the new columns. A program of Zepto 0.1 stops at a file of 0.2; a file of 0.1 is converted at the first start of 0.2. Programs built with 0.2.6, 0.2.7 and 0.2.8 open each other's files.
 
 **`zepto backup DIR DEST`** copies the data of a service to a new or empty folder, also while the service runs. The copy is a state the service was in: whole requests only. It refuses, with exit code 2 and without touching anything, when `DEST` already holds a `tables.jsonl`: to put a copy back, stop the service and move the file by hand.
 

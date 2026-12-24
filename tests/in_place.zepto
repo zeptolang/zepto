@@ -1,0 +1,129 @@
+# x op= y on a list or a set changes the list or set that x has before y is worked out, and x keeps it, as in Python: the
+# first lines are those of the same program there. A part of a row changes through the row.
+let c = [4]
+let gs = {1, 2}
+
+fn f() -> [int] {
+    c = [9]
+    return [7]
+}
+
+fn g() -> [int] {
+    c.append(5)
+    return [7]
+}
+
+fn h() -> {int} {
+    gs = {9}
+    return {7}
+}
+
+table T { xs: [int], ss: {int}, parts: [S] = [] }
+struct S { xs: [int], ss: {int} = {1, 2}, o: [int]? = none }
+
+fn main() {
+    c += f()
+    print("global", c)
+    c = [4]
+    c += g()
+    print("global, append", c)
+    gs |= h()
+    print("global set", gs)
+    let v = [[1], [2]]
+    let old = v[0]
+    v[0] += (() => {
+        v[0] = [8]
+        return [3]
+    })()
+    print("element", v, old)
+    let s = S([1])
+    let was = s.xs
+    s.xs += (() => {
+        s.xs = [8]
+        return [3]
+    })()
+    print("field", s.xs, was)
+    let m = {"a": [1]}
+    m["a"] += (() => {
+        m.pop("a")
+        return [3]
+    })()
+    print("map", m)
+    let l = [1]
+    let l2 = l
+    l += if len(l) == 1 {
+        l = [5]
+        [6]
+    } else { [] }
+    print("local", l, l2)
+    let i = 0
+    let w = [[1], [2]]
+    w[i] += if i == 0 {
+        i = 1
+        [3]
+    } else { [] }
+    print("index", w, i)
+    let o = S([1], o=[1])
+    if o.o != none { o.o += [2] }
+    print("optional", o.o)
+    let a = [1, 2]
+    let b = a
+    b *= 2
+    print("times", a, b)
+    a *= 0
+    print("times 0", a, b)
+    let p = {1, 2, 3}
+    let q = p
+    q -= {1}
+    q &= {2, 3, 4}
+    q ^= {3, 5}
+    print("sets", p, q)
+    q -= p
+    print("minus itself", p, q)
+    let t = S([1, 2], {1, 2, 3})
+    let tx = t.xs
+    let ts = t.ss
+    t.xs *= 2
+    t.ss -= {1}
+    t.ss &= {2, 5}
+    t.ss ^= {7}
+    print("fields", tx, ts)
+    let q = {5, 1, 4, 2}
+    let q2 = q
+    q ^= {2, 9, 5, 7}
+    print("xor", sorted(q), q2 == q)
+    q &= {4, 7, 100}
+    print("and", sorted(q), q2 == q)
+    q &= q
+    q ^= {8}
+    q |= q
+    print("itself", sorted(q), q2 == q)
+    q ^= q
+    print("nothing", len(q), len(q2))
+    let words = {"a", "bb", "ccc"}
+    let w2 = words
+    words ^= {"bb", "dddd"}
+    words -= {"a", "zz"}
+    print("words", sorted(words), sorted(w2))
+    let l = ["x", "y"]
+    let l2 = l
+    l *= 3
+    print("three", l2)
+    l *= 1
+    print("one", l2)
+    l *= -2
+    print("minus two", l2)
+    let r = T.add(xs=[1, 2], ss={1, 2, 3}, parts=[S([1])])
+    let rx = r.xs
+    r.xs *= 2
+    r.xs += [r.xs.pop()]
+    r.ss -= {1}
+    r.ss &= {2, 5}
+    r.ss ^= {7}
+    r.parts[0].xs *= 3
+    r.parts[0].ss -= {1}
+    r.parts[0].xs[0] = 9
+    print("row", r, rx)
+    r.ss -= r.ss
+    print("row", r)
+}

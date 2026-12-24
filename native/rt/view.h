@@ -36,6 +36,7 @@ void view_forget(Table *t, i64 id);  // it was deleted, or its adding undone
 void view_hold(Table *t, Row r);     // a transaction touches it: it does not wait any more
 void view_loosen(Table *t, Row r);   // and does again
 
+bool view_has_index(Table *t, i64 col); // the version under the view has it
 Index *view_index(Table *t, i64 col, Rec *changes); // for a column that has none; changes: the transaction. 0: no memory
 
 bool view_may_grow(void); // the tables have more than their part of the limit: do whole pages that are free make up for it?

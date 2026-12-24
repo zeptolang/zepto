@@ -354,6 +354,8 @@ static bool build(Table *t, i64 c) {
     return built(t, c);
 }
 
+bool view_has_index(Table *t, i64 c) { return part_of(t)->by[c].there; }
+
 Index *view_index(Table *t, i64 c, Rec *changes) {
     if (view_lame || (!part_of(t)->by[c].there && !build(t, c))) return 0;
     Index *x = index_new(type_of(t, c), c, &t->rows);

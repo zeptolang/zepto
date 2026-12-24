@@ -271,10 +271,13 @@ i64 rt_is_time(Str *s, i64 datetime) {
     return parse_time(s, datetime != 0, &w);
 }
 
+_Noreturn void failStatus(i64 status, Str *msg);
+
+// The text comes from a request most often, so a route answers 400 and says what is wrong.
 static When must_time(Str *s) {
     When w;
     if (parse_time(s, false, &w) || parse_time(s, true, &w)) return w;
-    failf("not a date or time: %s", quote(s));
+    failStatus(400, rt_sprintf("not a date or time: %s", quote(s)));
 }
 
 static i64 day_of(When w) { return days_from_civil(w.y, w.m, w.d); }
@@ -304,10 +307,10 @@ i64 days_between_(Str *a, Str *b) {
 // add_days_ keeps the time of day if there is one.
 Str *add_days_(Str *s, i64 n) {
     When w = must_time(s);
-    if (n > 4000000 || n < -4000000) failc("the date is out of range");
+    if (n > 4000000 || n < -4000000) failStatus(400, S("the date is out of range"));
     i64 y, m, d;
     civil_from_days(day_of(w) + n, &y, &m, &d);
-    if (y < 1 || y > 9999) failc("the date is out of range");
+    if (y < 1 || y > 9999) failStatus(400, S("the date is out of range"));
     return rt_cat(date_text(y, m, d), str_new(s->p + 10, s->len - 10));
 }
 

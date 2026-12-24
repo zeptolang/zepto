@@ -125,14 +125,13 @@ static bool put(Desc *d, u64 v, u64 at) {
     case K_MAP: {
         TAKE(map_packed((void *)v));
         map_pack((void *)v, image.p + o);
-        MapHead *m = (MapHead *)(image.p + o);
-        u64 es = (u64)((u8 *)m->es - image.p), idx = (u64)((u8 *)m->idx - image.p);
-        i64 n = m->n, step = d->kind == K_MAP ? 2 : 1;
-        if (n && m->pair != step - 1) failc("internal error: a set with the entries of a map"); // its keys would stay in the heap unseen
-        if (m->idx && !link(o + offsetof(MapHead, idx), idx)) return false;
-        m = (MapHead *)(image.p + o);
-        if (n == 0) m->es = 0;
-        else if (!link(o + offsetof(MapHead, es), es)) return false;
+        Map *m = (Map *)(image.p + o);
+        i64 n = m->count, step = d->kind == K_MAP ? 2 : 1;
+        if (!n) return true;
+        u64 es = (u64)((u8 *)map_entries(m) - image.p), idx = (u64)((u8 *)m->idx - image.p);
+        bool second = m->rest & (MAP_LARGE | MAP_FAR), one = m->rest & MAP_ONE;
+        if ((m->more & MAP_PAIR) != step - 1) failc("internal error: a set with the entries of a map"); // its keys would stay in the heap unseen
+        if ((!one && !link(o + offsetof(Map, es), es)) || (second && !link(o + offsetof(Map, idx), idx))) return false;
         for (i64 i = n - 1; i >= 0; i--)
             for (i64 k = step - 1; k >= 0; k--) {
                 if (scalar(d->args[k])) continue;
@@ -374,13 +373,13 @@ static bool inside(Twins *t, Desc *d, u64 o) {
     }
     case K_SET:
     case K_MAP: {
-        MapHead *m = (MapHead *)(t->c + o);
-        if (!words(t, o, offsetof(MapHead, es)) || !words(t, o + offsetof(MapHead, dead), 8)) return false;
-        i64 es = follow(t, o + offsetof(MapHead, es)), step = d->kind == K_MAP ? 2 : 1;
+        Map *m = (Map *)(t->c + o);
+        if (!words(t, o, offsetof(Map, es)) || !words(t, o + offsetof(Map, rest), 8)) return false;
+        i64 es = m->rest & MAP_ONE ? (i64)(o + offsetof(Map, one)) : follow(t, o + offsetof(Map, es)), step = d->kind == K_MAP ? 2 : 1;
         if (es <= 0) return es == 0;
-        if (!t->compare) follow(t, o + offsetof(MapHead, idx)); // the index follows from the entries
+        if (!t->compare && m->rest & (MAP_LARGE | MAP_FAR)) follow(t, o + offsetof(Map, idx)); // the index and the tags follow from the entries
         for (i64 k = 0; k < step; k++)
-            if (!twins(t, d->args[k], (u64)es + 8 * (u64)k, m->n, step)) return false;
+            if (!twins(t, d->args[k], (u64)es + 8 * (u64)k, m->count, step)) return false;
         return true;
     }
     case K_TUPLE:

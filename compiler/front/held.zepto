@@ -1,0 +1,1162 @@
+# A part of a row that is only looked at is read where it is, without a copy (c.borrowed). That is right as long as the row
+# stays as it is: a change of a row works on the lists, maps and structs that it has, and gives the row new ones when it is
+# done. So whoever still holds one of the old ones would see the first change and none after it, neither a copy nor the row.
+# Here it is found out where other code runs between the reading of a part and its last use, and whether that code may change
+# the column that the part lies in. Then the part is copied after all: what is read out of a row is as it was when it was
+# read. The `self` of a method is the part itself, and so is `row.xs` in `row.xs += y` or `row.xs[i]`: there the row is held while
+# the rest runs (c.row_holds, native/rt/table.h), which keeps the part and the row the same.
+
+# column_of names the column at which an expression such as row.tags or row.grid[0] starts, "Table.column", or gives "".
+fn column_of(c: Checker, x: Expr) -> str {
+    let e = x
+    while true {
+        match e {
+            Index(_, inner, _) => { e = inner }
+            Unwrap(_, inner) => { e = inner }
+            Field(_, inner, name, _) => {
+                let t = c.types_at.get(expr_key(inner))
+                let s = if t != none { table_of(t) } else { none }
+                if s != none { return f"{s.name}.{name}" }
+                e = inner
+            }
+            _ => return ""
+        }
+    }
+    return ""
+}
+
+# Changed is what code may change while it runs: columns of rows ("Table.column", or "Table." for all of a table) and maps
+# outside of rows, by their type ("{str: int}"). globals: maps that are known without running anything, by expr_key (Rows.steady).
+# waits: it lets other requests run, or runs whole routes, which may change anything.
+struct Changed {
+    cols: {str} = set()
+    waits: bool = false
+    globals: {str: Expr} = {}
+
+    fn changes(self, col: str) -> bool {
+        return col in self.cols or col[:col.find(".") + 1] in self.cols
+    }
+
+    fn hits(self, col: str) -> bool {
+        return self.waits or self.changes(col)
+    }
+
+    fn add(self, o: Changed) {
+        self.cols |= o.cols
+        self.waits = self.waits or o.waits
+        self.globals.update(o.globals)
+    }
+}
+
+# AllChanged is what a piece of code may change with all that it calls: the sets of one function after the other. They can be large, and
+# many ask, so they are not put together.
+struct AllChanged {
+    of: [Changed]
+
+    fn changes(self, col: str) -> bool {
+        return any([x.changes(col) for x in self.of])
+    }
+
+    fn waits(self) -> bool {
+        return any([x.waits for x in self.of])
+    }
+
+    fn hits(self, col: str) -> bool {
+        return self.waits() or self.changes(col)
+    }
+
+    # none_of_rows: nothing in a row changes.
+    fn none_of_rows(self) -> bool {
+        return not self.waits() and all([len(x.cols) == 0 for x in self.of])
+    }
+}
+
+# Reached is what one piece of code does itself, and what it calls. maps: the maps outside of rows that it changes itself.
+struct Reached { own: Changed, refs: Refs, maps: [Expr] = [] }
+
+# Names finds out which names of a program may stand for the same list, map or struct, and which of them for a part of a row. A
+# part of a row gets a name only as the self of a method that is called on it; from there it goes on into variables, arguments,
+# results, and into what holds it. The order of the program does not count: places between which a value may go are one group, in
+# both directions, because what is put into a list under one name is in it under the others too. The places are "s:" and the id
+# of a variable, "r:" and the fn_key of a function for its result, and for the function values with n parameters "v:n" for what
+# they get and "w:n" for their results.
+struct Names {
+    c: Checker
+    nums: {str: int} = {}  # the places by name
+    up: [int] = []  # a place of the same group, or itself: following it leads to the one that stands for the group
+    size: [int] = []  # so many are in the group, for the one that stands for it
+    parts: [(int, str)] = []  # the self of these methods lies in these columns
+    cols: {int: {str}} = {}  # by group: the columns in a part of which its values may lie
+    called: {str} = set()  # the functions in calls, by expr_key: all others are values
+
+    fn num(self, name: str) -> int {
+        let n = self.nums.get(name, -1)
+        if n < 0 {
+            n = len(self.up)
+            self.nums[name] = n
+            self.up.append(n)
+            self.size.append(1)
+        }
+        return n
+    }
+
+    fn group(self, place: int) -> int {
+        let i = place
+        while self.up[i] != i {
+            self.up[i] = self.up[self.up[i]]
+            i = self.up[i]
+        }
+        return i
+    }
+
+    fn join(self, xs: [int]) {
+        for i in range(1, len(xs)) {
+            let a = self.group(xs[0])
+            let b = self.group(xs[i])
+            if a == b { continue }
+            if self.size[a] < self.size[b] { a, b = b, a }
+            self.up[b] = a
+            self.size[a] += self.size[b]
+        }
+    }
+
+    # places adds where the value of e may come from, if anything in it can be changed. whole: also if e itself is a number or a
+    # text, for the list or struct that it lies in.
+    fn places(self, e: Expr, out: [int], whole: bool = false) {
+        let c = self.c
+        let written = match e {  # a, b = b, a: this tuple has no type of its own
+            TupleLit(_, _) => true
+            _ => whole
+        }
+        if not written and not changeable(c.types_at.get(expr_key(e))) { return }
+        match e {
+            Ident(p, _) => {
+                let s = c.ident_syms.get(pos_key(p))
+                if s != none { out.append(self.num("s:" + s.id)) }
+            }
+            Field(_, x, _, _) => {
+                let t = c.types_at.get(expr_key(x))
+                if t == none or table_of(t) == none { self.places(x, out, true) }  # out of a row comes a copy
+            }
+            Index(_, x, _) | Unwrap(_, x) => self.places(x, out, true)
+            Slice(_, x, _, _, _) => {
+                if hands_on(c.types_at.get(expr_key(e))) { self.places(x, out, true) }
+            }
+            Coalesce(_, x, d) => {
+                self.places(x, out)
+                self.places(d, out)
+            }
+            Binary(_, _, l, r) => {
+                if hands_on(c.types_at.get(expr_key(e))) {
+                    self.places(l, out)
+                    self.places(r, out)
+                }
+            }
+            ListLit(_, xs) | TupleLit(_, xs) | SetLit(_, xs) => {
+                for x in xs {
+                    self.places(x, out)
+                }
+            }
+            MapLit(_, _, vals) => {
+                for x in vals {
+                    self.places(x, out)
+                }
+            }
+            Comp(_, _, _, val, _) => self.places(val, out)
+            If(_, _, then, els) => {
+                self.last(then, out)
+                if els != none { self.last(els, out) }
+            }
+            Match(_, _, arms) => {
+                for a in arms {
+                    self.last(a.body, out)
+                }
+            }
+            Call(p, callee, args, named) => {
+                let info = c.calls.get(call_key(p, callee, len(args))) ?? CallInfo()
+                if info.method != none {
+                    if info.recv == none or column_of(c, info.recv) == "" {
+                        out.append(self.num("r:" + fn_key(info.method)))
+                    }
+                    return
+                }
+                let f = fn_named(c, callee)
+                if f != none {
+                    out.append(self.num("r:" + fn_key(f)))
+                    return
+                }
+                let name = match callee {
+                    Ident(_, n) | Field(_, _, n, _) => n
+                    _ => ""
+                }
+                if name in makes_new and expr_key(e) not in c.value_calls and not hands_on(c.types_at.get(expr_key(e))) {
+                    return
+                }
+                if expr_key(e) in c.value_calls { out.append(self.num(f"w:{arity(c, callee)}")) }
+                self.given(callee, info.argv + args + [n.x for n in named], out)
+            }
+            _ => {}
+        }
+    }
+
+    # given adds the places of what a call gets, and of what the functions give that it gets.
+    fn given(self, callee: Expr, xs: [Expr], out: [int]) {
+        match callee {
+            Field(_, x, _, _) => self.places(x, out)
+            _ => {}
+        }
+        for x in xs {
+            let n = fn_arity(self.c, x)
+            if n == -2 {
+                self.places(x, out)
+            } else {
+                out.append(self.num(f"w:{n}"))
+            }
+        }
+    }
+
+    fn last(self, b: Block, out: [int]) {
+        if len(b.stmts) == 0 { return }
+        match b.stmts[-1] {
+            ExprS(_, x) => self.places(x, out)
+            _ => {}
+        }
+    }
+
+    fn into(self, x: Expr, name: str) {
+        let at = [self.num(name)]
+        self.places(x, at)
+        self.join(at)
+    }
+
+    # inside: what is in the places `at` is now in x, or in what x is a part of.
+    fn inside(self, x: Expr, at: [int]) {
+        if column_of(self.c, x) != "" or len(at) == 0 { return }  # a row takes a copy
+        self.places(x, at, true)
+        self.join(at)
+    }
+
+    fn syms(self, xs: [Sym?], at: [int]) {
+        if len(at) == 0 { return }
+        for s in xs {
+            if s != none and changeable(s.t) { at.append(self.num("s:" + s.id)) }
+        }
+        self.join(at)
+    }
+
+    fn pat(self, q: LetPat, x: Expr) {
+        let at: [int] = []
+        self.places(x, at)
+        self.syms([y.sym for y in pat_names(q)], at)
+    }
+
+    # code notes what goes where in a piece of code. result is the place of what it returns.
+    fn code(self, run: fn(Walk), result: str) {
+        let c = self.c
+        run(Walk((s: Stmt) => {
+            match s {
+                LetS(_, q, _, x) => self.pat(q, x)
+                ForS(_, q, x, _) => self.pat(q, x)
+                AssignS(_, targets, _, x) => {
+                    let at: [int] = []
+                    self.places(x, at)
+                    for t in targets {
+                        self.inside(t, at)
+                    }
+                }
+                ReturnS(_, x) => { if x != none { self.into(x, result) } }
+                FnS(_, f) => {
+                    self.function(f)
+                    return false
+                }
+                _ => {}
+            }
+            return true
+        }, (e: Expr) => {
+            match e {
+                Lambda(_, params, _, body) => {
+                    self.value(params, len(params))
+                    let end = [self.num(f"w:{len(params)}")]
+                    self.last(body, end)
+                    self.join(end)
+                    self.code((w: Walk) => w.block(body), f"w:{len(params)}")
+                    return false
+                }
+                Comp(_, _, _, _, clauses) => {
+                    for cl in clauses {
+                        self.pat(cl.names, cl.source)
+                    }
+                }
+                Match(_, x, arms) => {
+                    let at: [int] = []
+                    self.places(x, at)
+                    for a in arms {
+                        for q in a.pats {
+                            self.syms([y.sym for y in all_patterns(q)], at)
+                        }
+                    }
+                }
+                Ident(_, _) => {
+                    let f = fn_named(c, e)
+                    if f != none and expr_key(e) not in self.called {
+                        self.value(f.params, len(f.params))
+                        self.join([self.num("r:" + fn_key(f)), self.num(f"w:{len(f.params)}")])
+                    }
+                }
+                Call(p, callee, args, named) => {
+                    self.called.add(expr_key(callee))
+                    self.call(e, c.calls.get(call_key(p, callee, len(args))) ?? CallInfo(), callee, args + [n.x for n in named])
+                }
+                _ => {}
+            }
+            return true
+        }))
+    }
+
+    fn call(self, e: Expr, info: CallInfo, callee: Expr, args: [Expr]) {
+        let c = self.c
+        let f = info.method ?? fn_named(c, callee)
+        if f != none {
+            for i, a in enumerate(info.argv) {
+                if i < len(f.params) and f.params[i].sym != none and changeable(f.params[i].t) {
+                    self.into(a, "s:" + f.params[i].sym!.id)
+                }
+            }
+            if info.method != none and info.recv != none and f.self_sym != none {
+                let me = "s:" + f.self_sym!.id
+                let col = column_of(c, info.recv)
+                if col != "" {
+                    self.parts.append((self.num(me), col))
+                } else {
+                    self.into(info.recv, me)
+                }
+            }
+            return
+        }
+        let at: [int] = []
+        self.given(callee, info.argv + args, at)
+        if len(at) == 0 { return }
+        if expr_key(e) in c.value_calls {
+            let n = arity(c, callee)
+            self.join(at + [self.num(f"v:{n}"), self.num(f"w:{n}")])
+        }
+        for a in args {  # map(f, xs) calls f with what is in xs
+            let n = fn_arity(c, a)
+            if n != -2 { self.join(at + [self.num(f"v:{n}")]) }
+        }
+        match callee {
+            Field(_, x, name, _) => {
+                if name in changing or name == "apply" { self.inside(x, at) }
+            }  # xs.append(self.t)
+            Ident(_, "heappush") => self.inside(args[0], at)
+            _ => {}
+        }
+    }
+
+    # value: the parameters of a function value with n of them may get what any such function value gets.
+    fn value(self, params: [Param], n: int) {
+        self.syms([q.sym for q in params], [self.num(f"v:{n}")])
+    }
+
+    fn function(self, f: FnDecl) {
+        self.code((w: Walk) => w.fn_decl(f), "r:" + fn_key(f))
+    }
+
+    fn find(self) {
+        let p = self.c.prog
+        for f in p.fns + methods_of_program(self.c) {
+            self.function(f)
+        }
+        self.code((w: Walk) => {
+            for l in p.lets {
+                w.stmt(l)
+            }
+            for r in p.routes {
+                w.block(r.body)
+            }
+            for ev in p.everys {
+                w.block(ev.body)
+            }
+            for m in p.migrates {
+                w.block(m.body)
+            }
+            for t in p.tests {
+                w.block(t.body)
+            }
+            w.exprs(field_defaults(self.c))
+        }, "r:")
+        for kind in ["v:", "w:"] {  # a function value of which the number of parameters is not known may be any of them
+            if kind + "-1" in self.nums {
+                self.join([n for k, n in self.nums.items() if k.startswith(kind)])
+            }
+        }
+        for n, col in self.parts {
+            self.cols.setdefault(self.group(n), set()).add(col)
+        }
+    }
+
+    # columns_of names the columns in which x may lie. but: a variable that does not count.
+    fn columns_of(self, x: Expr, but: Sym? = none) -> {str} {
+        let col = column_of(self.c, x)
+        if col != "" { return {col} }
+        let out: {str} = set()
+        if len(self.cols) == 0 { return out }
+        let at: [int] = []
+        self.places(x, at, true)
+        for n in at {
+            if but == none or n != self.num("s:" + but.id) {
+                out |= self.cols.get(self.group(n), set())
+            }
+        }
+        return out
+    }
+
+    # columns_given names those in which what a function value with n parameters gets may lie.
+    fn columns_given(self, n: int) -> {str} {
+        return self.cols.get(self.group(self.num(f"v:{n}")), set())
+    }
+
+    # alone tells that nothing else in the program may stand for what this variable holds.
+    fn alone(self, s: Sym) -> bool {
+        let n = self.nums.get("s:" + s.id, -1)
+        return n < 0 or self.size[self.group(n)] == 1
+    }
+}
+
+# makes_new are the functions and methods that give a new list, map or set. What is in it may be old.
+let makes_new = set("copy keys values items union intersection difference symmetric_difference sorted list set reversed enumerate zip map filter".split())
+
+# fn_named is the function of the program that x names.
+fn fn_named(c: Checker, x: Expr) -> FnDecl? {
+    return match x {
+        Ident(p, _) => {
+            let s = c.ident_syms.get(pos_key(p))
+            if s != none {
+                s.decl
+            } else {
+                none
+            }
+        }
+        _ => none
+    }
+}
+
+# fn_arity is the number of parameters of x if it is a function, or -2. arity: x is one, and -1 stands for not known.
+fn fn_arity(c: Checker, x: Expr) -> int {
+    let t = c.types_at.get(expr_key(x))
+    return if t != none and prune(t).k == KFn { len(prune(t).args) } else { -2 }
+}
+
+fn arity(c: Checker, x: Expr) -> int {
+    return max(fn_arity(c, x), -1)
+}
+
+# Rows finds out what code changes in rows. method_looks tells of a method whether it surely only looks at self.
+struct Rows {
+    c: Checker
+    method_looks: fn(FnDecl) -> bool
+    names: Names
+    defaults: Reached? = none  # the default values of all fields and enum values: parse_json works them out
+    bodies: {int: [Block]}? = none  # the function values of the program by the number of parameters: which one a call runs is not known
+    named: {int: [FnDecl]} = {}  # the functions that are used as values,
+    built_in: {int: {str}} = {}  # and the built-in ones
+    decls: {str: FnDecl} = {}  # by fn_key
+    nodes: {str: Reached} = {}  # what a function does itself, by fn_key; the function values with n parameters are "value n"
+    whole: {str: Changed} = {}  # the same with all that it calls
+    at: {str: int} = {}  # for visit: when it came to a function,
+    low: {str: int} = {}  # the first one of those on the stack that is called from there,
+    stack: [str] = []  # and the functions that may call each other
+    globals: {str}? = none  # the ids of the global variables
+    given: {str}? = none  # fields_given
+
+    # reads tells what a piece of code does itself. code and scan visit the same code. me: the self of the method that this code
+    # is, if it is looked at because it is called: what it changes there is noted at the call.
+    # Assignments to the targets in spared do not count, by expr_key.
+    fn reads(self, code: fn(Walk), scan: fn(Scan), me: Sym? = none, spared: {str} = set()) -> Reached {
+        let c = self.c
+        let out = Changed()
+        let maps: [Expr] = []
+        let sc = Scan(c, {}, false)
+        scan(sc)
+        let more: [Reached] = []
+        let note = (e: Expr) => { out.cols |= self.names.columns_of(e, me) }
+        let note_map = (x: Expr) => {
+            if map_type(c, x) != "" and column_of(c, x) == "" { maps.append(x) }
+        }
+        let printed = (e: Expr) => {  # the method `str` may change what it is called for
+            let m = shown_by(c, e)
+            if m != none and not (self.method_looks)(m) { note(e) }
+        }
+        let defaults: {str} = set()  # those that calls work out: they are written somewhere else
+        let w = Walk((s: Stmt) => true, (e: Expr) => true)
+        w = Walk((s: Stmt) => {
+            match s {
+                AssignS(_, targets, op, _) => {
+                    for t in targets {
+                        match t {
+                            Index(_, x, _) => {
+                                note(t)
+                                if expr_key(t) not in spared { note_map(x) }
+                            }
+                            Ident(_, _) => {  # another list for the variable changes nothing, but xs += [1] does
+                                let tt = c.types_at.get(expr_key(t))
+                                if tt != none and alters(prune(tt), op) { note(t) }
+                            }
+                            _ => note(t)
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return true
+        }, (e: Expr) => {
+            match e {
+                Call(p, callee, args, named) => {
+                    let info = c.calls.get(call_key(p, callee, len(args))) ?? CallInfo()
+                    let recv = info.recv
+                    let m = info.method
+                    if m != none and recv != none {
+                        if not (self.method_looks)(m) { note(recv) }
+                    }
+                    if len(info.argv) > len(args) + len(named) {
+                        let written = {expr_key(a) for a in args} | {expr_key(n.x) for n in named}
+                        for a in info.argv {
+                            let k = expr_key(a)
+                            if k not in written and k not in defaults and (recv == none or k != expr_key(recv)) {
+                                defaults.add(k)
+                                w.expr(a)
+                            }
+                        }
+                    }
+                    match callee {
+                        Ident(fp, name) => {
+                            if name.startswith("heap") and len(args) > 0 and c.is_lang(fp, name) {
+                                note(args[0])
+                            }
+                            if name in ["print", "eprint", "str"] and c.is_lang(fp, name) {
+                                for a in args {
+                                    printed(a)
+                                }
+                            }
+                        }
+                        Field(_, x, name, _) => {
+                            if m == none and name in changing {
+                                note(x)
+                                note_map(x)
+                            }
+                            if name == "apply" and len(args) == 1 {
+                                let xt = c.types_at.get(expr_key(x))
+                                let to = c.types_at.get(expr_key(args[0]))
+                                let s = if to != none { table_of(to) } else { none }
+                                if xt != none and prune(xt).k == KPartial {
+                                    if s != none {
+                                        out.cols.add(s.name + ".")
+                                    } else {
+                                        note(args[0])
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                FStr(_, _, parts) => {
+                    for q in parts {
+                        if q.x != none { printed(q.x) }
+                    }
+                }
+                Ident(p, name) => {
+                    if name in ["__fetch", "sleep", "send", "call", "parse_json"] and c.is_lang(p, name) {
+                        if name == "parse_json" {
+                            more.append(self.all_defaults())
+                        } else {
+                            out.waits = true
+                        }
+                    }
+                }
+                _ => {}
+            }
+            return true
+        })
+        code(w)
+        for r in more {
+            out.add(r.own)
+            maps.extend(r.maps)
+            sc.r.fns.extend(r.refs.fns)
+            sc.r.strs.extend(r.refs.strs)
+            sc.r.values |= r.refs.values
+        }
+        return Reached(out, sc.r, maps)
+    }
+
+    fn all_defaults(self) -> Reached {
+        if self.defaults == none {
+            self.defaults = Reached(Changed(), Refs())  # a default may call parse_json itself
+            let xs = field_defaults(self.c)
+            self.defaults = self.reads((w: Walk) => w.exprs(xs), (s: Scan) => s.exprs(xs, true))
+        }
+        return self.defaults!
+    }
+
+    # find_values fills bodies and named.
+    fn find_values(self) {
+        let all: {int: [Block]} = {}
+        let called: {str} = set()
+        walk_everything(self.c, Walk((s: Stmt) => true, (e: Expr) => {
+            match e {
+                Call(_, callee, _, _) => { called.add(expr_key(callee)) }
+                Lambda(_, params, _, body) => {
+                    all.setdefault(len(params), []).append(body)
+                    all.setdefault(-1, []).append(body)
+                }
+                Ident(p, name) => {
+                    let s = self.c.ident_syms.get(pos_key(p))
+                    if s == none and expr_key(e) in self.c.fn_values {
+                        for n in [arity(self.c, e), -1] {
+                            self.built_in.setdefault(n, set()).add(name)
+                        }
+                    }
+                    if s != none and s.decl != none and expr_key(e) not in called {
+                        self.named.setdefault(len(s.decl.params), []).append(s.decl)
+                        self.named.setdefault(-1, []).append(s.decl)
+                    }
+                }
+                _ => {}
+            }
+            return true
+        }))
+        self.bodies = all
+    }
+
+    # node is what a function does itself, or all function values with n parameters together.
+    fn node(self, k: str) -> Reached {
+        if k in self.nodes { return self.nodes[k] }
+        let r = Reached(Changed(), Refs())
+        if k.startswith("value ") {
+            if self.bodies == none { self.find_values() }
+            let n = int(k.removeprefix("value "))
+            let bodies = self.bodies!.get(n, [])
+            r = self.reads((w: Walk) => {
+                for b in bodies {
+                    w.block(b)
+                }
+            }, (s: Scan) => {
+                for b in bodies {
+                    s.block(b, true)
+                }
+            })
+            r.refs.fns.extend(self.named.get(n, []))
+            let names = self.built_in.get(n, set())
+            if len(names & {"__fetch", "fetch", "sleep", "send", "call"}) > 0 { r.own.waits = true }
+            if "parse_json" in names {
+                for x in self.all(self.all_defaults()).of {
+                    r.own.add(x)
+                }
+            }
+            if any([name.startswith("heap") for name in names]) {
+                r.own.cols |= self.names.columns_given(n)
+            }
+        } else {
+            let f = self.decls[k]
+            r = self.reads((w: Walk) => w.fn_decl(f), (s: Scan) => s.block(f.body, true), f.self_sym)
+        }
+        for x in r.maps {
+            if self.steady(x) {
+                r.own.globals[expr_key(x)] = x
+            } else {
+                r.own.cols.add(map_type(self.c, x))
+            }
+        }
+        self.nodes[k] = r
+        return r
+    }
+
+    # calls gives the nodes that r calls.
+    fn calls(self, r: Reached, values: bool = true) -> {str} {
+        let out: {str} = set()
+        for f in r.refs.fns + r.refs.strs {
+            let k = fn_key(f)
+            self.decls[k] = f
+            out.add(k)
+        }
+        if values { out |= {f"value {n}" for n in r.refs.values} }
+        return out
+    }
+
+    # visit fills whole for k and all that is called from there, each function once: those that call each other have the same
+    # (the strongly connected components, by Tarjan).
+    fn visit(self, k: str) -> Changed {
+        let first = len(self.at)
+        self.at[k] = first
+        self.low[k] = first
+        let height = len(self.stack)
+        self.stack.append(k)
+        let r = self.node(k)
+        let out = Changed(r.own.cols.copy(), r.own.waits, r.own.globals.copy())
+        for j in self.calls(r) {
+            if j in self.whole {
+                out.add(self.whole[j])
+            } elif j in self.at {
+                self.low[k] = min(self.low[k], self.at[j])
+            } else {
+                out.add(self.visit(j))
+                self.low[k] = min(self.low[k], self.low[j])
+            }
+        }
+        if self.low[k] == first {
+            for j in self.stack[height:] {
+                self.whole[j] = out
+            }
+            self.stack = self.stack[:height]
+        }
+        return out
+    }
+
+    # all is what r changes, with all that it calls. The maps that it changes itself are left out: they are in r.maps.
+    fn all(self, r: Reached) -> AllChanged {
+        let out = [r.own]
+        for k in self.calls(r) {
+            if k not in self.whole { self.visit(k) }
+            out.append(self.whole[k])
+        }
+        return AllChanged(out)
+    }
+
+    fn block(self, b: Block, spared: {str} = set()) -> Reached {
+        return self.reads((w: Walk) => w.block(b), (s: Scan) => s.block(b, true), none, spared)
+    }
+
+    fn exprs(self, xs: [Expr]) -> Reached {
+        return self.reads((w: Walk) => w.exprs(xs), (s: Scan) => s.exprs(xs, true))
+    }
+
+    # hold decides whether a row is held while something runs that has a part of its column col in its hands. e and op name the place
+    # (hold_key). changes: after that the part changes. If the route has waited meanwhile, it is no longer the row's: then it is
+    # found again, and the change goes to the row as it is then (op with "?").
+    fn hold(self, e: Expr, op: str, col: str, by: AllChanged, changes: bool) {
+        if not by.hits(col) { return }
+        self.c.row_holds.add(hold_key(e, op))
+        if changes and by.waits() { self.c.row_holds.add(hold_key(e, op + "?")) }
+    }
+
+    # steady: x is the same map from the beginning of a loop at p to its end, and known there; without p: wherever one looks.
+    fn steady(self, x: Expr, p: Pos? = none) -> bool {
+        let c = self.c
+        if len(c.convs.get(expr_key(x)) ?? []) > 0 { return false }
+        match x {
+            Ident(ip, _) => {
+                let s = c.ident_syms.get(pos_key(ip))
+                if s == none or s.id in c.reassigned or s.id in c.early_globals { return false }
+                if self.globals == none {
+                    self.globals = {q.sym!.id for l in c.prog.lets for q in pat_names(let_pat(l)) if q.sym != none}
+                }
+                return s.id in self.globals! or p != none and s.pos.file == p.file and (s.pos.line, s.pos.col) < (p.line, p.col)
+            }
+            Field(_, inner, name, _) => {
+                let t = c.types_at.get(expr_key(inner))
+                if t == none or prune(t).k != KStruct { return false }
+                if self.given == none { self.given = fields_given(c) }
+                return f"{prune(t).str()}.{name}" not in self.given! and "" not in self.given! and self.steady(inner, p)
+            }
+            _ => return false
+        }
+    }
+}
+
+# map_type is the type of x as a text if it is a map, else "".
+fn map_type(c: Checker, x: Expr) -> str {
+    let t = c.types_at.get(expr_key(x))
+    return if t != none and prune(t).k == KMap { prune(t).str() } else { "" }
+}
+
+# hold_key names a call, an assignment or an index in c.row_holds.
+fn hold_key(e: Expr, op: str) -> str {
+    return op + " " + expr_key(e)
+}
+
+# walk_everything visits all code of a program, also the default values of fields and of enum values.
+fn walk_everything(c: Checker, w: Walk) {
+    walk_code(c, w)
+    w.exprs(field_defaults(c))
+}
+
+# copy_held takes the mark `borrowed` from every part of a row that is held while its column may change.
+fn copy_held(c: Checker, rows: Rows) {
+    # What is on the way to something that changes is no copy: it is found again after the other code has run (row_of).
+    let changed: {str} = set()
+    let way = (x: Expr) => {
+        let e = x
+        while true {
+            changed.add(expr_key(e))
+            match e {
+                Index(_, inner, _) | Unwrap(_, inner) => { e = inner }
+                Field(_, inner, _, _) => { e = inner }
+                _ => return
+            }
+        }
+    }
+    walk_everything(c, Walk((s: Stmt) => {
+        match s {
+            AssignS(_, targets, _, _) => {
+                for t in targets {
+                    way(t)
+                }
+            }
+            _ => {}
+        }
+        return true
+    }, (e: Expr) => {
+        match e {
+            Call(_, Field(_, x, _, _), _, _) => {
+                if c.in_row_calls.get(expr_key(e), false) { way(x) }
+            }
+            _ => {}
+        }
+        return true
+    }))
+    let held = (e: Expr, by: AllChanged) => {
+        let k = expr_key(e)
+        if k in c.borrowed and k not in changed {
+            let col = column_of(c, e)
+            if col != "" and by.hits(col) { c.borrowed.pop(k) }
+        }
+    }
+    # taken is held for something that is gone through later: also what a built-in function goes through for it.
+    let taken = (e: Expr, by: AllChanged) => {}
+    taken = (e: Expr, by: AllChanged) => {
+        held(e, by)
+        match e {
+            Call(p, callee, args, named) => {
+                let info = c.calls.get(call_key(p, callee, len(args)))
+                if info != none and info.method != none { return }
+                match callee {
+                    Field(_, x, name, _) => {
+                        if name not in ["items", "keys", "values"] { return }  # the others are done before anything goes on
+                        taken(x, by)
+                    }
+                    _ => {}
+                }
+                for a in args + [n.x for n in named] {
+                    taken(a, by)
+                }
+            }
+            _ => {}
+        }
+    }
+    let any_part = (xs: [Expr]) => {  # saves the work for all the code that has nothing to do with rows
+        let found = false
+        let w = Walk((s: Stmt) => not found, (e: Expr) => {
+            found = found or expr_key(e) in c.borrowed and column_of(c, e) != ""
+            return not found
+        })
+        w.exprs(xs)
+        return found
+    }
+    # row.xs[i] is an element of what is in the row when i is known
+    let element = (e: Expr, x: Expr, by: [Expr]) => {
+        if expr_key(e) in changed or not any_part([x]) { return }
+        let col = column_of(c, x)
+        if col != "" and expr_key(x) in c.borrowed {
+            rows.hold(e, "[", col, rows.all(rows.exprs(by)), false)
+        }
+    }
+    walk_everything(c, Walk((s: Stmt) => {
+        match s {
+            ForS(_, pat, source, body) => {
+                if any_part([source]) {
+                    let names = [q.sym! for q in pat_names(pat) if q.sym != none and changeable(q.sym.t)]
+                    let others = any([not rows.names.alone(y) for y in names]) or in_function(c, body, names)
+                    taken(source, rows.all(rows.block(staying(body, (b: Block) => others or sees_change(rows, b, names)))))
+                }
+            }
+            AssignS(_, targets, op, x) => {  # row.xs += y takes the list before y, and y may change it or put another one there
+                let t = c.types_at.get(expr_key(targets[0]))
+                let col = column_of(c, targets[0])
+                if op != "=" and col != "" and t != none and prune(t).k in [KList, KSet, KOpt] {
+                    rows.hold(targets[0], op, col, rows.all(rows.exprs([x])), true)
+                }
+            }
+            _ => {}
+        }
+        return true
+    }, (e: Expr) => {
+        match e {
+            Index(_, x, i) => element(e, x, [i])
+            Slice(_, x, a, b, step) => element(e, x, [y for y in [a, b, step] if y != none])
+            Compare(_, xs, _) => {
+                if any_part(xs) {
+                    let by = rows.all(rows.exprs(xs))
+                    for x in xs {
+                        held(x, by)
+                    }
+                }
+            }
+            Comp(_, _, _, _, clauses) => {
+                let sources = [cl.source for cl in clauses]
+                if any_part(sources) {
+                    let by = rows.all(rows.exprs([e]))
+                    for x in sources {
+                        taken(x, by)
+                    }
+                }
+            }
+            Call(p, callee, args, named) => {
+                let info = c.calls.get(call_key(p, callee, len(args))) ?? CallInfo()
+                if info.builtin and any_part([e]) {
+                    let by = rows.all(rows.exprs([e]))
+                    let of = match callee {  # like the self of a method of the program, this is the part itself
+                        Field(_, x, _, _) if expr_key(x) in c.borrowed and not c.in_row_calls.get(expr_key(e), true) => x
+                        _ => none
+                    }
+                    if of == none {
+                        taken(e, by)
+                    } else {
+                        rows.hold(e, "", column_of(c, of), by, false)
+                        for a in args + [n.x for n in named] {
+                            taken(a, by)
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        return true
+    }))
+}
+
+# staying is a block without the parts after which a loop around it is over: what they change, the loop does not see. If `sees`
+# says that such a part looks at it itself, it stays.
+fn staying(b: Block, sees: fn(Block) -> bool) -> Block {
+    let goes_on = false
+    let w = Walk((s: Stmt) => {
+        match s {
+            ContinueS(_) => { goes_on = true }
+            _ => {}
+        }
+        return true
+    }, (e: Expr) => true)
+    w.block(b)
+    if len(b.stmts) > 0 and not goes_on {
+        match b.stmts[-1] {
+            BreakS(_) | ReturnS(_, _) => { if not sees(b) { return Block(b.pos, b.end, []) } }
+            _ => {}
+        }
+    }
+    let out: [Stmt] = []
+    for s in b.stmts {
+        match s {
+            ExprS(p, If(ip, cond, then, els)) => {
+                let other: Block? = none
+                if els != none { other = staying(els, sees) }
+                out.append(ExprS(p, If(ip, cond, staying(then, sees), other)))
+            }
+            _ => out.append(s)
+        }
+    }
+    return Block(b.pos, b.end, out)
+}
+
+# sees_change: b, a part of a loop after which the loop is over, may look at one of the variables `names` of the loop after it has
+# changed a row.
+fn sees_change(rows: Rows, b: Block, names: [Sym]) -> bool {
+    if len(names) == 0 { return false }
+    let changed = false
+    for s in b.stmts {
+        let looks = any([mentions(rows.c, (w: Walk) => w.stmt(s), y) for y in names])
+        if changed and looks { return true }
+        let does = rows.all(rows.block(Block(b.pos, b.end, [s])))
+        if does.none_of_rows() { continue }
+        changed = true
+        let value = match s {  # in `row.n = x` everything is worked out before the change
+            AssignS(_, targets, _, x) => {
+                for t in targets[1:] {  # it is found after the one before it has been stored
+                    if any([mentions(rows.c, (w: Walk) => w.expr(t), y) for y in names]) {
+                        return true
+                    }
+                }
+                let parts = [x]
+                for t in targets {
+                    match t {
+                        Field(_, of, _, _) => parts.append(of)
+                        Index(_, of, i) => parts.extend([of, i])
+                        _ => {}
+                    }
+                }
+                rows.all(rows.exprs(parts))
+            }
+            _ => does
+        }
+        if looks and not value.none_of_rows() { return true }
+    }
+    return false
+}
+
+# in_function: a function in this block has one of these variables: whoever calls it looks at them.
+fn in_function(c: Checker, b: Block, names: [Sym]) -> bool {
+    if len(names) == 0 { return false }
+    let found = false
+    let w = Walk((s: Stmt) => {
+        match s {
+            FnS(_, f) => {
+                found = found or any([mentions(c, (v: Walk) => v.fn_decl(f), y) for y in names])
+            }
+            _ => {}
+        }
+        return not found
+    }, (e: Expr) => {
+        match e {
+            Lambda(_, _, _, body) => {
+                found = found or any([mentions(c, (v: Walk) => v.block(body), y) for y in names])
+            }
+            _ => {}
+        }
+        return not found
+    })
+    w.block(b)
+    return found
+}
+
+# fields_given names the fields that something is assigned to, "Struct.field", and has "" if there may be others.
+fn fields_given(c: Checker) -> {str} {
+    let out: {str} = set()
+    walk_everything(c, Walk((s: Stmt) => {
+        match s {
+            AssignS(_, targets, _, _) => {
+                for t in targets {
+                    match t {
+                        Field(_, x, name, _) => {
+                            let xt = c.types_at.get(expr_key(x))
+                            if xt != none { out.add(f"{prune(xt).str()}.{name}") }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        return true
+    }, (e: Expr) => {
+        match e {
+            Call(_, Field(_, _, "apply", _), _, _) => { out.add("") }  # body.apply(x) assigns to fields too
+            _ => {}
+        }
+        return true
+    }))
+    return out
+}
+
+# copy_items finds the loops `for k, v in m.items()` that may change m, or another name of it. items() gives a list, of what
+# is in the map then; the loop goes over the map itself, and there over a copy (c.items_copied). If all the maps of this type
+# that the loop changes are known when it begins, the program sees there whether m is one of them.
+fn copy_items(c: Checker, rows: Rows) {
+    # loop is a loop at p over source, which runs r at every step. fresh: variables that get a new map at every step.
+    let loop = (source: Expr, pat: LetPat, r: Reached, p: Pos, fresh: {str}) => {
+        match source {
+            Call(_, Field(_, m, _, _), _, _) => {
+                let t = map_type(c, m)
+                let by = rows.all(r)
+                let always = by.hits(t) or any([by.changes(col) for col in rows.names.columns_of(m)])
+                let maybe: [Expr] = []
+                let known: {str} = set()
+                for x in r.maps {
+                    if map_type(c, x) != t { continue }
+                    match x {
+                        Ident(ip, _) => {
+                            let s = c.ident_syms.get(pos_key(ip))
+                            if s != none and (s.id in fresh or s.id in known) { continue }
+                            if s != none { known.add(s.id) }
+                        }
+                        _ => {}
+                    }
+                    if rows.steady(x, p) {
+                        maybe.append(x)
+                    } else {
+                        always = true
+                    }
+                }
+                for o in by.of {
+                    for x in o.globals.values() {
+                        if map_type(c, x) == t { maybe.append(x) }
+                    }
+                }
+                if always {
+                    c.items_copied[expr_key(source)] = []
+                } elif len(maybe) > 0 {
+                    c.items_copied[expr_key(source)] = maybe
+                }
+            }
+            _ => {}
+        }
+    }
+    let over_items = (source: Expr, pat: LetPat) => {
+        return match source {
+            Call(_, Field(_, m, "items", _), _, _) => len(pat.subs) == 2 and map_type(c, m) != "" and column_of(c, m) == ""
+            _ => false
+        }
+    }
+    # m[k] = x in a loop over m, with the key of the loop: this entry has been read already. (If a function that is called from
+    # there does it, that may be another entry.) And the variables that get a new map at every step.
+    let in_body = (source: Expr, pat: LetPat, body: Block) => {
+        let spared: {str} = set()
+        let fresh: {str} = set()
+        let key = pat.subs[0].sym
+        let m: Sym? = none
+        match source {
+            Call(_, Field(_, Ident(mp, _), _, _), _, _) => { m = c.ident_syms.get(pos_key(mp)) }
+            _ => {}
+        }
+        let w = Walk((s: Stmt) => {
+            match s {
+                AssignS(_, targets, _, _) => {
+                    for t in targets {
+                        match t {
+                            Index(_, Ident(xp, _), Ident(kp, _)) => {
+                                if m != none and key != none and key.id not in c.reassigned and same_sym(c.ident_syms.get(pos_key(xp)), m) and same_sym(c.ident_syms.get(pos_key(kp)), key) {
+                                    spared.add(expr_key(t))
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                LetS(_, q, _, MapLit(_, _, _) | Comp(_, _, _, _, _)) => {
+                    if q.sym != none and q.sym.id not in c.reassigned { fresh.add(q.sym.id) }
+                }
+                FnS(_, _) => return false
+                _ => {}
+            }
+            return true
+        }, (e: Expr) => {
+            match e {
+                Lambda(_, _, _, _) => return false
+                _ => return true
+            }
+        })
+        w.block(body)
+        return (spared, fresh)
+    }
+    walk_everything(c, Walk((s: Stmt) => {
+        match s {
+            ForS(p, pat, source, body) => {
+                if over_items(source, pat) {
+                    let spared, fresh = in_body(source, pat, body)
+                    loop(source, pat, rows.block(staying(body, (b: Block) => false), spared), p, fresh)
+                }
+            }
+            _ => {}
+        }
+        return true
+    }, (e: Expr) => {
+        match e {
+            Comp(p, _, _, _, clauses) => {
+                for cl in clauses {
+                    if over_items(cl.source, cl.names) {
+                        loop(cl.source, cl.names, rows.exprs([e]), p, set())
+                    }
+                }
+            }
+            _ => {}
+        }
+        return true
+    }))
+}

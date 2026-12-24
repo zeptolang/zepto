@@ -1,0 +1,90 @@
+# A loop over m.items() that may change m works on a copy. Whether it is the same map is asked before the loop, and there a name may
+# still be none that the loop asks about first.
+
+struct Env {
+    vars: {str: int} = {}
+    parent: Env? = none
+
+    fn close(self) {
+        for k, v in self.vars.items() {
+            if self.parent != none { self.parent.vars[k] = v }
+        }
+    }
+}
+
+fn closing() {
+    let top = Env({"a": 1})
+    let inner = Env({"b": 2}, top)
+    inner.close()
+    print(top.vars)
+    top.close()
+    print("done")
+}
+
+struct Scope { vars: {str: int} = {}, parent: Scope? = none }
+struct Two { e: Scope, o: {str: int}? = none }
+let g: Scope? = none
+let gm: {str: int}? = none
+
+fn f(m: {str: int}, x: Scope?) {
+    for k, v in m.items() {
+        if x == none {
+            print("none", k)
+            continue
+        }
+        x.vars[k] = v
+    }
+}
+
+fn f2(m: {str: int}, x: Scope?) {
+    print({k: (if x != none { x.vars.setdefault(k, v) } else { 0 }) for k, v in m.items()})
+}
+
+fn f3(m: {str: int}, x: Scope?) {
+    for k, v in m.items() {
+        let ok = x != none and x.vars.pop(k, 0) > 0
+        print(ok)
+    }
+}
+
+fn f4(m: {str: int}, t: Two) {
+    for k, v in m.items() {
+        if t.o != none { t.o[k] = v }
+        print(k)
+    }
+}
+
+fn f5(m: {str: int}) {
+    for k, v in m.items() {
+        if gm != none { gm[k] = v }
+        print(k)
+    }
+}
+
+fn f6(m: {str: int}) {
+    for k, v in m.items() {
+        if g != none { g.vars[k] = v }
+        print(k)
+    }
+}
+
+fn asked() {
+    let go = (n: int, h: fn()) => {
+        try {
+            h()
+        } catch e {
+            print(n, e)
+        }
+    }
+    go(1, () => f({"a": 1}, none))
+    go(2, () => f2({"a": 1}, none))
+    go(3, () => f3({"a": 1}, none))
+    go(4, () => f4({"a": 1}, Two(Scope())))
+    go(5, () => f5({"a": 1}))
+    go(6, () => f6({"a": 1}))
+}
+
+fn main() {
+    closing()
+    asked()
+}

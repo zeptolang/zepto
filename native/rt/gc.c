@@ -110,7 +110,6 @@ u64 rt_held, st_most_held;
 void (*rt_others)(u64 more);
 bool (*rt_ask)(u64 enough);
 void (*rt_shrink)(void);
-extern bool rt_in_route;     // web.c: true while a route runs
 static bool saying;          // an error is being written or a change taken back: that may go beyond the limit
 static u64 own, coming;      // what only the running route held at the last collection; a large block that is about to be made
 void rt_cat_swap(u64 hold[]); // strings.c
@@ -286,6 +285,16 @@ static bool below(const u64 *limit, u64 over, u64 bytes) { // for the tables
 }
 
 bool rt_room(u64 bytes) { return below(&rt_limit, !rt_in_route, bytes); }
+
+// The start may have an eighth more than the limit, the routes may not: a delete needs a page, and each connection some.
+bool rt_room_to_serve(void) {
+    for (bool tried = false; rt_held + rt_limit / 32 > rt_limit;) {
+        if (rt_limit_look()) continue;
+        if (tried) return false;
+        rt_gc(), release(), tried = true; // what reading the data has left
+    }
+    return true;
+}
 
 // Rows that went leave holes in pages that others still use. Those pages stay, so the tables can be over their limit for long,
 // but what fits into the holes takes nothing from the system and is let in. A few pages of another size are, too.
@@ -637,6 +646,10 @@ static bool arena_grow(i64 h, u64 used) {
     hold(top - ar_top[h]);
     ar_top[h] = top;
     return true;
+}
+
+u64 rt_gives(u64 size) {
+    return rt_arena_on ? size : size <= MAX_SMALL ? class_size[class_of[(size + 7) >> 3]] : (size + PAGE - 1) & ~(u64)(PAGE - 1);
 }
 
 static void *alloc_heap(u64 size, int kind) {

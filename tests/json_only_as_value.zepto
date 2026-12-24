@@ -1,0 +1,8 @@
+# parse_json is only handed on as a function value and never called by its name
+struct S { x: int(0..5), y: int = 7 }
+
+fn main() {
+    let read: fn(str) -> S = parse_json
+    print(read("{\"x\": 3}"))
+    print(read("{\"x\": 9}"))
+}

@@ -12,6 +12,7 @@
 #ifndef ZEPTO_STORE_H
 #define ZEPTO_STORE_H
 #include "desc.h"
+#include "map.h"
 #include "rt.h"
 
 void *store_alloc(u64 size); // not zeroed; 0 if the system has no memory left
@@ -22,20 +23,6 @@ void store_free(void *p);
 void store_retire(void *p);
 void store_keep(void *p);  // a retired block belongs to somebody again
 bool store_dying(void *p); // while a collection goes on, in rt_gc_dead: a retired block that will be freed at its end
-
-typedef struct MapHead { // the struct in map.c
-    i64 count;
-    u32 n, cap;
-    u64 *es;
-    u32 *idx;
-    u64 *dead;
-    Desc *kd;
-    u32 isize;
-    u8 how, pair, kkind, vkind;
-    u64 used;
-} MapHead;
-_Static_assert(__builtin_offsetof(MapHead, n) == 8 && __builtin_offsetof(MapHead, es) == 16 && __builtin_offsetof(MapHead, idx) == 24 && __builtin_offsetof(MapHead, dead) == 32 && __builtin_offsetof(MapHead, kd) == 40
-               && __builtin_offsetof(MapHead, isize) == 48 && __builtin_offsetof(MapHead, how) == 52 && __builtin_offsetof(MapHead, used) == 56 && sizeof(MapHead) == 64, "map.c");
 
 // --- values (pack.c) ---
 

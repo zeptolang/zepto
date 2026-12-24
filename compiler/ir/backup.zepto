@@ -981,6 +981,14 @@ fn df_repair(data: str) -> int {
     print("".join(msgs), end="")
     print(f"{rep} has the other {kept_lines} lines. A line is one request: the rows named above keep what earlier lines say about them.")
     print("To use it, stop the service and put the copy in place:")
-    print(f"    mv {from} {from}.damaged && mv {rep} {from}")
+    print(f"    mv {df_word(from)} {df_word(from + '.damaged')} && mv {df_word(rep)} {df_word(from)}")
     return 0
+}
+
+# a path as one word of the shell
+fn df_word(s: str) -> str {
+    if all(c in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./:@%+=,-" for c in s) {
+        return s
+    }
+    return "'" + s.replace("'", "'\\''") + "'"
 }

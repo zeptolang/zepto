@@ -1,4 +1,4 @@
-# A type with a rule may stand in a tuple in ordinary code: nothing is read from outside there.
+# A type with a rule may stand in a tuple. What the program itself puts there is not checked (rules_inside.zepto: what is read).
 type Role = str("admin" | "member")
 
 fn pick(r: Role) -> (Role, int) {

@@ -789,6 +789,11 @@ static _Noreturn void refuse_large(void) {
                               journal.path, rt_limit_text(), so_far, advice));
 }
 
+// With no room for requests nobody could even delete a row. Asked before the file is written anew: it must not be changed then.
+void data_fits(void) {
+    if (!rt_room_to_serve()) refuse_large();
+}
+
 // A failure on the way out of data_open: a row that is not what its table holds is a reason to refuse.
 static void refuse_row(Str *msg) {
     if (rt_is_no_memory(msg)) refuse_large();
@@ -798,20 +803,36 @@ static void refuse_row(Str *msg) {
                               str_removeprefix(msg, rt_sprintf("JSON: %s ", path))));
 }
 
+static void clashes_text(Buf *b, Clash *c, i64 n) { // all but the first
+    for (i64 k = 1; k < n; k++) buf_str(b, rt_sprintf("    and rows %d and %d: `%s` (%s)\n", c[k].a, c[k].b, c[k].col, c[k].value));
+}
+
+static Str *one_of_them(TableDecl *d, Clash *c) {
+    return rt_sprintf("change or delete one of them, for example:    migrate \"one %s\" (row: %s) { if row.id == %d { row.delete() } }\n", c->col, d->name, c->b);
+}
+
 void data_check(Str *path) {
+    Buf notes = {0}; // said only if the program starts
     for (i64 i = 0; i < program->ntables; i++) {
         TableDecl *d = program->tables[i];
         Clash cs[MAX_CLASHES], *c = cs;
-        i64 n = table_collisions(d, cs), id;
+        i64 n = table_collisions(d, cs, true), id;
+        if (n > 0) {
+            buf_str(&notes, rt_sprintf("%s: rows %d and %d of `%s` have the same `%s` (%s), but the column is `unique` (%s): an earlier version of Zepto did not compare such values.\n",
+                                       path, c->a, c->b, d->name, c->col, c->value, d->at));
+            clashes_text(&notes, c, n);
+            buf_c(&notes, "    the program starts with them, and no other row can get a value that is there; to end this message, ");
+            buf_str(&notes, one_of_them(d, c));
+        }
+        n = table_collisions(d, cs, false);
         if (n > 0) {
             Buf b = {0};
             buf_str(&b, rt_sprintf("%s: rows %d and %d of `%s` have the same `%s` (%s), and ", path, c->a, c->b, d->name, c->col, c->value));
             if (str_find(c->col, S(", ")) >= 0) buf_str(&b, rt_sprintf("the table says `unique(%s)`", c->col));
             else buf_c(&b, "the column is `unique`");
             buf_str(&b, rt_sprintf(" (%s).\n", d->at));
-            for (i64 k = 1; k < n; k++) buf_str(&b, rt_sprintf("    and rows %d and %d: `%s` (%s)\n", cs[k].a, cs[k].b, cs[k].col, cs[k].value));
-            buf_str(&b, rt_sprintf("    change or delete one of them, for example:    migrate \"one %s\" (row: %s) { if row.id == %d { row.delete() } }\n",
-                                   c->col, d->name, c->b));
+            clashes_text(&b, c, n);
+            buf_c(&b, "    "), buf_str(&b, one_of_them(d, c));
             journal_refuse(buf_done(&b));
         }
         Str *why, *fix;
@@ -819,6 +840,7 @@ void data_check(Str *path) {
             journal_refuse(rt_sprintf("%s: row %d of `%s` breaks a rule of the table (%s): %s.\n"
                                       "    change the rule, or the rows, for example:    %s\n", path, id, d->name, d->at, why, fix));
     }
+    if (notes.n) rt_err_str(buf_done(&notes));
 }
 
 // --- opening the data ---
@@ -933,6 +955,8 @@ static i64 open_journal(Str *dir, Str *path) {
     if (e) journal_refuse_damaged(path, dir, e);
     if (s->version > 2)
         journal_refuse(rt_sprintf("%s: the file was written by a newer Zepto (data format %d); this program reads format 2.\n", path, s->version));
+    for (i64 i = 0; i < program->ntables; i++) // a table that the file does not know
+        for (i64 k = 0; k < program->tables[i]->ncols; k++) table_may_double(program->tables[i], k, false);
     SchemaChange c = {program, dir, path, s, 0, 0, 0, 0};
     c.pending = rt_alloc(8 * (program->nmigrates + 1), SCAN), c.edited = rt_alloc(8 * (program->nmigrates + 1), SCAN);
     for (i64 i = 0; i < program->nmigrates; i++) {
@@ -953,11 +977,15 @@ static i64 open_journal(Str *dir, Str *path) {
     i64 whole;
     if (s->version == 2 && named && c.npending == 0 && strEq(schema_text(s), schema_text(schema_declared()))) {
         Loading l = {0, false};
+        for (i64 i = 0; i < program->ntables; i++) // the file has the same columns
+            for (i64 k = 0; k < program->tables[i]->ncols; k++) table_may_double(program->tables[i], k, true);
         if (workers_wanted()) tables_share(journal.seq);
         e = journal_read(path, -1, load_line, &l, &whole);
         if (e) journal_refuse_damaged(path, dir, e);
         if (workers_wanted()) tables_shared();
+        for (i64 i = 0; i < program->ntables; i++) table_doubles(program->tables[i], false);
         data_check(path);
+        if (!workers_wanted()) data_fits(); // with the switch a request finds memory (view.c)
         journal_warn_edited(&c);
         journal.lines = l.lines, journal.header = 0, journal.migrated = s->migrated;
         if (mostly_history()) whole = journal_rewrite(path, s->migrated, 0);
@@ -1000,7 +1028,7 @@ void data_open(Str *dir) {
     u64 ignore[4] = {1, 0, 0, 0}; // SIGXFSZ: a file that may not grow (ulimit -f) fails the write, and does not end the program
     if (rt_os == 0) sys_linux(134, 25, (i64)ignore, 0, 8, 0, 0);
     else sys_darwin(46, 25, (i64)ignore, 0, 0, 0, 0);
-    tables_opened();
+    tables_opened(), tables_serving(false);
     make_dirs(dir, 0700);
     for (i64 i = 0; i < program->ntables; i++)
         if (table_size(program->tables[i]) > 0) failf("rows were added to `%s` before serve() opened the data", program->tables[i]->name);
@@ -1022,7 +1050,6 @@ void data_open(Str *dir) {
     i64 size = open_journal(dir, path);
     rt_fail_hook = 0, rt_fail_hook_frame = 0;
     if (store_held() > rt_limit / 16 * 11) rt_limit_look();
-    if (!workers_wanted() && store_held() > rt_limit) refuse_large(); // no request would find any memory. With the switch it does (view.c)
     say_full(path);
     journal.fd = open_file(path, oflags(L_CREAT | L_RDWR | L_CLOEXEC, D_CREAT | D_RDWR | D_CLOEXEC));
     i64 r = journal.fd < 0 ? journal.fd : sys_truncate(journal.fd, size); // a half-written last line never happened
@@ -1043,6 +1070,7 @@ void data_open(Str *dir) {
     journal.size = journal.done_size = size;
     journal.broken = false;
     journal.open = true;
+    tables_serving(true);
     jproc_open(path, journal.fd, size, journal.seq);
     rt_try_leave(&f);
     rt_arena_on = arena;

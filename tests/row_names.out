@@ -1,0 +1,27 @@
+passed a
+passed b
+named a
+named b
+column a
+column b
+element 1
+element 2
+element 3
+element 2
+heap 5
+heap 6
+items a 1
+items b 2
+index new
+walk a 1
+walk b 2
+over 1
+over 2
+fn a
+fn b
+value a
+value b
+items a 1
+items b 2
+index a
+built-in [5, 6, 7] [0, 0, 0, 6, 5, 7]

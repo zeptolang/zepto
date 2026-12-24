@@ -5,6 +5,7 @@
 
 // For all, for one request, and where the tables stop growing; small until somebody has to know them (rt_limit_look).
 extern u64 rt_limit, rt_limit_one, rt_limit_grow;
+extern bool rt_in_route; // web.c: true while a route runs
 void rt_limit_init(void);          // at the start: ZEPTO_MEMORY
 bool rt_limit_look(void);          // finds the limits if that is not done yet; false if they do not change
 extern Str *(*rt_full_because)(void); // the whole text when there is no memory, or 0: the usual one (view.c)
@@ -19,6 +20,7 @@ extern u64 rt_held;      // what the heap, the requests and the tables have from
 extern void (*rt_others)(u64 more); // gc.c: brings what other processes hold in it up to date; 0 if there are none
 bool rt_room(u64 bytes); // room for so much more of the tables? It may run a collection.
 bool rt_room_to_grow(void);
+bool rt_room_to_serve(void); // is enough left for requests, once the data has been read?
 bool rt_plenty(u64 bytes); // so much that rt_alloc(bytes) succeeds? For what can also do with less, only slower. It may run a collection
 // Who asks for memory from now on; with full memory each has another right (gc.c). It is the program at first.
 enum { RT_PROGRAM, RT_READS, RT_STORES, RT_SERVER }; // the program or an `every`; a route for GET or HEAD; any other route; the server

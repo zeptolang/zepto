@@ -890,6 +890,7 @@ Str *strCat(Str *a, Str *b) {
 }
 
 // strConcatN joins the parts of an f-string.
+#define GROW_LARGE (64 << 10)
 Str *strConcatN(Str **parts, i64 n) {
     i64 len = 0;
     for (i64 i = 0; i < n; i++) len += parts[i]->len;
@@ -900,6 +901,7 @@ Str *strConcatN(Str **parts, i64 n) {
         copy_bytes(b, parts[i]->p, k);
         b += k;
     }
+    if (len > GROW_LARGE) __builtin_memset(parts, 0, (size_t)n * 8); // as in rt_out_parts: they would keep large texts alive
     return s;
 }
 
@@ -909,7 +911,10 @@ Str *strCatN(Str **parts, i64 n) {
     if (parts[0]->len < 256) return strConcatN(parts, n);
     i64 len = 0;
     for (i64 i = 0; i < n; i++) len += parts[i]->len;
-    return len == parts[0]->len ? parts[0] : cat_grow(parts[0], parts + 1, n - 1, len);
+    if (len == parts[0]->len) return parts[0];
+    Str *s = cat_grow(parts[0], parts + 1, n - 1, len);
+    if (len > GROW_LARGE) __builtin_memset(parts, 0, (size_t)n * 8);
+    return s;
 }
 
 // --- a variable that grows ---
@@ -918,7 +923,6 @@ Str *strCatN(Str **parts, i64 n) {
 // buffers of s + x. There whoever goes on with the text finds it: this variable, another one (a, b = b, a), a function that
 // takes a page and gives back a longer one, or +. The variable has a buffer only while no text of its value lies there.
 #define GROW_COPY 4096 // the first text of a value is a copy up to this length, and the buffer serves again
-#define GROW_LARGE (64 << 10)
 
 static void grow_own(Growing *g) { // its buffer is gone: the first one serves again
     g->p = g->at = g->end = g->own, g->how = sizeof g->own | (g->how & GROW_READ);

@@ -2136,7 +2136,7 @@ static bool utf8_all(const u8 *p, i64 n) {
         before = v;
     }
     u8 rest[16] = {0}; // the zeros show an unfinished character
-    copy_small(rest, p + i, n - i);
+    copy_small(rest, p + i, n & 15);
     return !v_any(v_or(bad, utf8_wrong(v_load(rest), before, &f)));
 }
 

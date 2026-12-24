@@ -173,7 +173,7 @@ static void both(i64 n) {
 }
 
 static const char *pieces[] = {"\"", "\\", "\n", "\r", ",", "\t", "\x01", "\x1f", " ", "\x7f", "\x80", "\xbf", "\xc0", "\xc1", "\xc2", "\xff", "\xf5", "\xc3\xa9", "\xd0\x96", "\xd0\xb6",
-    "\xe2\x82\xac", "\xe2\x80\xa8", "\xe2\x80\xa9", "\xe2\x80\xa7", "\xe2\x80", "\xe2", "\xe2\x81\xa8", "\xed\xa0\x80", "\xe0\x80\x80", "\xf0\x9f\x98\x80", "\xf0\x9f\x98", "\xf4\x90\x80\x80", "=", "-", "+1", "@", "'"};
+    "\xe2\x82\xac", "\xe2\x80\xa8", "\xe2\x80\xa9", "\xe2\x80\xa7", "\xe2\x80", "\xe2", "\xe2\x81\xa8", "\xed\xa0\x80", "\xe0\x80\x80", "\xf0\x9f\x98\x80", "\xf0\x9f\x98", "\xf4\x90\x80\x80", "\xf0\x8f\xbf\xbf", "\xe0\x9f\xbf", "\xed\x9f\xbf", "\xf4\x8f\xbf\xbf", "=", "-", "+1", "@", "'"};
 enum { PIECES = sizeof pieces / sizeof *pieces };
 static i64 random_text(i64 most) {
     i64 n = 0, end = (i64)rnd((u64)most + 1), way = (i64)rnd(6);
@@ -211,6 +211,12 @@ int main(int argc, char **argv) {
             for (int k = 0; k < PIECES; k++) {
                 memset(text, 'x', (size_t)len), memcpy(text + at, pieces[k], strlen(pieces[k]));
                 both(len);
+            }
+    for (i64 len = 60; len < 560; len++) // what has to be written in another way comes when the output is nearly full
+        for (i64 at = 0; at < 16; at++) // where the blocks begin
+            for (int k = 0; k < 4; k++) {
+                memset(text, 'x', (size_t)len), text[at] = (u8)"\"\"\x01\x01"[k], memset(text + 20, "\x01\"\n\""[k], 14 + (size_t)at), text[len] = (u8)"\"\x01\x01\""[k];
+                both(len + 1);
             }
     for (i64 i = 0; i < n; i++) both(random_text(rnd(20) ? 100 : 4000));
     static u8 cell[4][256];

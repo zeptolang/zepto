@@ -1,0 +1,53 @@
+# Functions as values, closures, methods that give functions, structs in structs, maps of everything, sorting and patterns.
+type Rule_fn = fn(int) -> bool
+struct Step { label: str, run_it: fn(int) -> int, needs: [Step] = []
+    fn after(self, given: int) -> int { let sum_of = self.run_it(given)
+        for before in self.needs { sum_of += before.after(given) }
+        return sum_of }
+    fn renamed(self, label: str) -> Step { return Step(label, self.run_it, self.needs) } }
+struct Pair_box { low: int = 1, high: int = 2, tag: str = "t"
+    fn span(self) -> int { return self.high - self.low }
+    fn grow(self, by: int = 1) -> Pair_box { self.high += by
+        return self } }
+struct Pair { box_low: int, low: int
+    fn wide(self) -> int { return 1000 + self.low } }
+enum Tree { Leaf, Node(left: Tree, held: int, right: Tree)
+    fn depth(self) -> int { return match self { Leaf => 0
+        Node(left, _, right) => 1 + max(left.depth(), right.depth()) } }
+    fn all_held(self) -> [int] { return match self { Leaf => []
+        Node(left, held, right) => left.all_held() + [held] + right.all_held() } } }
+enum Foliage { Green, Brown(days_old: int) }
+
+let totals: {str: [int]} = {}
+let (start_at, stop_at) = (2, 9)
+
+fn put_in(tree: Tree, held: int) -> Tree { return match tree { Leaf => Node(Leaf, held, Leaf)
+    Node(left, here, right) => if held < here { Node(put_in(left, held), here, right) } else { Node(left, here, put_in(right, held)) } } }
+fn pick_all(numbers: [int], wanted: Rule_fn) -> [int] { return [number for number in numbers if wanted(number)] }
+fn adder(amount: int) -> fn(int) -> int { return given => given + amount }
+fn counter() -> fn() -> int { let count_so_far = 0
+    return () => { count_so_far += 1; return count_so_far } }
+fn note(topic: str, amount: int) { totals[topic] = totals.get(topic, []) + [amount] }
+fn risky(amount: int) -> int { if amount > 3 { fail(f"too much: {amount}") }
+    return 10 // (amount - 1) }
+
+fn main() {
+    let first_step = Step("one", adder(1)); let second_step = Step("two", given => given * 3, [first_step, first_step.renamed("uno")])
+    print(second_step.after(5), first_step.label, second_step.needs[1].label)
+    let tree = Leaf; for number in [5, 2, 8, 1, 9, 3] { tree = put_in(tree, number) }
+    print(tree.depth(), tree.all_held(), tree)
+    print(pick_all(range(12), number => number % 3 == 0), pick_all([1, 2, 3], number => number > start_at and number < stop_at))
+    let next_one = counter(); next_one(); print(next_one(), next_one())
+    let box = Pair_box(high=5); print(box.span(), box.grow().grow(3).span(), box, Pair(1, 2).wide(), Pair(box_low=4, low=3))
+    for amount in range(6) { try { note("good", risky(amount)) } catch reason { note("bad", len(reason)); print(reason) } }
+    print(totals)
+    fn local_sum(numbers: [int]) -> int { let local_total = 0; for number in numbers { local_total += number }; return local_total }
+    print(local_sum([1, 2, 3]), local_sum(totals["good"]))
+    let leaves = [Green, Brown(3), Brown(1)]; print(leaves, [match leaf { Green => 0
+        Brown(days_old) => days_old } for leaf in leaves])
+    let groups: {(int, str): {int}} = {}; for number, word in zip([1, 2, 1], ["a", "b", "a"]) { let slot = groups.setdefault((number, word), set()); slot.add(number * 7) }
+    print(groups, {word: len(word) for word in ["x", "yy"]}, {number % 3 for number in range(7)})
+    let heap: [(int, str)] = []; for rank, word in enumerate(["c", "a", "b"]) { heappush(heap, (3 - rank, word)) }; print(heappop(heap), sorted(["bb", "a"], key=word => len(word)), sorted([3, 1], reverse=true))
+    let maybe: Pair_box? = none; print(maybe == none, (maybe ?? Pair_box(tag="z")).tag, [entry for entry in [box, Pair_box()] if entry.tag == "t"][0].high)
+    note("end", second_step.after(0)); print(totals["end"][5])
+}

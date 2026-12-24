@@ -1,6 +1,7 @@
 // Start-up, system calls, errors, output, and the helpers for int and float.
 #include "desc.h"
 #include "fetch.h"
+#include "files.h"
 #include "copy.h"
 #include "limit.h"
 #include "record.h"
@@ -1179,6 +1180,10 @@ _Noreturn void rt_start(i64 argc, char **argv, char **envp, ProgInfo *info) {
     prog = *info;
     rt_os = info->os;
     rt_argc = argc, rt_argv = argv, rt_envp = envp;
+    // One of 0 to 2 that is closed would become the next file or connection of the program, and print would write there. Where there is no
+    // /dev/null, a folder takes the number: it can be neither read nor written.
+    for (i64 fd = 0; fd < 3; fd++)
+        if (sys_call(25, 92, fd, 1, 0, 0, 0, 0) < 0 && sys_open("/dev/null", 2, 0) < 0) sys_open("/", 0, 0); // fcntl F_GETFD; O_RDWR
     u64 size = STACK_SIZE;
     for (char **e = envp; e && *e; e++) {
         if (memcmp(*e, "ZEPTO_GC_STATS=1", 17) == 0) gc_stats = true;

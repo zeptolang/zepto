@@ -1,0 +1,16 @@
+own_response.zepto:14:11: error: `redirect` answers with the built-in `Response`, but the program declares its own `Response`
+        print(redirect("/a"))
+              ^
+    help: give the struct another name
+own_response.zepto:15:11: error: `fetch` answers with the built-in `Response`, but the program declares its own `Response`
+        print(fetch("http://127.0.0.1/"))
+              ^
+    help: give the struct another name
+own_response.zepto:16:11: error: `parse_date` answers with the built-in `Date`, but the program declares its own `Date`
+        print(parse_date("2026-02-03"))
+              ^
+    help: give your `Date` another name
+own_response.zepto:17:13: error: `parse_json` answers with the built-in `Json`, but the program declares its own `Json`
+        let j = parse_json("[1]")
+                ^
+    help: give your `Json` another name

@@ -1,0 +1,28 @@
+# Types and variants of the program with names that the language's own code uses: neither side sees those of the other.
+enum Response { good, bad(n: int) }
+
+type Upload = str
+
+table Request { a: str }
+
+enum Word { len(n: str), other }
+
+type int = str(1..3)
+
+fn kind(s: str) -> str {
+    return match parse_json(s) {
+        JInt(n) => f"number {n}"
+        JMap(m) => f"map of {m}"
+        _ => "something else"
+    }
+}
+
+fn twice(k: int, u: Upload) -> int {
+    return k + k + u
+}
+
+fn main() {
+    print([good, bad("7")], twice("a", "b"), [len("w"), other])
+    print(kind("7"), kind("{\"a\": 1}"), kind("[1]"))
+    print(parse_date("2026-02-03"))
+}

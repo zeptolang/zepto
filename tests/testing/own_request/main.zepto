@@ -1,0 +1,27 @@
+# The program's own `Request` and `Upload` are structs like any other: the body is read and its rules are checked.
+struct Request { amount: int(1..9), note: str, tags: [int] = [] }
+
+struct Upload { data: int }
+
+route POST "/amount" (body: Request) -> int {
+    return body.amount
+}
+
+route POST "/more" (body: Request) -> Request {
+    return Request(body.amount + 1, body.note, body.tags + [body.amount])
+}
+
+route POST "/upload" (body: Upload) -> int {
+    return body.data
+}
+
+fn main() {
+    serve(port=0, data="x")
+}
+
+test "own types as bodies" {
+    print(call("POST", "/amount", body=Request(5, "hi")).body)
+    print(call("POST", "/amount", body=Request(50, "hi")).body)
+    print(call("POST", "/more", body=Request(5, "hi", [1])).body)
+    print(call("POST", "/upload", body=Upload(3)).body)
+}

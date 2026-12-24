@@ -104,7 +104,7 @@ fn find_embedded(g: NG) -> Embedded {
                 # what a method of a part of a row gives is copied
                 if len(g.c.in_row_calls) > 0 and expr_key(e) in g.c.in_row_calls { structs_in(g.tyof(e), by_rt) }
             }
-            Ident(_, "parse_json") if expr_key(e) in g.c.fn_values => structs_in(g.tyof(e), by_rt)
+            Ident(p, "parse_json") if expr_key(e) in g.c.fn_values and g.c.is_lang(p, "parse_json") => structs_in(g.tyof(e), by_rt)
             _ => {}
         }
         return true

@@ -523,6 +523,7 @@ struct LLGen {
         }
         if i.sym == "rt_alloc" { self.blocks.add(i.dst) }
         if i.sym == "rt_try_enter" {
+            if not self.f.noregs { fail(f"llgen: {self.f.name} has a try but is not marked with noregs") }
             self.declare(i.sym)
             let at = ll_at(self, i)
             let frame = self.convert(self.get(i.args[0]), "i64", "ptr")

@@ -756,6 +756,17 @@ fn main() {
             }
         }
     }
+    # a function that has a try and does not say so (noregs) is not written
+    let f = fixed(FIXED[0].2)
+    f.noregs = false
+    let refused = ""
+    try {
+        LLGen(true, Module(), LLPlaces(false, Module()), none).function(f, ll_new_promise(f))
+    } catch e { refused = e }
+    if refused != "llgen: f has a try but is not marked with noregs" {
+        print(f"a try without noregs: {refused}")
+        exit(1)
+    }
     for seed in range(first, first + int(args()[1])) {
         let m = Maker(Rnd(seed * 7919 + 1), Func("f", [], [], [0] * REGS, 102, true))
         m.odd = seed % 4 == 0

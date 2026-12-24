@@ -31,6 +31,11 @@ plain.zepto:57  ranked: `ps` is not sorted
       ps.sort(key=p => (-p.1, p.0))
   1 test runs this and still passes. What would notice it: several entries come in the right order
 
+    test "ranked: several entries come in the right order" {
+        # choose values for: several entries come in the right order
+        assert ranked([("text", 1)]) == ["text"]  # put in what is right
+    }
+
 plain.zepto:47  halves: no test runs it, or not this far: 1 change went unnoticed, such as: what follows `if x < 1.0` is never done
 Not changed, because no route runs them: Box.put
 12 changes: 6 noticed, 5 not noticed by the tests that run them, 1 where no test runs (3 tests, 14 runs)

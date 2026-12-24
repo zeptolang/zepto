@@ -48,22 +48,34 @@ fn desc_kind(k: Kind) -> int {
 
 struct NPlace { get: fn() -> NVal, set: fn(NVal) }
 
-# desc_sym is the symbol of the description of a type: {kind, n, descriptions of the arguments}.
-fn desc_sym(g: NG, x: Type) -> str {
+# desc_key names a type for desc_sym. A type of the program has a dot before its name: it may be called `float`.
+fn desc_key(x: Type) -> str {
     let t = prune(x)
-    let key = "desc " + t.str()
-    let found = g.strs.get(key)
+    if t.k == KStruct { return "." + t.sdecl!.name }
+    if t.k == KEnum { return "." + t.edecl!.name }
+    let parts = if t.k == KFn { t.args + [t.ret!] } else { t.args }
+    return f"{t.k}({",".join([desc_key(p) for p in parts])})"
+}
+
+# desc_sym is the symbol of the description of a type: {kind, n, descriptions of the arguments}. stored: of what stands in a
+# row, without the rules that a stored row may break (rules_lenient); no row is ever read from outside.
+fn desc_sym(g: NG, x: Type, stored: bool = false) -> str {
+    let t = prune(x)
+    let row = t.k == KStruct and t.sdecl!.table
+    let old_only = g.lenient >= 0 and (stored or row) and holds_rule(t, "new", true)
+    let key = (if old_only and not row { "stored " } else { "desc " }) + desc_key(t)
+    let found = g.made_syms.get(key)
     if found != none { return found }
     if t.k == KPartial { fail(refuse(f"values of type {t.str()} here")) }
-    if t.k == KStruct or t.k == KEnum { return desc_named(g, t, key) }
+    if t.k == KStruct or t.k == KEnum { return desc_named(g, t, key, old_only) }
     let args = if t.k == KFn { [] } else { t.args }
     let b = [0] * (16 + 8 * len(args))
     put_word(b, 0, 8, desc_kind(t.k))
     put_word(b, 8, 8, len(args))
     let sym = g.add_data(b)
-    g.strs[key] = sym
+    g.made_syms[key] = sym
     for i, a in enumerate(args) {
-        let to = desc_sym(g, a)
+        let to = desc_sym(g, a, old_only)
         g.m.data_rel.append(DataRel(g.m.data_sym[sym] + 16 + 8 * i, to, 0))
     }
     return sym
@@ -623,7 +635,7 @@ fn place_of(g: NG, e: Expr) -> NPlace {
             let ft = prune(st.sdecl!.fields[i].t!)
             if tb != none {
                 return NPlace(() => g.load(xr, 8 * i, ft), (v: NVal) => {
-                    g.rt("table_before", none, [table_addr(g, tb!), xr])
+                    row_before(g, tb!, xr)
                     note_move(g, xr, tb!, i, none, ft)
                     g.store(xr, 8 * i, v.r)
                     g.rt("table_after", none, [table_addr(g, tb!), xr])
@@ -631,7 +643,7 @@ fn place_of(g: NG, e: Expr) -> NPlace {
             }
             if held != none {
                 return NPlace(() => g.load(xr, 8 * i, ft), (v: NVal) => {
-                    g.rt("table_before", none, [table_addr(g, held.table), held.row])
+                    row_before(g, held.table, held.row)
                     note_move(g, held.row, held.table, held.col, x, ft)
                     g.store(xr, 8 * i, v.r)
                     g.rt("table_after", none, [table_addr(g, held.table), held.row])
@@ -656,7 +668,7 @@ fn place_of(g: NG, e: Expr) -> NPlace {
                 let vt = prune(xt.args[1])
                 if held != none {
                     return NPlace(() => g.unword(g.rt("map_at", ty_int, [m, k]), vt), (v: NVal) => {
-                        g.rt("table_before", none, [table_addr(g, held.table), held.row])
+                        row_before(g, held.table, held.row)
                         note_move(g, held.row, held.table, held.col, x, vt)
                         g.rt("map_set", none, [m, k, g.word(v)])
                         g.rt("table_after", none, [table_addr(g, held.table), held.row])
@@ -673,7 +685,7 @@ fn place_of(g: NG, e: Expr) -> NPlace {
             let et = xt.elem()
             if held != none {
                 return NPlace(() => g.elem_load(l, g.list_index(l, NVal(idx, ty_int), ie), et), (v: NVal) => {
-                    g.rt("table_before", none, [table_addr(g, held.table), held.row])
+                    row_before(g, held.table, held.row)
                     note_move(g, held.row, held.table, held.col, x, xt)
                     g.elem_store(l, g.list_index(l, NVal(idx, ty_int), ie), v, et)
                     g.rt("table_after", none, [table_addr(g, held.table), held.row])
@@ -725,7 +737,7 @@ fn assign_op(g: NG, p: Pos, target: Expr, op: str, x: Expr, held: RowHeld?) {
         let rhs = g.expr(x).r
         let to = place().get()
         if ot.k == KOpt { to = g.unwrap(to) }  # x may have made it none
-        if held != none { g.rt("table_before", none, [table_addr(g, held.table), held.row]) }
+        if held != none { row_before(g, held.table, held.row) }
         g.rt(if op == "+" { "list_extend" } else { "map_update" }, none, [to.r, rhs])
         if held != none { g.rt("table_after", none, [table_addr(g, held.table), held.row]) }
         return
@@ -854,6 +866,7 @@ fn assert_stmt(g: NG, x: Expr, msg: Expr?, text: str) {
                 cxs = xs
                 cops = ops
                 sides = len(ops) == 1 and not (ops[0] == "!=" and (g.is_none_lit(xs[0]) or g.is_none_lit(xs[1])))
+                if any([holds_partial(g.vty(y), set()) for y in xs if not g.is_none_lit(y)]) { sides = false }
             }
             _ => {}
         }

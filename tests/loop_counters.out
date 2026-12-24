@@ -1,0 +1,9 @@
+0 -11 4993
+1 -6 4994
+2 -5 4995
+3 -8 4996
+7 -4 5000
+25 18 5018
+-3 -10 4990
+9223372036854775806 integer overflow (use big for larger values)
+-9223372036854775800 integer overflow (use big for larger values)

@@ -1,0 +1,24 @@
+# A type of the program may have the name of a built-in type; its values stay apart from those of the built-in one.
+# So do two built-in types that read alike: `fn() -> int?` and `(fn() -> int)?`.
+struct float { x: bool }
+enum str { a, b }
+struct bool { n: int }
+struct Html { x: int }
+
+fn maybe() -> int? {
+    return none
+}
+
+fn one() -> int {
+    return 1
+}
+
+fn main() {
+    print([float(bool(4))], [1.5, 2.5], sqrt(4.0))
+    print([a, b], ["x", "y"], {"k": b})
+    print([bool(4)], [1 == 1, 1 == 2])
+    print([Html(4)], [html"<b>{1}</b>"])
+    let some: [fn() -> int?] = [maybe]
+    let others: [(fn() -> int)?] = [none, one]
+    print(some, others)
+}

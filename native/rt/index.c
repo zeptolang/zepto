@@ -266,6 +266,8 @@ static bool rows_have(u64 ref, Row r) {
     return at < f->n && f->rows[at] == r;
 }
 
+bool rows_hold(Rows rows, Row r) { return rows.n && rows_have(rows.ref, r); }
+
 static void many_cut(u64 *ref, Row r) {
     Many *m = MANY(*ref);
     i64 k = part_of(m, (i64)r[0]);

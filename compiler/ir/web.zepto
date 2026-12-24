@@ -171,7 +171,7 @@ fn marks_globals(g: NG) -> bool {
     let found = false
     walk_all(g, Walk((s: Stmt) => not found, (e: Expr) => {
         match e {
-            Ident(p, n) => { if (n == "hash_password" or n == "check_password") and g.sym_at(p, n) == none { found = true } }
+            Ident(p, n) => { if (n == "hash_password" or n == "check_password") and g.c.is_lang(p, n) { found = true } }
             _ => {}
         }
         return not found
@@ -211,7 +211,7 @@ fn global_reads(g: NG) -> {str} {
                     if op == "in" or op == "not in" { add(xs[i + 1]) }
                 }
             }
-            Call(_, Ident(p, "len"), args, _) => { if len(args) == 1 and g.sym_at(p, "len") == none { add(args[0]) } }
+            Call(_, Ident(p, "len"), args, _) => { if len(args) == 1 and g.c.is_lang(p, "len") { add(args[0]) } }
             Call(_, Field(_, x, "get", _), _, _) => { if plain(e) and prune(g.c.types_at.get(expr_key(x)) ?? ty_void).k == KMap { add(x) } }
             _ => {}
         }
@@ -311,8 +311,8 @@ struct ReadCheck {
                     if s != none and s.decl != none { self.visit_fn(s.decl!) }
                     if s == none and expr_key(e) in g.c.fn_values { self.ok = false }
                 }
-                Call(p, _, args, _) => {
-                    let info = g.c.calls.get(call_key(p, len(args)))
+                Call(p, callee, args, _) => {
+                    let info = g.c.calls.get(call_key(p, callee, len(args)))
                     if info != none and info.method != none { self.visit_fn(info.method!) }
                     if "C" in g.c.call_flags.get(expr_key(e), "") { self.ok = false }
                     if info != none {
@@ -331,7 +331,7 @@ struct ReadCheck {
             }
             match e {
                 Call(_, Ident(p, name), args, _) => {
-                    if name in ["str", "print", "eprint"] and g.sym_at(p, name) == none {
+                    if name in ["str", "print", "eprint"] and g.c.is_lang(p, name) {
                         for x in args {
                             self.shown(x)
                         }
@@ -364,7 +364,7 @@ fn path_part(g: NG, q: int, p: Param) -> int {
     } else {
         g.mov(v, g.rt("web_path_str", ty_str, [q, name]))
     }
-    if p.te != none { rules(g, p.te!, t, NVal(v, t), bad_param) }
+    if p.te != none { rules(g, t, NVal(v, t), bad_param) }
     return v
 }
 
@@ -394,8 +394,7 @@ fn route_param_arg(g: NG, a: RouteArg, args: [int], params: [Param]) -> NVal {
 fn is_request_expr(g: NG, x: Expr) -> bool {
     let k = expr_key(x)
     if k not in g.syn and k not in g.c.types_at and g.convs_of(x) == none { return false }
-    let t = g.vty(x)
-    return t.k == KStruct and t.sdecl!.name == "Request"
+    return is_own(g.vty(x), "Request")
 }
 
 # reads_body reports whether f or anything it calls reads req.body.
@@ -412,8 +411,8 @@ fn reads_body(g: NG, start: FnDecl) -> bool {
                     let s = g.sym_at(p, name)
                     if s != none and s.decl != none { visit_f(s.decl!) }
                 }
-                Call(p, _, args, _) => {
-                    let info = g.c.calls.get(call_key(p, len(args)))
+                Call(p, callee, args, _) => {
+                    let info = g.c.calls.get(call_key(p, callee, len(args)))
                     if info != none and info.method != none { visit_f(info.method!) }
                 }
                 Field(_, x, name, _) => {
@@ -498,9 +497,10 @@ fn bind_route(g: NG, i: int, r: RouteDecl, rf: FnDecl) {
                 g.mov(v, partial_body(g, q, t))
             } else {
                 let node = g.rt("web_json", ty_int, [q])
+                rows_run(g)
                 g.mov(v, g.unword(g.rt("json_conv", ty_int, [node, made_by_rt(g, t)]), t).r)
             }
-            if t.k != KPartial and p.te != none { rules(g, p.te!, t, NVal(v, t), bad_param) }
+            if t.k != KPartial and p.te != none { rules(g, t, NVal(v, t), bad_param) }
         } elif how == "field" {
             let obj = g.rt("web_object", ty_int, [q])
             let c = new_reg(g.f, 0)
@@ -510,9 +510,10 @@ fn bind_route(g: NG, i: int, r: RouteDecl, rf: FnDecl) {
             let done = g.new_block()
             g.br(c, has, nb)
             g.enter(has)
+            rows_run(g)
             g.mov(v, g.unword(g.rt("json_conv", ty_int, [c, made_by_rt(g, t)]), t).r)
             if p.te != none {
-                rules(g, p.te!, t, NVal(v, t), (m: int) => {
+                rules(g, t, NVal(v, t), (m: int) => {
                     g.rt("json_broken", none, [c, m])
                     g.dead()
                 })
@@ -546,7 +547,7 @@ fn bind_route(g: NG, i: int, r: RouteDecl, rf: FnDecl) {
             }
             if t.k == KOpt { x = NVal(g.wrap_opt(x), t) }
             g.mov(v, x.r)
-            if p.te != none { rules(g, p.te!, t, NVal(v, t), bad_param) }
+            if p.te != none { rules(g, t, NVal(v, t), bad_param) }
             g.jmp(done)
             g.enter(nb)
             if p.def != none {
@@ -594,7 +595,7 @@ fn bind_route(g: NG, i: int, r: RouteDecl, rf: FnDecl) {
         a = g.rt("web_answer", ty_int, [g.konst(status), g.str("text/html; charset=utf-8"), res, g.konst(0)])
     } elif ret.k == KStr {
         a = g.rt("web_answer", ty_int, [g.konst(status), g.str("text/plain; charset=utf-8"), res, g.konst(0)])
-    } elif ret.k == KStruct and ret.sdecl!.name == "Response" and ret.sdecl!.pos.line == 0 {
+    } elif is_own(ret, "Response") {
         let sd = ret.sdecl!
         let fld = (n: str) => g.load(res, 8 * field_index(sd, n), ty_int).r
         a = g.rt("web_answer", ty_int, [fld("status"), fld("type"), fld("body"), fld("headers")])
@@ -623,9 +624,10 @@ fn partial_body(g: NG, q: int, t: Type) -> int {
         g.br(c, sent, done)
         g.enter(sent)
         g.store(has, 8 * i, g.konst(1))
+        rows_run(g)
         let x = g.unword(g.rt("json_conv", ty_int, [c, made_by_rt(g, f.t!)]), prune(f.t!))
         if f.te != none {
-            rules(g, f.te!, f.t!, x, (m: int) => {
+            rules(g, f.t!, x, (m: int) => {
                 g.rt("json_broken", none, [c, m])
                 g.dead()
             })
@@ -678,6 +680,15 @@ fn is_partial(g: NG, x: Expr) -> bool {
 # partial_call is body.has(name) or body.apply(target).
 fn partial_call(g: NG, x: Expr, name: str, args: [Expr]) -> NVal {
     let s = prune(g.vty(x).args[0]).sdecl!
+    if name == "has" {
+        match args[0] {
+            StrLit(_, field) => {
+                let has = g.load(g.expr(x).r, 8, ty_int).r
+                return g.load(has, 8 * field_index(s, field), ty_bool)
+            }
+            _ => {}
+        }
+    }
     let argv = [x] + args
     let a = g.operands(argv)
     let val = g.load(a[0].r, 0, ty_int).r
@@ -702,7 +713,7 @@ fn partial_call(g: NG, x: Expr, name: str, args: [Expr]) -> NVal {
     if name == "apply" {
         let to = g.vty(argv[1]).sdecl!
         word_by_word(g, to)
-        if to.table { g.rt("table_before", none, [table_addr(g, to), a[1].r]) }
+        if to.table { row_before(g, to, a[1].r) }
         for i, fd in enumerate(s.fields) {
             let j = field_index(to, fd.name)
             let at = prune(fd.t!)

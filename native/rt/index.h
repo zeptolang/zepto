@@ -106,6 +106,7 @@ void index_free(Index *x);
 bool index_add(Index *x, u64 v, Row r); // false, and nothing has changed, if there is no memory
 void index_cut(Index *x, u64 v, Row r); // needs no memory
 Rows index_rows(Index *x, u64 v);
+bool rows_hold(Rows rows, Row r);
 bool reflexive(Desc *d, u64 v);         // v == v; what holds a NaN is not
 u64 hash_of(Desc *d, u64 v);
 

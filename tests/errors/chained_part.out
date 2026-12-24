@@ -1,0 +1,8 @@
+chained_part.zepto:18:11: error: `grow` changes its `p`, but it gets a copy: a part of a row is changed through the row
+        grow(b.part)(5)
+              ^
+    help: take it out, change it and put it back: `let x = row.part`, `grow(x)`, `row.part = x`
+chained_part.zepto:19:11: error: `grew` changes its `p`, but it gets a copy: a part of a row is changed through the row
+        grew(b.part)()
+              ^
+    help: take it out, change it and put it back: `let x = row.part`, `grew(x)`, `row.part = x`

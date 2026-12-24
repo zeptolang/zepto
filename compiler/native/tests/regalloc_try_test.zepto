@@ -232,6 +232,18 @@ test "try_spills non-canonical shapes fall back safely and nop is tolerated" {
     assert try_spills(fbad4) == none
 }
 
+test "a function with try that is not marked with noregs is refused" {
+    let f = make_try_ir(1, true, false)
+    f.noregs = false
+    let said = ""
+    try {
+        a64_allocate(f)
+    } catch e {
+        said = e
+    }
+    assert said == "native: f_test_try has a try but is not marked with noregs"
+}
+
 test "try_spills slot uniqueness under heavy spill pressure" {
     # 16 live registers across try: 4 forced spills + 12 non-forced (so >= 2 more spill via linear scan).
     let cls = [0] * 18

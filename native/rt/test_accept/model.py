@@ -1,7 +1,7 @@
 """Random transactions for acc.c, and what they must do by SPEC.md: a model that copies everything before a transaction.
   model.py gen SEED N OUT [plain|notry|crash|go|mem]     writes a script (mem: without what only the data file refuses)
   model.py check SCRIPT OUTPUT                    compares what `sim script` (or the Go service) printed with the model"""
-import copy, json, math, random, re, sys
+import copy, json, math, random, sys
 
 REFS = {"Person": {"team": ("Team", True), "boss": ("Person", False)}, "Pair": {"a": ("Team", False), "b": ("Person", True)}, "Team": {}, "Wide": {}}
 COLS = {"Team": ["name", "note"], "Person": ["email", "team", "boss", "nick", "age", "score", "level", "tags", "by", "addr", "shape", "js", "pos"], "Pair": ["a", "b"],
@@ -302,15 +302,14 @@ def main():
                 f.write(json.dumps(ops, ensure_ascii=g.r.random() < .5).replace("\\ue000", BAD).encode().replace(BAD.encode(), b"\xff") + b"\n")
         return
     m, out, bad, st = Model(), lines(sys.argv[3]), 0, {}
-    at = 0; anyone = "anyone" in sys.argv[4:] # without an index the first row found that keeps another one from going may be a different one
-    same = lambda s: re.sub(r"\w+ \d+ cannot be deleted: \w+ \d+ refers to it", "NO DELETE", s) if anyone else s
+    at = 0
     for n, l in enumerate(lines(sys.argv[2])):
         status, text = m.run(json.loads(l.replace("\udcff", BAD)))
         st[status] = st.get(status, 0) + 1
         got, dump = (out[at], out[at + 1]) if at + 1 < len(out) else ("", "null"); at += 2
         while at < len(out) and out[at].startswith("FOUND"): print(f"line {n + 1}:", out[at][:400]); bad += 1; at += 1
         want = f"{status} {text}"
-        if same(got) != same(want): print(f"line {n + 1}: answer\n  got  {got[:300]}\n  want {want[:300]}\n  {l[:600]}"); bad += 1
+        if got != want: print(f"line {n + 1}: answer\n  got  {got[:300]}\n  want {want[:300]}\n  {l[:600]}"); bad += 1
         if canon(json.loads(dump)) != canon(m.dump()):
             a, b = canon(json.loads(dump)), canon(m.dump()); i = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), 0)
             print(f"line {n + 1}: rows\n  got  ...{a[max(0, i - 80):i + 120]}\n  want ...{b[max(0, i - 80):i + 120]}\n  {l[:600]}"); bad += 1

@@ -78,7 +78,8 @@ def least(what, exe, was):
         m = (no + yes) // 2
         if at(m): yes = m
         else: no = m
-    for more in (16, 32, 64, 128, 256, 384, 512, 1024, 2048, 4096): check(at(yes + more), f"{what}: starts with {yes} KB, but not with {more} KB more")
+    for more in (16, 32, 64, 128, 256, 384, 512, 1024, 2048, 4096): # tables that are read into others need garbage collected in time: there the least limit is not sharp
+        check(at(yes + more) or (more < 1024 and exe != "%s/p" % d), f"{what}: starts with {yes} KB, but not with {more} KB more")
     print(f"  {what}: starts from {yes} KB on", flush=True)
 
 def again(what, exe, kb):

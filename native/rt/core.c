@@ -852,6 +852,7 @@ typedef struct ProgInfo {
     i64 os;
     u8 *text;  // the code of the program
     u8 *lines; // the table of places of calls (line_table in compiler/native/link.zepto)
+    u64 *calls; // only there in a program that starts others: rt_system_calls
 } ProgInfo;
 
 static ProgInfo prog;
@@ -1179,9 +1180,12 @@ static void route_test_run(void) {
 }
 
 
+void *rt_system_stack; // start.c
+u64 *rt_system_calls;
+
 static void run(void) {
     rt_fetch_reset = rt_fetch_test;
-    rec_start();
+    if (!rt_system_calls) rec_start(); // not the compiler, which goes over into the program (start.c)
     prog.init();
     if (route_test) route_test_run();
     else prog.main();
@@ -1192,6 +1196,10 @@ _Noreturn void rt_start(i64 argc, char **argv, char **envp, ProgInfo *info) {
     prog = *info;
     rt_os = info->os;
     rt_argc = argc, rt_argv = argv, rt_envp = envp;
+#ifndef __x86_64__
+    rt_system_stack = info; // the start stub (link.zepto) has it at the end of the stack
+    rt_system_calls = info->calls;
+#endif
     // One of 0 to 2 that is closed would become the next file or connection of the program, and print would write there. Where there is no
     // /dev/null, a folder takes the number: it can be neither read nor written.
     for (i64 fd = 0; fd < 3; fd++)

@@ -189,6 +189,15 @@ fn start_stub(m: Module, darwin: bool) -> Code {
     } else {
         emit(c, x_mem(STR_X, 31, SP, 6))  # str xzr, [sp, #48]       os = Linux
     }
+    if m.starts {
+        rel(c, REL_PAGE, "$calls", 0)
+        emit(c, x_adrp(9))
+        rel(c, REL_LO12, "$calls", 0)
+        emit(c, x_imm12(ADD_I, 9, 9, 0, false))
+        mem(c, STR_X, 9, SP, 72, 8)
+    } else {
+        emit(c, x_mem(STR_X, 31, SP, 9))  # str xzr, [sp, #72]
+    }
     emit(c, x_imm12(ADD_I, 3, SP, 0, false))  # mov x3, sp
     call_sym(c, "rt_start")
     return c

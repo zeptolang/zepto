@@ -106,7 +106,15 @@ fn chained_fixups(nseg: int, seg: int, seg_off: int, starts: [int], imports: [st
     return b
 }
 
-fn build_macho(p: MachProgram, rt: RtImage, tls_img: TlsImage? = none) -> str {
+# macho_bind makes the word at off of the data the address of an imported function: dyld fills it in.
+fn macho_bind(d: [int], offs: [int], off: int, i: int) {
+    offs.append(off)
+    put_le(d, off, i, 8)
+    d[off + 7] = d[off + 7] | 0x80
+}
+
+# signed: a file; without it for `zc run`, which starts the program from memory (native/rt/start.c).
+fn build_macho(p: MachProgram, rt: RtImage, tls_img: TlsImage? = none, signed: bool = true) -> str {
     let m = p.m
     let text_size = len(p.text) * p.unit
     # The runtime's adrp instructions need it at the same offset in a 4 KB page as in its image.
@@ -155,12 +163,11 @@ fn build_macho(p: MachProgram, rt: RtImage, tls_img: TlsImage? = none) -> str {
         let tls_sym = m.data_sym["$tls"]
         if tls_sym < 0 or tls_sym + 24 > len(d) { fail("native: $tls symbol is too short") }
         imports = ["_dlopen", "_dlsym"]
-        for i in range(len(imports)) {
-            let off = tls_sym + 8 + 8 * i
-            offs.append(off)
-            put_le(d, off, i, 8)
-            d[off + 7] = d[off + 7] | 0x80
-        }
+        for i in range(2) { macho_bind(d, offs, tls_sym + 8 + 8 * i, i) }
+    }
+    if m.starts {
+        imports = ["_dlopen", "_dlsym", "_pthread_jit_write_protect_np", "_sys_icache_invalidate"]
+        for i in range(4) { macho_bind(d, offs, m.data_sym["$calls"] + 8 * i, i) }
     }
     offs = sorted(offs)
     for i, off in enumerate(offs) {
@@ -260,6 +267,7 @@ fn build_macho(p: MachProgram, rt: RtImage, tls_img: TlsImage? = none) -> str {
     out.add(bytes(fixups))
     out.zeros(str_at)
     out.add(" ")  # the string table starts with an empty name
+    if not signed { return out.text() }
     out.zeros(sig_at)
     return sign(out.text(), 32 + uuid_at, text_end)
 }

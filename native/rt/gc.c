@@ -267,6 +267,12 @@ static void unmap_heap(Arena *a) {
     sys_munmap(a, a->npages * PAGE);
 }
 
+// start.c: another program begins in this process.
+void rt_gc_leave(void) {
+    for (i64 i = 0; i < narenas; i++) sys_munmap(arenas[i], arenas[i]->npages * PAGE);
+    if (stack) sys_munmap(stack, stack_cap * sizeof(Item));
+}
+
 void rt_gc(void);
 static void release(void);
 

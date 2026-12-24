@@ -11,9 +11,10 @@ fn next(depth: int) -> int {
 fn garbage(n: int, depth: int) -> int {
     if depth > 0 { return garbage(n, depth - 1) + 1 }
     let t = 0
+    let made: [str] = []
     for i in range(n) {
-        let s = "garbage " + str(i) + " " + str(i * 7)
-        t += len(s)
+        made.append("garbage " + str(i) + " " + str(i * 7))  # in a list, for a short text alone may lie in the frame
+        t += len(made[i])
     }
     return t
 }

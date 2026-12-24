@@ -1082,6 +1082,7 @@ fn flatten(g: NG) -> {int} {
     if z.live != 0 {
         flat_prove(z)
         if z.live != 0 and mode != "check" and mode != "all" { flat_pays(z) }
+        flat_no_parts(z)
         for k in z.fns.keys() {
             if any([z.live >> x.tid & 1 == 1 for x in z.fns[k].sites]) {
                 flat_change(z, k)
@@ -1327,6 +1328,19 @@ struct FlatEdit {
         if parts == none { return [self.load(v, j, self.reg()) for j in range(self.t.words)] }
         for q in parts { c.edits[q] = [] }
         return [c.s.ins[q].c for q in parts[:self.t.words]]
+    }
+}
+
+# An element that lies in the block of a list has no block of its own: what is said of its fields (Ins.part) does not hold there.
+fn flat_no_parts(z: FlatWork) {
+    for x, tid in z.roles.items() {
+        if x & 3 != FLAT_ELEM or z.live >> tid & 1 == 0 { continue }
+        let s = own_fn(z.o, x >> 34)
+        let p = s.head[x >> 2 & 0xffffffff]
+        while p >= 0 {
+            if s.slot[p] == OWN_A { s.ins[s.at[p]].part = 0 }
+            p = s.next[p]
+        }
     }
 }
 

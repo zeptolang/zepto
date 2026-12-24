@@ -2,6 +2,36 @@
 // knows how many bytes were asked for: want[pg * 1024 + i], 0 for a free one.
 #define WANT(a) (*(u16 **)((u8 *)(a) + HEAD_PAGES * PAGE - 8))
 
+// The named parts of the memory (llgen.zepto): for each word of an arena the part that it was in this life of its block, 0 if nobody
+// has said one: 255 for an element, n + 1 for field n.
+static struct { u8 *base, *parts; u64 bytes; } part_of[4096];
+
+static u8 *part_at(u64 p) {
+    for (i64 k = 0; k < narenas; k++) {
+        u64 off = p - (u64)arenas[k]->base, bytes = arenas[k]->npages * PAGE;
+        if (off >= bytes) continue;
+        for (i64 j = 0; j < 4096; j++) { // an arena may go and another come at the same address
+            if (part_of[j].base && (part_of[j].base != arenas[k]->base || part_of[j].bytes < bytes)) continue;
+            if (!part_of[j].base) part_of[j].parts = sys_mmap((bytes / 8 + PAGE - 1) / PAGE * PAGE), part_of[j].base = arenas[k]->base, part_of[j].bytes = bytes;
+            return part_of[j].parts + off / 8;
+        }
+    }
+    return 0;
+}
+
+static void part_new(void *p, u64 size) { // a new block: nothing has been said about its words
+    u8 *w = part_at((u64)p);
+    if (w) memset(w, 0, (size + 7) / 8);
+}
+
+i64 rt_check_part(u64 p, i64 part) {
+    u8 *w = part_at(p);
+    if (!w || part > 254 && part != 255) return 0;
+    if (*w && *w != part) return *w;
+    *w = part;
+    return 0;
+}
+
 static void want_set(void *p, u64 size) {
     Arena *a = 0;
     for (i64 k = 0; k < narenas; k++)

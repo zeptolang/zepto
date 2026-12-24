@@ -30,9 +30,20 @@
 #             into its caller is known to hold: it is the test that the caller has made for the same frame.
 #   inbounds  an element is inside its block, because bound or the runtime checked the index before.
 #   deref     a list or string from a field or a call is a valid pointer to at least 16 bytes: see ll_hdr_bases.
+#   parts     fields and elements do not overlap, see below.
 # The three kinds of memory that a program sees (tbaa): the header words of lists and strings (load with hdr),
 # the words of bss, and everything else (elements, fields, boxes, cells, the frame). Only calls write the first, and
 # flat.zepto, where it wipes the head of a list that was taken out (store with hdr).
+#
+# Of everything else two parts are named (Ins.part): word n of a struct that has a block of its own, for each n, and the elements of
+# lists. No two of these overlap; what has no name may be any of them. It holds because
+#   - an address of a struct is always the first word of its block, so a word has one number. Where the struct lies in the block of a
+#     list (flat.zepto) it has no name; tuples, values of enums, boxes, rows of tables and the cells of closures never have one.
+#     A struct never lies in a frame, and the heads of lists inside a struct (embed.zepto) are read as heads.
+#   - the elements of a list lie in a block that holds nothing else, or in a frame.
+#   - the runtime, inlined or not, has no names: it may touch everything.
+#   - a block gets a second life only after a real call: the collector, list_drop_full, next_run. LLVM moves nothing over these.
+# In check mode the program itself tests it: rt_check_part in release_test/check.c.
 
 let ll_tail = """
 attributes #0 = { nounwind "frame-pointer"="non-leaf" "disable-tail-calls"="true" }
@@ -150,6 +161,7 @@ struct LLGen {
     obj: {str: str} = {}  # symbol of the data -> its LLVM global
     decl: {str: str} = {}
     hints: {str: bool} = {}
+    parts: {int} = set()  # the named parts of the memory that the module speaks of
     sigs: {str: LLSig} = {}
     sigs_read: bool = false
     # the function being written
@@ -704,9 +716,15 @@ struct LLGen {
         return p
     }
 
+    # part is the number of the note for a named part of the memory (Ins.part).
+    fn part(self, n: int) -> str {
+        self.parts.add(n)
+        return str(20 + 2 * (n + 1))
+    }
+
     fn ins(self, i: Ins) {
         let op = i.op
-        let memory = self.hint("tbaa", ", !tbaa !7")
+        let memory = self.hint("tbaa", ", !tbaa !" + (if i.part != 0 and self.hints.get("parts", false) { self.part(i.part) } else { "7" }))
         if op == "nop" {
         } elif op == "const" {
             self.put(i.dst, str(i.imm))
@@ -975,7 +993,7 @@ fn ll_release(out: str, m: Module, target: str, rt_path: str, tls_path: str, inl
 fn ll_text(m: Module, darwin: bool, tls: TlsImage?, inline: str = "") -> str {
     let g = LLGen(darwin, m, ll_new_places(m), tls)
     g.own = inline != ""
-    g.hints = {"const": true, "cold": true, "inline": true, "fuse": true, "tbaa": true, "align": true, "inv": true}
+    g.hints = {"const": true, "cold": true, "inline": true, "fuse": true, "tbaa": true, "align": true, "inv": true, "parts": true}
     for h in (env("ZEPTO_LL_HINTS") ?? "").split(",") {  # to measure them: "tbaa,-const"
         if h == "" { continue }
         g.hints[h.removeprefix("-")] = not h.startswith("-")
@@ -1005,6 +1023,11 @@ fn ll_text(m: Module, darwin: bool, tls: TlsImage?, inline: str = "") -> str {
         g.p(g.decl[s] + "\n")
     }
     g.p(ll_tail)
+    for n in sorted(g.parts) {
+        let at = 20 + 2 * (n + 1)
+        let name = if n == -1 { "element" } else { f"field {n - 1}" }
+        g.p(f"!{at} = !{{!{at + 1}, !{at + 1}, i64 0}}\n!{at + 1} = !{{!\"{name}\", !4, i64 0}}\n")
+    }
     g.out.extend(g.places.out)
     return "".join(g.out)
 }

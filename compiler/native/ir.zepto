@@ -17,6 +17,7 @@ struct Ins {
     t: int = -1
     e: int = -1
     args: [int] = []
+    part: int = 0  # of a load or store, for LLVM (llgen.zepto): n + 1 for field n of a struct in a block of its own, -1 for an element of a list, 0 for all else
 }
 
 struct IrBlock {

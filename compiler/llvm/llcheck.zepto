@@ -596,6 +596,12 @@ struct LLCheck {
         }
         if i.op == "load" or i.op == "store" {
             let base = g.get(i.a)
+            if i.part != 0 {  # after the tests below no more is written for a load or store, so this one stands first
+                g.decl["rt_check_part"] = "declare i64 @rt_check_part(i64, i64)"
+                let to = if i.b == -1 { g.tmp(f"add i64 {base}, {i.imm}") } else { g.tmp(f"add i64 {base}, " + g.tmp(f"mul i64 {g.get(i.b)}, {i.size}")) }
+                let kind = if i.part == -1 { 255 } else { i.part }
+                self.need(g, g.tmp("icmp eq i64 " + g.tmp(f"call i64 @rt_check_part(i64 {to}, i64 {kind})") + ", 0"), at, "a field or element overlaps another part", to)
+            }
             if i.op == "load" and i.hdr {
                 if i.a not in self.valid {
                     self.report(at, f"the base {i.a} of a header load is not one that the translator promised")

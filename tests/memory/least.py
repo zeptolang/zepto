@@ -61,12 +61,12 @@ class Service:
 digest = lambda: hashlib.sha256(open(f"{d}/data/tables.jsonl", "rb").read()).hexdigest()
 def fresh(): shutil.rmtree(f"{d}/data", ignore_errors=True); shutil.copytree(f"{d}/base", f"{d}/data")
 
-def least(what, exe, was):
-    """Finds the least limit to 16 KB; looks at every start on the way, and at some limits above it."""
+def least(what, exe, was, uneven=0):
+    """Finds the least limit to 16 KB; looks at every start on the way, and at some limits above it. Less than uneven KB above it a start may be refused."""
     def at(kb):
         fresh(); s = Service(exe, f"{d}/data", kb)
         if not s.up:
-            said = s.end(); check(("the data needs more memory" in said or "out of memory" in said) and "the data was not changed" in said, f"{what}: refused with {kb} KB", said)
+            said = s.end(); check(("the data needs more memory" in said or "out of memory" in said) and "the data was not changed" in said, f"{what}: refused with {kb} KB", f"exit {s.p.returncode}:", said)
             check(digest() == was, f"{what}: refused with {kb} KB, but the file is another one"); return False
         ks = [http.client.HTTPConnection("127.0.0.1", s.port, timeout=60) for _ in range(8)] # clients that stay
         got = [s.ask("GET", "/health", k) for k in ks] + [s.ask("POST", q) for q in ("/set?id=9&k=3", "/del?id=8", "/del?id=9", "/name?id=11&name=other", "/set?id=12&k=3")] + [s.ask("POST", f"/del?id={100 + i}", k) for i, k in enumerate(ks)]
@@ -78,9 +78,11 @@ def least(what, exe, was):
         m = (no + yes) // 2
         if at(m): yes = m
         else: no = m
-    for more in (16, 32, 64, 128, 256, 384, 512, 1024, 2048, 4096): # tables that are read into others need garbage collected in time: there the least limit is not sharp
-        check(at(yes + more) or (more < 1024 and exe != "%s/p" % d), f"{what}: starts with {yes} KB, but not with {more} KB more")
-    print(f"  {what}: starts from {yes} KB on", flush=True)
+    upto = 0 # the most above it that is refused
+    for more in (16, 32, 64, 128, 256, 384, 512, 1024, 2048, 3072, 4096, 5120, 6144, 8192):
+        if at(yes + more): continue
+        upto = more; check(more < uneven, f"{what}: starts with {yes} KB, but not with {more} KB more")
+    print(f"  {what}: starts from {yes} KB on" + (f", but not with {upto} KB more" if upto else ""), flush=True)
 
 def again(what, exe, kb):
     """What a service has taken with a limit it takes again with the same one, also after rows went and others came."""
@@ -90,7 +92,7 @@ def again(what, exe, kb):
             if s.ask("POST", f"/fill?n={n}") == 200: rows += n
             else: n //= 5
         s.end(); s = Service(exe, f"{d}/data", kb)
-        if not s.up: check(False, f"{what}: no start with the same limit", s.end()); return
+        if not s.up: said = s.end(); check(False, f"{what}: no start with the same limit", f"exit {s.p.returncode}:", said); return
         k = http.client.HTTPConnection("127.0.0.1", s.port, timeout=60)
         for i in range(1, 6000, 3): check(s.ask("POST", f"/del?id={i + going}", k) == 200, f"{what}: a delete after the start"); rows -= 1
         k.close()
@@ -102,7 +104,9 @@ try:
     for _ in range(a.rows // 20000): check(s.ask("POST", "/fill?n=20000") == 200, "the rows")
     s.end(); fresh(); was = digest()
     least("the same program", exe, was)
-    least("a column more", build("other", SOURCE.replace("k: int }\ntable R", OTHER)), was)
+    # Rows read into another table leave garbage. How much of it is still there at the end depends on where the collections fall, and so on the limit: some
+    # limits above the least one are refused, by measurement up to 0.8 MB above it on a Mac and between 1 and 2 MB on x86-64. 3 MB would be a fault.
+    least("a column more", build("other", SOURCE.replace("k: int }\ntable R", OTHER)), was, uneven=3072)
     keyed = build("keyed", SOURCE.replace("name: str, k: int }", "name: str unique, k: int }"))
     for mb in (32, 45): again(f"full with {mb} MB", keyed, mb << 10)
 finally:

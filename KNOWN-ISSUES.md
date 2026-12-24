@@ -1,4 +1,4 @@
-# Known issues of Zepto 0.2.8
+# Known issues of Zepto 0.2.9
 
 Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differences from Python that are meant to stay are in [SPEC-python.md](SPEC-python.md).
 
@@ -23,8 +23,9 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 ## Data
 
 - Every row is in memory. If the tables have reached the limit for memory and rows at random places are deleted, a part of the room comes back only with a restart.
-- When the tables have reached the limit for memory, deletes can be refused too, and some changes and searches (500, `out of memory: the tables hold ...`). Nothing is lost. Start the program with more memory (`ZEPTO_MEMORY`) and delete then.
+- When the tables have reached the limit for memory, a search, or a change in a `unique` column, that finds no room for its index goes through all rows: about 2.5 ms for 400,000 rows. 500 such changes in one request took 1.3 s, and nobody else is answered meanwhile. The program says so once on stderr. Start it with more memory (`ZEPTO_MEMORY`).
 - A start that changes the tables needs more memory than any other start.
+- Near the least limit for memory with which such a start succeeds, one with a little more memory can be refused. With 400,000 rows and a new column, on x86-64, it started with 69,504 KB, but not with 70,528 KB. A refused start does not change the data. With 3 MB more than the least limit it started each time in our tests.
 - **Do not name a type of your own `int`, `float`, `big`, `bool` or `str` if tables store it.** The file notes it like the built-in type of that name. So if you change its fields later, the program starts without asking for a `migrate`, and the next change of a row drops what the new version does not have.
 - `none` counts as a value for `unique`.
 - A rule, also a named one, is checked when a request or JSON is read and for the rows of tables, not for variables or structs that the program makes itself.
@@ -45,12 +46,16 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 
 - **A program that catches "out of memory" with `try` and goes on can end with a wrong result and exit status 0**, in either kind of build. An example is one that reads line after line, each in a `try`, and counts those that fail: a line for which there was no memory counts as a bad one. `try` catches this error like every other. If you rely on the result, do not go on after it: let the program stop, or look at the message in `catch e`.
 - **Right at the limit for memory an ordinary build and one with `--release` can differ.** They do not hold exactly the same number of bytes, so memory can run out one step earlier in one of them. Then the message can name a neighbouring line, one build can end with "out of memory" where the other still finishes, and a program that catches the error can count differently. With enough memory both give the same.
-- With full memory a connection can be closed without an answer although the change was stored, and the log says nothing. We saw it with two requests sent in one go of which the second asked for 3 MB.
 - Near the limit, after a route that made more than 1 MB, one large block can stay in use until the program ends. Then large requests are refused, though nothing needs that memory. We saw it in 12 of 63 runs of a test at the limit.
+
+## Speed
+
+- One of the 56 programs that we compare needs 6 % more instructions than with 0.2.8, though 14 % less memory. It keeps the words of lines in tuples and maps; we have not looked for the cause yet. The others need at most about 2 % more, and the mean is 3 % lower.
+- A function that calls itself and has a map or a set of its own gets less deep than with 0.2.8 before the stack is full: on a Mac about 6 million calls, in place of 22 with a map and about 30 with a set. With a list of structs it is 5 in place of 7.
 
 ## Language
 
-Here a program does something else than SPEC.md says, or than Python where SPEC.md says nothing, and there is no message. All of it is in 0.2.7 too.
+Here a program does something else than SPEC.md says, or than Python where SPEC.md says nothing, and there is no message. All of it is in 0.2.7 and 0.2.8 too.
 
 - **A line that begins with `-` is a statement of its own, and its value is lost**: `let total = price`, below it `+ tax`, below it `- discount` gives `price + tax`. A line that begins with `+` is joined to the one above, although SPEC.md says that the statement has ended, and one that begins with `//` is a comment, also between brackets. Put the operator at the end of the line above; `+` and `-` can also stand in front between brackets.
 - `days_between` never gives more than 106,751 days (292 years) in either direction.
@@ -72,4 +77,5 @@ Here a program does something else than SPEC.md says, or than Python where SPEC.
 - In a method of a struct, `sorted(self.xs)`, `self.xs.copy()`, `self.m.keys()` and `self.m.items()` count as changing `self` if the method is called on a part of a row. `sleep` or `fetch` after them in the same method is refused ("cannot run in the middle of a change to a row"). Wait first, or take the list in the route: `let xs = row.p.xs`.
 - Only in tests: `call()` in the middle of a method that changes its part of a row ends the change there, without a message. What the method changes after it is lost: with `fn put(self) { self.t.append(2); call("GET", "/x"); self.t.append(3) }`, `row.p.put()` adds only the 2. Let the test call the route before or after the method.
 - A default value with a block in which a function value uses a variable of that block is refused: "native: this use of `n` in a function value is not supported yet". Put the block into a function of its own and call that in the default.
-- x86-64 is younger than ARM64: the tests of the language and of services pass on a real processor, the long tests ran on emulated ones only.
+- In a folder with more than 5,000 entries `zepto` does not see every file, and does not say so: `check` can answer that there are no `.zepto` files, or that a function is missing. Keep the program in a folder of its own.
+- x86-64 is younger than ARM64. The tests of the language and of services run on a real processor only once a version is published; those of 0.2.8 passed there. The long tests ran on emulated processors only.

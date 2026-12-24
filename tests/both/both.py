@@ -77,6 +77,8 @@ def hashed(path):
 
 def program(zepto, work, name, path, inputs, releases):
     out = []
+    said = re.match(r"#.*ZEPTO_MEMORY=(\w+)", open(os.path.join(root, path)).readline())  # a program that fills its memory says how much it gets
+    limit = {"ZEPTO_MEMORY": said[1]} if said else {}
     for how in ([], ["--release"])[:1 + releases]:
         exe = f"{work}/{hashlib.sha256((name + str(how)).encode()).hexdigest()[:16]}"
         b = build(zepto, "build", *how, path, "-o", exe)
@@ -86,7 +88,7 @@ def program(zepto, work, name, path, inputs, releases):
             continue
         for i in inputs:
             os.mkdir(exe + ".cwd")
-            out.append((f"{key} < {os.path.basename(i)}", result([exe], hashed(path), i, exe + ".cwd")))
+            out.append((f"{key} < {os.path.basename(i)}", result([exe], hashed(path), i, exe + ".cwd", **limit)))
             shutil.rmtree(exe + ".cwd")
         os.remove(exe)
     return out

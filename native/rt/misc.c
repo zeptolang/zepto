@@ -344,15 +344,16 @@ static bool is_float(Str *c) {
     return true;
 }
 
-static u8 *csv_room(Buf *b, i64 n) { // the end of the text, with room for n bytes behind it
-    if (b->cap - b->n < n) {
-        i64 cap = b->cap ? b->cap * 2 : 256;
-        while (cap < b->n + n) cap *= 2;
-        u8 *q = rt_alloc((u64)cap, ATOMIC);
-        if (b->n) memcpy(q, b->p, (size_t)b->n);
-        if (b->cap) rt_free(b->p, (u64)b->cap);
-        b->p = q, b->cap = cap;
-    }
+static __attribute__((noinline, cold)) void csv_grow(Buf *b, i64 n) {
+    i64 cap = b->cap ? b->cap * 2 : 256;
+    while (cap < b->n + n) cap *= 2;
+    u8 *q = rt_alloc((u64)cap, ATOMIC);
+    if (b->n) memcpy(q, b->p, (size_t)b->n);
+    if (b->cap) rt_free(b->p, (u64)b->cap);
+    b->p = q, b->cap = cap;
+}
+static inline u8 *csv_room(Buf *b, i64 n) { // the end of the text, with room for n bytes behind it
+    if (b->cap - b->n < n) csv_grow(b, n);
     return b->p + b->n;
 }
 

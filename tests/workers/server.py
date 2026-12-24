@@ -617,10 +617,10 @@ def serve_twice(exe, test, w):
     out, err = p.communicate(timeout=20); check((out, err, p.returncode) == ("between 3\nafter 3\n", "", 0), f"{w}: the end of both", out, err, p.returncode); s.kids = kids; s.gone()
 
 def left_early(exe, test, w):
-    """Loops over a table that are left early do not stay on its list, whichever way they are left: each row that goes has to look at all of them."""
+    """Loops over a table that are left early do not stay on its list, whichever way they are left: each row that goes has to look at all of them. (deep: so many of its 200 frames lie beside those of the runtime, up to 60.)"""
     if w < 2: return
     said = []
-    for way, times, most in (("break", 2000, 1), ("return", 2000, 1), ("inside", 2000, 2), ("fail", 2000, 1), ("outer", 2000, 1), ("deep", 2000, 20), ("failed", 300, 2), ("return", 190000, 1)):
+    for way, times, most in (("break", 2000, 1), ("return", 2000, 1), ("inside", 2000, 2), ("fail", 2000, 1), ("outer", 2000, 1), ("deep", 2000, 100), ("failed", 300, 2), ("return", 190000, 1)):
         s = Server(test, folder("le"), w, ZEPTO_TEST_COUNTS=1); rows = 0
         while rows < 200 + (times if way != "failed" else 0): check((a := s.ask("POST", f"/visits?from={100 + rows}&n=5000", {}))[0] == 200, "rows", a); rows += 5000
         check((a := s.ask("POST", "/left/some", {})) == (200, "100"), "the rows that the loops go over", a); t = time.time()

@@ -616,6 +616,25 @@ def serve_twice(exe, test, w):
         p.send_signal(signal.SIGTERM)
     out, err = p.communicate(timeout=20); check((out, err, p.returncode) == ("between 3\nafter 3\n", "", 0), f"{w}: the end of both", out, err, p.returncode); s.kids = kids; s.gone()
 
+def left_early(exe, test, w):
+    """Loops over a table that are left early do not stay on its list, whichever way they are left: each row that goes has to look at all of them."""
+    if w < 2: return
+    said = []
+    for way, times, most in (("break", 2000, 1), ("return", 2000, 1), ("inside", 2000, 2), ("fail", 2000, 1), ("outer", 2000, 1), ("deep", 2000, 20), ("failed", 300, 2), ("return", 190000, 1)):
+        s = Server(test, folder("le"), w, ZEPTO_TEST_COUNTS=1); rows = 0
+        while rows < 200 + (times if way != "failed" else 0): check((a := s.ask("POST", f"/visits?from={100 + rows}&n=5000", {}))[0] == 200, "rows", a); rows += 5000
+        check((a := s.ask("POST", "/left/some", {})) == (200, "100"), "the rows that the loops go over", a); t = time.time()
+        if way == "failed": a = [s.ask("POST", "/left/failed", {}) for _ in range(times)]; check(all(x[0] == 409 for x in a), way, a[0])
+        else: a = s.ask("POST", f"/left?way={way}&times={times}&from=101", {}); check(a == (200, {"inside": "2", "outer": "3"}.get(way, "1")), way, a)
+        took = time.time() - t; s.stop(); m = re.search(r"at most (\d+) loops", s.said()); check(m and int(m[1]) <= most, f"loops left by {way} stay on the list", m and m[0], s.said()); said.append(f"{way} {m[1]}")
+    check(took < 5, "190,000 of them take", took)
+    s = Server(test, folder("lw"), w); s.ask("POST", "/visits?from=100&n=300", {}); s.ask("POST", "/left/some", {}); c = s.conn(); c.request("GET", "/left/slow"); r = c.getresponse(); got = r.fp.readline() # the loop of this one waits, and rows go that it has not had yet
+    while b"begun" not in got: got += r.fp.readline()
+    check((a := s.ask("POST", "/left?way=break&times=30&from=66", {}))[0] == 200, "beside a loop that waits", a); end = time.time() + 5
+    while b"rows" not in got and time.time() < end: got += r.fp.readline()
+    check(b"rows 100" in got, "a loop that waits has all of its rows", got); c.close(); s.stop()
+    return ", ".join(said) + f", 190,000 in {took:.2f} s"
+
 def old_ones_go(exe, test, w):
     """The tables are full. A route that goes over all rows of a table still has room, whether it changes a few of them or deletes many."""
     if not w: return # one process, once full, refuses every delete until something else has gone
@@ -1005,7 +1024,7 @@ try:
     cpu = "arm64" if platform.machine() in ("arm64", "aarch64") else "amd64"; exes = []
     for rt, name in ((RT, "service"), (RT_TEST, "service-test")):
         exes.append(f"{BOX}/{name}"); subprocess.run([ZC, "build", HERE + "/service.zepto", "-o", exes[-1], "--target", f"{'linux' if LINUX else 'darwin'}/{cpu}", "--rt", rt, "--tls", os.path.dirname(RT) + "/tls_arm64.elf"], check=True)
-    for f in (order, failing, once, twice, big_lines, piles, bell, gone, full, closed, mixed, no_line, rewritten, stopped, journal_killed, server_killed, in_turn, full_pipe, few_files, clocks, tokens, settings, recording_stops, service_inside, rows_with_maps, asks_again, large_bodies, together, short_once, main_is_free, refused_changes, stands_still, reader_writes, main_hears_nothing, days, logged, large_heads, stop_slow, stop_behind, template_first, first_ones, limited, starved, asked, main_gives, emptied, streams_hold, large_waits, serve_twice, slow_holds, held, old_ones_go, main_killed, template_killed, readers_killed):
+    for f in (order, failing, once, twice, big_lines, piles, bell, gone, full, closed, mixed, no_line, rewritten, stopped, journal_killed, server_killed, in_turn, full_pipe, few_files, clocks, tokens, settings, recording_stops, service_inside, rows_with_maps, asks_again, large_bodies, together, short_once, main_is_free, refused_changes, stands_still, reader_writes, main_hears_nothing, days, logged, large_heads, stop_slow, stop_behind, template_first, first_ones, limited, starved, asked, main_gives, emptied, streams_hold, large_waits, serve_twice, slow_holds, held, old_ones_go, left_early, main_killed, template_killed, readers_killed):
         if ONLY and f.__name__ != ONLY: continue
         for w in (MANY, 0):
             t = time.time(); n = len(bad)

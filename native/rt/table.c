@@ -2,6 +2,7 @@
 // how they are found in index.c, what is written to the disk in journal.c.
 #include "table.h"
 #include "gc.h"
+#include "escape.h"
 #include "index.h"
 #include "journal.h"
 #include "limit.h"
@@ -1866,15 +1867,36 @@ List *table_slice(TableDecl *d, i64 a, i64 ka, i64 b, i64 kb, i64 step) {
 // --- loops where the tables are shared: see leave ---
 
 enum { PART = 64 }; // rows at once
+#ifdef ZEPTO_RUNTIME_TESTS
+i64 loops_most; // so many were on one list
+#endif
+
+// Takes the loops off the list that were left early: by break, return, continue of an outer loop or an error, whatever frames that has
+// jumped over. Nothing is called there. A loop that begins sees it: the place of the older one is its own, or lies deeper in this stack
+// than the frame that begins now. What stays is at most one for each place in the frames there are, until the collector finds it.
+static void drop_left(Table *t, const i64 *at) {
+    const void *here = __builtin_frame_address(0);
+    i64 n = 0; // so many stay
+    for (u64 *p = &t->v.loops; *p;) {
+        Loop *l = (Loop *)~*p;
+        if (l->at == at || (in_stack(l->at) && (const void *)l->at < here)) *p = l->also;
+        else p = &l->also, n++;
+    }
+    (void)n;
+#ifdef ZEPTO_RUNTIME_TESTS
+    if (n >= loops_most) loops_most = n + 1;
+#endif
+}
 
 static __attribute__((noinline)) List *part_of_view(Table *t, i64 n, const u64 *conds, i64 *at) {
     Loop *l = (Loop *)*at;
     if (!l) {
+        drop_left(t, at);
         List *ids = matching(t, n, conds);
         for (i64 i = 0; i < ids->len; i++) ((u64 *)ids->data)[i] = ((Row *)ids->data)[i][0];
         l = store_alloc(sizeof(Loop));
         if (!l) rt_no_memory();
-        *l = (Loop){t->v.loops, ids, 0, 0};
+        *l = (Loop){t->v.loops, at, ids, 0, 0};
         store_retire(l); // it lives as long as the frame of the loop points to it: forget_dead
         t->v.loops = ~(u64)l, *at = (i64)l;
     }

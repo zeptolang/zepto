@@ -54,6 +54,23 @@ fn drain{n}(xs: [{T}], k: int) -> int {{
     return h
 }}
 """ if order else "")
+    # several short lists that stay in the frame, from none to nine elements: each must keep to its own place
+    short += f"""fn few{n}(k: int) -> int {{
+    let xs: [{T}] = []
+    let ys: [{T}] = []
+    let zs: [{T}] = []
+    for q in range(k) {{
+        xs.append({new})
+        ys.append({new})
+        zs.append({new})
+    }}
+    let h = k
+    for p in xs {{ h = (h * 31 + {val}) % 1000003 }}
+    for p in ys {{ h = (h * 31 + {val}) % 1000003 }}
+    for p in zs {{ h = (h * 31 + {val}) % 1000003 }}
+    return h
+}}
+"""
     return short + f"""fn sum{n}(xs: [{T}]) -> int {{
     let h = len(xs)
     for p in xs {{ h = (h * 31 + {val}) % 1000003 }}
@@ -68,6 +85,7 @@ fn run{n}(steps: int) {{
         let r = rnd({tot})
 """ + "\n".join(body) + f"""
         }}
+        if i % 3 == 0 {{ h += few{n}(rnd(10)) }}
         all = (all * 31 + h + sum{n}(xs) + 7 * sum{n}(ys)) % 1000000007
         if i % EVERY == 0 {{ print("{n}", i, len(xs), len(ys), h, all) }}
     }}

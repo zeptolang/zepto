@@ -150,6 +150,8 @@ static inline void *cpu_coro_prep(u8 *hi, void (*entry)(void *), void *arg, u64 
     ".text\n" ASM_FN("rt_gc") \
     "  pushq %rbp\n  movq %rsp, %rbp\n  pushq %rbx\n  pushq %r12\n  pushq %r13\n  pushq %r14\n  pushq %r15\n  pushq $0\n" \
     "  movq %rsp, %rdi\n  callq " ASM_NAME("rt_gc_from") "\n" \
-    "  addq $8, %rsp\n  popq %r15\n  popq %r14\n  popq %r13\n  popq %r12\n  popq %rbx\n  popq %rbp\n  ret\n"
+    "  addq $8, %rsp\n  popq %r15\n  popq %r14\n  popq %r13\n  popq %r12\n  popq %rbx\n  popq %rbp\n  ret\n" \
+    ASM_FN("rt_clean_below") \
+    "  xorl %eax, %eax\n  movq $-64, %rcx\n1:\n  movq %rax, (%rsp,%rcx,8)\n  incq %rcx\n  jnz 1b\n  ret\n"
 
 #endif

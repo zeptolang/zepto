@@ -139,6 +139,8 @@ static inline void *cpu_coro_prep(u8 *hi, void (*entry)(void *), void *arg, u64 
     "  stp x19, x20, [sp, #16]\n  stp x21, x22, [sp, #32]\n  stp x23, x24, [sp, #48]\n" \
     "  stp x25, x26, [sp, #64]\n  stp x27, x28, [sp, #80]\n" \
     "  mov x0, sp\n  bl " ASM_NAME("rt_gc_from") "\n" \
-    "  ldp x29, x30, [sp], #96\n  ret\n"
+    "  ldp x29, x30, [sp], #96\n  ret\n" \
+    ASM_FN("rt_clean_below") \
+    "  mov x10, sp\n  sub x9, x10, #512\n1:\n  stp xzr, xzr, [x9], #16\n  cmp x9, x10\n  b.ne 1b\n  ret\n"
 
 #endif

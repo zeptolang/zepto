@@ -480,13 +480,9 @@ static __attribute__((noinline)) void *large_block(u64 size, int kind) {
 
 // The frames from here to rt_gc have places that the compiler leaves unwritten (to align, or for a later branch), and the collector reads
 // them all. What an older call has left there must not keep a large block alive: "a pointer" can also be the address behind a block, less 1.
-static __attribute__((noinline)) void clean_below(void) {
-    u64 w[64];
-    memset(w, 0, sizeof w);
-    __asm__ volatile("" : : "r"(w) : "memory"); // in one piece, and written: a volatile array was split up, with gaps
-}
+void rt_clean_below(void); // sys_arm64.h, sys_x86.h: 512 bytes, from its own stack pointer down. In C it had gaps, by the compiler's choice
 static __attribute__((noinline)) void *large(u64 size, int kind) {
-    if (size >= 1 << 16 || since_gc + size >= threshold) clean_below();
+    if (size >= 1 << 16 || since_gc + size >= threshold) rt_clean_below();
     return large_block(size, kind);
 }
 

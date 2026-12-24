@@ -105,8 +105,9 @@ try:
     s.end(); fresh(); was = digest()
     least("the same program", exe, was)
     # Rows read into another table leave garbage. How much of it is still there at the end depends on where the collections fall, and so on the limit: some
-    # limits above the least one are refused, by measurement up to 0.8 MB above it on a Mac and between 1 and 2 MB on x86-64. 3 MB would be a fault.
-    least("a column more", build("other", SOURCE.replace("k: int }\ntable R", OTHER)), was, uneven=3072)
+    # limits above the least one are refused, by measurement up to 0.3 MB above it. Until December 2026 it was up to 8 MB in rare places: a pointer left on
+    # the stack kept all rows of a line that had been read.
+    least("a column more", build("other", SOURCE.replace("k: int }\ntable R", OTHER)), was, uneven=1024)
     keyed = build("keyed", SOURCE.replace("name: str, k: int }", "name: str unique, k: int }"))
     for mb in (32, 45): again(f"full with {mb} MB", keyed, mb << 10)
 finally:

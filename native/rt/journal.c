@@ -591,7 +591,9 @@ static void parse_line(Parser *p, i64 off, Str *where, Line *l) {
                 else json_fail(p, "expected a row with an id, or an id");
                 if (l->with) load_rec(l->with, l->no, &r);
                 else if (!l->check) {
-                    l->recs = grown(l->recs, l->n, &l->cap, sizeof(JournalRec));
+                    JournalRec *was = l->recs;
+                    l->recs = grown(was, l->n, &l->cap, sizeof(JournalRec));
+                    if (was && was != l->recs) rt_free(was, l->n * sizeof(JournalRec));
                     l->recs[l->n++] = r;
                 }
             }
@@ -724,6 +726,7 @@ static Str *read_lines(Input *in, Str *path, JournalReader f, void *with, i64 *w
             if (e) return rt_sprintf("line %d is damaged: %s", no, e);
             if (l.hdr && no > 1) return rt_sprintf("line %d is damaged: a second header", no);
             if (!l.hdr && !lng) f(with, no, l.recs, l.n);
+            if (l.recs) rt_free(l.recs, l.cap * sizeof(JournalRec)); // at once: a pointer that is left on the stack would keep all rows of the line
         }
         *whole += n;
         read_so_far = *whole;

@@ -137,4 +137,4 @@ if __name__ == "__main__":
         for i in wrong[:3]:
             g, w = (got[i] if i < len(got) else f"nothing, exit {q.returncode} {q.stderr[:200]}").split("\n"), want[i].split("\n"); k = next((k for k in range(min(len(g), len(w))) if g[k] != w[k]), 0); print(f"seed {seed} go{i} {f}\n  is:     {g[k][:300]}\n  python: {w[k][:300]}")
         if not wrong: shutil.rmtree(d)
-    print(f"{os.path.basename(a.package)} seeds {a.seed}..{a.seed + a.n - 1}: {good} functions right, {bad} wrong; {failed} with a failure in both")
+    print(f"{os.path.basename(a.package)} seeds {a.seed}..{a.seed + a.n - 1}: {good} functions right, {bad} wrong; {failed} with a failure in both"); sys.exit(1 if bad or not good else 0)

@@ -719,7 +719,7 @@ struct LLGen {
     # part is the number of the note for a named part of the memory (Ins.part).
     fn part(self, n: int) -> str {
         self.parts.add(n)
-        return str(20 + 2 * (n + 1))
+        return str(1000000000 + 2 * (n + 1))
     }
 
     fn ins(self, i: Ins) {
@@ -1024,7 +1024,7 @@ fn ll_text(m: Module, darwin: bool, tls: TlsImage?, inline: str = "") -> str {
     }
     g.p(ll_tail)
     for n in sorted(g.parts) {
-        let at = 20 + 2 * (n + 1)
+        let at = 1000000000 + 2 * (n + 1)
         let name = if n == -1 { "element" } else { f"field {n - 1}" }
         g.p(f"!{at} = !{{!{at + 1}, !{at + 1}, i64 0}}\n!{at + 1} = !{{!\"{name}\", !4, i64 0}}\n")
     }

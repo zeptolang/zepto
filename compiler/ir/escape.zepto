@@ -27,8 +27,9 @@
 # before it is used again and all of them at every return (tests/native/escape.zepto and escape_lists.zepto,
 # native/release_test/escplant.py, escrand.py, escrand2.py, escmem.py; stress.py makes a runtime for them).
 
-# How the runtime treats its arguments. First the kind of the result: T a text, B a big, L a list, M a map or a set (there is
-# a variant with a place), - anything else. Then one sign per argument: . only read, > may be the result, ] an array of texts
+# How the runtime treats its arguments. First the kind of the result: T a text, B a big, L a list, W one with its elements side by side, M a map or a set (there is
+# a variant with a place), - anything else. Then one sign per argument: . only read, > may be the result, < the result may be an address inside
+# of it (an element of a list that has them side by side: flat.zepto), ] an array of texts
 # that are only read, k kept (for an array: its texts too, as in grow_parts, whose first one may stay). A function that is not
 # here keeps all.
 let esc_rules_text = """
@@ -51,6 +52,8 @@ bigShl -.. | bigShr -.. | bigAnd -.. | bigOr -.. | bigXor -.. | rt_none_check ->
 map_set -..k | set_add -.. | map_setdefault -..k | map_at -.. | map_has -.. | map_find ->. | map_getOr -..> | map_pop -.. | map_popOr -..> | set_discard -.. | set_remove -..
 listHas -... | listFind -... | listIndex -... | listCount -... | listRemove -...
 rt_out_parts -].. | charCmp -.. | char_code -. | char_ord -. | char_str -. | char_in -.... | strCharAt -.. | strHasChar -.. | strIsChar -.. | strIs2 -... | strIs4 -...
+flat_new W... | flat_for W.... | flat_room -<. | flat_pop -<. | flat_popFront -<. | flat_popAt -<. | flat_heappop2 -< | flat_heappop -<. | flat_best -<.. | flat_bestOr -<..>
+flat_insert -..kkkk | flat_heappush -..kkkk | flat_heappush2 -... | list_new_at -.... | list_put -.k | flat_is -.. | flat_spoil -..
 str_split_part -k. | str_split_part_ -k.. | str_splitlines_part -k.
 grow_new -. | grow_clear -. | grow_set -.k | grow_add -.k | grow_parts -.k. | grow_word -... | grow_char -.. | grow_int -.. | grow_text -. | grow_len -.
 """
@@ -60,7 +63,10 @@ let ESC_BIG = 2
 let ESC_LIST = 4   # and more than that: it can change, so it has no copies. If it is kept anywhere, it has no place at all
 let ESC_MAP = 8
 let ESC_ANY = 15
-let ESC_WORDS = [0, 8, 6, 0, 12, 0, 0, 0, 16]  # of a place
+let ESC_WIDE = 16  # a list with its elements side by side: also a list, with a larger place
+let ESC_SIDE = 36  # of a parameter: the address of an element inside of a list (flat.zepto), so it may lie in a frame as the list does (32, and
+                   # ESC_LIST: esc_framed says that of all that lies in one). What is read there is no address in a frame
+let ESC_WORDS = [0, 8, 6, 0, 12, 0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0, 20]  # of a place
 let ESC_FRAME_MAX = 256    # words for places in one frame
 let ESC_DEEP_MAX = 28      # in one that can call itself, and one more for 32 instructions: a list and a map have room beside one another in the
                            # shortest one, too, for what has none is kept until the function returns. More would make recursion shallower
@@ -461,7 +467,7 @@ fn esc_kind_of(s: EscFn, k: int, fns: [EscFn]) -> int {
     if c >= 0 { return if fns[c].to { fns[c].kind } else { 0 } }
     let r = s.rule[k]
     if r == "" { return 0 }
-    return if r[0] == "T" { ESC_TEXT } elif r[0] == "B" { ESC_BIG } elif r[0] == "L" { ESC_LIST } elif r[0] == "M" { ESC_MAP } else { 0 }
+    return if r[0] == "T" { ESC_TEXT } elif r[0] == "B" { ESC_BIG } elif r[0] == "L" { ESC_LIST } elif r[0] == "M" { ESC_MAP } elif r[0] == "W" { ESC_WIDE } else { 0 }
 }
 
 # esc_sites lists the instructions of s that make a value which could lie in a place.
@@ -499,7 +505,7 @@ fn esc_solve(s: EscFn, fns: [EscFn]) {
             } else {
                 let rule = s.rule[k]
                 for j, r in enumerate(i.args) {
-                    if j + 1 < len(rule) and rule[j + 1] == ">" { flows.append(r << 32 | i.dst << 3) }
+                    if j + 1 < len(rule) and rule[j + 1] in "><" { flows.append(r << 32 | i.dst << 3 | (if rule[j + 1] == "<" { 1 } else { 0 })) }
                 }
             }
         } elif c == ESC_MOV {
@@ -541,7 +547,7 @@ fn esc_solve(s: EscFn, fns: [EscFn]) {
     for j in range(s.np) {
         if not esc_takes(s, j) { continue }
         let r = s.f.params[j]
-        pts[r * w + (j + 1) // ESC_PER] |= 1 << (j + 1) % ESC_PER * 2
+        pts[r * w + (j + 1) // ESC_PER] |= (if s.typed and s.f.texts[j] == ESC_SIDE { 2 } else { 1 }) << (j + 1) % ESC_PER * 2
         work.append(r)
     }
     for o in range(s.np + 1, len(s.at)) {
@@ -1064,36 +1070,44 @@ fn esc_slots(s: EscFn, alive: [[int]]) {
     let apart = (o: int, p: int) => clash[o][p // ESC_PER] >> p % ESC_PER * 2 & 3 == 0 and clash[p][o // ESC_PER] >> o % ESC_PER * 2 & 3 == 0
     # Where the function can call itself there is little room, and the maps come last: one with a few entries must not push out a long list.
     own.sort(key=o => (s.deep and s.kinds[o] == ESC_MAP, -s.freq[s.blk[s.at[o]]]))
-    let base = s.f.frame_words
     let most = if s.deep { min(64, ESC_DEEP_MAX + len(s.ins) // 32) } else { ESC_FRAME_MAX }
+    # A function that can call itself has places for as many lists as if none had its elements side by side: only the end of a place gives
+    # back what a list holds before the function calls itself again. For the same reason both kinds of lists can share one.
+    let words = (kind: int) => ESC_WORDS[if s.deep and kind == ESC_WIDE { ESC_LIST } else { kind }]
     let used = 0
-    let starts: [int] = []
+    let sizes: [int] = []
     let kinds: [int] = []
     let users: [[int]] = []
     for o in own {
         let kind = s.kinds[o]
+        let like = if kind == ESC_WIDE { ESC_LIST } else { kind }
         let got = -1
-        for j in range(len(starts)) {
-            if kinds[j] == kind and all([apart(o, p) for p in users[j]]) {
+        for j in range(len(sizes)) {
+            if kinds[j] == like and used + words(kind) - min(words(kind), sizes[j]) <= most and all([apart(o, p) for p in users[j]]) {
                 got = j
                 break
             }
         }
         if got < 0 {
-            if used + ESC_WORDS[kind] > most {
+            if used + words(kind) > most {
                 esc_drop(s, o)
                 continue
             }
-            got = len(starts)
-            starts.append(base + used)
-            kinds.append(kind)
+            got = len(sizes)
+            sizes.append(0)
+            kinds.append(like)
             users.append([])
-            used += ESC_WORDS[kind]
         }
+        used += max(words(kind) - sizes[got], 0)
+        sizes[got] = max(sizes[got], words(kind))
         users[got].append(o)
-        s.slot[o] = starts[got]
     }
-    s.f.frame_words += used
+    let at = s.f.frame_words
+    for os in users {
+        for o in os { s.slot[o] = at }
+        at += max([ESC_WORDS[s.kinds[o]] for o in os])
+    }
+    s.f.frame_words = at
 }
 
 # Where the lists, maps and pieces of texts in the frame are read for the last time: what they hold goes back there. Waiting for the end of the function would
@@ -1254,7 +1268,7 @@ fn esc_masks(s: EscFn) {
         let k = if o <= s.np { s.may[o - 1] } else { s.kinds[o] }
         if k & ESC_TEXT != 0 { s.texts[o // ESC_PER] |= 3 << o % ESC_PER * 2 }
         if k & ESC_BIG != 0 { s.bigs[o // ESC_PER] |= 3 << o % ESC_PER * 2 }
-        if k & (ESC_LIST | ESC_MAP) != 0 { s.lists[o // ESC_PER] |= 3 << o % ESC_PER * 2 }
+        if k & (ESC_LIST | ESC_MAP | ESC_WIDE) != 0 { s.lists[o // ESC_PER] |= 3 << o % ESC_PER * 2 }
     }
 }
 
@@ -1361,12 +1375,17 @@ fn esc_rewrite(s: EscFn, fns: [EscFn], check: bool) {
     let next = 0  # the next leak
     let k = -1
     let drops: [str] = []
+    let wide: [int] = []  # their words
     let lists: [int] = []  # the places for lists and maps: empty at first, and what they hold is given back when they are not needed any more
     for o in sites {
-        if s.kinds[o] >= ESC_LIST and s.place[o] == 1 and not (s.slot[o] in lists) {
+        if s.kinds[o] < ESC_LIST or s.place[o] != 1 { continue }
+        if not (s.slot[o] in lists) {
             lists.append(s.slot[o])
-            drops.append(if s.kinds[o] == ESC_LIST { "list_drop" } else { "map_drop" })
+            drops.append(if s.kinds[o] == ESC_MAP { "map_drop" } else { "list_drop" })
+            wide.append(0)
         }
+        let p = lists.index(s.slot[o])
+        wide[p] = max(wide[p], ESC_WORDS[s.kinds[o]])
     }
     # A text in its place can be a head only: the address of a piece of a text in the heap, and the collector keeps all of that text as long as
     # the address stands there. So it is emptied where the piece is read for the last time.
@@ -1388,7 +1407,7 @@ fn esc_rewrite(s: EscFn, fns: [EscFn], check: bool) {
             }
             put(like, "call", false, 0, drops[p], [put(like, "frame", true, lists[p], "", [])])
             if check {
-                spoil(like, lists[p], ESC_WORDS[if drops[p] == "list_drop" { ESC_LIST } else { ESC_MAP }])
+                spoil(like, lists[p], wide[p])
                 empty(like, lists[p], drops[p] == "list_drop")
             }
         }
@@ -1398,7 +1417,7 @@ fn esc_rewrite(s: EscFn, fns: [EscFn], check: bool) {
         if at == 0 {
             for p, w in enumerate(lists) {
                 if drops[p] == "" { continue }
-                if ends.blank[p] { empty(b.ins[0], w, drops[p] == "list_drop") } elif check { spoil(b.ins[0], w, ESC_WORDS[if drops[p] == "list_drop" { ESC_LIST } else { ESC_MAP }]) }
+                if ends.blank[p] { empty(b.ins[0], w, drops[p] == "list_drop") } elif check { spoil(b.ins[0], w, wide[p]) }
             }
         }
         # Given back before the next call, not at once: the instructions between a call and the use of what it gave, or between a check

@@ -1,0 +1,72 @@
+# Lists whose elements lie side by side in a program with routes: while one request waits, others run, and each may hold such a list. An
+# element that a request still needs then must not keep the whole list. native/release_test/flatcases.py asks only what the compiler decides
+# (see flat.zepto); 100 requests at a time needed 308 MB instead of 27.
+
+# refuse Hit: the request waits, and then needs one element
+struct Hit { id: int, score: int, name: str }
+fn hits(n: int) -> [Hit] { return [Hit(i, (i * 7919 + n) % 1009, "h") for i in range(1000)] }
+route GET "/top" (n: int = 1) -> {str: int} {
+    let ms = hits(n)
+    let best = ms[n % 5]
+    sleep(0.01)
+    return {"id": best.id, "score": best.score}
+}
+
+# refuse Late: a function that the route calls waits
+struct Late { id: int, score: int }
+fn late(n: int) -> [Late] { return [Late(i, (i * 7919 + n) % 1009) for i in range(1000)] }
+fn rest() { sleep(0.01) }
+fn picked(n: int) -> int {
+    let best = late(n)[n % 5]
+    rest()
+    return best.score
+}
+route GET "/picked" (n: int = 1) -> int { return picked(n) }
+
+# refuse Event: while the answers go out one by one
+struct Event { id: int, score: int }
+fn events(n: int) -> [Event] { return [Event(i, (i * 7919 + n) % 1009) for i in range(1000)] }
+route GET "/events" (n: int = 1) -> Events {
+    let best = events(n)[n % 5]
+    for i in range(4) { send({"i": i, "id": best.id}) }
+}
+
+# flat Whole: the request needs the list itself afterwards
+struct Whole { id: int, score: int }
+fn all_of(n: int) -> [Whole] { return [Whole(i, (i * 7919 + n) % 1009) for i in range(1000)] }
+route GET "/whole" (n: int = 1) -> int {
+    let ms = all_of(n)
+    let best = ms[n % 5]
+    sleep(0.01)
+    let t = best.score
+    for m in ms { t += m.score }
+    return t
+}
+
+# flat Before: nothing waits while an element is needed
+struct Before { id: int, score: int }
+fn before(n: int) -> [Before] { return [Before(i, (i * 7919 + n) % 1009) for i in range(1000)] }
+route GET "/before" (n: int = 1) -> int {
+    let ms = before(n)
+    let t = ms[n % 5].score
+    for m in ms { t += m.id }
+    sleep(0.01)
+    return t
+}
+
+# refuse Deep: every level hands the list on, and the last one waits
+struct Deep { id: int, score: int }
+fn deep_of(n: int) -> [Deep] { return [Deep(i, (i * 7919 + n) % 1009) for i in range(1000)] }
+fn deeper(ms: [Deep], i: int) -> int {
+    if i == 5 {
+        sleep(0.01)
+        return 0
+    }
+    let b = ms[i]
+    return deeper(ms, i + 1) + b.score
+}
+route GET "/deep" (n: int = 1) -> int { return deeper(deep_of(n), 0) }
+
+fn main() {
+    print(hits(1)[2].score, picked(3), events(4)[1].id, len(all_of(5)), before(6)[7].score, deep_of(8)[9].score)
+}

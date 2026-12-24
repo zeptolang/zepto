@@ -38,6 +38,9 @@ fn lower(c: Checker, files: [Source], rts: {str: int}, testing: bool = false) ->
     if has_schema { reserve_tables(g) }
     if tbls { rules_lenient(g) }
     g.embedded = find_embedded(g)
+    let flat = (env("ZEPTO_FLAT") ?? "").split(" ")
+    g.flats.on = flat[0] != "0"
+    if len(flat) == 2 { g.flats.skip = int(flat[1]) }
     g.captured = set()
     g.chars = set()
     g.growing = set()
@@ -118,7 +121,9 @@ fn lower(c: Checker, files: [Source], rts: {str: int}, testing: bool = false) ->
         }
     }
     settle(g)  # owned.zepto
+    let sides = flatten(g)  # flat.zepto
     fast_loops(g.m, g.facts)  # copies instructions, so settle has to come first
+    flat_sums(g.m, sides)
     return g.m
 }
 

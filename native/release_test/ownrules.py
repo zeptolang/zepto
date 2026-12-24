@@ -19,6 +19,8 @@ READ = {
     'list_popFront 0': 'only the header is read and written; clang takes a volatile access (LONE) for a place that keeps the address',
     **{f'{n}': 'a number, only used to compute sizes' for n in ('list_for 0', 'list_for 3', 'list_more 1', 'list_more 2')},
     'sortList 0': 'its elements are copied and written back', 'sortByKeys 0': 'as sortList', 'sortByKeys 1': 'the keys are copied; the compiler made this list for the sort',
+    'rt_alloc result': 'a new block', 'rt_alloc 0': 'a number of bytes', 'copyWords result': 'the result of rt_alloc', 'copyWords 0': 'its words are copied, its address is not',
+    **{f'{n} 0': 'flat.c: the addresses of its elements go to rt_cmp, rt_eq and memmove, which keep nothing' for n in ('heapify', 'listCount', 'listFind', 'listHas', 'listIndex', 'listRemove', 'list_popAt', 'list_reverse')},
     **{f'{n}': 'reads the value along its description and keeps nothing' for n in ('json_write 1', 'rt_cmp 1', 'rt_cmp 2', 'rt_eq 1', 'rt_eq 2', 'rt_show 1')},
 }
 

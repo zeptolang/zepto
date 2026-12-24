@@ -34,20 +34,26 @@ def places():
     # (embed.zepto: the fields of a new struct; the headers behind them are written by list_put and list_new_at)
     # escape.zepto: with ZEPTO_ESCAPE=check into a place in the frame that holds no value which is read again; and `cap`, not a length nor a
     # data pointer, of the places for lists and maps, where a function begins and no list is there yet
-    # obj.zepto: three for function values; `loadg` and `storeg` stand for three words in bss with small numbers (rules_lenient), no list is there
-    known = {"data.zepto": 8, "embed.zepto": 2, "escape.zepto": 2, "gen.zepto": 5, "ncalls.zepto": 2, "obj.zepto": 4, "tables.zepto": 5, "test.zepto": 4, "texts.zepto": 1, "web.zepto": 6}
+    # flat.zepto: the words of an element that is put into a list or gets a block of its own (`fill`; what comes out of a list of lists gets
+    # none). Two stores write a data pointer, into the head of a list that lies in a list: where it is taken out, behind the end of the list
+    # then, and where a new empty list gets its place (`flat_store`), right before the call of list_new_at that writes the whole head. Nobody
+    # reads the old head after either (flat_held).
+    # obj.zepto: three for function values, and `keys_of`, the elements of a new list; `loadg` and `storeg` stand for three words in bss with
+    # small numbers (rules_lenient), no list is there
+    known = {"data.zepto": 8, "embed.zepto": 2, "escape.zepto": 2, "flat.zepto": 3, "gen.zepto": 5, "ncalls.zepto": 2, "obj.zepto": 5, "tables.zepto": 5, "test.zepto": 4, "texts.zepto": 1, "web.zepto": 6}
     for f in sorted(glob.glob(os.path.join(root, "compiler/ir/*.zepto"))):
         n, want = len(re.findall(r'Ins\("storeg?"|[.](?:elem_)?store\(', open(f).read())), known.get(os.path.basename(f), 0)
         if n != want: out.append(f"{f}: {n} places write memory, {want} were looked at: does one of them write a length or a data pointer of a list, a string or a map that a program holds?")
     # law hdr: `optimize` and the checker take a load marked `hdr` for the length or the data pointer of a list, a string or a map. Any other
     # place in memory changes without a call. Which file asks how often for such a load, and which instructions carry the mark.
     # chars.zepto: `is_literal` and `literal_eq`, all through the text that is compared
-    known = {"chars.zepto": 4, "data.zepto": 7, "gen.zepto": 3}
+    # obj.zepto: `keys_of`, the data pointer of a new list
+    known = {"chars.zepto": 4, "data.zepto": 7, "gen.zepto": 3, "obj.zepto": 1}
     for f in sorted(glob.glob(os.path.join(root, "compiler/ir/*.zepto"))):
         n, want = len(re.findall(r"[.]hdr\(", open(f).read())), known.get(os.path.basename(f), 0)
         if n != want: out.append(f"{f}: {n} loads of a header, {want} were looked at: does one of them read something else than the length or the data pointer of a list, a string or a map?")
-        n, want = len(re.findall(r"hdr\s*=\s*true", open(f).read())), {"gen.zepto": 2, "loops.zepto": 4}.get(os.path.basename(f), 0)
-        if n != want: out.append(f"{f}: {n} instructions are marked `hdr`, {want} are known (gen.zepto: hdr and unbox; loops.zepto: put_place, put_len, put_data)")
+        n, want = len(re.findall(r"hdr\s*=\s*true", open(f).read())), {"flat.zepto": 1, "gen.zepto": 2, "loops.zepto": 4}.get(os.path.basename(f), 0)
+        if n != want: out.append(f"{f}: {n} instructions are marked `hdr`, {want} are known (gen.zepto: hdr and unbox; loops.zepto: put_place, put_len, put_data; flat.zepto: flat_store, a store)")
     words = int(re.search(r"def tryWords : Nat := (\d+)", read("proofs/Zepto/Statement.lean")).group(1))  # framesOk
     asm = read("native/rt/sys_arm64.h"); asm = asm[asm.index('ASM_FN("rt_try_enter")'):asm.index('ASM_FN("rt_unwind")')]
     size = max(int(k) + (16 if op == "stp" else 8) for op, k in re.findall(r"(stp|str) [^\[]*\[x0, #(\d+)\]", asm))

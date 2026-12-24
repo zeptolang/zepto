@@ -98,6 +98,7 @@ static void arena_give(Arena *a) {
 }
 
 void rt_free_block(void *p, u64 size) { memset(p, 0xDB, size); } // nobody may still read it
+#include "../test_map/no_gc.h"
 bool rt_plenty(u64 bytes) { (void)bytes; return true; } // for the sort of list.c
 u64 rt_gives(u64 size) { return size; }
 void *rt_alloc(u64 size, int kind) {

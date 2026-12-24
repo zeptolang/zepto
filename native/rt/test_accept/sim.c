@@ -128,6 +128,7 @@ void rt_free_block(void *p, u64 size) {
     free(p);
 #endif
 }
+#include "no_gc.h" // from ../test_map
 
 bool rt_plenty(u64 bytes) { (void)bytes; return true; } // for the sort of list.c
 

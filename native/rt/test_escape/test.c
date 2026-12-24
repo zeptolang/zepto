@@ -25,7 +25,6 @@ Str *text_ret(Str *s, u8 *frame, u64 size, TextPlace *to);
 BIG2(bigAdd) BIG2(bigSub) BIG2(bigMul) BIG2(bigDiv) BIG2(bigMod)
 Big *bigOf(i64 v), *bigNeg(Big *a), *bigOf_at(BigPlace *to, i64 v), *bigNeg_at(BigPlace *to, Big *a), *big_ret(Big *b, u8 *frame, u64 size, BigPlace *to);
 
-typedef struct ListPlace { List l; u64 words[PLACE_LIST]; } ListPlace;
 List *list_new_in(ListPlace *to, i64 len, i64 esz, int kind);
 void list_drop(List *l);
 

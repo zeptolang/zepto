@@ -31,7 +31,8 @@
 #   inbounds  an element is inside its block, because bound or the runtime checked the index before.
 #   deref     a list or string from a field or a call is a valid pointer to at least 16 bytes: see ll_hdr_bases.
 # The three kinds of memory that a program sees (tbaa): the header words of lists and strings (load with hdr),
-# the words of bss, and everything else (elements, fields, boxes, cells, the frame). Only calls write the first.
+# the words of bss, and everything else (elements, fields, boxes, cells, the frame). Only calls write the first, and
+# flat.zepto, where it wipes the head of a list that was taken out (store with hdr).
 
 let ll_tail = """
 attributes #0 = { nounwind "frame-pointer"="non-leaf" "disable-tail-calls"="true" }
@@ -398,12 +399,18 @@ struct LLGen {
                     }
                 }
             }
+            let stores = 0
             for k, i in enumerate(b.ins) {
                 if self.dead { break }
                 if checks { self.check.before(self, i, b, k) }
                 self.at_ins = (n, k)
                 self.ins(i)
                 if checks { self.check.after(self, i, b, k) }
+                if i.op == "store" { stores += 1 } elif i.op == "call" or i.op == "callr" { stores = 0 }
+                if stores == 64 {  # a long list that is written out: LLVM compares every store with all others of the block
+                    self.p("  call void asm sideeffect \"\", \"~{memory}\"()\n")
+                    stores = 0
+                }
             }
             if not self.dead and n + 1 < len(f.blocks) {
                 self.p(f"  br label %b{f.blocks[n + 1].id}\n")
@@ -802,7 +809,7 @@ struct LLGen {
             if i.size == 1 {
                 self.p("  store i8 " + self.tmp(f"trunc i64 {v} to i8") + f", ptr {p}, align 1{memory}\n")
             } else {
-                self.p(f"  store {c} {v}, ptr {p}, align 8{memory}\n")
+                self.p(f"  store {c} {v}, ptr {p}, align 8" + (if i.hdr { self.hint("tbaa", ", !tbaa !5") } else { memory }) + "\n")
             }
         } elif op == "loadg" {
             let t = ll_type(self.f.cls[i.dst])

@@ -700,6 +700,7 @@ tables_go_on	void	i64	nofree norecurse nosync nounwind willreturn memory(write, 
 tables_init	void	ptr	nounwind
 tables_opened	void		nofree norecurse nosync nounwind willreturn memory(write, argmem: none, inaccessiblemem: none)
 tables_reset	void		nounwind
+tables_serving	void	i1	nofree norecurse nosync nounwind willreturn memory(write, argmem: none, inaccessiblemem: none)
 tables_start	void		nounwind
 tables_wait	i64		nounwind
 text_own	ptr	ptr	nounwind

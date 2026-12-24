@@ -213,6 +213,79 @@ route GET "/bits" () -> int {
     return last
 }
 
+# Small rows that refer to others: the indexes that a delete needs are as large as the rows.
+table Owner { name: str unique }
+
+table Part {
+    owner_id: Owner.id cascade
+    maker_id: Owner.id?
+    next_id: Part.id?
+    n: int
+    mark: int = 0
+    unique(owner_id, n)
+}
+
+route POST "/owners" (n: int) -> int {
+    for i in range(n) { Owner.add(name=f"owner {i}") }
+    return len(Owner)
+}
+
+route POST "/parts" (n: int) -> int { # every part is the next one of two others
+    let users = 1000 # and not the ones of /owner_comes
+    let at = len(Part)
+    for i in range(at, at + n) {
+        Part.add(owner_id=1 + i * 7919 % users, maker_id=1 + i * 104729 % (users // 2), next_id=if i < 2 { none } else { 1 + i // 2 }, n=i)
+    }
+    return len(Part)
+}
+
+route POST "/parts_go" (from: int, n: int) -> int {
+    for i in range(from, from + n) { Part.get(i)!.delete() }
+    return len(Part)
+}
+
+route POST "/owner_comes" (n: int) -> int { # with n parts
+    let o = Owner.add(name=f"with the parts from {len(Part) + 1} on")
+    for i in range(n) { Part.add(owner_id=o.id, n=i) }
+    return o.id
+}
+
+route POST "/owner_goes" (id: int) -> int {
+    Owner.get(id)!.delete()
+    return len(Part)
+}
+
+route POST "/renumber" (id: int, n: int) -> int {
+    Part.get(id)!.n = n
+    return n
+}
+
+route POST "/mark" (id: int, mark: int) -> int {
+    Part.get(id)!.mark = mark
+    return mark
+}
+
+route GET "/marked" (mark: int) -> [int] { return [p.id for p in Part.all(mark=mark)] }
+
+route POST "/marked_go" (mark: int) -> int {
+    for p in Part.all(mark=mark) { p.delete() }
+    return len(Part)
+}
+
+let cut = 0
+
+every 0.002 {
+    if cut > 0 {
+        Part.get(cut)!.delete()
+        cut -= 1
+    }
+}
+
+route POST "/cut" (from: int) -> int { # one part each time from here down, until this is called with 0
+    cut = from
+    return len(Part)
+}
+
 let push = 0
 
 every 0.002 {

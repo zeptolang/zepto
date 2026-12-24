@@ -3588,6 +3588,8 @@ declare hidden ptr @schema_text(ptr readonly) nounwind
 @seed.1 = external hidden global [8 x i8], align 8
 ;;@send_
 declare hidden void @send_(ptr readonly, ptr) nounwind
+;;@serving
+@serving = external hidden global [1 x i8], align 1
 ;;@setFrom @how_of_tuple @make_seed @rt_alloc @seed.1 @set_update
 define available_externally hidden ptr @setFrom(ptr readonly %0, ptr %1, i64 %2) #0 {
   %4 = load i64, ptr @seed.1, align 8
@@ -4814,6 +4816,12 @@ define available_externally hidden void @tables_opened() nofree norecurse nosync
 }
 ;;@tables_reset
 declare hidden void @tables_reset() nounwind
+;;@tables_serving @serving
+define available_externally hidden void @tables_serving(i1 zeroext %0) nofree norecurse nosync  willreturn memory(write, argmem: none, inaccessiblemem: none) #0 {
+  %2 = zext i1 %0 to i8
+  store i8 %2, ptr @serving, align 1
+  ret void
+}
 ;;@tables_start @program.1066 @tables_init @tables_start.none
 define available_externally hidden void @tables_start() #0 {
   %1 = load ptr, ptr @program.1066, align 8

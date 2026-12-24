@@ -104,7 +104,6 @@ static u8 *stack_top;
 static RtStack *gc_stacks;
 static i64 hint; // where the search for a free page starts
 u64 rt_held, st_most_held;
-extern bool rt_in_route;     // web.c: true while a route runs
 static bool saying;          // an error is being written or a change taken back: that may go beyond the limit
 static u64 own, coming;      // what only the running route held at the last collection; a large block that is about to be made
 void rt_cat_swap(u64 hold[]); // strings.c

@@ -208,10 +208,23 @@ int main(int argc, char **argv) {
                 }
     for (i64 len = 1; len <= 70; len++) // every piece at every place
         for (i64 at = 0; at < len; at++)
-            for (int k = 0; k < PIECES; k++) {
-                memset(text, 'x', (size_t)len), memcpy(text + at, pieces[k], strlen(pieces[k]));
-                both(len);
-            }
+            for (int k = 0; k < PIECES; k++)
+                for (int wide = 0; wide < 2; wide++) { // also behind a character that has the rest looked at as UTF-8
+                    memset(text, 'x', (size_t)len);
+                    if (wide) memcpy(text, "\xd0\xb6", 2);
+                    memcpy(text + at, pieces[k], strlen(pieces[k]));
+                    both(len);
+                }
+    for (i64 len = 40; len < 73; len++) // a character that breaks off where the blocks end and the short way goes on; a line end moves the blocks
+        for (i64 at = len - 20; at < len; at++)
+            for (i64 line = 2; line < 18; line++)
+                for (int k = 0; k < PIECES; k++) {
+                    if ((u8)pieces[k][0] < 0xC2) continue;
+                    memset(text, 'x', (size_t)len), memcpy(text, "\xd0\xb6", 2), text[line] = '\n';
+                    memcpy(text + at, pieces[k], strlen(pieces[k]));
+                    const u8 *p = put(len, false);
+                    json_one(p, len, false), json_one(p, len, true);
+                }
     for (i64 len = 60; len < 560; len++) // what has to be written in another way comes when the output is nearly full
         for (i64 at = 0; at < 16; at++) // where the blocks begin
             for (int k = 0; k < 4; k++) {

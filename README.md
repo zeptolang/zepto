@@ -167,6 +167,8 @@ Four small kernels say little about other programs. So we also measure 12 progra
 | `release/` | the command `zepto`, and how a release is made |
 | [SPEC-ops.md](SPEC-ops.md), [SPEC-python.md](SPEC-python.md) | running a service; known differences from Python |
 
+The compiler and the tools are written in Zepto, the runtime in C, the proofs in `proofs/` in Lean. Most tests are Python scripts that run programs and look at them from outside. GitHub's bar of languages shows neither the Zepto, which it does not know, nor those tests, which `.gitattributes` leaves out.
+
 Zepto was first written in Go. That source is in the history of this repository, last in version 0.2.7. Some tests compare with it: they take the last compiler of that kind, 0.2.6, from the variable `ZEPTO_REF`, and are not part of `tests/run.sh`.
 
 The compiler is built by an earlier Zepto. `release/bootstrap.sh` downloads the published one that `release/SEED` names, checks its SHA-256 sum, and builds this source with it, then with the result, until two in a row are the same bytes. It needs Python 3, curl and patch:

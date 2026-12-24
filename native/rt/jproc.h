@@ -19,6 +19,14 @@ void jproc_open(Str *path, i64 fd, i64 size, i64 no);
 enum { E_LOST = -3000, E_GONE = -3001 };
 i64 jproc_put(const u8 *p, i64 n);
 
+// The same without the process. jproc_keep: the line comes where the file ends (`end`, with all that is kept), and jproc_write, at the
+// end of the turn, writes what is kept in one go. The disk has room for a line that is kept, so a full disk still fails the one request
+// that finds it full. 0; E_GONE: everything before it is in the file, and the caller writes this line itself; E_LOST: lines that were
+// kept could not be written, and jproc_write goes on saying why (0, or a negative number) until jproc_forget or jproc_open.
+i64 jproc_keep(const u8 *p, i64 n, i64 end);
+i64 jproc_write(void);
+void jproc_cut(i64 size); // the file has been cut: what was reserved behind that is gone
+
 // The end of a turn of the server: the lines taken since the last call become one batch. no is the number of the last one.
 void jproc_go(i64 no);
 
@@ -29,7 +37,7 @@ i64 jproc_done(i64 *size, i64 *err, bool *sync);
 
 void jproc_forget(void);
 void jproc_settle(void); // waits until nothing is on its way
-void jproc_leave(void);  // the program ends at once: what was taken is still written
+void jproc_leave(void);  // the program ends at once: what was taken or kept is still written
 void jproc_stop(void);   // after jproc_settle: ends the process
 
 // For the loop of the server: a file descriptor that can be read when there is news (-1: no process), and the question

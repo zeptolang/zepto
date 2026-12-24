@@ -1,6 +1,7 @@
 // The data file, tables.jsonl: opening the folder, reading and checking the file, appending one line per transaction,
 // knowing when a line is on the disk, and writing the file anew. The bytes are those of version 0.2.7 and before.
-// The server has one thread: it appends while routes run, and one fsync (data_sync) covers all lines of a turn.
+// The server has one thread: the lines of a turn are kept while routes run, and data_sync writes them in one go and makes them last with
+// one fsync. A recording, a line without room on the disk, or a very long one is written at once.
 // With ZEPTO_WORKERS a second process appends and syncs (jproc.c); `given` is the last line that it got.
 #include "journal.h"
 #include "files.h"
@@ -1090,7 +1091,7 @@ static bool cut_file(i64 size) {
 #ifdef ZEPTO_RUNTIME_TESTS
     if (test_switch(S("ZEPTO_TEST_CUT"))) return rec_io(-5), !(journal.broken = true);
 #endif
-    if (sys_truncate(journal.fd, size) == 0) return true;
+    if (sys_truncate(journal.fd, size) == 0) return jproc_cut(size), true;
     journal.broken = true;
     return false;
 }
@@ -1126,12 +1127,14 @@ static i64 put_line(JournalLine *l) {
     // An fsync that fails here is not reported again to data_sync, so none is tried while lines of others wait for theirs.
     if (journal.broken && (journal.done != journal.seq || !repair())) return -2;
     if (rec_run) rec_wrote(l->b.p, l->b.n);
-    i64 r = wrong ? -28 : jproc_put(l->b.p, l->b.n);
+    i64 r = !wrong ? jproc_put(l->b.p, l->b.n) : jproc_write() < 0 ? E_LOST : -28;
     if (r == E_LOST) return -2;
     if (r == E_GONE) {
         if (journal.moved && !cut_file(journal.size)) return -2;
         journal.moved = false;
-        r = write_fully(journal.fd, l->b.p, l->b.n);
+        r = jproc_keep(l->b.p, l->b.n, journal.size);
+        if (r == E_LOST) return -2;
+        if (r == E_GONE) r = write_fully(journal.fd, l->b.p, l->b.n);
     } else if (r == 0) journal.moved = true, journal.given = journal.seq + 1;
     if (r < 0) {
         cut_file(journal.size); // before a text is made: there may be no memory for it
@@ -1226,6 +1229,8 @@ i64 data_sync(void) {
             sys_fsync(journal.fd); // Linux tells each descriptor once of a failed write: this one is told now
         } else if (journal.done < journal.given || journal.done == journal.seq) return journal.done;
     }
+    i64 r = e ? 0 : jproc_write();
+    if (r < 0) e = path_error("write", journal.path, r);
     if (!e) e = sync_file(journal.fd, journal.path);
     if (!e) {
         journal.done = journal.seq, journal.done_size = journal.size;
@@ -1282,7 +1287,7 @@ void data_not_mine(void) {
 
 void data_close(void) {
     if (!journal.open) return;
-    jproc_settle(), jproc_stop();
+    jproc_settle(), jproc_stop(), jproc_write();
     journal.open = false;
     sys_fsync(journal.fd);
     sys_close(journal.fd);

@@ -248,11 +248,13 @@ journal_take	ptr	ptr,i64	nounwind
 journal_warn_edited	void	ptr	nounwind
 journal_why	ptr		nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)
 journal_write	i64	ptr	nounwind
+jproc_cut	void	i64	nofree norecurse nosync nounwind willreturn memory(write, argmem: none, inaccessiblemem: none)
 jproc_done	i64	ptr,ptr,ptr	nofree norecurse nounwind memory(readwrite, inaccessiblemem: none)
 jproc_ends	void	i64,i64	nofree norecurse nounwind willreturn memory(readwrite, inaccessiblemem: none)
 jproc_fd	i64		nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)
 jproc_forget	void		nofree norecurse nosync nounwind memory(readwrite, argmem: none, inaccessiblemem: none)
 jproc_go	void	i64	nounwind
+jproc_keep	i64	ptr,i64,i64	nounwind
 jproc_leave	void		nounwind
 jproc_let_go	void		nounwind
 jproc_news	void		nounwind
@@ -263,6 +265,7 @@ jproc_rest	i1		nofree norecurse nounwind willreturn
 jproc_settle	void		nounwind
 jproc_start	i1		nounwind
 jproc_stop	void		nounwind
+jproc_write	i64		nounwind
 json_add	void	ptr,ptr,i64,i1	nounwind
 json_add_at	void	ptr,ptr,i64,i64	nounwind
 json_add_str	void	ptr,ptr	nounwind

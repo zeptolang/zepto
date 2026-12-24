@@ -28,6 +28,7 @@
 
 #define RING (1 << 20)
 #define TURNS 64
+#define KEPT (256 << 10)
 
 typedef struct Shared {
     __attribute__((aligned(128))) i64 put; // the server: the lines before this place are taken. word()
@@ -64,6 +65,14 @@ static struct {
     i64 last_no; // the last line that is on the disk
     i64 last_end;
 } P;
+
+// Without the process: the lines of this turn. They are the end of the file already for everybody but the disk, and go there in one write.
+static struct {
+    u8 *p;
+    i64 n;
+    i64 lost;  // why they could not be written, a negative number: data_sync says so to all that wait
+    i64 limit; // ulimit -f, as the first of them found it
+} kept;
 
 i64 net_send(i64 fd, const u8 *p, i64 n); // dns.c: without SIGPIPE
 void rt_err_str(Str *s);
@@ -253,13 +262,15 @@ static void publish(void) {
 // opened (jproc_settle), or it has stopped: so nobody reads while this writes.
 void jproc_open(Str *path, i64 fd, i64 size, i64 no) {
     P.dead_error = 0; // the caller has a file that works again
+    kept.n = kept.lost = 0; // it holds them, or they are lost
+    P.fd = fd, P.reserved = size, P.chunk = 1 << 16;
     if (!P.pid) return;
     const char *p = cpath(path);
     i64 n = 0;
     while (p[n]) n++;
     if (n >= (i64)sizeof J->path) return jproc_stop();
     memcpy(J->path, p, n + 1);
-    P.fd = fd, P.at = P.reserved = P.in_ring = P.last_end = size, P.chunk = 1 << 16;
+    P.at = P.in_ring = P.last_end = size;
     P.last_no = no, P.nturns = P.first = 0;
     J->error = J->sync = 0;
     J->start = J->direct = P.start = size;
@@ -332,7 +343,8 @@ static void wait_for(i64 place) {
 
 // Room on the disk up to this place. The file keeps its length, only its blocks are there already.
 static i64 reserve(i64 end) {
-    if (end > file_limit()) return -27; // EFBIG
+    if (!kept.n) kept.limit = file_limit();
+    if (end > kept.limit) return -27; // EFBIG
 #ifdef ZEPTO_RUNTIME_TESTS
     static i64 calls;
     Str *every = env_(S("ZEPTO_TEST_NO_ROOM")); // each so-manieth line finds none
@@ -396,6 +408,39 @@ i64 jproc_put(const u8 *p, i64 n) {
     return 0;
 }
 
+i64 jproc_write(void) {
+    if (kept.lost || !kept.n) return kept.lost;
+#ifdef ZEPTO_RUNTIME_TESTS
+    Str *flag = env_(S("ZEPTO_TEST_WRITE")); // while the file of this name is there, half of it is written and then the disk fails
+    i64 t = flag ? open_file(flag, 0) : -1;
+    if (t >= 0) {
+        sys_close(t), write_fully(P.fd, kept.p, kept.n / 2);
+        return kept.lost = -5; // EIO
+    }
+#endif
+    i64 r = write_fully(P.fd, kept.p, kept.n);
+    if (r < 0) kept.lost = r;
+    else kept.n = 0;
+    return r;
+}
+
+i64 jproc_keep(const u8 *p, i64 n, i64 end) {
+    if (kept.lost) return E_LOST;
+    if (rec_on) return E_GONE; // a recording has the result of each write
+    if (!kept.p) {
+        i64 m = rt_os == 0 ? sys_linux(222, 0, KEPT, 3, 0x22, -1, 0) : sys_darwin(197, 0, KEPT, 3, 0x1002, -1, 0);
+        if (m < 0 && m > -4096) return E_GONE;
+        kept.p = (u8 *)m;
+    }
+    if (n > KEPT - kept.n && jproc_write() < 0) return E_LOST;
+    if (n > KEPT || reserve(end + n) != 0) return jproc_write() < 0 ? E_LOST : E_GONE; // nothing before it may be missing in the file
+    memcpy(kept.p + kept.n, p, n);
+    kept.n += n;
+    return 0;
+}
+
+void jproc_cut(i64 size) { P.reserved = size; }
+
 static void turn_over(void) {
     P.turn[P.first].end = 0; // a position in a large file looks like an address, and would keep what lies there from the collector
     P.first = (P.first + 1) % TURNS, P.nturns--;
@@ -435,16 +480,19 @@ void jproc_settle(void) {
 
 void jproc_leave(void) {
     if (P.pid && P.file) publish();
+    if (!P.pid) jproc_write();
 }
 
 void jproc_forget(void) {
     while (P.nturns) turn_over();
     P.at = P.last_end, P.dead_error = 0;
+    kept.n = kept.lost = 0;
 }
 
 void jproc_not_mine(void) {
     if (P.pid) sys_close(P.bell);
     P.pid = 0; // the memory stays, for jproc_ends
+    kept.n = 0;
 }
 
 void jproc_let_go(void) {

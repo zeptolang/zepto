@@ -16,12 +16,18 @@ partial_values.zepto:30:31: error: values of type partial Changes cannot be comp
         print(all.index(body), all.count(body), body in all)
                                   ^
 ... and 1 more "values of type partial Changes cannot be compared" (line 30)
-partial_values.zepto:31:26: error: values of type Step cannot be compared
+partial_values.zepto:32:22: error: values of type Holder cannot be compared
+        print(holders[0] in holders, holders.index(holders[0]))
+                         ^
+partial_values.zepto:32:41: error: values of type Holder cannot be compared
+        print(holders[0] in holders, holders.index(holders[0]))
+                                            ^
+partial_values.zepto:33:26: error: values of type Step cannot be compared
         if Step.Change(body) != Step.Stop { return (1, body) == (1, body) }
                              ^
-partial_values.zepto:31:58: error: values of type (int, partial Changes) cannot be compared
+partial_values.zepto:33:58: error: values of type (int, partial Changes) cannot be compared
         if Step.Change(body) != Step.Stop { return (1, body) == (1, body) }
                                                              ^
-partial_values.zepto:32:17: error: values of type partial Changes cannot be compared
+partial_values.zepto:34:17: error: values of type partial Changes cannot be compared
         return body == body
                     ^

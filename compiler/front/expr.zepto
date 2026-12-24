@@ -400,7 +400,7 @@ fn compare(c: Checker, p: Pos, xs: [Expr], ops: [str]) -> Type {
                 c.err(p, "", f"`in` does not work on {b.str()}")
                 continue
             }
-            if holds_partial(el, set()) and not comparable(el) {
+            if holds_partial(el, set()) {
                 c.err(p, "", f"values of type {el.str()} cannot be compared")
             }
             if len(xs) == 2 {

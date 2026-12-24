@@ -1028,7 +1028,7 @@ fn list_method(c: Checker, e: CallX, t: Type, name: str) -> Type? {
         return el
     } elif name == "remove" or name == "index" or name == "count" {
         c.check_to(a[0], bare(el), "the argument")
-        if not comparable(el) { c.err(e.pos, "", f"values of type {el.str()} cannot be compared") }
+        if not comparable(el) or holds_partial(el, set()) { c.err(e.pos, "", f"values of type {el.str()} cannot be compared") }
         if name != "remove" { return ty_int }
     } elif name == "sort" {
         sort_args(c, e, el)

@@ -119,6 +119,16 @@ route PATCH "/first" (body: partial Item) -> str {
     return body.name + "!"
 }
 
+struct Holder { sent: partial Item, n: int }
+
+route PATCH "/held" (body: partial Item) -> int {
+    let h = Holder(body, 2)
+    let maybe: Holder? = if h.sent.has("name") { h } else { none }
+    assert h == h
+    assert maybe != none, "a name is missing"
+    return h.n
+}
+
 route PATCH "/wide" (body: partial Wide) -> int {
     let sum = 0
     if body.has("f0") { sum += 1 * (body.f0 ?? 1000) }
@@ -243,6 +253,11 @@ test "conditions with has" {
     assert call("PATCH", "/first", body=Item("ab", 3)).body == "ababab"
     assert call("PATCH", "/first", body={"name": "ab"}).body == "ab!"
     assert call("PATCH", "/first", body={"count": 3}).body == "no name"
+}
+
+test "an assertion about a value that cannot be printed" {
+    assert call("PATCH", "/held", body={"name": "x"}).body == "2"
+    assert call("PATCH", "/held", body={"count": 1}).status == 500
 }
 
 test "many fields" {

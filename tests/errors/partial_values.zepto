@@ -28,6 +28,8 @@ route PATCH "/html" (body: partial Changes) -> Html {
 route PATCH "/compare" (body: partial Changes) -> bool {
     let all = [body]
     print(all.index(body), all.count(body), body in all)
+    let holders = [Holder(body, 1)]
+    print(holders[0] in holders, holders.index(holders[0]))
     if Step.Change(body) != Step.Stop { return (1, body) == (1, body) }
     return body == body
 }

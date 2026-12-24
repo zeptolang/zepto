@@ -1,5 +1,6 @@
-ok    main.zepto:231  which fields were sent
-ok    main.zepto:242  conditions with has
-ok    main.zepto:248  many fields
-3 tests, 0 failed
+ok    main.zepto:241  which fields were sent
+ok    main.zepto:252  conditions with has
+ok    main.zepto:258  an assertion about a value that cannot be printed
+ok    main.zepto:263  many fields
+4 tests, 0 failed
 exit 0

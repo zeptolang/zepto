@@ -872,6 +872,7 @@ fn assert_stmt(g: NG, x: Expr, msg: Expr?, text: str) {
                 cxs = xs
                 cops = ops
                 sides = len(ops) == 1 and not (ops[0] == "!=" and (g.is_none_lit(xs[0]) or g.is_none_lit(xs[1])))
+                if any([holds_partial(g.vty(y), set()) for y in xs if not g.is_none_lit(y)]) { sides = false }
             }
             _ => {}
         }

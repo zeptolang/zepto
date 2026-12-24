@@ -372,10 +372,11 @@ def readers(s): return children(s.kids[1])
 
 class Reads:
     """Clients that read while others change: no answer may be wrong, but a connection may break. `least` is what every later answer must show."""
-    def __init__(self, s, n=8): self.s, self.wrong, self.n, self.broken, self.stop, self.least = s, [], 0, 0, False, 0; self.ts = [threading.Thread(target=self.run, args=(i,), daemon=True) for i in range(n)]; [t.start() for t in self.ts]
+    def __init__(self, s, n=8): self.s, self.wrong, self.n, self.broken, self.stop, self.least, self.hold, self.idle = s, [], 0, 0, False, 0, False, set(); self.ts = [threading.Thread(target=self.run, args=(i,), daemon=True) for i in range(n)]; [t.start() for t in self.ts]
     def run(self, i):
         c = self.s.conn(); c.timeout = 20; best = 0
         while not self.stop:
+            if self.hold: self.idle.add(i); time.sleep(.002); continue
             least = self.least; path = ("/n/1", "/slow/1?millions=1", "/len/1")[i % 3]
             try: a = self.s.ask("GET", path, None, c)
             except (OSError, http.client.HTTPException): self.broken += 1; c.close(); c = self.s.conn(); c.timeout = 20; time.sleep(.002); continue
@@ -383,11 +384,15 @@ class Reads:
             if a[0] != 200 or i % 3 == 0 and got < max(best, least) or i % 3 == 1 and (got[0] != got[1] or got[0] < least or got[2] != 0): self.wrong.append((path, a, best, least))
             elif i % 3 == 0: best = got
     def end(self): self.stop = True; [t.join() for t in self.ts]; return self.n
+    def quiet(self, do): # while none of them asks; their connections stay
+        self.idle.clear(); self.hold = True; end = time.time() + 20
+        while len(self.idle) < len(self.ts) and time.time() < end: time.sleep(.002)
+        check(len(self.idle) == len(self.ts), "the clients rest", self.idle); do(); self.hold = False
 
 def who(s, c=None): # which process has answered (with ZEPTO_TEST_POS)
     k = c or s.conn(); k.request("GET", "/n/1"); r = k.getresponse(); r.read(); c or k.close(); return int(r.headers["X-Who"])
 
-def all_answer(s, w): # each reader has a request
+def all_answer(s, w): # each reader has a request. Not beside clients that ask: a reader that is in a route leaves new connections to the others
     end = time.time() + 5; seen = set(); all = [] # these stay open: a new connection goes to who has the fewest
     while time.time() < end and len(seen - {0}) < w - 1 and len(all) < 200: all.append(s.conn()); seen.add(who(s, all[-1]))
     [c.close() for c in all]; check(seen - {0} == set(range(1, w)), "each reader answers", seen, len(all))
@@ -426,7 +431,7 @@ def readers_killed(exe, test, w):
         old = readers(s); victims = random.sample(old, 1 if i % 3 else len(old)); [os.kill(k, (9, 6)[i % 2]) for k in victims]; t = time.time()
         while time.time() < t + 5 and (len(now := readers(s)) != w - 1 or set(now) & set(victims)): time.sleep(.005)
         check(len(now) == w - 1 and not set(now) & set(victims), "a new reader in the place of the one that ended", old, victims, now); slowest = max(slowest, time.time() - t)
-        if i: all_answer(s, w); time.sleep(random.random() * .1)
+        if i: r.quiet(lambda: all_answer(s, w)); time.sleep(random.random() * .1)
     a = [s.ask("POST", f"/text/2?size={3000000 + i}", {}) for i in range(60)]; check(all_ok(a), "180 MB of changes: nobody who has died holds old versions", [x for x in a if x[0] != 200][:2], s.said()[-300:])
     n = r.end(); check(not r.wrong, "answers of readers", r.wrong[:3]); check(s.said().count("was ended by signal") >= ROUNDS * 2, "the log says so", s.said()); s.kids = s.family(w); s.stop(); return f"{n} reads, {r.broken} broken, a new one after at most {slowest * 1000:.0f} ms"
 

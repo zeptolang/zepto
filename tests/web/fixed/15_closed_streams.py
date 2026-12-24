@@ -114,10 +114,12 @@ def fetches(d, prog, closed, way):
         while True:
             try: k = s.accept()[0]
             except OSError: return
-            t = threading.Thread(target=talk, args=(k,)); t.start(); ts.append(t)
-    ts = []; threading.Thread(target=serve, daemon=True).start()
+            t = threading.Thread(target=talk, args=(k,))
+            with both: t.start(); ts.append(t)  # the program can have its answers and be gone before `append`
+    ts, both = [], threading.Lock(); threading.Thread(target=serve, daemon=True).start()
     code, out, err = Run(d, prog, closed, "fetch", f"http://127.0.0.1:{s.getsockname()[1]}/").end()
-    for t in ts: t.join(20)
+    with both: talks = list(ts)
+    for t in talks: t.join(20)
     s.close(); sent = b"".join(got)
     eq(f"{way}: fetch", (code, sent.count(b"GET / HTTP/1.1\r\n")), (0, 3))
     c(b"secret" not in sent and b"starts" not in sent, f"{way}: what was printed went to the server", sent[-200:])

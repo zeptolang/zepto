@@ -257,7 +257,13 @@ fn call_expr(g: NG, e: Expr, t: Type) -> NVal {
             }
             if is_lang and id_name == "parse_json" {
                 let x = g.expr(argv[0])
-                return g.unword(g.rt("json_parse", ty_int, [x.r, made_by_rt(g, t)]), t)
+                rows_run(g)
+                let v = g.unword(g.rt("json_parse", ty_int, [x.r, made_by_rt(g, t)]), t)
+                rules(g, if info != none { info.reads ?? t } else { t }, v, (m: int) => {
+                    g.rt("fail", none, [g.rt("strCat", ty_str, [g.str("JSON: the value "), m])])
+                    g.dead()
+                })
+                return v
             }
             if is_lang and id_name == "serve" {  # serve_(port, data, max_body, host) and the routes + everys
                 let a = g.operands(argv)
@@ -265,6 +271,7 @@ fn call_expr(g: NG, e: Expr, t: Type) -> NVal {
                 g.emit(ir)
                 let ie = Ins("addr", new_reg(g.f, 0), sym="everys")
                 g.emit(ie)
+                rows_start(g)
                 g.rt("web_serve", none, [a[0].r, a[1].r, a[2].r, a[3].r, ir.dst, ie.dst])
                 return NVal(no_reg, ty_void)
             }
@@ -384,7 +391,8 @@ fn alt_value(g: NG, e: Expr, t: Type) -> NVal {
     let value = Lambda(g.syn_pos(), params, none, Block(p, p, [ExprS(p, call)]))
     let scopes = g.c.scopes
     g.c.scopes = [{}]
-    g.c.check(value, t)
+    let want = g.c.fn_values[expr_key(e)]
+    g.c.check(value, if ruled(want) { want } else { t })
     g.c.scopes = scopes
     return NVal(g.expr(value).r, t)
 }

@@ -1,10 +1,9 @@
-# Known issues of Zepto 0.2.7
+# Known issues of Zepto 0.2.8
 
 Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differences from Python that are meant to stay are in [SPEC-python.md](SPEC-python.md).
 
 ## Security
 
-- **Rules of fields are not checked inside a set, in the parts of an enum, and when `parse_json` returns directly a type that has a rule itself.** With `type Role = str("admin" | "member")` a body `{"roles": ["boss"]}` is accepted for a field `roles: {Role}`; for a field `[Role]` it gets 400. The same holds for `enum Who { user(role: Role) }`, and for `return parse_json(s)` in a function that gives `Role`, `Role?` or `[Role]`. 0.2.7 does the same. Until this is repaired, take a list in place of the set, put a struct with the field into the part of the enum, and read JSON into a struct: there the rules are checked. Or check the values yourself.
 - A flood of logins holds up the logins of everybody else, though not other requests: a service checks at most about 40 passwords a second on a fast ARM64 processor, and only a few on an x86-64 processor without SHA instructions. If the machine is busy with other programs too, the other requests wait as well.
 - **Somebody who opens many large requests and never finishes them keeps other large ones out**, without a login: together they may take an eighth of the limit for memory, and the next one gets 503. Everything else goes on. Limit the number of connections in a proxy.
 - **Answers that nobody reads can fill the memory.** Then a part of the other requests gets 500 or 503, `/health` too, until those clients have gone. In our tests with 200 such clients 78 to 100 % of the requests to `/health` were answered, and of others at worst a third. A few small requests that arrive in two pieces can be closed without an answer. The service itself goes on. What the system has taken over from an answer does not count for the limit: 400 clients that read answers of 1 MB slowly held 332 MB there. In a small container that can end the service. Limit the number of connections in a proxy.
@@ -17,7 +16,7 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 - `fetch` reads an answer completely, so a service cannot pass on the events of another one as they come.
 - One request runs at a time: a report that goes over a million rows holds up all others until it is done.
 - A body without a `Content-Type` is read as JSON.
-- On macOS a program that calls `serve()` a second time misses a stop signal (`SIGTERM`, `SIGINT`) that came between the two calls. Send it again. Linux is not affected.
+- After a `serve()` that has failed or ended, rows that `main` itself changes are not stored if the program then ends, without a message.
 - `every` does nothing, without a message, in a program that never calls `serve`.
 - A cookie with characters outside ASCII reads as `none`. In a form a `bool` is only `on`, `true` or `false`.
 
@@ -30,7 +29,8 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 - `none` counts as a value for `unique`.
 - A rule, also a named one, is checked when a request or JSON is read and for the rows of tables, not for variables or structs that the program makes itself.
 - **A `migrate` without parameters does not run on a new, empty data folder, and counts as run there.** So one that makes the first rows makes none, now or later. On a folder with data it runs. Make the first rows in a route that looks whether the table is empty.
-- **A `migrate` that assigns a new column only in some branches passes as if it always did.** The other rows get `0` or `""`, without a message. Assign the column first, before any `if`.
+- **In a `migrate` without parameters, a loop over `sorted(T)`, `enumerate(T)`, `zip(...)` or a list of rows counts as if every row got a value.** Rows that its body leaves out get `0` or `""`, without a message. Write `for t in T`, where this is checked.
+- Older versions did not check a rule inside a set, a tuple or a part of an enum. If the data holds a row that breaks one, from then or because a `migrate` wrote it, the service starts, and until there is no such row at a start, changes of rows are not checked for these rules. New rows and everything that comes from outside are checked, also a new row with the values of such an old one.
 - A `migrate` that has run can stop the program from compiling after a later change of the table. It can then be deleted, but the message does not say so.
 - An edit of a `migrate` that has run is refused if it assigns a column that is renamed or converted in the same start and no new `migrate` assigns it: the edit may only follow the new name, but it may also be a conversion that would never run.
 - `zepto test` can't start from old data, so migrations can't be tested in the language.
@@ -71,6 +71,5 @@ Here a program does something else than SPEC.md says, or than Python where SPEC.
 - **In the default value of a field, a function that changes a part of a row which it is given changes a copy, without a message**: `struct Use { a: int = reset(Row.get(1)!.p) }`. Everywhere else the compiler refuses that. Give the function the row, or call it before.
 - In a method of a struct, `sorted(self.xs)`, `self.xs.copy()`, `self.m.keys()` and `self.m.items()` count as changing `self` if the method is called on a part of a row. `sleep` or `fetch` after them in the same method is refused ("cannot run in the middle of a change to a row"). Wait first, or take the list in the route: `let xs = row.p.xs`.
 - Only in tests: `call()` in the middle of a method that changes its part of a row ends the change there, without a message. What the method changes after it is lost: with `fn put(self) { self.t.append(2); call("GET", "/x"); self.t.append(3) }`, `row.p.put()` adds only the 2. Let the test call the route before or after the method.
-- **If every `parse_json` of a program without tables and routes stands in default values of parameters or of enum values, the rules of types are not checked there**, and a field that is missing in the text does not take its default ("JSON: .y is missing"). One `parse_json` anywhere else in the program is enough to make them right.
 - A default value with a block in which a function value uses a variable of that block is refused: "native: this use of `n` in a function value is not supported yet". Put the block into a function of its own and call that in the default.
 - x86-64 is younger than ARM64: the tests of the language and of services pass on a real processor, the long tests ran on emulated ones only.

@@ -253,11 +253,11 @@ A `T?` field that is missing or `null` is `none`.
 - `T.add(field=value, ...) -> T` stores a new row, `row.delete()` removes it, and changing a field (`row.title = "x"`) is saved.
 - `T.get(id) -> T?`, `T.find(a=x, b=y) -> T?` (the first row with these values) and `T.all(a=x) -> [T]` are fast.
 - A table can be used like a list in order of `id`: `for r in T`, `[r for r in T if ...]`, `len(T)`.
-- A `unique` column holds no value twice, and the line `unique(poll_id, user_id)` in a table forbids equal pairs. Rules hold for columns too: `stock: int(0..)`. A change that breaks one of these fails with 409.
+- A `unique` column (no list, set, map or struct) holds no value twice, and the line `unique(poll_id, user_id)` in a table forbids equal pairs. Rules hold for columns too: `stock: int(0..)`. A change that breaks one of these fails with 409.
 - `poll_id: Poll.id` is an `int` that must be the `id` of a row of `Poll` (`Poll.id?` may be `none`). A row cannot be deleted while others refer to it (409). Those with `cascade` after the type are deleted with it: above, the votes with their poll.
-- A list, map, set or struct in a row is changed through the row: `row.tags.append(x)`, `row.parts[0].qty += 1`. Everything else that is read out of a row is a copy: `let t = row.tags`, `for p in row.parts`, an argument of a function.
+- A list, map, set or struct in a row is changed through the row: `row.tags.append(x)`, `row.parts[0].qty += 1`. Everything else read out of a row is a copy: `let t = row.tags`, `for p in row.parts`, an argument of a function.
 
-**Changing tables.** The data file records the tables it was written with, and at start the program compares them with its own. A new column needs a default, `T?`, or a `migrate` that assigns it. A renamed column says `title: str was name` (`unique` and `cascade` stand before `was`, a default after it); a renamed table, `table Task was Todo { ... }`. Data that may be deleted needs `drop Task.notes` or `drop Todo` at top level. `int` may become `float` or `big`, `T` may become `T?`, enums may get variants. Any other change is a `migrate`, which runs once for its name on a data folder, in source order:
+**Changing tables.** At start the program compares its tables with those in the data file. A new column needs a default, `T?`, or a `migrate` that assigns it on every path. A renamed column says `title: str was name` (`unique` and `cascade` stand before `was`, a default after it); a renamed table, `table Task was Todo { ... }`. Data that may be deleted needs `drop Task.notes` or `drop Todo` at top level. `int` may become `float` or `big`, `T` may become `T?`, enums may get variants. Any other change is a `migrate`, which runs once per name and data folder, in source order:
 
 ```
 struct OldTask { minutes: float }

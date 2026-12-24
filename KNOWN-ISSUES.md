@@ -25,6 +25,7 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 - Every row is in memory. If the tables have reached the limit for memory and rows at random places are deleted, a part of the room comes back only with a restart.
 - When the tables have reached the limit for memory, a search, or a change in a `unique` column, that finds no room for its index goes through all rows: about 2.5 ms for 400,000 rows. 500 such changes in one request took 1.3 s, and nobody else is answered meanwhile. The program says so once on stderr. Start it with more memory (`ZEPTO_MEMORY`).
 - A start that changes the tables needs more memory than any other start.
+- Near the least limit for memory with which such a start succeeds, one with a little more memory can be refused. With 400,000 rows and a new column, on x86-64, it started with 69,504 KB, but not with 70,528 KB. A refused start does not change the data. With 3 MB more than the least limit it started each time in our tests.
 - **Do not name a type of your own `int`, `float`, `big`, `bool` or `str` if tables store it.** The file notes it like the built-in type of that name. So if you change its fields later, the program starts without asking for a `migrate`, and the next change of a row drops what the new version does not have.
 - `none` counts as a value for `unique`.
 - A rule, also a named one, is checked when a request or JSON is read and for the rows of tables, not for variables or structs that the program makes itself.

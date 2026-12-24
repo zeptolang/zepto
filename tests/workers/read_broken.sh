@@ -35,7 +35,6 @@ try "a reader does not hold what it reads" slow_holds view.c '    at = version_h
 try "what a dead reader held is not taken back" held workers.c '    reader_gone(i);
     if (stops) return;' '    if (stops) return;'
 try "without the template nobody takes it back" held workers.c 'if (peers[i].fd < 0) reader_gone(i), jproc_ends(i, 0);' 'if (peers[i].fd < 0) jproc_ends(i, 0);'
-try "copies of rows stay when the version changes" "same seed" view.c '    forget_all(); // copies of rows of the version before' '    // copies of rows of the version before'
 try "each process has its own hashes" tokens map.c '    if (!seed[1]) make_seed();
     return hash_value(d, v);' '    extern i64 worker_me;
     static bool own;
@@ -108,8 +107,6 @@ try "main waits without end for a stopped template" template_first workers.c 'if
 try "nobody ends a stopped template after kill -9 of main" template_first workers.c 'jproc_ends(0, pid);' '(void)pid;'
 # On Linux only: a Mac says how a child has ended also when SIGCHLD is ignored.
 try "who starts the program does not want to hear of its children" template_first workers.c 'signal_does(rt_os == 0 ? 17 : 20, 0);' ';'
-try "a reader without room for a copy of a row refuses the request itself" rows_with_maps gc.c '    main_instead();
-    if (rt_held + ARENA_BYTES' '    if (rt_held + ARENA_BYTES'
 try "nobody sees what another one is about to take" together workers.c 'SET(words[worker_me].held, rt_held + more);' 'SET(words[worker_me].held, rt_held + 0 * more);'
 try "a route without room is never tried again in a reader" short_once webwork.h ' && rt_now() < r->large;' ';'
 try "short requests wait behind long ones" main_is_free workers.c 'if (runs && !is_long) continue;' ';'

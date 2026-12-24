@@ -653,7 +653,7 @@ def main_killed(exe, test, w):
     return f"again after at most {slowest * 1000:.0f} ms"
 
 def stop_slow(exe, test, w):
-    """SIGTERM while readers are in routes: a short one gets its answer, a very long one does not hold the service up."""
+    """SIGTERM while readers are in routes: a short one gets its answer, a very long one does not hold the service up. If only main ended the readers, the stop would take a second longer."""
     if w < 2: return
     def stop(long): # a short route and maybe a long one, each in a reader, and the stop while they run
         s = Server(test, folder("ss"), w); s.add("one"); t = time.time(); s.ask("GET", "/slow/1?millions=20"); n = max(1, int(20 * .3 / (time.time() - t))); out = {}
@@ -665,7 +665,7 @@ def stop_slow(exe, test, w):
             took, a = stop(long); good = isinstance(a, tuple) and a[0] == 200
             if good and took < most: break
         check(good, "the short one has its answer", a, f"{took:.2f} s"); check(took < most, f"{'beside a long one' if long else 'with only the short one'} the stop took {took:.2f} s"); return took
-    return f"stopped after {one_of(True, 3):.2f} s, with only the short route after {one_of(False, .9):.2f} s"
+    return f"stopped after {one_of(True, 1.7):.2f} s, with only the short route after {one_of(False, .9):.2f} s"
 
 def stop_behind(exe, test, w):
     """SIGTERM while main is in a route. Many requests for main have come before it, more than a socket between two processes takes: all of them get their answers, and what is told is there after the next start."""

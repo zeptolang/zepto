@@ -415,7 +415,7 @@ i64 jproc_put(const u8 *p, i64 n) {
 i64 jproc_write(void) {
     if (kept.lost || !kept.n) return kept.lost;
 #ifdef ZEPTO_RUNTIME_TESTS
-    Str *flag = env_(S("ZEPTO_TEST_WRITE")); // while the file of this name is there, half of it is written and then the disk fails
+    Str *flag = test_switch(S("ZEPTO_TEST_WRITE")); // while the file of this name is there, half of it is written and then the disk fails
     i64 t = flag ? sys_open(cpath(flag), 0, 0) : -1;
     if (t >= 0) {
         sys_close(t), write_fully(P.fd, kept.p, kept.n / 2);

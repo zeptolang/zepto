@@ -150,7 +150,8 @@ def pause(k):  # others run: they change the rows, whoever has a part of one in 
 def other(a):
     a.xs.append(70); a.b.xs.append(71); a.b.n += 100; a.b.i.t.append(72); a.m["o"] = turn; a.mb["k"] = mk(turn); a.g[0].append(73); a.s.add(74); a.bs[0].xs.append(75); a.b.m["k"] = 76; [x.t.append(77) for x in a.bs[0].ins[:1]]; a.ml["k"] = [78]
     if turn % 3 == 0: a.b = mk(turn); a.xs = [turn]; a.ob = mk(turn + 1)
-def copy_in(was, x): return x if x is was else tree(x)  # row.b.i = row.b.i leaves everything where it is
+def copy_in(x, at):  # at().i = x: the value first, then the place, once; row.b.i = row.b.i leaves everything where it is
+    c = tree(x); o = at(); o.i = x if o.i is x else c
 def un(x):
     if x is None: raise Fail("none")
     return x
@@ -290,7 +291,7 @@ class Gen:
             x = self.box(sp, d); r = self.r.random()
             if r < .4: y = self.int(sc, d); return [(f"{x[0]}.ins.append(In({y[0]}, [7]))", self.put((x[0] + ".ins", x[1] + ".ins", x[2], x[3]), "append", f"In({y[1]}, [7])"))]
             if r < .7: return [(f"{x[0]}.ins.pop(0)", f"{x[1]}.ins.pop(0)")]
-            y = self.inn(sc, d); c = f"copy_in({x[1]}.i, {y[1]})" if x[3] or y[3] else y[1]; return [(f"{x[0]}.i = {y[0]}", f"{x[1]}.i = {c}")]
+            y = self.inn(sc, d); return [(f"{x[0]}.i = {y[0]}", f"copy_in({y[1]}, lambda: {x[1]})" if x[3] or y[3] else f"{x[1]}.i = {y[1]}")]
         if not rows: return self.change(sc, d)
         n = self.r.choice(rows)[0]; y = self.box_(sc, d); c = f"tree({y[1]})"; k = "swap" if k == "swap" else self.pick(("append", 4), ("pop", 3), ("set", 3), ("b", 3), ("mb", 2), ("ob", 1), ("+=", 1))
         if k == "swap": o = self.r.choice(rows)[0]; return [(f"{n}.xs, {o}.b.xs = {o}.b.xs, {n}.xs", f"{n}.xs, {o}.b.xs = tree({o}.b.xs), tree({n}.xs)")]

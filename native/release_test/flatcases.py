@@ -78,14 +78,16 @@ def long_lists(zepto, release, tmp):
 
 
 def queues(zepto, release, tmp):
-    bad = table('flat_queue', zepto, tmp)[0]
-    for which in ('two', 'three', 'four'):
-        got = []
-        for mode in ('0', '1', 'all 0'):
-            q = subprocess.run([zepto, 'build', *release, f'{root}/tests/native/flat_queue.zepto', '-o', tmp + '/queue'], capture_output=True, text=True, env=switches(mode))
-            if q.returncode: print('flat_queue: not built: ' + (q.stdout + q.stderr)[-300:]); return bad + 1
-            q = subprocess.run([tmp + '/queue', which], capture_output=True, text=True, timeout=120, env={**os.environ, 'ZEPTO_MEMORY': '32m'}); got.append((q.stdout, q.returncode))
-            if got[-1] != got[0] or q.returncode: print(f'flat_queue {which}, ZEPTO_FLAT={mode}: {q.stdout.split()} {q.stderr[-200:]}'); bad += 1
+    bad = table('flat_queue', zepto, tmp)[0]; modes = '0', '1', 'all 0'
+    for k, mode in enumerate(modes):
+        q = subprocess.run([zepto, 'build', *release, f'{root}/tests/native/flat_queue.zepto', '-o', f'{tmp}/queue{k}'], capture_output=True, text=True, env=switches(mode))
+        if q.returncode: print('flat_queue: not built: ' + (q.stdout + q.stderr)[-300:]); return bad + 1
+    for args in ('two 0', 'two 1', 'two 4', 'two 32', 'two 512', 'three 0', 'three 4', 'four 0', 'four 2', 'four 3', 'four 256'):
+        first = None
+        for k, mode in enumerate(modes):
+            q = subprocess.run([f'{tmp}/queue{k}', *args.split()], capture_output=True, text=True, timeout=120, env={**os.environ, 'ZEPTO_MEMORY': '32m'})
+            if first is None: first = q.stdout
+            if q.stdout != first or q.returncode or 'false' in q.stdout: print(f'flat_queue {args}, ZEPTO_FLAT={mode}: {q.stdout.split()} {q.stderr[-200:]}'); bad += 1
     return bad
 
 

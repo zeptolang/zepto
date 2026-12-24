@@ -1,5 +1,6 @@
-# Queues that take all the memory there is (32 MB) and are emptied from the front, again and again: the block of the list must be known until
-# the end, also when what is left of it looks like a block of its own (native/rt/flat.c: moved_on), so that as many elements fit each time.
+# Queues that take all the memory there is (32 MB) and are emptied from the front but for a rest, again and again: the block of the list must
+# be known until the end, also when the rest lies where a block of its own size would (native/rt/flat.c: begins), so that as many elements
+# fit each time.
 # Each queue runs in a process of its own (native/release_test/flatcases.py: queues): it catches errors, so its list lies in the heap, and
 # any old word that another one left in the stack could keep the block.
 # flat (int, str)
@@ -9,31 +10,31 @@
 struct Full { a: int, b: int, c: str }
 struct Four { a: int, b: int, c: str, d: int }
 
-fn queue_two() {
+fn queue_two(rest: int) {
     let q: [(int, str)] = []
     for r in range(4) {
         try { while true { q.append((len(q), "t")) } } catch e { }
         print("two", len(q) >= 1048576)
-        while len(q) > 0 { q.pop(0) }
+        while len(q) > rest { q.pop(0) }
     }
 }
 
-fn queue_four() {
+fn queue_four(rest: int) {
     let q: [Four] = []
     for r in range(4) {
         try { while true { q.append(Four(len(q), 2, "t", 4)) } } catch e { }
         print("four", len(q) >= 524288)
-        while len(q) > 0 { q.pop(0) }
+        while len(q) > rest { q.pop(0) }
     }
 }
 
-fn queue_three() {
+fn queue_three(rest: int) {
     let q: [Full] = []
     for r in range(4) {
-        try { for i in range(698368) { q.append(Full(i, 2, "t")) } } catch e { print(e) }
+        try { while len(q) < 698368 { q.append(Full(len(q), 2, "t")) } } catch e { print(e) }
         print(len(q))
         let t = 0
-        while len(q) > 0 { t += q.pop(0).a % 3 }
+        while len(q) > rest { t += q.pop(0).a % 3 }
         print(t)
     }
     q.append(Full(1, 2, "end"))
@@ -41,6 +42,10 @@ fn queue_three() {
 }
 
 fn main() {
-    let which = args()[0]
-    if which == "two" { queue_two() } elif which == "three" { queue_three() } else { queue_four() }
+    let rest = int(args()[1])
+    match args()[0] {
+        "two" => queue_two(rest)
+        "three" => queue_three(rest)
+        _ => queue_four(rest)
+    }
 }

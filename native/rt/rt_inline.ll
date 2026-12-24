@@ -3936,6 +3936,8 @@ define available_externally hidden void @splitCheck(i64 %0, i64 %1) #0 {
 5:                                                ; preds = %2
   ret void
 }
+;;@split_drop
+declare hidden void @split_drop(ptr) nounwind
 ;;@st_allocated
 @st_allocated = external hidden global [8 x i8], align 8
 ;;@st_carries
@@ -4717,6 +4719,12 @@ declare hidden ptr @str_split(ptr) nounwind
 declare hidden ptr @str_split_(ptr, ptr readonly) nounwind
 ;;@str_split__
 declare hidden ptr @str_split__(ptr, ptr readonly, i64) nounwind
+;;@str_split___at
+declare hidden ptr @str_split___at(ptr, ptr, ptr readonly, i64) nounwind
+;;@str_split__at
+declare hidden ptr @str_split__at(ptr, ptr, ptr readonly) nounwind
+;;@str_split_at
+declare hidden ptr @str_split_at(ptr, ptr) nounwind
 ;;@str_split_part
 declare hidden ptr @str_split_part(ptr, ptr) nounwind
 ;;@str_split_part_

@@ -588,6 +588,7 @@ sortList	void	ptr,ptr,i64	nounwind
 sort_by_cols	i1	ptr,ptr,ptr,i64	nounwind
 sorted	ptr	ptr,ptr,i64	nounwind
 splitCheck	void	i64,i64	nounwind
+split_drop	void	ptr	nounwind
 st_carries	i1	ptr,ptr,ptr,ptr	nounwind
 st_empty	i64	ptr	nounwind
 st_fits	i1	ptr,ptr,ptr	nounwind
@@ -684,6 +685,9 @@ str_rstrip_	ptr	ptr,ptr	nounwind
 str_split	ptr	ptr	nounwind
 str_split_	ptr	ptr,ptr	nounwind
 str_split__	ptr	ptr,ptr,i64	nounwind
+str_split___at	ptr	ptr,ptr,ptr,i64	nounwind
+str_split__at	ptr	ptr,ptr,ptr	nounwind
+str_split_at	ptr	ptr,ptr	nounwind
 str_split_part	ptr	ptr,ptr	nounwind
 str_split_part_	ptr	ptr,ptr,ptr	nounwind
 str_splitlines	ptr	ptr	nounwind

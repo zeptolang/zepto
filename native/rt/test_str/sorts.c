@@ -13,6 +13,8 @@ List *list_new(i64 len, i64 esz, int kind);
 static void **bl;
 static i64 nbl, cbl;
 bool rt_arena_on = true;
+#define HAS_FREE
+#include "no_places.h"
 static bool plenty; // false: the sort has to do with less memory
 static u64 most;    // the largest block since it was set
 bool rt_plenty(u64 bytes) { (void)bytes; return plenty; }

@@ -27,6 +27,7 @@ static void *blocks[4000]; // blocks of their own for texts that grow: a byte to
 static i64 nblocks = -1;
 static i64 fail_at = -1; // so many allocations from now there is no memory
 static jmp_buf no_memory;
+#include "no_places.h"
 bool rt_arena_on = true; // the heap above is one of a request: what lives longer must not lie there
 void *rt_alloc(u64 size, int kind) {
     (void)kind;

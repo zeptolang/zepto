@@ -249,6 +249,14 @@ fn f17(n: int) -> str {
     return p.name + str(p.a)
 }
 
+# flat (int, int): the list of a comprehension lies in the frame, and those that it is filled with do, too (llcheck.zepto: ll_written)
+fn f18(n: int) -> int {
+    let hs = [[(i, 1)] for i in range(n)]
+    let t = 0
+    for h in hs { t += h[0].0 }
+    return t
+}
+
 fn main() {
     f1()
     f2()
@@ -268,4 +276,5 @@ fn main() {
     print("f15", f15(3, false), f15(4, true))
     f16()
     print(f17(0), f17(3), f17(6))
+    print("f18", f18(0), f18(5))
 }

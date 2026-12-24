@@ -60,14 +60,11 @@ List *flat_for_at(FlatPlace *to, u64 n, i64 esz, int kind, u64 first) {
 // lie apart.) Most lists of many are short: with 128 bytes at first, 400,000 lists with one to three pairs took a fifth more memory than
 // with blocks.
 
-// moved_on: may pop(0) have moved the data on from the beginning of their block? A block of 64, 128, 256 ... 8192 bytes
-// begins at a multiple of its size, and one of 96 so far behind the beginning of its page, so most often the address says no. (It may say
-// no for a rest that is half of its block, too: then the block is left to the collector.)
-static inline bool moved_on(List *l) {
-    u64 size = (u64)(l->cap * l->esz);
-    if (size == 96) return (u32)((u64)l->data & 16383) % 96 != 0;
-    if (size < 64) return true; // hardly ever a whole block, and most often what a queue has left of a large one
-    return size > 8192 || ((u64)l->data & (((u64)2 << (63 - __builtin_clzll(size - 1))) - 1)) != 0;
+// begins: the beginning of the block of a list in the heap. Only pop(0) moves the data on, so a program without it need not look. (What is
+// left of a long queue may lie where a block of its own size would: neither the address nor the room of the list says that it does not.)
+bool flat_went; // pop(0) has moved the data of any list on: stays true
+static inline u8 *begins(List *l) {
+    return __builtin_expect(__atomic_load_n(&flat_went, __ATOMIC_RELAXED), 0) ? rt_begins(l->data) : l->data;
 }
 
 // flat_leave gives back the block of a list whose elements have moved, or are not needed any more.
@@ -77,7 +74,7 @@ void flat_leave(List *l) {
         place_left(l);
         return;
     }
-    u8 *start = moved_on(l) ? rt_begins(l->data) : l->data;
+    u8 *start = begins(l);
     rt_free(start, (u64)(l->cap * l->esz) + ((u8 *)l->data - start));
 }
 
@@ -87,8 +84,7 @@ __attribute__((noinline)) void flat_room_grow(List *l) {
     u64 esz = l->esz, size = 2 * l->cap * esz, full = l->len * esz, had = l->cap * esz;
     u8 *from = l->data, *start = from;
     if (had) start = in_place(l) && in_stack(l) ? (u8 *)(l + 1) // (behind the last list of a page the data of any other one may begin)
-                   : moved_on(l)                ? rt_begins(from)
-                                                : from;
+                                                : begins(l);
     u64 front = from - start;
     if (front >= full && front > 0) {
         memcpy(start, from, full);
@@ -140,6 +136,7 @@ u64 *flat_popFront(List *l, i64 esz) {
         l->len = 0; // the last one stays where it is: without any room the list would not know its block any more
         return p;
     }
+    if (__builtin_expect(!__atomic_load_n(&flat_went, __ATOMIC_RELAXED), 0)) __atomic_store_n(&flat_went, true, __ATOMIC_RELAXED);
     LONE(l->data) = (u8 *)p + esz;
     LONE(l->len) = n;
     LONE(l->cap)--;

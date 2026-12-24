@@ -6,6 +6,7 @@
 # path/to/zepto is the command of an installed Zepto or of an unpacked package (release/build.sh): some tests look at
 # lib/zepto beside it. Needs Python 3.12 or newer, and for some tests of storage and tables a runtime that fails when it is
 # told to: tests/test_runtime.sh makes it, or ZEPTO_TEST_RT names one. Where there is neither (a Mac), they are left out.
+# With CI set, as GitHub does, nothing may be left out on Linux: every tool is there, so it would hide that one is broken.
 # After each group of tests the script says how long it took. macOS is slower: there every fsync waits for the drive.
 parts=" "
 command=$1; [ $# = 0 ] || shift
@@ -27,10 +28,12 @@ part() { case "$parts" in *" $1 "*) ;; *) return 1 ;; esac; }
 same() { cmp -s "$tmp/got" "$1" || { echo "FAIL $1"; diff "$tmp/got" "$1" | head -10; bad=1; }; }
 # try LINES COMMAND ...: a script that says itself what is wrong; the last lines of what it said are shown if it fails,
 # and always which checks it left out
+all=; [ -z "$CI" ] || [ "$(uname -s)" != Linux ] || all=1
+missed() { [ -z "$all" ] || { echo "FAIL $1: on CI nothing may be left out"; bad=1; }; }
 try() {
     n=$1; shift
     "$@" > "$tmp/said" 2>&1 || { echo "FAIL $2"; tail -n "$n" "$tmp/said"; bad=1; }
-    grep "^left out: " "$tmp/said" | sed "s|^|$2: |"
+    if grep "^left out: " "$tmp/said" > "$tmp/out"; then sed "s|^|$2: |" "$tmp/out"; missed "$2"; fi
 }
 last=$(date +%s)
 mark() { now=$(date +%s); echo "  $((now - last)) s  $1"; last=$now; }
@@ -166,7 +169,7 @@ if [ -z "$ZEPTO_TEST_RT" ] && { part storage || part tables; }; then
     sh test_runtime.sh "$tmp/rt" > "$tmp/said" 2>&1; code=$?
     case $code in
     0) ZEPTO_TEST_RT=$(ls "$tmp"/rt/rt_*.elf) ;;
-    3) echo "LEFT OUT: the tests that make fsync fail or end the program at a named point: they need a runtime of tests/test_runtime.sh, which cannot be made here; give one in ZEPTO_TEST_RT" ;;
+    3) echo "LEFT OUT: the tests that make fsync fail or end the program at a named point: they need a runtime of tests/test_runtime.sh, which cannot be made here; give one in ZEPTO_TEST_RT"; missed test_runtime.sh ;;
     *) echo "FAIL test_runtime.sh"; cat "$tmp/said"; bad=1 ;;
     esac
     mark "a runtime for the tests"

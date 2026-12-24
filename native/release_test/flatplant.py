@@ -81,6 +81,7 @@ PLANTS = {
             e.fill(block, read)\n''')],
     'both kinds of lists do not share a place': [('escape', 'let like = if kind == ESC_WIDE { ESC_LIST } else { kind }', 'let like = kind')],
     'a shared place is as large as its first list': [('escape', 'at += max([ESC_WORDS[s.kinds[o]] for o in os])', 'at += ESC_WORDS[s.kinds[os[0]]]')],
+    'a function that calls itself has room for a list or a map': [('escape', 'let ESC_DEEP_MAX = 28 ', 'let ESC_DEEP_MAX = 16 ')],
     'a function that calls itself has no place for a larger list': [('escape', 'if s.deep and kind == ESC_WIDE { ESC_LIST }', 'if false { ESC_LIST }')],
 }
 

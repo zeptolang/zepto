@@ -68,7 +68,8 @@ let ESC_SIDE = 36  # of a parameter: the address of an element inside of a list 
                    # ESC_LIST: esc_framed says that of all that lies in one). What is read there is no address in a frame
 let ESC_WORDS = [0, 8, 6, 0, 12, 0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0, 20]  # of a place
 let ESC_FRAME_MAX = 256    # words for places in one frame
-let ESC_DEEP_MAX = 16      # in one that can call itself, and one more for 32 instructions: recursion must not get much shallower
+let ESC_DEEP_MAX = 28      # in one that can call itself, and one more for 32 instructions: a list and a map have room beside one another in the
+                           # shortest one, too, for what has none is kept until the function returns. More would make recursion shallower
 
 let ESC_SITES = 300        # of a function, the most frequent ones: the analysis takes time for each pair of them
 

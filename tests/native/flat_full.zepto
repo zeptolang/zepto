@@ -112,7 +112,17 @@ fn deep_two(n: int) -> int {
     return t + (if n > 0 { deep_two(n - 1) } else { 0 })
 }
 
+# The same with a map, which is needed together with the list: both have room.
+fn deep_map(n: int) -> int {
+    let count: {str: int} = {}
+    let big: [Two] = []
+    for i in range(20000) { big.append(Two(i, i % 5, "k")) }
+    for p in big { count[p.c] = count.get(p.c, 0) + p.b }
+    let t = count["k"] % 1009
+    return t + (if n > 0 { deep_map(n - 1) } else { 0 })
+}
+
 fn main() {
     print("lost", first([]), last([]), least([]))
-    print("deep", deep(200), deep_popped(200), deep_two(200))
+    print("deep", deep(200), deep_popped(200), deep_two(200), deep_map(200))
 }

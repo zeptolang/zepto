@@ -24,5 +24,9 @@ ok    main.zepto:85  changes, also those that are undone
     > 409 {"error": "undone 2"} 0 10 1 0
     > {"n": 10} {"n": 4} {"n": 2}
     > 3 2 1 0 0
-4 tests, 0 failed
+ok    main.zepto:98  the rarer value stands second, first in columns that nobody has searched, then with an index
+    > 2 ['a7', 'a9'] a6 2
+    > 2 ['a7', 'a9'] a6 2
+    > 2 ['a7', 'a9'] a6 true
+5 tests, 0 failed
 exit 0

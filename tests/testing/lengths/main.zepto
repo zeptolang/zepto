@@ -95,4 +95,11 @@ test "changes, also those that are undone" {
     for r in Item.all(kind="b") { r.delete(); print(len(Item.all(kind="b")), end=" ") }
     print(len(Item.all(kind="b", n=0)))
 }
+test "the rarer value stands second, first in columns that nobody has searched, then with an index" {
+    fill()
+    for _ in range(2) {
+        print(Item.count(n=0, kind="b"), [r.name for r in Item.all(x=1.0, on=true)], Item.find(size=Large, of=2)!.name, len(Item.all(n=0, kind="b")))
+    }
+    print(Item.count(kind="b", n=0), [r.name for r in Item.all(on=true, x=1.0)], Item.find(of=2, size=Large)!.name, Item.find(of=2, size=Large, n=1) == none)
+}
 fn main() { serve(port=0, data="x") }

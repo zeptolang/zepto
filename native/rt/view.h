@@ -37,7 +37,7 @@ void view_hold(Table *t, Row r);     // a transaction touches it: it does not wa
 void view_loosen(Table *t, Row r);   // and does again
 
 bool view_has_index(Table *t, i64 col); // the version under the view has it
-Index *view_index(Table *t, i64 col, Rec *changes); // for a column that has none; changes: the transaction. 0: no memory
+Index *view_index(Table *t, i64 col, Rec *changes, u64 free); // for a column that has none; changes: the transaction. So much of the limit has to stay free. 0: no memory
 
 bool view_may_grow(void); // the tables have more than their part of the limit: do whole pages that are free make up for it?
 void view_clean(void);    // gives back in the shared memory what nobody needs and the disk has: a commit that had no memory may find some

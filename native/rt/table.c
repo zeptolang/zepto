@@ -377,7 +377,7 @@ static __attribute__((noinline)) Index *index_make(Table *t, i64 col, u64 free) 
     if (no_indexes()) return 0;
 #endif
     if (view_on) { // one that is there costs nothing, and a reader leaves it to main
-        if (!free || worker_me || view_has_index(t, col) || view_may_grow() || rt_room(free)) x = view_index(t, col, changes());
+        if (!free || worker_me || view_has_index(t, col) || view_may_grow() || rt_room(free)) x = view_index(t, col, changes(), free);
     } else if (!free || rt_room(free)) x = index_new(field_desc(t->d->row, col), col, &t->rows);
     for (Row r = 0; !view_on && x && (r = ids_after(&t->rows, r ? (i64)r[0] : 0, !r));)
         if (!index_add(x, filed(r, col), r) || (free && !rt_room(free))) index_free(x), x = 0;

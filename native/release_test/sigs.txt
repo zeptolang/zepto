@@ -862,7 +862,7 @@ view_forget	void	ptr,i64	nounwind
 view_has	i1	ptr,i64	nounwind
 view_has_index	i1	ptr,i64	nofree norecurse nosync nounwind willreturn memory(read, inaccessiblemem: none)
 view_hold	void	ptr,ptr	nounwind
-view_index	ptr	ptr,i64,ptr	nounwind
+view_index	ptr	ptr,i64,ptr,i64	nounwind
 view_latest	i64		nofree norecurse nounwind willreturn memory(readwrite, inaccessiblemem: none)
 view_leave	void		nounwind
 view_let_go	i1	ptr	nounwind

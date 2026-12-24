@@ -325,10 +325,13 @@ Version *view_commit(Rec *changes) {
     return 0;
 }
 
-static bool built(Table *t, i64 c) { // an index, by a commit of its own
+// An index, by a commit of its own. While the service runs it may not take what is kept for changes and deletes (count): without the index
+// they go through the rows, but without a page for the next version they fail.
+static bool built(Table *t, i64 c, u64 spare) {
     Space s;
     only_in_main();
-    count();
+    u64 left = count(), held = shared_held(), most = rt_limit - spare;
+    if (spare && most < held + left) shared_most(most > held ? most - held : 0);
     Version *w = commit_begin(&s);
     if (!w) return false;
     Part *p = commit_part(w, t->v.no, part_size(t));
@@ -340,6 +343,10 @@ static bool built(Table *t, i64 c) { // an index, by a commit of its own
     ByIdScan all;
     byid_scan(&all, &p->rows, INT64_MIN);
     for (Row r; (r = (Row)byid_next(&all)) && index_add_in(&s, &x, r[c], r);) {}
+    if (spare && shared_used() > most) {
+        commit_undo();
+        return false;
+    }
     p->by[c].ids = x.ids, p->by[c].there = true, p->by[c].mixed = x.mixed;
     w->latest = clock_latest();
     if (!commit_publish(w)) return false;
@@ -348,16 +355,16 @@ static bool built(Table *t, i64 c) { // an index, by a commit of its own
     return true;
 }
 
-static bool build(Table *t, i64 c) {
-    if (built(t, c)) return true;
+static bool build(Table *t, i64 c, u64 spare) {
+    if (built(t, c, spare)) return true;
     rt_make_room(); // what requests, or reading the file, have left behind counts, too
-    return built(t, c);
+    return built(t, c, spare);
 }
 
 bool view_has_index(Table *t, i64 c) { return part_of(t)->by[c].there; }
 
-Index *view_index(Table *t, i64 c, Rec *changes) {
-    if (view_lame || (!part_of(t)->by[c].there && !build(t, c))) return 0;
+Index *view_index(Table *t, i64 c, Rec *changes, u64 free) {
+    if (view_lame || (!part_of(t)->by[c].there && !build(t, c, free))) return 0;
     Index *x = index_new(type_of(t, c), c, &t->rows);
     if (!x) return 0;
     const Part *p = part_of(t);

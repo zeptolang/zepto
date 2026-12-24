@@ -5894,7 +5894,7 @@ define available_externally hidden i1 @view_has_index(ptr readonly %0, i64 %1) n
 ;;@view_hold
 declare hidden void @view_hold(ptr readonly, ptr) nounwind
 ;;@view_index
-declare hidden ptr @view_index(ptr, i64, ptr readonly) nounwind
+declare hidden ptr @view_index(ptr, i64, ptr readonly, i64) nounwind
 ;;@view_lame
 @view_lame = external hidden global [1 x i8], align 1
 ;;@view_latest @at

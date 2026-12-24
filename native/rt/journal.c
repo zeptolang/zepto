@@ -984,8 +984,7 @@ static i64 open_journal(Str *dir, Str *path) {
         if (e) journal_refuse_damaged(path, dir, e);
         if (workers_wanted()) tables_shared();
         for (i64 i = 0; i < program->ntables; i++) table_doubles(program->tables[i], false);
-        data_check(path);
-        if (!workers_wanted()) data_fits(); // with the switch a request finds memory (view.c)
+        data_check(path), data_fits();
         journal_warn_edited(&c);
         journal.lines = l.lines, journal.header = 0, journal.migrated = s->migrated;
         if (mostly_history()) whole = journal_rewrite(path, s->migrated, 0);

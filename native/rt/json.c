@@ -5,6 +5,7 @@
 #include "json.h"
 #include "map.h"
 #include "rt.h"
+#include "simd.h"
 #include "strings.h"
 
 List *list_new(i64 len, i64 esz, int kind);
@@ -2125,56 +2126,115 @@ static inline void jbuf_float(Buf *b, f64 f) {
     jbuf_bytes(b, sf->p, sf->len);
 }
 
-// encoding/json's string, with SetEscapeHTML(false)
-static __attribute__((noinline)) void jbuf_str_slow(Buf *b, const u8 *sp, i64 slen, i64 i, bool stored) {
+// Whether the text is UTF-8.
+static __attribute__((noinline)) bool utf8_all(const u8 *p, i64 n) {
+    v16 before = v_all(0), bad = before, f;
+    i64 i = 0;
+    for (; i + 16 <= n; i += 16) {
+        v16 v = v_load(p + i);
+        bad = v_or(bad, utf8_wrong(v, before, &f));
+        before = v;
+    }
+    u8 rest[16] = {0}; // the zeros show an unfinished character
+    copy_small(rest, p + i, n & 15);
+    return !v_any(v_or(bad, utf8_wrong(v_load(rest), before, &f)));
+}
+
+// Writes the character at i, which needs a look, and gives the place behind it. What lies between *start and it is written before, unless
+// it is copied as it is as well: then *start stays.
+static inline __attribute__((always_inline)) i64 jbuf_look(Buf *b, const u8 *sp, i64 slen, i64 i, i64 *start, bool stored) {
     static const char hx[] = "0123456789abcdef";
-    i64 start = i;
-    for (; i < slen;) {
+    u8 c = sp[i];
+    if (c < 0x80) {
+        jbuf_bytes(b, sp + *start, i - *start);
+        u8 *dst = jbuf_reserve(b, 6);
+        dst[0] = '\\';
+        switch (c) {
+        case '\\': case '"': dst[1] = c; b->n += 2; break;
+        case '\b': dst[1] = 'b'; b->n += 2; break;
+        case '\f': dst[1] = 'f'; b->n += 2; break;
+        case '\n': dst[1] = 'n'; b->n += 2; break;
+        case '\r': dst[1] = 'r'; b->n += 2; break;
+        case '\t': dst[1] = 't'; b->n += 2; break;
+        default:
+            dst[1] = 'u', dst[2] = '0', dst[3] = '0', dst[4] = (u8)hx[c >> 4], dst[5] = (u8)hx[c & 15];
+            b->n += 6;
+            break;
+        }
+        return *start = i + 1;
+    }
+    i64 k = rune_width(sp + i, slen - i);
+    if (k == 1) { // not UTF-8: Go 1.27 writes U+FFFD in its place
+        if (stored) failStatus(400, S("a table keeps only text, and this str is not UTF-8: save bytes with `write_file`"));
+        jbuf_bytes(b, sp + *start, i - *start);
+        u8 *dst = jbuf_reserve(b, 3);
+        dst[0] = 0xEF, dst[1] = 0xBF, dst[2] = 0xBD;
+        b->n += 3;
+        return *start = i + 1;
+    }
+    if (k == 3 && c == 0xE2 && sp[i + 1] == 0x80 && (sp[i + 2] == 0xA8 || sp[i + 2] == 0xA9)) { // U+2028, U+2029
+        jbuf_bytes(b, sp + *start, i - *start);
+        jbuf_bytes(b, (const u8 *)(sp[i + 2] == 0xA8 ? "\\u2028" : "\\u2029"), 6);
+        return *start = i + 3;
+    }
+    return i + k;
+}
+
+// encoding/json's string, with SetEscapeHTML(false), from the first character that is not copied as it is; those before `start` are written.
+static __attribute__((noinline)) void jbuf_str_short(Buf *b, const u8 *sp, i64 slen, i64 start, i64 i, bool stored) {
+    while (i < slen) {
         u8 c = sp[i];
-        if (c < 0x80) {
-            if (c >= 0x20 && c != '"' && c != '\\') {
-                i++;
-                continue;
-            }
-            jbuf_bytes(b, sp + start, i - start);
-            u8 *dst = jbuf_reserve(b, 6);
-            dst[0] = '\\';
-            switch (c) {
-            case '\\': case '"': dst[1] = c; b->n += 2; break;
-            case '\b': dst[1] = 'b'; b->n += 2; break;
-            case '\f': dst[1] = 'f'; b->n += 2; break;
-            case '\n': dst[1] = 'n'; b->n += 2; break;
-            case '\r': dst[1] = 'r'; b->n += 2; break;
-            case '\t': dst[1] = 't'; b->n += 2; break;
-            default:
-                dst[1] = 'u', dst[2] = '0', dst[3] = '0', dst[4] = (u8)hx[c >> 4], dst[5] = (u8)hx[c & 15];
-                b->n += 6;
-                break;
-            }
-            start = ++i;
+        if (c < 0x80 && c >= 0x20 && c != '"' && c != '\\') {
+            i++;
             continue;
         }
-        i64 k = rune_width(sp + i, slen - i);
-        if (k == 1) { // not UTF-8: Go 1.27 writes U+FFFD in its place
-            if (stored) failStatus(400, S("a table keeps only text, and this str is not UTF-8: save bytes with `write_file`"));
-            jbuf_bytes(b, sp + start, i - start);
-            u8 *dst = jbuf_reserve(b, 3);
-            dst[0] = 0xEF, dst[1] = 0xBF, dst[2] = 0xBD;
-            b->n += 3;
-            start = ++i;
-            continue;
-        }
-        if (k == 3 && c == 0xE2 && sp[i + 1] == 0x80 && (sp[i + 2] == 0xA8 || sp[i + 2] == 0xA9)) { // U+2028, U+2029
-            jbuf_bytes(b, sp + start, i - start);
-            jbuf_bytes(b, (const u8 *)(sp[i + 2] == 0xA8 ? "\\u2028" : "\\u2029"), 6);
-            i += 3;
-            start = i;
-            continue;
-        }
-        i += k;
+        do i = jbuf_look(b, sp, slen, i, &start, stored);
+        while (i < slen && sp[i] >= 0x80);
     }
     jbuf_bytes(b, sp + start, slen - start);
     jbuf_byte(b, '"');
+}
+
+// The same for what is long enough: 16 bytes at a time are passed that need no look.
+static __attribute__((noinline)) void jbuf_str_long(Buf *b, const u8 *sp, i64 slen, i64 i, bool stored) {
+    i64 start = i;
+    bool asked = false, wide = false; // wide: the rest is UTF-8, so beyond ASCII only U+2028 and U+2029 need a look
+    while (slen - i >= 32) {
+        v16 x = v_load(sp + i), look = v_or(v_ge(v_all(0x1F), x), v_or(v_eq(x, v_all('"')), v_eq(x, v_all('\\'))));
+        v16 far = v_ge(x, v_all(0x80));
+        if (wide) { // E2 80 A8 or A9
+            far = v_and(v_eq(x, v_all(0xE2)), v_eq(v_load(sp + i + 1), v_all(0x80)));
+            far = v_and(far, v_eq(v_and(v_load(sp + i + 2), v_all(0xFE)), v_all(0xA8)));
+        }
+        u64 m = v_mask(v_or(look, far));
+        if (!m) {
+            i += 16;
+            continue;
+        }
+        i64 block = i;
+        for (m &= V_ONES; m; m &= m - 1) { // each place of this block
+            i64 at = block + v_at(m);
+            if (at < i) continue; // in the character before
+            if (sp[at] >= 0x80 && !asked) {
+                asked = true, wide = utf8_all(sp + at, slen - at);
+                if (wide) { // look at the block again, from here
+                    block = (i = at) - 16;
+                    break;
+                }
+            }
+            i = at;
+            do i = jbuf_look(b, sp, slen, i, &start, stored);
+            while (!wide && i < slen && sp[i] >= 0x80);
+        }
+        if (i < block + 16) i = block + 16;
+    }
+    while (wide && i < slen && (sp[i] & 0xC0) == 0x80) i++; // to the end of the character
+    jbuf_str_short(b, sp, slen, start, i, stored);
+}
+
+static inline void jbuf_str_rest(Buf *b, const u8 *sp, i64 slen, i64 i, bool stored) {
+    if (slen - i < 32) jbuf_str_short(b, sp, slen, i, i, stored);
+    else jbuf_str_long(b, sp, slen, i, stored);
 }
 
 // Copies the text to dst up to the first character that JSON writes in another way, or that is not ASCII; gives its place, or n.
@@ -2212,7 +2272,7 @@ static inline void jbuf_str(Buf *b, Str *s, bool stored) {
     i64 i = copy_plain(dst, sp, slen);
     if (__builtin_expect(i < slen, 0)) {
         b->n += 1 + i;
-        jbuf_str_slow(b, sp, slen, i, stored);
+        jbuf_str_rest(b, sp, slen, i, stored);
         return;
     }
     dst[slen] = '"';
@@ -2233,7 +2293,7 @@ static inline void jbuf_key_flat(Buf *b, Str *k, bool comma, bool stored) {
     i64 i = copy_plain(q, sp, slen);
     if (__builtin_expect(i < slen, 0)) {
         b->n = (q + i) - b->p;
-        jbuf_str_slow(b, sp, slen, i, stored);
+        jbuf_str_rest(b, sp, slen, i, stored);
         jbuf_2(b, ':', ' ');
         return;
     }

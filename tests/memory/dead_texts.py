@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """dead_texts.py path/to/zepto: a large text that nobody needs any more does not stay in memory because its address is left in the frame: in
-the array that a print, an f-string or a + of several parts was called with. Each program makes a text of 40 MB
+the array that a print, an f-string or a + of several parts was called with, or in the place of a slice. Each program makes a text of 40 MB
 three times and must do with the memory that one time needs. Only the ordinary build, and not every shape: a register that is not used any
 more can still hold a text."""
 import os, subprocess, sys, tempfile
@@ -9,6 +9,9 @@ CALL = 'fn f() -> int {\n    let s = "q,q,q"\n    for i in range(23) { s += s }\
 SHAPES = {
     "print": LOOP % 'print("s", s)', "print with a slice": LOOP % 'print(f"<{s}>{k}-{s[:3]}")', "print in a function": CALL % 'print("s", s)',
     "f-string": LOOP % 'let t = f"<{s}>{k}"\n        n += len(t)', "+": LOOP % 'let t = s + str(k) + "y"\n        n += len(t)',
+    "slice": LOOP % 'let t = s[1:4]\n        n += len(t)', "longer slice": LOOP % 'let t = s[1:101]\n        n += len(t)',
+    "slice of a slice": LOOP % 'let t = s[16:3000]\n        let u = t[2:90]\n        n += len(t) + len(u)',
+    "slice in a function": CALL % 'print(s[1:101])',
 }
 zepto, bad = os.path.abspath(sys.argv[1]), 0
 with tempfile.TemporaryDirectory() as d:

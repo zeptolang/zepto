@@ -20,6 +20,8 @@ PLANTS = {
     'a list is given back on one way only': [('if x and filled[b][p] and not first[y][p] and', 'if x and filled[b][p] and')],
     'a place holds something before the first list': [('if ends.blank[p] {', 'if false {')],
     'a list on one way is a list on every way': [('if sure[y][p] and not x and', 'if false and not x and')],
+    'a text is emptied while an array has it': [('if esc_has(s, r, o) and not (p in holds[r])', 'if s.pts[r * s.words] & 1 == 0 and esc_has(s, r, o) and not (p in holds[r])')],
+    'a number in the place of a piece is forgotten': [('if s.place[o] != 1 or not (s.slot[o] in slots) { continue }', 'if s.place[o] != 1 or not (s.slot[o] in slots) or s.ins[s.at[o]].sym == "showInt" { continue }')],
     'a map keeps no value': [('map_set -..k', 'map_set -...')],
     'pieces of a text are copies': [(RULE, RULE + ' str_split -. | str_split_ -.. |')],
     'a list that moves into a struct is not kept': [(RULE, RULE + ' list_put -.. |')],

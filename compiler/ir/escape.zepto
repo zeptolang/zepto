@@ -1094,7 +1094,7 @@ fn esc_slots(s: EscFn, alive: [[int]]) {
     s.f.frame_words += used
 }
 
-# Where the lists and maps in the frame are read for the last time: what they hold goes back there. Waiting for the end of the function would
+# Where the lists, maps and pieces of texts in the frame are read for the last time: what they hold goes back there. Waiting for the end of the function would
 # keep alive all that a list holds which was only needed at its beginning.
 struct EscEnds {
     after: {int: [int]} = {}   # the places (numbers in `slots`) that nobody reads after this instruction
@@ -1107,7 +1107,7 @@ fn esc_ends(s: EscFn, slots: [int]) -> EscEnds {
     let holds: [[int]] = [[] for r in range(len(s.pts) // s.words)]  # per register: the places it may point to
     let made: {int: int} = {}
     for o in range(s.np + 1, len(s.at)) {
-        if s.place[o] != 1 or s.kinds[o] < ESC_LIST { continue }
+        if s.place[o] != 1 or not (s.slot[o] in slots) { continue }
         let p = slots.index(s.slot[o])
         made[s.at[o]] = p
         for r in range(len(holds)) {
@@ -1348,7 +1348,7 @@ fn esc_rewrite(s: EscFn, fns: [EscFn], check: bool) {
             out.append(i)
         }
     }
-    let empty = (like: Ins, from: int) => {  # the word of a list or a map that says how much room it has
+    let empty = (like: Ins, from: int) => {  # the word of a list or a map that says how much room it has, or of a text that says where it is
         let i = Ins("store", a=put(like, "frame", true, from, "", []), c=put(like, "const", true, 0, "", []), imm=8, size=8)
         i.line = like.line
         i.file = like.file
@@ -1364,9 +1364,24 @@ fn esc_rewrite(s: EscFn, fns: [EscFn], check: bool) {
             drops.append(if s.kinds[o] == ESC_LIST { "list_drop" } else { "map_drop" })
         }
     }
+    # A text in its place can be a head only: the address of a piece of a text in the heap, and the collector keeps all of that text as long as
+    # the address stands there. So it is emptied where the piece is read for the last time.
+    for o in sites {
+        if s.kinds[o] == ESC_TEXT and s.place[o] == 1 and not (s.ins[s.at[o]].sym in ["showInt", "fmtInt"]) and not (s.slot[o] in lists) {
+            lists.append(s.slot[o])
+            drops.append("")
+        }
+    }
     let ends = if len(lists) > 0 { esc_ends(s, lists) } else { EscEnds() }
     let give_back = (like: Ins, places: [int]) => {
         for p in places {
+            if drops[p] == "" {
+                let o = s.site[k]
+                if o != 0 and s.place[o] == 1 and s.slot[o] == lists[p] { continue }  # it is filled again at once
+                if check { spoil(like, lists[p], ESC_WORDS[ESC_TEXT]) }
+                empty(like, lists[p])
+                continue
+            }
             put(like, "call", false, 0, drops[p], [put(like, "frame", true, lists[p], "", [])])
             if check {
                 spoil(like, lists[p], ESC_WORDS[if drops[p] == "list_drop" { ESC_LIST } else { ESC_MAP }])
@@ -1378,6 +1393,7 @@ fn esc_rewrite(s: EscFn, fns: [EscFn], check: bool) {
         out = []
         if at == 0 {
             for p, w in enumerate(lists) {
+                if drops[p] == "" { continue }
                 if ends.blank[p] { empty(b.ins[0], w) } elif check { spoil(b.ins[0], w, ESC_WORDS[if drops[p] == "list_drop" { ESC_LIST } else { ESC_MAP }]) }
             }
         }

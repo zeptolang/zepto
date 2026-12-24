@@ -6,6 +6,7 @@
 #include "desc.h"
 #include "fetch.h"
 #include "limit.h"
+#include "map.h"
 #include "password.h"
 #include "record.h"
 #include "rt.h"
@@ -82,7 +83,8 @@ i64 (*rt_data_sync)(void);
 bool (*rt_data_lost)(i64 no);
 bool (*rt_data_in_doubt)(void);
 i64 (*rt_data_losses)(void);
-i64 (*rt_tables_changing)(void);
+i64 (*rt_tables_wait)(void);
+void (*rt_tables_go_on)(i64 held);
 
 // --- system calls ---
 
@@ -1610,7 +1612,9 @@ static i64 web_wait(FdWait *w, i64 n, i64 ms) {
     co->until_ns = rt_now() + ms * 1000000LL;
     co->waiting = true;
     co->wake_now = false;
+    i64 held = rt_tables_wait ? rt_tables_wait() : 0;
     coro_yield(co);
+    if (rt_tables_go_on) rt_tables_go_on(held);
     co->waiting = false;
     for (i64 i = 0; i < nu; i++) wait_unreg(&co->slots[i]);
     co->wait_w = 0;
@@ -1754,19 +1758,14 @@ static bool stream_write_chunk(Coro *co, const u8 *p, i64 n) {
     return stream_flush(co);
 }
 
-static void stream_step(Coro *co, const char *what, Str *payload, i64 sleep_ns) {
-    rt_seen = true;
+static void one_step(Coro *co, Str *payload, i64 sleep_ns) {
     if (co->in_call) {
-        if (rt_tables_changing && rt_tables_changing() > 0)
-            failf("`%c` cannot run in the middle of a change to a row: compute the value first", what);
         if (rt_tx_commit) rt_tx_commit();
         co->stream_begun = true;
         if (++co->call_steps > 100) stream_end(co);
         if (payload) buf_str(&co->call_stream, payload);
         return;
     }
-    if (rt_tables_changing && rt_tables_changing() > 0)
-        failf("`%c` cannot run in the middle of a change to a row: compute the value first", what);
     if (data_gone(co)) { // before it stores or sends anything
         if (!co->stream_begun) co->stream_500 = true;
         if (rec_run && rec_on == REC_PLAY) play_step(0); // that it ended here is in the recording
@@ -1828,6 +1827,14 @@ static void stream_step(Coro *co, const char *what, Str *payload, i64 sleep_ns) 
     }
     if (data_gone(co)) stream_end(co);
     if (rec_run) rec_step(co->stream_begun << 1);
+}
+
+static void stream_step(Coro *co, const char *what, Str *payload, i64 sleep_ns) {
+    rt_seen = true;
+    i64 held = rt_tables_wait ? rt_tables_wait() : 0;
+    if (held < 0) failf("`%c` cannot run in the middle of a change to a row: compute the value first", what);
+    one_step(co, payload, sleep_ns);
+    if (rt_tables_go_on) rt_tables_go_on(held);
 }
 
 void send_(Str *data, Str *event) {
@@ -2351,7 +2358,7 @@ static void respond_flags(Conn *c, bool head, bool http10, bool keep10, Answer *
     if (a->kind && a->kind->len) SET(S("Content-Type"), a->kind, false);
     SET(S("X-Content-Type-Options"), S("nosniff"), false);
     if (a->headers) {
-        i64 n = *(i64 *)a->headers;
+        i64 n = map_len(a->headers);
         for (i64 i = 0, j; (j = map_next(a->headers, i, n)) >= 0; i = j + 1) {
             Str *k = (Str *)map_key(a->headers, j), *v = (Str *)map_val(a->headers, j);
             if (eqfold(k, "Set-Cookie")) {
@@ -4483,7 +4490,7 @@ Answer *web_call(Str *method, Str *path, Str *body, Str *kind, Str *token_s, voi
     if (kind && kind->len > 0) call_set_header(q, &hcap, S("Content-Type"), kind);
     if (token_s && token_s->len > 0) call_set_header(q, &hcap, S("Authorization"), rt_cat(S("Bearer "), token_s));
     if (headers) {
-        i64 n = *(i64 *)headers;
+        i64 n = map_len(headers);
         for (i64 i = 0, j; (j = map_next(headers, i, n)) >= 0; i = j + 1)
             call_set_header(q, &hcap, (Str *)map_key(headers, j), (Str *)map_val(headers, j));
     }
@@ -4495,6 +4502,7 @@ Answer *web_call(Str *method, Str *path, Str *body, Str *kind, Str *token_s, voi
         q->body = body ? body : S("");
     }
     q->no_query = !parse_query(q);
+    i64 held = rt_tables_wait ? rt_tables_wait() : 0;
     if (rt_tx_commit) rt_tx_commit();
     rt_last_call = rt_sprintf("%s %s (no answer yet)", method, path);
 
@@ -4528,13 +4536,14 @@ Answer *web_call(Str *method, Str *path, Str *body, Str *kind, Str *token_s, voi
         rt_gc_for(RT_PROGRAM);
         coro_cur = saved_coro;
     }
+    if (rt_tables_go_on) rt_tables_go_on(held);
     if (!a || a->status < 200 || a->status > 599) a = json_error(500, S("internal error"));
     if (!a->kind) a->kind = S("");
     if (!a->body) a->body = S("");
     if (a->status == 204 || a->status == 304 || strEq(q->method, S("HEAD"))) a->body = S("");
     void *sent = map_new(sd, SCAN, SCAN);
     if (a->headers) {
-        i64 n = *(i64 *)a->headers;
+        i64 n = map_len(a->headers);
         for (i64 i = 0, j; (j = map_next(a->headers, i, n)) >= 0; i = j + 1)
             map_set(sent, (u64)canonical((Str *)map_key(a->headers, j)), map_val(a->headers, j));
     }

@@ -93,6 +93,7 @@ fn infer(c: Checker, e: Expr, want: Type?) -> Type {
                 if bound != none { c.check_to(bound, ty_int, "a slice bound") }
             }
             if t.k == KList or t.k == KStr or t.k == KErr {
+                c.borrow(x)
                 t
             } else {
                 c.err(p, "", f"cannot take a slice of {t.str()}")
@@ -399,6 +400,9 @@ fn compare(c: Checker, p: Pos, xs: [Expr], ops: [str]) -> Type {
             } else {
                 c.err(p, "", f"`in` does not work on {b.str()}")
                 continue
+            }
+            if holds_partial(el, set()) {
+                c.err(p, "", f"values of type {el.str()} cannot be compared")
             }
             if len(xs) == 2 {
                 c.conv(xs[i], a, el, "the left side of `in`")

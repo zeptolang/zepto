@@ -547,7 +547,7 @@ fn tmethod(g: NG, n: TNode, a: [NVal], name: str) -> NVal {
     } elif rt.k == KMap {
         let kt = prune(rt.args[0])
         let vt = prune(rt.args[1])
-        if m == "len" { return NVal(g.load(recv.r, 0, ty_int).r, ty_int) }
+        if m == "len" { return NVal(g.map_len(recv.r), ty_int) }
         if m == "get" { return map_get(g, recv, args[0], false) }
         if m == "getOr" or m == "setdefault" or m == "popOr" {
             return g.unword(g.rt("map_" + m, ty_int, [recv.r, g.word(args[0]), g.word(args[1])]), vt)
@@ -568,7 +568,7 @@ fn tmethod(g: NG, n: TNode, a: [NVal], name: str) -> NVal {
         }
     } elif rt.k == KSet {
         let et = prune(rt.args[0])
-        if m == "len" { return NVal(g.load(recv.r, 0, ty_int).r, ty_int) }
+        if m == "len" { return NVal(g.map_len(recv.r), ty_int) }
         if m == "add" or m == "remove" or m == "discard" {
             g.rt("set_" + m, none, [recv.r, g.word(args[0])])
             return void

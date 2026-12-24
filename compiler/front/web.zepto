@@ -211,7 +211,11 @@ fn route(c: Checker, r: RouteDecl) {
             }
         } elif id == "body" and c.lookup("body") == none {
             q.def = none
-            readable(c, q, t)
+            if t.k == KPartial {
+                c.err(q.pos, f"write `body: {t.str()}` for the whole body", "one field of the body cannot be `partial`")
+            } else {
+                readable(c, q, t)
+            }
         } elif fs != none and fs.decl != none {
             let f = fs.decl!
             q.call_fn = f

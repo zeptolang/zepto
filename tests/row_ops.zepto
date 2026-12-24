@@ -1,0 +1,65 @@
+# x op= y on a copy of a part of a row is right if the copy is given back or used: see errors/row_lost_ops.zepto.
+table R { xs: [int], ss: {int} = set() }
+struct S { xs: [int] = [], ss: {int} = set() }
+
+fn plus(xs: [int]) -> [int] {
+    xs += [3]
+    return xs
+}
+
+fn times(xs: [int]) -> [int] {
+    xs *= 2
+    return xs
+}
+
+fn with(s: {int}) -> {int} {
+    s |= {3}
+    return s
+}
+
+fn without(s: {int}) -> {int} {
+    s -= {1}
+    return s
+}
+
+fn common(s: {int}) -> {int} {
+    s &= {2, 3}
+    return s
+}
+
+fn either(s: {int}) -> {int} {
+    s ^= {2, 5}
+    return s
+}
+
+fn longer(xs: [int]) {
+    xs *= 2
+}
+
+fn fewer(s: {int}) {
+    s -= {1}
+}
+
+fn main() {
+    let r = R.add(xs=[1], ss={1, 2})
+    r.xs = plus(r.xs)
+    r.xs = times(r.xs)
+    r.ss = with(r.ss)
+    r.ss = without(r.ss)
+    r.ss = common(r.ss)
+    r.ss = either(r.ss)
+    print(r)
+    let xs = r.xs  # a copy that is used afterwards
+    xs *= 2
+    let ss = r.ss
+    ss ^= {7}
+    print(xs, ss, r)
+    r.xs *= 2
+    r.ss &= {3}
+    print(r)
+    let s = S([1], {1, 2})
+    longer(s.xs)
+    fewer(s.ss)
+    print(s)
+    print(times(r.xs), len(without(r.ss)), r)
+}

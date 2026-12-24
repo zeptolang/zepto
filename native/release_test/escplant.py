@@ -25,6 +25,7 @@ PLANTS = {
     'a map keeps no value': [('map_set -..k', 'map_set -...')],
     'pieces of a text are copies': [(RULE, RULE + ' str_split -. | str_split_ -.. |')],
     'a list that moves into a struct is not kept': [(RULE, RULE + ' list_put -.. |')],
+    'an empty map is marked as an empty list': [('imm=if list { 8 } else { 24 }', 'imm=8')],
     'str_upper never gives its argument': [('str_upper ->', 'str_upper -.')],
     'a field or an element keeps nothing': [('if not only { leak(', 'if false { leak(')],
     'a global keeps nothing': [('leak(k, -1, i.a, if esc_array(s, i.a) { ESC_INSIDE } else { ESC_KEPT }, q)', 'continue')],

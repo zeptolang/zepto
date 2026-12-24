@@ -1,0 +1,13 @@
+caught stop
+not held: put 2 [1, 8]
+caught stop
+held: put 2
+[1, 7]
+caught stop
+held: another change 1 [1, 5]
+[1, 5]
+caught stop
+[1, 7]
+caught stop
+index 1
+[1]

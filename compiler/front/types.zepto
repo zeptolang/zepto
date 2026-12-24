@@ -205,7 +205,24 @@ fn ordered(x: Type) -> bool {
 fn comparable(x: Type) -> bool {
     let t = prune(x)
     if t.k == KFn or t.k == KVoid { return false }
-    return all([comparable(a) for a in t.args])
+    return all([comparable(a) for a in t.args]) and (t.k == KStruct or not holds_partial(t, set()))
+}
+
+fn printable(x: Type) -> bool {
+    let t = prune(x)
+    return t.k != KVoid and t.k != KFn and not holds_partial(t, set())
+}
+
+# holds_partial: a `partial T` is somewhere in the values of a type. It is read and applied, never printed or compared.
+fn holds_partial(x: Type, seen: {str}) -> bool {
+    let t = prune(x)
+    if t.k == KPartial or any([holds_partial(a, seen) for a in t.args]) { return true }
+    if t.k != KStruct and t.k != KEnum or t.str() in seen { return false }
+    seen.add(t.str())
+    if t.k == KEnum {
+        return any([holds_partial(f.t!, seen) for v in t.edecl!.variants for f in v.fields if f.t != none])
+    }
+    return any([holds_partial(f.t!, seen) for f in t.sdecl!.fields if f.t != none])
 }
 
 fn mutable_ref(t: Type) -> bool {

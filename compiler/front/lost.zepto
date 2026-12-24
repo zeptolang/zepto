@@ -612,7 +612,7 @@ struct LostWalk {
             }
             if h == none {
                 self.expr(t)
-            } elif plain and (op != "+" and op != "|" or not clonable(self.f.ty(t))) {
+            } elif plain and (self.f.ty(t) == none or not alters(prune(self.f.ty(t)!), op)) {
                 h.escapes = true  # the name gets another value
             } else {
                 self.indexes(t)

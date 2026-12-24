@@ -95,6 +95,7 @@ positive() { number "$@"; [ "$2" -gt 0 ] 2> /dev/null || bad "\`$1\` needs a num
 
 # program FILE ARGS: runs it, passes on the signals that end it, and ends with its status.
 program() {
+    { true 3<&0; } 2> /dev/null || exec < /dev/null # a caller may have closed it
     exec 3<&0 # a program started with & reads nothing unless it is told to
     "$@" <&3 3<&- &
     pid=$!

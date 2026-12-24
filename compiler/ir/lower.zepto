@@ -162,7 +162,7 @@ fn uses_builtin(g: NG, name: str) -> bool {
         w.expr(d.x)
         w.block(d.body)
     }
-    for d in field_defaults(g) {
+    for d in field_defaults(g.c) {
         w.expr(d)
     }
     return found

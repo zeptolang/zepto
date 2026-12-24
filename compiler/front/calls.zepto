@@ -354,6 +354,16 @@ fn methods_of(t: Type) -> [FnDecl] {
     return []
 }
 
+# shown_by gives the method `str` with which print(e), str(e) and f"{e}" show e, if its type has one. A list of such values is shown without it.
+fn shown_by(c: Checker, e: Expr) -> FnDecl? {
+    let t = c.types_at.get(expr_key(e))
+    if t == none { return none }
+    for m in methods_of(t) {
+        if m.name == "str" and m.has_self and len(m.params) == 0 { return m }
+    }
+    return none
+}
+
 fn user_method(c: Checker, e: CallX, m: FnDecl, recv: Expr?) -> Type {
     call_info(c, e).method = m
     bind_args(c, e, m.params, f"`{m.name}`")
@@ -454,7 +464,7 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
         for x in a {
             let t = c.check(x, none)
             c.may_be_void(x, t)
-            if t.k == KVoid or t.k == KFn {
+            if not printable(t) {
                 c.err(x.pos(), "", "this expression has no printable value")
             }
         }
@@ -789,7 +799,7 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
         if count(c, e, name, 1, 1, []) {
             let t = c.check(a[0], none)
             c.may_be_void(a[0], t)
-            if t.k == KVoid or t.k == KFn {
+            if not printable(t) {
                 c.err(e.pos, "", "this expression has no printable value")
             }
         }
@@ -1028,7 +1038,7 @@ fn list_method(c: Checker, e: CallX, t: Type, name: str) -> Type? {
         return el
     } elif name == "remove" or name == "index" or name == "count" {
         c.check_to(a[0], bare(el), "the argument")
-        if not comparable(el) { c.err(e.pos, "", f"values of type {el.str()} cannot be compared") }
+        if not comparable(el) or holds_partial(el, set()) { c.err(e.pos, "", f"values of type {el.str()} cannot be compared") }
         if name != "remove" { return ty_int }
     } elif name == "sort" {
         sort_args(c, e, el)
@@ -1112,7 +1122,7 @@ fn fstr(c: Checker, parts: [FmtPart]) -> [Type] {
         let t = c.check(x, none)
         types.append(t)
         c.may_be_void(x, t)
-        if t.k == KVoid or t.k == KFn {
+        if not printable(t) {
             c.err(x.pos(), "", "this expression has no printable value")
             continue
         }

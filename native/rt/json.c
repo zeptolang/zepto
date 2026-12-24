@@ -3,6 +3,7 @@
 // No type has a function of its own: the conversion and the writer walk its description (Desc).
 #include "desc.h"
 #include "json.h"
+#include "map.h"
 #include "rt.h"
 #include "strings.h"
 
@@ -2377,7 +2378,7 @@ static void wvalue_flat(Buf *b, Desc *d, u64 v, i64 level, bool stored) {
     case K_SET:
     case K_MAP: {
         void *m = (void *)v;
-        i64 n = *(i64 *)m;
+        i64 n = map_len(m);
         if (stored && level + 1 >= DEPTH - 1) failf("a value nested more than %d deep cannot be stored", (i64)DEPTH - 10);
         bool is_set = d->kind == K_SET;
         jbuf_byte(b, is_set ? '[' : '{');
@@ -2533,7 +2534,7 @@ static void wvalue_indent(Writer *w, Desc *d, u64 v) {
     case K_SET:
     case K_MAP: {
         void *m = (void *)v;
-        i64 n = *(i64 *)m;
+        i64 n = map_len(m);
         wopen(w, d->kind == K_SET ? '[' : '{');
         for (i64 i = 0, j; (j = map_next(m, i, n)) >= 0; i = j + 1) {
             u64 k = map_key(m, j);

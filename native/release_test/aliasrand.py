@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""Random programs in which lists have several names: in variables, in fields of structs, in lists, in function values. A
-list may lie inside a struct (compiler/ir/embed.zepto) only if no program can notice it: a change through one name is seen
-through every other. The model here keeps the lists as Python objects and knows what must be printed.
+"""Random programs in which lists, maps and sets have several names: in variables, in fields of structs, in lists, in function values. A
+list or a map may lie inside a struct (compiler/ir/embed.zepto) only if no program can notice it: a change through one name is seen
+through every other. The model here keeps them as Python objects and knows what must be printed.
 usage: aliasrand.py ZC RTDIR [SEED] [PROGRAMS] [all]     ZC a compiler for this Mac, RTDIR its native/rt; all: --release too
-Prints how many lists were put into structs, so that a run that tests nothing is seen."""
+Prints how many of them were put into structs, so that a run that tests nothing is seen."""
 import random, randrun
+
+
+KEYED = ['{int: int}', '{int: int}', '{str: str}', '{(int, str): bool}', '{int}', '{str}']
 
 
 class Gen:
@@ -15,9 +18,9 @@ class Gen:
         self.out, self.expect, self.n = [], [], 0
         # what this program does at all: the fewer kinds of trouble, the more lists lie inside structs
         self.kinds = [k for k in ('assign', 'copy', 'alias_arg', 'keep', 'lambda', 'json', 'swap') if r.random() < 0.18]
-        self.structs = []
+        self.structs = []; maps = r.choice([0, .4, .4, .8])
         for i in range(r.randint(1, 3)):
-            fields = [(f'f{j}', r.choice(['[int]', '[int]', '[str]', 'int', 'str', '[bool]'] + ([f'[S{i - 1}]', f'S{i - 1}'] if i else []))) for j in range(r.randint(1, 5))]
+            fields = [(f'f{j}', r.choice(KEYED) if r.random() < maps else r.choice(['[int]', '[int]', '[str]', 'int', 'str', '[bool]'] + ([f'[S{i - 1}]', f'S{i - 1}'] if i else []))) for j in range(r.randint(1, 5))]
             self.structs.append((f'S{i}', fields))
         self.vars = [{}]  # scopes: name -> (type, value)
 
@@ -40,6 +43,13 @@ class Gen:
         r = self.r
         if t in ('int', 'str', 'bool'):
             return self.scalar(t)
+        if t[0] == '{':
+            old = self.pick(t); k = r.random()
+            if k < .25: return ('{}' if ': ' in t else 'set()'), {}
+            if old and k < .4: return f'{old[0]}.copy()', dict(old[1])
+            if old and k < .45: return (f'{{k: x for k, x in {old[0]}.items()}}' if ': ' in t else f'{{k for k in {old[0]}}}'), dict(old[1])
+            xs = [self.entry(t) for _ in range(r.choice([1, 1, 2, 3, 5]))]; xs = list({repr(x[1]): x for x in xs}.values())
+            return '{' + ', '.join(x[0] for x in xs) + '}', {x[1]: x[2] for x in xs}
         if t[0] == '[':
             e = t[1:-1]
             k = r.random()
@@ -64,12 +74,21 @@ class Gen:
         if old and r.random() < 0.4: return old[0], old[1]
         return self.make(t, depth + 1)
 
+    def entry(self, t, n=None):
+        """key and value of a map, or an element of a set: the text and both objects; n: the number in it"""
+        k, _, v = t[1:-1].rpartition(': '); r = self.r
+        if not k: k, v = v, ''
+        i = r.choice([r.randint(0, 9), r.randint(0, 99)]) if n is None else n
+        key = {'int': (str(i), i), 'str': (f'"k{i}"', f'k{i}'), '(int, str)': (f'({i}, "a{i % 3}")', (i, f'a{i % 3}'))}[k]
+        if not v: return key[0], key[1], None
+        x = self.scalar(v); return f'{key[0]}: {x[0]}', key[1], x[1]
+
     def make(self, t, depth=0):
         fields = dict(self.structs)[t]
         o, args = Obj(t), []
         named = self.r.random() < 0.3
         for f, u in fields:
-            old = self.pick(u) if u[0] == '[' and 'alias_arg' in self.kinds and self.r.random() < 0.4 else None
+            old = self.pick(u) if u[0] in '[{' and 'alias_arg' in self.kinds and self.r.random() < 0.4 else None
             x = (old[0], old[1]) if old else self.value(u, depth)
             args.append((f, x[0])); setattr(o, f, x[1])
         return f'{t}(' + ', '.join(f'{f}={x}' if named else x for f, x in args) + ')', o
@@ -95,11 +114,14 @@ class Gen:
         if t == 'str': return repr(x)
         if t == 'bool': return str(x).lower()
         if t[0] == '[': return '[' + ', '.join(self.show(y, t[1:-1]) for y in x) + ']'
+        if t[0] == '{':
+            if ': ' not in t: return '{' + ', '.join(map(repr, x)) + '}' if x else 'set()'
+            return '{' + ', '.join(f'{k!r}: {self.show(y, t[1:-1].rpartition(": ")[2])}' for k, y in x.items()) + '}'
         return t + '(' + ', '.join(f'{f}={self.show(getattr(x, f), u)}' for f, u in dict(self.structs)[t]) + ')'
 
     def statement(self, depth):
         r = self.r
-        lists = sorted({u for _, fs in self.structs for _, u in fs if u[0] == '['}) or ['[int]']
+        lists = sorted({u for _, fs in self.structs for _, u in fs if u[0] in '[{'}) or ['[int]']
         k = r.random()
         if k < 0.2:
             t = r.choice(self.structs)[0]; n = self.name(); x = self.make(t); self.emit(f'let {n} = {x[0]}', depth); self.vars[-1][n] = (t, x[1])
@@ -112,6 +134,7 @@ class Gen:
             t = r.choice(lists); p = self.paths(t)
             if not p: return
             a, v, _ = r.choice(p); e = t[1:-1]; c = r.random()
+            if t[0] == '{': self.keyed(t, a, v, c, depth); return
             if c < 0.45 or not v: x = self.value(e, 1); self.emit(f'{a}.append({x[0]})', depth); v.append(x[1])
             elif c < 0.55: i = r.randrange(len(v)); x = self.value(e, 1); self.emit(f'{a}[{i}] = {x[0]}', depth); v[i] = x[1]
             elif c < 0.62: self.emit(f'{a}.pop()', depth); v.pop()
@@ -143,6 +166,21 @@ class Gen:
                 if fs: f = r.choice(fs); self.emit(f'grow{t}_{f}({p[0]}, {self.n})', depth); getattr(p[1], f).append(self.n)
         else: self.show_all(depth)
 
+    def keyed(self, t, a, v, c, depth):
+        """a change of the map or set v, whose text is a"""
+        r = self.r; is_map = ': ' in t; put = lambda x: f'{a}[{x[3]}] = {x[4]}' if is_map else f'{a}.add({x[0]})'
+        def new(n=None): x = self.entry(t, n); return x + tuple(x[0].rsplit(': ', 1)) if is_map else x
+        if c < .45: x = new(); self.emit(put(x), depth); v[x[1]] = x[2]
+        elif c < .6: x = new(); self.emit(f'{a}.pop({x[3]}, {x[4]})' if is_map else f'{a}.discard({x[0]})', depth); v.pop(x[1], None)
+        elif c < .7:
+            for k in list(v)[:r.randint(1, 3)]: self.emit(f'{a}.{"pop" if is_map else "remove"}({self.text(k)})', depth); del v[k]
+        elif c < .76: self.emit(f'{a}.clear()', depth); v.clear()
+        elif c < .84: x = self.value(t, 1); self.emit(f'{a}.update({x[0]})', depth) if x[1] else None; v.update(x[1])
+        else:
+            for i in r.sample(range(60), r.choice([3, 8, 9, 17, 34])): x = new(i); self.emit(put(x), depth); v[x[1]] = x[2]
+
+    def text(self, k): return f'({k[0]}, "{k[1]}")' if isinstance(k, tuple) else f'"{k}"' if isinstance(k, str) else str(k)
+
     def show_all(self, depth):
         for s in self.vars:
             for n, (t, v) in s.items():
@@ -164,4 +202,4 @@ class Obj:
     def __init__(self, t): self.t = t
 
 
-randrun.main(lambda seed: Gen(seed).program(), r'call void @"list_put', 'lists inside structs')
+randrun.main(lambda seed: Gen(seed).program(), r'call (?:void|ptr) @"?(?:list_put|map_put|map_empty_in)', 'lists, maps or sets inside structs')

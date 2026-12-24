@@ -90,7 +90,7 @@ env_	ptr	ptr	nounwind
 env_add	void	ptr,ptr,ptr	nounwind
 env_def	ptr	ptr,ptr	nounwind
 eqMap	i64	ptr,ptr,ptr	nounwind
-eqSet	i64	ptr,ptr	nounwind
+eqSet	i64	ptr,ptr	nofree nounwind memory(read)
 escapeHTML	ptr	ptr	nounwind
 exit_	void	i64	noreturn nounwind
 fail	void	ptr	noreturn nounwind
@@ -133,7 +133,6 @@ heapify	void	ptr,ptr	nounwind
 heappop	i64	ptr,ptr	nounwind
 heappush	void	ptr,i64,ptr	nounwind
 hex	ptr	i64	nounwind
-how_of_tuple	i32	ptr	nofree norecurse nosync nounwind willreturn memory(read, inaccessiblemem: none)
 iDivMod	ptr	i64,i64	nounwind
 iGCD	i64	i64,i64	nounwind
 iLCM	i64	i64,i64	nounwind
@@ -238,29 +237,37 @@ make_seed	void		nounwind
 mapItems	ptr	ptr	nounwind
 map_at	i64	ptr,i64	nounwind
 map_at_fail	void	ptr,i64	noreturn nounwind
+map_bits	i64	ptr,i64,i64	nofree norecurse nosync nounwind willreturn memory(read, inaccessiblemem: none)
 map_clear	void	ptr	nounwind
 map_copy	ptr	ptr	nounwind
 map_drop	void	ptr	nounwind
 map_drop_full	void	ptr	nounwind
-map_find	ptr	ptr,i64	nounwind
-map_find_other	ptr	ptr,i64	nounwind
-map_find_str	ptr	ptr,i64	nounwind
-map_find_word	ptr	ptr,i64	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
-map_getOr	i64	ptr,i64,i64	nounwind
-map_has	i64	ptr,i64	nounwind
+map_empty	ptr	ptr,i64	nounwind
+map_empty_at	ptr	ptr,ptr,i64	nofree norecurse nosync nounwind willreturn memory(argmem: write)
+map_empty_in	void	ptr,ptr,i64	nofree norecurse nosync nounwind willreturn memory(argmem: write)
+map_find	ptr	ptr,i64	nofree nounwind memory(read)
+map_find_other	ptr	ptr,i64	nofree nounwind willreturn memory(read)
+map_find_pair	ptr	ptr,i64	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
+map_find_str	ptr	ptr,i64	nofree nounwind willreturn memory(read)
+map_find_word	ptr	ptr,i64	nofree nounwind memory(read, inaccessiblemem: none)
+map_getOr	i64	ptr,i64,i64	nofree nounwind memory(read)
+map_has	i64	ptr,i64	nofree nounwind memory(read)
+map_is_gone	i1	ptr,i64	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 map_key	i64	ptr,i64	nofree norecurse nosync nounwind willreturn memory(read, inaccessiblemem: none)
 map_keys	ptr	ptr	nounwind
 map_new	ptr	ptr,i64,i64	nounwind
-map_new_at	ptr	ptr,ptr,i64,i64	nounwind
-map_new_rare	ptr	ptr,ptr,i64,i64	nounwind
 map_next	i64	ptr,i64,i64	nounwind
 map_next_live	i64	ptr,i64	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 map_pack	void	ptr,ptr	nounwind
 map_packed	i64	ptr	nofree norecurse nosync nounwind memory(argmem: read)
 map_pop	i64	ptr,i64	nounwind
 map_popOr	i64	ptr,i64,i64	nounwind
+map_put	void	ptr,ptr	nounwind
+map_put_full	void	ptr,ptr	nounwind
+map_room	void	ptr,i64	nounwind
 map_set	void	ptr,i64,i64	nounwind
 map_set_other	void	ptr,i64,i64	nounwind
+map_set_pair	void	ptr,i64,i64	nounwind
 map_set_str	void	ptr,i64,i64	nounwind
 map_set_word	void	ptr,i64,i64	nounwind
 map_setdefault	i64	ptr,i64,i64	nounwind
@@ -454,6 +461,7 @@ rt_gc_stack_add	void	ptr	nofree norecurse nosync nounwind willreturn memory(read
 rt_gc_stack_del	void	ptr	nofree norecurse nosync nounwind willreturn memory(readwrite, inaccessiblemem: none)
 rt_gc_stats	void		nounwind
 rt_gc_try	void		nounwind
+rt_gives	i64	i64	nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)
 rt_globals_zero	void		nofree norecurse nosync nounwind memory(readwrite, argmem: write, inaccessiblemem: none)
 rt_go_quote	ptr	ptr	nounwind
 rt_hash	i64	ptr,i64	nounwind
@@ -526,11 +534,11 @@ set_cookie_	void	ptr,ptr,ptr,ptr	nounwind
 set_copy	ptr	ptr	nounwind
 set_difference	ptr	ptr,ptr	nounwind
 set_discard	void	ptr,i64	nounwind
-set_find_str	ptr	ptr,i64	nounwind
-set_find_word	ptr	ptr,i64	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
+set_find_str	ptr	ptr,i64	nofree nounwind willreturn memory(read)
+set_find_word	ptr	ptr,i64	nofree nounwind memory(read, inaccessiblemem: none)
 set_intersection	ptr	ptr,ptr	nounwind
-set_issubset	i64	ptr,ptr	nounwind
-set_issuperset	i64	ptr,ptr	nounwind
+set_issubset	i64	ptr,ptr	nofree nounwind memory(read)
+set_issuperset	i64	ptr,ptr	nofree nounwind memory(read)
 set_pop	i64	ptr	nounwind
 set_remove	void	ptr,i64	nounwind
 set_symmetric	ptr	ptr,ptr	nounwind
@@ -672,6 +680,7 @@ table_add	ptr	ptr,ptr	nounwind
 table_after	void	ptr,ptr	nounwind
 table_all	ptr	ptr,i64,ptr	nounwind
 table_before	void	ptr,ptr	nounwind
+table_before_held	i64	ptr,ptr	nounwind
 table_broken	i1	ptr,ptr,ptr,ptr	nounwind
 table_collisions	i64	ptr,ptr,i1	nounwind
 table_count	i64	ptr,i64,ptr	nounwind
@@ -682,7 +691,9 @@ table_drop	void	ptr,i64	nounwind
 table_find	ptr	ptr,i64,ptr	nounwind
 table_get	ptr	ptr,i64	nounwind
 table_give_up	void	i64	nounwind
+table_hold	void	ptr,ptr	nounwind
 table_last	i64	ptr	nofree norecurse nosync nounwind willreturn memory(read, inaccessiblemem: none)
+table_let_go	void	ptr,ptr	nounwind
 table_list	ptr	ptr	nounwind
 table_load	void	ptr,ptr	nounwind
 table_may_double	void	ptr,i64,i1	nofree nosync nounwind memory(readwrite, inaccessiblemem: none)
@@ -693,10 +704,13 @@ table_set_last	void	ptr,i64	nofree norecurse nosync nounwind willreturn memory(r
 table_size	i64	ptr	nofree norecurse nosync nounwind willreturn memory(read, inaccessiblemem: none)
 tables_changing	i64		nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)
 tables_empty	void		nounwind
+tables_go_on	void	i64	nofree norecurse nosync nounwind willreturn memory(write, argmem: none, inaccessiblemem: none)
 tables_init	void	ptr	nounwind
 tables_opened	void		nofree norecurse nosync nounwind willreturn memory(write, argmem: none, inaccessiblemem: none)
 tables_reset	void		nounwind
+tables_serving	void	i1	nofree norecurse nosync nounwind willreturn memory(write, argmem: none, inaccessiblemem: none)
 tables_start	void		nounwind
+tables_wait	i64		nounwind
 text_own	ptr	ptr	nounwind
 text_ret	ptr	ptr,ptr,i64,ptr	nounwind
 tls_wire	void	ptr	nounwind

@@ -17,9 +17,11 @@ READ = {
     **{f'{n} 2': 'the descriptor of the elements' for n in ('listCount', 'listFind', 'listHas', 'listIndex', 'listRemove')},
     **{f'{n} 1': 'a key that is looked up; add_set of map.c copies a new one' for n in ('map_at', 'map_find', 'map_getOr', 'map_has', 'map_pop', 'map_popOr', 'map_setdefault', 'map_set', 'set_add', 'set_discard', 'set_remove')},
     **{f'{n} 1': 'an element that is only compared' for n in ('listCount', 'listFind', 'listHas', 'listIndex', 'listRemove')},
-    **{f'{n} 0': 'its own address is only compared with that of its data: in_place, in_frame' for n in ('list_clear', 'list_extend', 'list_insert', 'list_more', 'list_popFront', 'map_clear')},
+    **{f'{n} 0': 'its own address is only compared with that of its data: in_place, in_frame' for n in
+       ('list_clear', 'list_extend', 'list_insert', 'list_more', 'list_popFront', 'map_clear', 'map_copy', 'map_keys', 'map_pop', 'map_popOr', 'map_values', 'set_copy', 'set_discard', 'set_pop', 'set_remove', 'set_union')},
+    'map_empty 1': 'the bits for the head', 'map_put 1': 'its words are copied; entries that lie in the frame are copied into the heap first (map_put_full)',
     **{x: 'a number, only used to compute sizes' for x in ('list_for 0', 'list_for 3', 'list_for_at 1', 'list_more 1', 'list_more 2')},
-    **{x: 'a descriptor: it lies in the data of the program, never in a frame' for x in ('best 2', 'eqMap 2', 'heapify 1', 'heappop 1', 'heappush 2', 'map_new 0', 'map_new_at 0', 'rt_show 0', 'setFrom 1', 'sortByKeys 2',
+    **{x: 'a descriptor: it lies in the data of the program, never in a frame' for x in ('best 2', 'eqMap 2', 'heapify 1', 'heappop 1', 'heappush 2', 'map_empty 0', 'map_empty_at 0', 'rt_show 0', 'setFrom 1', 'sortByKeys 2',
                                                                                               'sortList 1', 'sorted 1', )},
     **{f'{n} {i}': 'the list or map itself: only its own words change, nothing keeps it or its data' for n, k in (('heappush', 1), ('list_push', 1), ('map_set', 1), ('map_setdefault', 1), ('map_update', 1), ('set_add', 1),
                                                                                                                   ('set_update', 1), ('sortByKeys', 2), ('sortList', 1)) for i in range(k)},

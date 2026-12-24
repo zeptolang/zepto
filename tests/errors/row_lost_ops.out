@@ -1,0 +1,48 @@
+row_lost_ops.zepto:30:9: error: `t1` changes its `xs`, but it gets a copy: a part of a row is changed through the row
+        t1(r.xs)
+            ^
+    help: take it out, change it and put it back: `let x = row.part`, `t1(x)`, `row.part = x`
+row_lost_ops.zepto:31:9: error: `t2` changes its `xs`, but it gets a copy: a part of a row is changed through the row
+        t2(r.xs)
+            ^
+    help: take it out, change it and put it back: `let x = row.part`, `t2(x)`, `row.part = x`
+row_lost_ops.zepto:32:9: error: `s1` changes its `s`, but it gets a copy: a part of a row is changed through the row
+        s1(r.ss)
+            ^
+    help: take it out, change it and put it back: `let x = row.part`, `s1(x)`, `row.part = x`
+row_lost_ops.zepto:33:9: error: `s2` changes its `s`, but it gets a copy: a part of a row is changed through the row
+        s2(r.ss)
+            ^
+    help: take it out, change it and put it back: `let x = row.part`, `s2(x)`, `row.part = x`
+row_lost_ops.zepto:34:9: error: `s3` changes its `s`, but it gets a copy: a part of a row is changed through the row
+        s3(r.ss)
+            ^
+    help: take it out, change it and put it back: `let x = row.part`, `s3(x)`, `row.part = x`
+row_lost_ops.zepto:35:9: error: `s4` changes its `s`, but it gets a copy: a part of a row is changed through the row
+        s4(r.ss)
+            ^
+    help: take it out, change it and put it back: `let x = row.part`, `s4(x)`, `row.part = x`
+row_lost_ops.zepto:37:5: error: `a` is a copy of a part of a row, so this change is lost
+        a *= 2
+        ^
+    help: change the part through the row, as in `row.parts[i].qty += 1` or `row.tags.append(x)`, or put the changed copy back: `row.part = a`
+row_lost_ops.zepto:39:5: error: `b` is a copy of a part of a row, so this change is lost
+        b += [2]
+        ^
+    help: change the part through the row, as in `row.parts[i].qty += 1` or `row.tags.append(x)`, or put the changed copy back: `row.part = b`
+row_lost_ops.zepto:41:5: error: `c` is a copy of a part of a row, so this change is lost
+        c -= {1}
+        ^
+    help: change the part through the row, as in `row.parts[i].qty += 1` or `row.tags.append(x)`, or put the changed copy back: `row.part = c`
+row_lost_ops.zepto:43:5: error: `d` is a copy of a part of a row, so this change is lost
+        d |= {1}
+        ^
+    help: change the part through the row, as in `row.parts[i].qty += 1` or `row.tags.append(x)`, or put the changed copy back: `row.part = d`
+row_lost_ops.zepto:46:9: error: `e` is a copy of a part of a row, so this change is lost
+            e ^= {1}
+            ^
+    help: change the part through the row, as in `row.parts[i].qty += 1` or `row.tags.append(x)`, or put the changed copy back: `row.part = e`
+row_lost_ops.zepto:50:9: error: `e` is a copy of a part of a row, so this change is lost
+            e |= {1}
+            ^
+    help: change the part through the row, as in `row.parts[i].qty += 1` or `row.tags.append(x)`, or put the changed copy back: `row.part = e`

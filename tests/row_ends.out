@@ -1,0 +1,27 @@
+lambda, want 1: 1
+fn, want 1: 1
+lambda in if, want 1: 1
+list, want 1: 1
+map, want 1: a 1
+enumerate, want 1: 0 1
+enum, want 1: 1
+another name, want 1: 1
+part of it, want 1: [1]
+inner list, want one line: 1
+inner part, want one line: 1
+lambda in a list, want 1: 1
+   S
+   S
+   S
+str, want 1 2 3: [1, 2, 3]
+return f(), want 1: 1
+no break, want [1, 2]: [1, 2]
+two targets, want [0, 7, 0]: [0, 7, 0]
+Shown 4 Shown 2 Shown 3
+['Shown 2'] Shown 2 Shown 2 Shown 2
+Shown 4 Shown 2 Shown 3
+['Shown 2'] Shown 2 Shown 2 Shown 2
+want 1 0 1: 1 0 1
+a method changes the row, so the rule holds: one.n must be from 0 to 2
+want 1: 1
+want []: []

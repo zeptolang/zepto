@@ -44,7 +44,7 @@ typedef struct Kids {
     Desc *d;
     u64 *at;
     i64 i, n;
-    u64 *dead;
+    Map *holes; // a map with removed entries
 } Kids;
 
 static Desc *plain(Desc *d) { // an option of these is a pointer to them, or 0
@@ -63,8 +63,8 @@ static Kids kids_of(Desc *d, u64 v) {
         if (value_changes(d->args[0])) k.at = ((List *)v)->data, k.n = ((List *)v)->len;
         break;
     case K_MAP: { // keys cannot be changed
-        MapHead *m = (MapHead *)v;
-        if (m->n && value_changes(d->args[1])) k.at = m->es, k.n = m->n, k.dead = m->dead;
+        Map *m = (Map *)v;
+        if (m->count && value_changes(d->args[1])) k.at = map_entries(m), k.n = map_places(m), k.holes = m->gone ? m : 0;
         break;
     }
     case K_STRUCT: case K_TUPLE:
@@ -87,7 +87,7 @@ static u64 *next_kid(Kids *k, Desc **d) {
         Desc *x;
         switch (k->d->kind) {
         case K_MAP:
-            if (k->dead && k->dead[i >> 6] >> (i & 63) & 1) continue;
+            if (k->holes && map_is_gone(k->holes, i)) continue;
             slot = k->at + 2 * i + 1, x = k->d->args[1];
             break;
         case K_STRUCT: x = k->d->args[2 + 2 * i]; break;
@@ -104,7 +104,7 @@ static u64 *next_kid(Kids *k, Desc **d) {
 
 // --- all of a row ---
 
-static i64 places(Desc *d, u64 p) { return d->kind == K_LIST ? ((List *)p)->len : d->kind == K_MAP || d->kind == K_SET ? ((MapHead *)p)->n : 0; }
+static i64 places(Desc *d, u64 p) { return d->kind == K_LIST ? ((List *)p)->len : d->kind == K_MAP || d->kind == K_SET ? map_places((Map *)p) : 0; }
 
 static bool note(Desc *d, u64 p, i64 up, i64 col, i64 no) {
     if (found.n == found.cap) {
@@ -128,11 +128,11 @@ static Part *part(Parts *x, u64 p) {
 }
 
 static bool note_dead(Part *a) { // the double of a map is without its removed entries
-    const u64 *dead = a->d->kind == K_MAP || a->d->kind == K_SET ? ((MapHead *)a->p)->dead : 0;
+    if ((a->d->kind != K_MAP && a->d->kind != K_SET) || !((Map *)a->p)->gone) return true;
     u64 size = (u64)(a->len + 63) / 64 * 8;
-    if (!dead || !size) return true;
     if (!(a->dead = store_alloc(size))) return false;
-    memcpy(a->dead, dead, size);
+    memset(a->dead, 0, size);
+    for (i64 i = 0; i < a->len; i++) a->dead[i >> 6] |= (u64)map_is_gone((Map *)a->p, i) << (i & 63);
     return true;
 }
 
@@ -289,7 +289,7 @@ u64 parts_back(Parts *x, i64 col, u64 v) { // the parts become what their double
         u64 size = 8 * (u64)a->d->n;
         switch (a->d->kind) {
         case K_LIST: size = sizeof(List); break;
-        case K_SET: case K_MAP: size = sizeof(MapHead); break;
+        case K_SET: case K_MAP: size = sizeof(Map); break;
         case K_ENUM: size = 8 * (1 + (u64)((Variant *)a->d->args[1 + *a->slot])->n); break;
         case K_OPT: size = 8;
         }

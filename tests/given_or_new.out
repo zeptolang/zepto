@@ -1,0 +1,24 @@
+Map(x={1: 2, 3: 4}, n=0) Map(x={}, n=0)
+Map(x={1: 2, 3: 4}, n=0) Map(x={}, n=0)
+Map(x={5: 6}, n=0) Map(x={1: 2, 3: 4}, n=0) Map(x={}, n=0)
+Map(x={}, n=0) Map(x={5: 6}, n=0) Map(x={1: 2, 3: 4}, n=0)
+Map(x={1: 2, 3: 4}, n=0) Map(x={}, n=0)
+[Map(x={1: 2, 3: 4, 7: 8}, n=0)] [Map(x={1: 2, 3: 4, 7: 8}, n=0), Map(x={7: 8}, n=0), Map(x={7: 8}, n=0), Map(x={7: 8}, n=0)]
+[Map(x={7: 8}, n=0)] [Map(x={7: 8}, n=0), Map(x={7: 8}, n=0), Map(x={7: 8}, n=0)]
+Map(x={5: 6}, n=1) Map(x={}, n=1)
+Set(x={1, 2}, n=0) Set(x=set(), n=0)
+Set(x={1, 2}, n=0) Set(x=set(), n=0)
+Set(x={3}, n=0) Set(x={1, 2}, n=0) Set(x=set(), n=0)
+Set(x=set(), n=0) Set(x={3}, n=0) Set(x={1, 2}, n=0)
+Set(x={1, 2}, n=0) Set(x=set(), n=0)
+[Set(x={1, 2, 7}, n=0)] [Set(x={1, 2, 7}, n=0), Set(x={7}, n=0), Set(x={7}, n=0), Set(x={7}, n=0)]
+[Set(x={7}, n=0)] [Set(x={7}, n=0), Set(x={7}, n=0), Set(x={7}, n=0)]
+Set(x={3}, n=1) Set(x=set(), n=1)
+List(x=[1, 2, 3], n=0) List(x=[], n=0)
+List(x=[1, 2, 3], n=0) List(x=[], n=0)
+List(x=[4], n=0) List(x=[1, 2, 3], n=0) List(x=[], n=0)
+List(x=[], n=0) List(x=[4], n=0) List(x=[1, 2, 3], n=0)
+List(x=[1, 2, 3], n=0) List(x=[], n=0)
+[List(x=[1, 2, 3, 7], n=0)] [List(x=[1, 2, 3, 7], n=0), List(x=[7, 7], n=0), List(x=[7, 7], n=0), List(x=[7], n=0)]
+[List(x=[7], n=0)] [List(x=[7], n=0), List(x=[7], n=0), List(x=[7], n=0)]
+List(x=[4], n=1) List(x=[], n=1)

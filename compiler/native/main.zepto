@@ -28,8 +28,9 @@ fn build(m: Module, rt: RtImage, tls: TlsImage? = none) -> str {
     check_images(m, rt, tls, 183)
     let darwin = m.target == "darwin/arm64"
     let p = compile_module(m, start_stub(m, darwin))
-    if darwin { return build_macho(p, rt, tls) }
-    return build_elf(p, rt, tls)
+    let used = shrink(rt, p)
+    if darwin { return build_macho(p, used, tls) }
+    return build_elf(p, used, tls)
 }
 
 fn main() {

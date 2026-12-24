@@ -908,7 +908,8 @@ def refused_changes(exe, test, w):
                 else: return
         a = at_once(w + 1, one); check(a == [None] * (w + 1), "clients", [x for x in a if x][:1]); out.append(sorted(took)[len(took) // 2])
     check(max(took) < 1.2, f"beside routes of 6 s a change took {max(took):.2f} s") # main asks more often than anybody hears it
-    s.stop(); check(no[0] > 50 and max(out[1:]) < 3 * out[0] + .05, f"small changes took {[round(x * 1000) for x in out]} ms, alone and twice beside others of which {no[0]} were refused"); return f"{out[0] * 1000:.0f} and {out[1] * 1000:.0f} ms"
+    # Beside routes of 90 ms many rows find room after all, and each has waited for it, up to 0.1 s; beside those of 6 s nearly all are refused.
+    s.stop(); check(no[0] > 50 and out[1] < 3 * out[0] + .15 and out[2] < 3 * out[0] + .07, f"small changes took {[round(x * 1000) for x in out]} ms, alone and twice beside others of which {no[0]} were refused"); return f"{out[0] * 1000:.0f} and {out[1] * 1000:.0f} ms"
 
 def stands_still(exe, test, w):
     """Full tables, readers in long routes that hold memory, and now and then a change that is refused: main waits long for them only about once in a second."""

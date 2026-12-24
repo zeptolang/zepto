@@ -1,4 +1,4 @@
-# Known issues of Zepto 0.2.7
+# Known issues of Zepto 0.2.8
 
 Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differences from Python that are meant to stay are in [SPEC-python.md](SPEC-python.md).
 
@@ -16,6 +16,7 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 - `fetch` reads an answer completely, so a service cannot pass on the events of another one as they come.
 - One request runs at a time: a report that goes over a million rows holds up all others until it is done.
 - A body without a `Content-Type` is read as JSON.
+- After a `serve()` that has failed or ended, rows that `main` itself changes are not stored if the program then ends, without a message.
 - `every` does nothing, without a message, in a program that never calls `serve`.
 - A cookie with characters outside ASCII reads as `none`. In a form a `bool` is only `on`, `true` or `false`.
 

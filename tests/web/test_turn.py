@@ -7,6 +7,8 @@ full    the file may not grow any more: only who finds no room is refused, and t
 write   half of a write arrives, then the disk fails: all that wait get 500, nothing of it stays, and later changes are taken
 sync    the same with an fsync that fails
 compact the file is written anew in the middle of a turn
+outside lines that no turn of a loop would write
+blocks  room that is reserved is used
 synced  an answer comes only after an fsync that covers its line
 exit    a route ends the program: what others did before is in the file
 kill    kill -9 under load: whatever was answered is there
@@ -33,7 +35,18 @@ route GET "/hold" (ms: int) -> str { # the loop stands still, so that the next t
     return "held"
 }
 route POST "/exit" () -> str { exit(7) }
-fn main() { serve(port=int(args()[0]), data=args()[1]) }
+fn add_it(n: int) { print(call("POST", f"/add?who=1&n={n}").status) }
+fn main() {
+    if len(args()) == 2 { serve(port=int(args()[0]), data=args()[1]) }
+    else { for a in args()[1:] { step(a) } }
+}
+fn step(a: str) { # outside
+    if a == "add" { add_it(1) }
+    elif a == "clear" { for t in T { t.delete() } }
+    elif a == "sleep" { sleep(20.0) }
+    elif a == "boom" { fail("boom") }
+    else { try { serve(port=int(args()[0]), data=a) } catch e { eprint(e) } }
+}
 '''
 def check(ok, what, *seen):
     global bad
@@ -162,6 +175,22 @@ def compact(exe):
         ns = re.findall(rb'"n": (\d+)', open(s.file, "rb").read()); check(len(set(ns)) == len(ns), "compact: a line is there twice", len(ns), len(set(ns)))
     check(small >= 2, "it was never written anew", small); s.end(); s = Service(exe, s.folder); check(int(s.ask("/n", "GET")[1]) == n, "compact: another value after a restart"); s.end()
 
+def outside(exe):
+    """call() after a serve() that did not come to its loop: nobody writes later, so the line is written at once; and never into the file of a folder before."""
+    busy = socket.socket(); busy.bind(("127.0.0.1", 0)); busy.listen(); port = str(busy.getsockname()[1])
+    f = folder(); r = subprocess.run([exe, port, f, "add", "boom"], capture_output=True, text=True, timeout=30); check(r.returncode == 1 and "200" in r.stdout and len(rows(f + "/tables.jsonl")) == 1, "outside: an error ends the program", r.stdout, r.stderr)
+    f = folder(); p = subprocess.Popen([exe, port, f, "add", "sleep"]); running.append(p); end = time.time() + 5
+    while time.time() < end and not (os.path.exists(f + "/tables.jsonl") and b'"who"' in open(f + "/tables.jsonl", "rb").read()): time.sleep(.02)
+    p.kill(); p.wait(); check(len(rows(f + "/tables.jsonl")) == 1, "outside: kill -9")
+    if os.getuid() == 0: return # may open everything
+    f, g = folder(), folder(); os.makedirs(g); os.chmod(g, 0o300)
+    r = subprocess.run([exe, port, f, "add", "clear", g, "add", "add"], capture_output=True, text=True, timeout=30); os.chmod(g, 0o700)
+    check(r.stdout.split()[:1] == ["200"] and set(r.stdout.split()[1:]) <= {"500", "503"} and len(r.stdout.split()) == 3, "outside: a folder that cannot be opened", r.stdout, r.stderr)
+
+def blocks(exe):
+    """Long lines do not make the file take more of the disk than it needs."""
+    s = Service(exe, folder()); [s.ask(add(1, 0, 1000000)) for _ in range(30)]; s.ask(add(1)); st = os.stat(s.file); check(st.st_blocks * 512 < st.st_size + (4 << 20), "blocks", st.st_blocks * 512, st.st_size); s.end()
+
 def exits(exe):
     for r in range(5):
         s = Service(exe, folder()); together(s, [add(i) for i in range(40)] + ["/exit"] + [add(40)]); s.p.wait(30); check(s.p.returncode == 7, "exit code", s.p.returncode)
@@ -187,7 +216,7 @@ def kills(exe):
     check(len(told) > 200, "too few changes to say anything", len(told))
 
 try:
-    exe = build("plain"); tests = {"stored": lambda: stored(exe), "long": lambda: long(exe), "full": lambda: full(exe), "compact": lambda: compact(exe), "exit": lambda: exits(exe), "kill": lambda: kills(exe)}
+    exe = build("plain"); tests = {"stored": lambda: stored(exe), "long": lambda: long(exe), "full": lambda: full(exe), "compact": lambda: compact(exe), "outside": lambda: outside(exe), "blocks": lambda: blocks(exe), "exit": lambda: exits(exe), "kill": lambda: kills(exe)}
     if rt:
         hooks = build("hooks", {"ZEPTO_RT": os.path.abspath(rt)}); tests |= {"synced": lambda: synced(hooks), "write": lambda: fails(hooks, "ZEPTO_TEST_WRITE"), "sync": lambda: fails(hooks, "ZEPTO_TEST_FSYNC")}
     else: print("left out: synced, write and sync, which need the runtime of tests/test_runtime.sh (ZEPTO_TEST_RT)")

@@ -1037,6 +1037,7 @@ void data_open(Str *dir) {
     data_close(); // a serve() that failed after it had opened its folder: that one is over. (One that is refused above changes nothing.)
     tables_empty();
     journal.fd = -1; // until its file is open
+    jproc_close();   // a folder that was lost before it was open for good
     journal.done = journal.given = journal.seq, journal.moved = journal.anew = false, journal.tried = 0; // the journal process has no line for it, whatever a folder before has left
     Str *path = journal.path = path_join(dir, "tables.jsonl");
     if (workers_wanted()) // descriptors 0 to 2 must not be the lock or the data: the journal process closes them
@@ -1134,7 +1135,7 @@ static i64 put_line(JournalLine *l) {
         journal.moved = false;
         r = jproc_keep(l->b.p, l->b.n, journal.size);
         if (r == E_LOST) return -2;
-        if (r == E_GONE) r = write_fully(journal.fd, l->b.p, l->b.n);
+        if (r == E_GONE && (r = write_fully(journal.fd, l->b.p, l->b.n)) >= 0) jproc_grown(journal.size + l->b.n);
     } else if (r == 0) journal.moved = true, journal.given = journal.seq + 1;
     if (r < 0) {
         cut_file(journal.size); // before a text is made: there may be no memory for it
@@ -1217,6 +1218,7 @@ static void reload_tables(void) {
 }
 
 i64 data_sync(void) {
+    jproc_turn(false);
     if (!journal.open || journal.done == journal.seq) return journal.seq;
     Str *e = 0;
     if (journal.done < journal.given) { // lines are with the journal process
@@ -1271,7 +1273,7 @@ bool data_wait(i64 *no) {
 bool data_in_doubt(void) { return journal.broken; }
 
 i64 data_fd(void) { return journal.open ? jproc_fd() : -1; }
-bool data_rest(void) { return jproc_rest(); }
+bool data_rest(void) { return jproc_turn(journal.open), jproc_rest(); }
 void data_news(void) { jproc_news(); }
 void data_settle(void) { jproc_settle(); }
 
@@ -1287,7 +1289,7 @@ void data_not_mine(void) {
 
 void data_close(void) {
     if (!journal.open) return;
-    jproc_settle(), jproc_stop(), jproc_write();
+    jproc_settle(), jproc_close();
     journal.open = false;
     sys_fsync(journal.fd);
     sys_close(journal.fd);

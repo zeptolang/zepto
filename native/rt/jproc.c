@@ -70,6 +70,7 @@ static struct {
 static struct {
     u8 *p;
     i64 n;
+    bool on;   // the loop is in a turn, at whose end it calls data_sync. Outside of it nobody would write them
     i64 lost;  // why they could not be written, a negative number: data_sync says so to all that wait
     i64 limit; // ulimit -f, as the first of them found it
 } kept;
@@ -231,7 +232,6 @@ i64 rt_fork(void) {
 
 bool jproc_start(void) {
     P.pid = 0, P.file = 0; // it has no file until jproc_open: without that the server writes itself
-    P.fd = -1, kept.n = kept.lost = 0; // and keeps nothing: the file of a folder before is closed
     if (!workers_wanted()) return false;
     i64 m = rt_os == 0 ? sys_linux(222, 0, sizeof(Shared), 3, 0x21, -1, 0) : sys_darwin(197, 0, sizeof(Shared), 3, 0x1001, -1, 0);
     if (m < 0 && m > -4096) return false;
@@ -427,7 +427,7 @@ i64 jproc_write(void) {
 
 i64 jproc_keep(const u8 *p, i64 n, i64 end) {
     if (kept.lost) return E_LOST;
-    if (rec_on || P.fd < 0) return E_GONE; // a recording has the result of each write
+    if (rec_on || !kept.on || P.fd < 0) return jproc_write() < 0 ? E_LOST : E_GONE; // a recording has the result of each write
     if (!kept.p) {
         i64 m = rt_os == 0 ? sys_linux(222, 0, KEPT, 3, 0x22, -1, 0) : sys_darwin(197, 0, KEPT, 3, 0x1002, -1, 0);
         if (m < 0 && m > -4096) return E_GONE;
@@ -441,6 +441,17 @@ i64 jproc_keep(const u8 *p, i64 n, i64 end) {
 }
 
 void jproc_cut(i64 size) { P.reserved = size; }
+void jproc_grown(i64 size) { P.reserved = later(P.reserved, size); }
+
+void jproc_turn(bool on) {
+    if (!on || !kept.on) jproc_write();
+    kept.on = on;
+}
+
+void jproc_close(void) {
+    jproc_write(), jproc_stop();
+    P.fd = -1, kept.n = kept.lost = 0, kept.on = false;
+}
 
 static void turn_over(void) {
     P.turn[P.first].end = 0; // a position in a large file looks like an address, and would keep what lies there from the collector

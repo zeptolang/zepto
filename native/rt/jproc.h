@@ -25,7 +25,10 @@ i64 jproc_put(const u8 *p, i64 n);
 // kept could not be written, and jproc_write goes on saying why (0, or a negative number) until jproc_forget or jproc_open.
 i64 jproc_keep(const u8 *p, i64 n, i64 end);
 i64 jproc_write(void);
-void jproc_cut(i64 size); // the file has been cut: what was reserved behind that is gone
+void jproc_turn(bool on);   // true: a turn of the loop begins, and lines are kept until jproc_turn(false). At first none are
+void jproc_cut(i64 size);   // the file has been cut: what was reserved behind that is gone
+void jproc_grown(i64 size); // the caller has written up to here: room is reserved behind it
+void jproc_close(void);     // after jproc_settle: the caller closes the file. Writes what is kept, and ends the process
 
 // The end of a turn of the server: the lines taken since the last call become one batch. no is the number of the last one.
 void jproc_go(i64 no);

@@ -1,0 +1,251 @@
+# `has` with a fixed name and with one from a variable, and which fields a body has set. For a route like the one with Wide
+# `zepto build` once took 782 MB: every `has` compared its name with all fields.
+struct Item { name: str, count: int = 1, note: str? = none, done: bool = false }
+
+struct Wide {
+    f0: int?
+    f1: int?
+    f2: int?
+    f3: int?
+    f4: int?
+    f5: int?
+    f6: int?
+    f7: int?
+    f8: int?
+    f9: int?
+    f10: int?
+    f11: int?
+    f12: int?
+    f13: int?
+    f14: int?
+    f15: int?
+    f16: int?
+    f17: int?
+    f18: int?
+    f19: int?
+    f20: int?
+    f21: int?
+    f22: int?
+    f23: int?
+    f24: int?
+    f25: int?
+    f26: int?
+    f27: int?
+    f28: int?
+    f29: int?
+    f30: int?
+    f31: int?
+    f32: int?
+    f33: int?
+    f34: int?
+    f35: int?
+    f36: int?
+    f37: int?
+    f38: int?
+    f39: int?
+    f40: int?
+    f41: int?
+    f42: int?
+    f43: int?
+    f44: int?
+    f45: int?
+    f46: int?
+    f47: int?
+    f48: int?
+    f49: int?
+    f50: int?
+    f51: int?
+    f52: int?
+    f53: int?
+    f54: int?
+    f55: int?
+    f56: int?
+    f57: int?
+    f58: int?
+    f59: int?
+    f60: int?
+    f61: int?
+    f62: int?
+    f63: int?
+    f64: int?
+    f65: int?
+    f66: int?
+    f67: int?
+    f68: int?
+    f69: int?
+    f70: int?
+    f71: int?
+    f72: int?
+    f73: int?
+    f74: int?
+    f75: int?
+    f76: int?
+    f77: int?
+    f78: int?
+    f79: int?
+    f80: int?
+    f81: int?
+    f82: int?
+    f83: int?
+    f84: int?
+    f85: int?
+    f86: int?
+    f87: int?
+    f88: int?
+    f89: int?
+    f90: int?
+    f91: int?
+    f92: int?
+    f93: int?
+    f94: int?
+    f95: int?
+    f96: int?
+    f97: int?
+    f98: int?
+    f99: int?
+}
+
+route PATCH "/fixed" (body: partial Item) -> str {
+    return f"{body.has("name")} {body.has("count")} {body.has("note")} {body.has("done")}"
+}
+
+route PATCH "/named" (body: partial Item) -> str {
+    return " ".join([str(body.has(f)) for f in ["name", "count", "note", "done", "other", ""]])
+}
+
+route PATCH "/first" (body: partial Item) -> str {
+    if body.has("name") and body.has("count") { return body.name * body.count }
+    if not body.has("name") { return "no name" }
+    return body.name + "!"
+}
+
+route PATCH "/wide" (body: partial Wide) -> int {
+    let sum = 0
+    if body.has("f0") { sum += 1 * (body.f0 ?? 1000) }
+    if body.has("f1") { sum += 2 * (body.f1 ?? 1000) }
+    if body.has("f2") { sum += 3 * (body.f2 ?? 1000) }
+    if body.has("f3") { sum += 4 * (body.f3 ?? 1000) }
+    if body.has("f4") { sum += 5 * (body.f4 ?? 1000) }
+    if body.has("f5") { sum += 6 * (body.f5 ?? 1000) }
+    if body.has("f6") { sum += 7 * (body.f6 ?? 1000) }
+    if body.has("f7") { sum += 8 * (body.f7 ?? 1000) }
+    if body.has("f8") { sum += 9 * (body.f8 ?? 1000) }
+    if body.has("f9") { sum += 10 * (body.f9 ?? 1000) }
+    if body.has("f10") { sum += 11 * (body.f10 ?? 1000) }
+    if body.has("f11") { sum += 12 * (body.f11 ?? 1000) }
+    if body.has("f12") { sum += 13 * (body.f12 ?? 1000) }
+    if body.has("f13") { sum += 14 * (body.f13 ?? 1000) }
+    if body.has("f14") { sum += 15 * (body.f14 ?? 1000) }
+    if body.has("f15") { sum += 16 * (body.f15 ?? 1000) }
+    if body.has("f16") { sum += 17 * (body.f16 ?? 1000) }
+    if body.has("f17") { sum += 18 * (body.f17 ?? 1000) }
+    if body.has("f18") { sum += 19 * (body.f18 ?? 1000) }
+    if body.has("f19") { sum += 20 * (body.f19 ?? 1000) }
+    if body.has("f20") { sum += 21 * (body.f20 ?? 1000) }
+    if body.has("f21") { sum += 22 * (body.f21 ?? 1000) }
+    if body.has("f22") { sum += 23 * (body.f22 ?? 1000) }
+    if body.has("f23") { sum += 24 * (body.f23 ?? 1000) }
+    if body.has("f24") { sum += 25 * (body.f24 ?? 1000) }
+    if body.has("f25") { sum += 26 * (body.f25 ?? 1000) }
+    if body.has("f26") { sum += 27 * (body.f26 ?? 1000) }
+    if body.has("f27") { sum += 28 * (body.f27 ?? 1000) }
+    if body.has("f28") { sum += 29 * (body.f28 ?? 1000) }
+    if body.has("f29") { sum += 30 * (body.f29 ?? 1000) }
+    if body.has("f30") { sum += 31 * (body.f30 ?? 1000) }
+    if body.has("f31") { sum += 32 * (body.f31 ?? 1000) }
+    if body.has("f32") { sum += 33 * (body.f32 ?? 1000) }
+    if body.has("f33") { sum += 34 * (body.f33 ?? 1000) }
+    if body.has("f34") { sum += 35 * (body.f34 ?? 1000) }
+    if body.has("f35") { sum += 36 * (body.f35 ?? 1000) }
+    if body.has("f36") { sum += 37 * (body.f36 ?? 1000) }
+    if body.has("f37") { sum += 38 * (body.f37 ?? 1000) }
+    if body.has("f38") { sum += 39 * (body.f38 ?? 1000) }
+    if body.has("f39") { sum += 40 * (body.f39 ?? 1000) }
+    if body.has("f40") { sum += 41 * (body.f40 ?? 1000) }
+    if body.has("f41") { sum += 42 * (body.f41 ?? 1000) }
+    if body.has("f42") { sum += 43 * (body.f42 ?? 1000) }
+    if body.has("f43") { sum += 44 * (body.f43 ?? 1000) }
+    if body.has("f44") { sum += 45 * (body.f44 ?? 1000) }
+    if body.has("f45") { sum += 46 * (body.f45 ?? 1000) }
+    if body.has("f46") { sum += 47 * (body.f46 ?? 1000) }
+    if body.has("f47") { sum += 48 * (body.f47 ?? 1000) }
+    if body.has("f48") { sum += 49 * (body.f48 ?? 1000) }
+    if body.has("f49") { sum += 50 * (body.f49 ?? 1000) }
+    if body.has("f50") { sum += 51 * (body.f50 ?? 1000) }
+    if body.has("f51") { sum += 52 * (body.f51 ?? 1000) }
+    if body.has("f52") { sum += 53 * (body.f52 ?? 1000) }
+    if body.has("f53") { sum += 54 * (body.f53 ?? 1000) }
+    if body.has("f54") { sum += 55 * (body.f54 ?? 1000) }
+    if body.has("f55") { sum += 56 * (body.f55 ?? 1000) }
+    if body.has("f56") { sum += 57 * (body.f56 ?? 1000) }
+    if body.has("f57") { sum += 58 * (body.f57 ?? 1000) }
+    if body.has("f58") { sum += 59 * (body.f58 ?? 1000) }
+    if body.has("f59") { sum += 60 * (body.f59 ?? 1000) }
+    if body.has("f60") { sum += 61 * (body.f60 ?? 1000) }
+    if body.has("f61") { sum += 62 * (body.f61 ?? 1000) }
+    if body.has("f62") { sum += 63 * (body.f62 ?? 1000) }
+    if body.has("f63") { sum += 64 * (body.f63 ?? 1000) }
+    if body.has("f64") { sum += 65 * (body.f64 ?? 1000) }
+    if body.has("f65") { sum += 66 * (body.f65 ?? 1000) }
+    if body.has("f66") { sum += 67 * (body.f66 ?? 1000) }
+    if body.has("f67") { sum += 68 * (body.f67 ?? 1000) }
+    if body.has("f68") { sum += 69 * (body.f68 ?? 1000) }
+    if body.has("f69") { sum += 70 * (body.f69 ?? 1000) }
+    if body.has("f70") { sum += 71 * (body.f70 ?? 1000) }
+    if body.has("f71") { sum += 72 * (body.f71 ?? 1000) }
+    if body.has("f72") { sum += 73 * (body.f72 ?? 1000) }
+    if body.has("f73") { sum += 74 * (body.f73 ?? 1000) }
+    if body.has("f74") { sum += 75 * (body.f74 ?? 1000) }
+    if body.has("f75") { sum += 76 * (body.f75 ?? 1000) }
+    if body.has("f76") { sum += 77 * (body.f76 ?? 1000) }
+    if body.has("f77") { sum += 78 * (body.f77 ?? 1000) }
+    if body.has("f78") { sum += 79 * (body.f78 ?? 1000) }
+    if body.has("f79") { sum += 80 * (body.f79 ?? 1000) }
+    if body.has("f80") { sum += 81 * (body.f80 ?? 1000) }
+    if body.has("f81") { sum += 82 * (body.f81 ?? 1000) }
+    if body.has("f82") { sum += 83 * (body.f82 ?? 1000) }
+    if body.has("f83") { sum += 84 * (body.f83 ?? 1000) }
+    if body.has("f84") { sum += 85 * (body.f84 ?? 1000) }
+    if body.has("f85") { sum += 86 * (body.f85 ?? 1000) }
+    if body.has("f86") { sum += 87 * (body.f86 ?? 1000) }
+    if body.has("f87") { sum += 88 * (body.f87 ?? 1000) }
+    if body.has("f88") { sum += 89 * (body.f88 ?? 1000) }
+    if body.has("f89") { sum += 90 * (body.f89 ?? 1000) }
+    if body.has("f90") { sum += 91 * (body.f90 ?? 1000) }
+    if body.has("f91") { sum += 92 * (body.f91 ?? 1000) }
+    if body.has("f92") { sum += 93 * (body.f92 ?? 1000) }
+    if body.has("f93") { sum += 94 * (body.f93 ?? 1000) }
+    if body.has("f94") { sum += 95 * (body.f94 ?? 1000) }
+    if body.has("f95") { sum += 96 * (body.f95 ?? 1000) }
+    if body.has("f96") { sum += 97 * (body.f96 ?? 1000) }
+    if body.has("f97") { sum += 98 * (body.f97 ?? 1000) }
+    if body.has("f98") { sum += 99 * (body.f98 ?? 1000) }
+    if body.has("f99") { sum += 100 * (body.f99 ?? 1000) }
+    return sum
+}
+
+fn main() {
+    serve(port=8080, data="data")
+}
+
+test "which fields were sent" {
+    for path in ["/fixed", "/named"] {
+        let more = if path == "/named" { " false false" } else { "" }
+        assert call("PATCH", path, body={}).body == "false false false false" + more
+        assert call("PATCH", path, body={"name": ""}).body == "true false false false" + more
+        assert call("PATCH", path, body={"count": 0}).body == "false true false false" + more
+        assert call("PATCH", path, body={"note": none}).body == "false false true false" + more
+        assert call("PATCH", path, body={"done": false}).body == "false false false true" + more
+    }
+}
+
+test "conditions with has" {
+    assert call("PATCH", "/first", body=Item("ab", 3)).body == "ababab"
+    assert call("PATCH", "/first", body={"name": "ab"}).body == "ab!"
+    assert call("PATCH", "/first", body={"count": 3}).body == "no name"
+}
+
+test "many fields" {
+    assert call("PATCH", "/wide", body={"f0": 5, "f99": 7, "f50": 1}).body == "756"
+    assert call("PATCH", "/wide", body={"f98": none}).body == "99000"
+}

@@ -680,6 +680,15 @@ fn is_partial(g: NG, x: Expr) -> bool {
 # partial_call is body.has(name) or body.apply(target).
 fn partial_call(g: NG, x: Expr, name: str, args: [Expr]) -> NVal {
     let s = prune(g.vty(x).args[0]).sdecl!
+    if name == "has" {
+        match args[0] {
+            StrLit(_, field) => {
+                let has = g.load(g.expr(x).r, 8, ty_int).r
+                return g.load(has, 8 * field_index(s, field), ty_bool)
+            }
+            _ => {}
+        }
+    }
     let argv = [x] + args
     let a = g.operands(argv)
     let val = g.load(a[0].r, 0, ty_int).r

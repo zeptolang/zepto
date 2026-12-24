@@ -24,6 +24,25 @@ PROGRAMS = {
     "a loop with a split is left": f"    for i in range(3) {{\n        let f = (str(i) * 40000000 + \",b\").split(\",\")\n        print(len(f[0]), f[1])\n    }}\n{AFTER})",
     "a loop with a split in a loop": f"    let last = \"\"\n    for i in range(3) {{\n        for j in range(2) {{\n            let f = (str(i) * 40000000 + \",b\").split(\",\")\n            last = f[1]\n        }}\n        let r = [{BIG} for i in range(12)]\n        print(len(r), last)\n    }}",
     "a long piece of a small part of a large text": "    let seen: {str: int} = {}\n    for i in range(12) {\n        let file = (\"x\" * 60 + f\"{i:04d}\\tb\\n\") * 150000\n        let line = file[:66]\n        let p = line.split(\"\\t\")\n        seen[p[0]] = i\n    }\n    print(len(seen))",
+    # The first function has more values than registers and leaves the addresses of large lists in its frame; the second runs for long on the same
+    # words of the stack and never fills its places.
+    "places that are never filled": "    print(leave(len(args())))\n    print(long(len(args()) + 50))\n}\n\nfn leave(n: int) -> int {\n"
+        + "\n".join(f"    let a{i} = [n + {i}] * 500000" for i in range(40)) + "\n    return " + " + ".join(f"len(a{i}) + a{i}[n]" for i in range(40)) + """
+}
+
+fn long(n: int) -> int {
+    let r: [[int]] = []
+    let t = 0
+    for i in range(n) {
+        r.append([i] * 500000)
+        if i > 1000 {
+            let f = str(i).split(",")
+            let g = (str(i) + "-").split("-")
+            let u = (str(i) + ";" + str(t)).split(";")
+            t += len(f[0]) + len(g[0]) + len(u[0]) + len(f) + len(g) + len(u)
+        }
+    }
+    return len(r) + t""",
 }
 bad = 0
 with tempfile.TemporaryDirectory() as d:

@@ -324,6 +324,10 @@ Big *bigNeg_at(BigPlace *to, Big *a) {
     return (Big *)to;
 }
 
+// All places of a function, n words, where it begins, if it may run for long: what earlier calls have left there could be the address of
+// something large, and the collector would keep that until the place is filled.
+void places_empty(u64 *at, i64 n) { __builtin_memset(at, 0, (u64)n * 8); }
+
 // --- lists ---
 // A list that does not leave its function: its head lies in the frame, and up to PLACE_LIST words of its elements. list_drop gives
 // back what it holds; compiler/ir/escape.zepto calls it where nobody needs the list any more, also if there was none: cap is 0 then.

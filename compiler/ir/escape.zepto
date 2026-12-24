@@ -141,6 +141,8 @@ struct EscFn {
     to: bool = false       # it has the parameter `to`
     known: bool = false    # only called by name
     first: bool = false    # only the runtime calls it, once
+    many: bool = false     # it is called in a loop, or somebody who is calls it: one call of it does not take long (a guess)
+    looped: [int] = []     # the functions that it calls in a loop
     deep: bool = false     # can call itself
     # the analysis:
     site: [int] = []       # the object of every instruction, 0 if it is no site
@@ -194,6 +196,17 @@ fn escape(m: Module, rts: {str: int}) {
         s.known = not s.first and not (s.f.name in taken) and not s.f.noregs
     }
     let order = esc_order(fns)
+    for s in fns {
+        if s.deep { s.many = true }
+        for c in s.looped { fns[c].many = true }
+    }
+    for k in range(len(order) - 1, -1, -1) {  # callers first
+        let s = fns[order[k]]
+        if not s.many { continue }
+        for c in s.calls {
+            if c >= 0 { fns[c].many = true }
+        }
+    }
     # Callees first: what each function does with its parameters, and whether it returns a value it made.
     let callers: [[int]] = [[] for s in fns]
     for k, s in enumerate(fns) {
@@ -262,13 +275,23 @@ fn esc_calls(f: Func, known: {str: int}, taken: {str}) -> EscFn {
     s.hard = [false] * s.np
     s.back = [false] * s.np
     s.may = [0] * s.np
-    for b in f.blocks {
+    let round = [false] * len(f.blocks)  # in a loop: these lie between where it begins and the jump back
+    for at, b in enumerate(f.blocks) {
+        let to = b.ins[-1]
+        for y in [to.t, to.e] {
+            if y >= 0 and y <= at and to.op in ["jmp", "br", "fbr"] {
+                for x in range(y, at + 1) { round[x] = true }
+            }
+        }
+    }
+    for at, b in enumerate(f.blocks) {
         for i in b.ins {
             if i.sym == "" {
                 if i.op == "callr" { s.calls.append(-1000) }
             } elif i.op == "call" {
                 let c = known.get(i.sym, -1)
                 s.calls.append(c)
+                if c >= 0 and round[at] { s.looped.append(c) }
                 if c < -1 and esc_rules[-2 - c][0] != "-" { s.used = true }
             } elif i.op == "addr" {
                 taken.add(i.sym)
@@ -323,28 +346,27 @@ fn esc_read(s: EscFn) {
 # An array that only gets constants, and goes to functions of the runtime that keep nothing of what they are given, holds no address: the position
 # in a text or a map that a loop goes through. The sets have one object for all arrays, and this one would seem to hold what a print gets.
 fn esc_numbers(s: EscFn) {
-    let made: {int: int} = {}  # by register
-    for k, c in enumerate(s.code) {
-        if c == ESC_ARRAY { made[s.ins[k].dst] = k }
-    }
-    if len(made) < 2 { return }
-    let constant: {int: bool} = {}
-    for i in s.ins {
-        if i.dst != -1 { constant[i.dst] = i.op == "const" and not (i.dst in constant) }
-    }
-    let not_so = (r: int) => {
-        if r in made { made.remove(r) }
+    if sum([1 for c in s.code if c == ESC_ARRAY]) < 2 { return }
+    let made = [-1] * len(s.f.cls)  # per register: the instruction that makes the address of an array, if nothing speaks against it
+    let sets = [0] * len(s.f.cls)   # how often it is set; 1000 more if not to a constant
+    for k, i in enumerate(s.ins) {
+        if i.dst == -1 { continue }
+        if s.code[k] == ESC_ARRAY { made[i.dst] = k }
+        sets[i.dst] += if i.op == "const" { 1 } else { 1000 }
     }
     for k, i in enumerate(s.ins) {
-        if s.code[k] != ESC_STORE or not constant.get(i.c, false) { not_so(i.a) }
-        if i.dst != -1 and made.get(i.dst, k) != k { not_so(i.dst) }
-        not_so(i.b)
-        not_so(i.c)
+        let c = s.code[k]
+        if i.a != -1 and made[i.a] >= 0 and (c != ESC_STORE or i.c == -1 or sets[i.c] != 1) { made[i.a] = -1 }
+        if i.dst != -1 and made[i.dst] >= 0 and made[i.dst] != k { made[i.dst] = -1 }
+        if i.b != -1 { made[i.b] = -1 }
+        if i.c != -1 { made[i.c] = -1 }
         for j, r in enumerate(i.args) {
-            if s.code[k] != ESC_CALL or j + 1 >= len(s.rule[k]) or s.rule[k][j + 1] != "." { not_so(r) }
+            if r != -1 and made[r] >= 0 and (c != ESC_CALL or j + 1 >= len(s.rule[k]) or s.rule[k][j + 1] != ".") { made[r] = -1 }
         }
     }
-    for k in made.values() { s.code[k] = ESC_NONE }
+    for k in made {
+        if k >= 0 { s.code[k] = ESC_NONE }
+    }
 }
 
 # esc_freq guesses how often each block runs: a loop 8 times, a block from which every way ends in an error never.
@@ -702,6 +724,7 @@ fn esc_solve(s: EscFn, fns: [EscFn]) {
     s.place = [0] * len(s.at)
     s.slot = [0] * len(s.at)
     s.gone = [0] * w
+    s.lost = []  # their arguments: esc_leaks sees that the call has no rule any more
 }
 
 let ESC_HEADS = 0x555555555555555  # the lower bits of all objects of a word
@@ -1521,6 +1544,17 @@ fn esc_wrong(s: EscFn, fns: [EscFn]) -> str {
     return ""
 }
 
+# Whether s may run for long, as far as one can guess, and the collector come: a loop in it calls something.
+fn esc_long(s: EscFn) -> bool {
+    if len(s.loops) == 0 { return false }
+    let calls = [false] * len(s.f.blocks)
+    for k, c in enumerate(s.code) {
+        if c == ESC_CALL or c == ESC_CALLR { calls[s.blk[k]] = true }
+    }
+    let long = [l for l in s.loops if any([calls[b] for b in l])]
+    return len(long) > 0 and (not s.many or any([len(l) < len(m) and l[0] in m for l in long for m in long]))
+}
+
 fn esc_rewrite(s: EscFn, fns: [EscFn], check: bool) {
     if esc_same(s, fns) { return }
     let f = s.f
@@ -1604,8 +1638,16 @@ fn esc_rewrite(s: EscFn, fns: [EscFn], check: bool) {
     for at, b in enumerate(f.blocks) {
         out = []
         if at == 0 {
+            # What stood there before could be the address of something large, and the collector would keep it until the place is filled. A function
+            # without a loop returns soon, and so does one that is itself called in a loop, if it has none in another one. To empty the places of
+            # these at every call takes longer than all that they gain.
+            let blank = not check and low < f.frame_words and esc_long(s)
+            if blank {
+                let from = put(b.ins[0], "frame", true, low, "", [])
+                put(b.ins[0], "call", false, 0, "places_empty", [from, put(b.ins[0], "const", true, f.frame_words - low, "", [])])
+            }
             for p, w in enumerate(lists) {
-                if drops[p] == "" { continue }
+                if drops[p] == "" or blank { continue }
                 if ends.blank[p] { empty(b.ins[0], w, drops[p] != "map_drop") } elif check { spoil(b.ins[0], w, wide[p]) }
             }
         }

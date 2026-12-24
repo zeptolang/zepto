@@ -358,6 +358,7 @@ parts_ready	void	ptr,i64,i64	nounwind
 parts_roots	void	ptr	nounwind
 parts_share	ptr	ptr,ptr	nounwind
 piece_slow	ptr	ptr,ptr,i64,i64	nounwind
+places_empty	void	ptr,i64	nofree norecurse nosync nounwind willreturn memory(argmem: write)
 play_again	i1		nounwind
 play_next	void	ptr	nounwind
 play_ready	i1	i64	nofree norecurse nosync nounwind willreturn memory(read, inaccessiblemem: none)

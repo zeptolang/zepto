@@ -2408,6 +2408,12 @@ declare hidden ptr @parts_share(ptr, ptr) nounwind
 declare hidden ptr @piece_slow(ptr, ptr, i64, i64) nounwind
 ;;@pl
 @pl = external hidden global [3712 x i8], align 8
+;;@places_empty @llvm.memset.p0.i64
+define available_externally hidden void @places_empty(ptr writeonly %0, i64 %1) nofree norecurse nosync  willreturn memory(argmem: write) #0 {
+  %3 = shl i64 %1, 3
+  call void @llvm.memset.p0.i64(ptr align 8 %0, i8 0, i64 %3, i1 false)
+  ret void
+}
 ;;@play_again
 declare hidden i1 @play_again() nounwind
 ;;@play_next

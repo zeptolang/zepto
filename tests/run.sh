@@ -206,6 +206,7 @@ try 5 python3 memory/grows.py "$zepto"
 try 5 python3 memory/sorts.py "$zepto"
 try 5 python3 memory/outlives.py "$zepto"
 if command -v clang > /dev/null; then try 5 python3 memory/outlives.py "$zepto" --release; fi
+try 10 python3 memory/least.py "$zepto"
 mark "a disk that fails, the switches of the tests, own data"
 
 fi

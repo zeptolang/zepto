@@ -66,6 +66,7 @@ List *flat_for_at(FlatPlace *to, u64 n, i64 esz, int kind, u64 first) {
 static inline bool moved_on(List *l) {
     u64 size = (u64)(l->cap * l->esz);
     if (size == 96) return (u32)((u64)l->data & 16383) % 96 != 0;
+    if (size < 64) return true; // hardly ever a whole block, and most often what a queue has left of a large one
     return size > 8192 || ((u64)l->data & (((u64)2 << (63 - __builtin_clzll(size - 1))) - 1)) != 0;
 }
 

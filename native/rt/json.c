@@ -2198,10 +2198,15 @@ static __attribute__((noinline)) void jbuf_str_short(Buf *b, const u8 *sp, i64 s
 // The same for what is long enough: 16 bytes at a time are passed that need no look.
 static __attribute__((noinline)) void jbuf_str_long(Buf *b, const u8 *sp, i64 slen, i64 i, bool stored) {
     i64 start = i;
-    bool asked = false, wide = false; // wide: the rest is UTF-8, so beyond ASCII only what begins with E2 needs a look
+    bool asked = false, wide = false; // wide: the rest is UTF-8, so beyond ASCII only U+2028 and U+2029 need a look
     while (slen - i >= 32) {
         v16 x = v_load(sp + i), look = v_or(v_ge(v_all(0x1F), x), v_or(v_eq(x, v_all('"')), v_eq(x, v_all('\\'))));
-        u64 m = v_mask(v_or(look, wide ? v_eq(x, v_all(0xE2)) : v_ge(x, v_all(0x80))));
+        v16 far = v_ge(x, v_all(0x80));
+        if (wide) { // E2 80 A8 or A9
+            far = v_and(v_eq(x, v_all(0xE2)), v_eq(v_load(sp + i + 1), v_all(0x80)));
+            far = v_and(far, v_eq(v_and(v_load(sp + i + 2), v_all(0xFE)), v_all(0xA8)));
+        }
+        u64 m = v_mask(v_or(look, far));
         if (!m) {
             i += 16;
             continue;
@@ -2217,7 +2222,9 @@ static __attribute__((noinline)) void jbuf_str_long(Buf *b, const u8 *sp, i64 sl
                     break;
                 }
             }
-            i = jbuf_look(b, sp, slen, at, &start, stored);
+            i = at;
+            do i = jbuf_look(b, sp, slen, i, &start, stored);
+            while (!wide && i < slen && sp[i] >= 0x80);
         }
         if (i < block + 16) i = block + 16;
     }

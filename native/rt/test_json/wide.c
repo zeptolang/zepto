@@ -225,6 +225,17 @@ int main(int argc, char **argv) {
                     const u8 *p = put(len, false);
                     json_one(p, len, false), json_one(p, len, true);
                 }
+    for (int k = 0; k < PIECES; k++) // characters across the blocks move them; then one that is broken, and the end
+        for (int kind = 0; kind < 4; kind++)
+            for (i64 many = 12; many < 60; many += 1 + many / 24)
+                for (i64 rest = 0; rest < 34; rest++) {
+                    i64 len = 0;
+                    for (i64 j = 0; j < many; j++, len += 3) memcpy(text + len, kind == 0 || (kind == 3 && j % 4) ? "\xe2\x82\xac" : kind == 1 ? "\xe2\x80\xa8" : "\xe2\x80\xa9", 3);
+                    memcpy(text + len, pieces[k], strlen(pieces[k])), len += (i64)strlen(pieces[k]);
+                    memset(text + len, 'x', (size_t)rest), len += rest;
+                    const u8 *p = put(len, false);
+                    json_one(p, len, false), json_one(p, len, true);
+                }
     for (i64 len = 60; len < 560; len++) // what has to be written in another way comes when the output is nearly full
         for (i64 at = 0; at < 16; at++) // where the blocks begin
             for (int k = 0; k < 4; k++) {

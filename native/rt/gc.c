@@ -95,7 +95,8 @@ static u32 st_pauses[40 * 8]; // how many collections took so long: 8 steps for 
 static u64 st_longest, st_paused;
 i64 rt_now(void); // wait.c
 static u8 *roots[3][2];
-static i64 last_changes; // rt_free: rt_arena_changes when it found its last arena
+static i64 last_changes; // rt_free_block: rt_arena_changes when it found its last arena
+static Arena *last_found;
 #define NQUIET 8
 // What is not read among the global variables, sorted: the tables of the collector itself (0.3 MB), and numbers that can look like
 // an address: a quarter of the limit is 0x120000000 where the machine has 24 GB, and there macOS puts the heap.
@@ -258,6 +259,7 @@ static u64 given_in(Arena *a, u64 first, u64 n) {
 }
 
 static void unmap_heap(Arena *a) {
+    if (a == last_found) last_found = 0; // a large block at the same place would be kept by it, and be nobody's: it is read as a root
     st_mapped -= a->npages * PAGE;
     rt_held -= (a->npages - (a->npages == ARENA_PAGES ? given_in(a, 0, ARENA_PAGES) : 0)) * PAGE;
     rt_arena_changes++;
@@ -513,10 +515,9 @@ static void given_back(u64 size) { // no garbage for the next collection, but ma
 // such a block of the heap (the data can lie behind the header of its list, in the memory of a request, in the row of a
 // table, or pop(0) has moved it on), nothing happens.
 void rt_free_block(void *p, u64 size) {
-    static u64 hidden; // ~ the address of the arena where the last one was found. If that is gone, the collector would keep what lies there now
     if (rt_in_arena(p)) return;
-    Arena *a = 0, *last = (Arena *)~hidden;
-    if ((u64)p - (u64)last < ARENA_BYTES && last_changes == rt_arena_changes) a = last;
+    Arena *a = 0;
+    if (last_found && (u64)p - (u64)last_found < ARENA_BYTES && last_changes == rt_arena_changes) a = last_found;
     else {
         i64 lo = 0, hi = narenas - 1;
         while (lo < hi) { // the last arena that starts at or before p
@@ -534,7 +535,7 @@ void rt_free_block(void *p, u64 size) {
             given_back(size);
             return;
         }
-        hidden = ~(u64)a, last_changes = rt_arena_changes;
+        last_found = a, last_changes = rt_arena_changes;
     }
     u64 off = (u64)p - (u64)a, pg = off >> PAGE_SHIFT;
     off &= PAGE - 1;

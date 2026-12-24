@@ -221,6 +221,16 @@ fn padded(n: int, w: int, s: str) -> int {  # these lie in places
     return len(a) * 100 + len(b)
 }
 
+# A number that is needed for long, and pieces that get its place afterwards.
+fn number_then_pieces(k: int, s: str) -> str {
+    let table: {str: str} = {str(k): (str(big(10)) + s + f"{s}|{k:>5}")}
+    let all = ((str(k) + (s + s + s))).replace("a", s)
+    for c in all {
+        s = "mm".replace("m", ((c).ljust(9) + f"{s[-2:]}|{k:>5}"))
+    }
+    return s + str(table)
+}
+
 fn main() {
     absurd(-9223372036854775807 - 1 + len(args()))
     let x = "ab" + str(len(args()))
@@ -278,4 +288,5 @@ fn main() {
     for i in range(3) { caught(i) }
     lengths()
     overlaps()
+    for k in range(8, 12) { print(number_then_pieces(k, "xam")) }
 }

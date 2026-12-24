@@ -130,7 +130,7 @@ int main(int argc, char **argv) {
         i64 n = sizes[rnd(r % 20 ? 14 : 17)], pre = pres[rnd(7)], tail = tails[rnd(5)];
         int alpha = alphas[rnd(4)], rev = (int)rnd(2);
         int mode = (int)rnd(8);
-        int shape = (int)rnd(6); // 0: sorted, 1: nearly, 2: backwards, 3: long texts that begin alike (endings)
+        int shape = (int)rnd(9); // 0: sorted, 1: nearly, 2: backwards, 3: long texts that begin alike (endings), 4: nearly backwards, 5 and 6: the same as 0 and 2, but for a few at the end
         now = ds[mode];
         any->kind = K_TUPLE, any->n = 1 + (i64)rnd(rnd(8) ? 4 : 10);
         for (i64 i = 0; i < any->n; i++) any->args[i] = kinds[rnd(4)];
@@ -150,24 +150,36 @@ int main(int argc, char **argv) {
             }
         }
         if (shape == 3 && n <= 900) endings(k, n);
-        if (shape < 3) {
+        if (shape < 3 || shape == 4 || shape == 5 || shape == 6) {
+            i64 end = shape < 5 || n < 12 ? n : n - 1 - (i64)rnd(12), all = n;
+            n = end; // what is behind it stays as it is
             model(k, v, t, t + n, n, rev);
-            i64 swaps = shape == 2 ? n / 2 : shape == 1 && n ? 1 + (i64)rnd((u64)n / 30 + 1) : 0;
-            for (i64 i = 0; i < swaps; i++) {
-                i64 a = shape == 2 ? i : (i64)rnd((u64)n), b = shape == 2 ? n - 1 - i : (i64)rnd((u64)n);
+            i64 back = shape == 2 || shape == 4 || shape == 6 ? n / 2 : 0, near = (shape == 1 || shape == 4) && n ? 1 + (i64)rnd(rnd(2) ? 1 : (u64)n / 30 + 1) : 0;
+            for (i64 i = 0; i < back + near; i++) {
+                i64 a = i < back ? i : (i64)rnd((u64)n), b = i < back ? n - 1 - i : (i64)rnd((u64)n);
                 u64 x = k[a];
                 k[a] = k[b], k[b] = x;
             }
+            n = all;
         }
         for (i64 i = 0; i < n; i++) v[i] = (u64)i, mk[i] = k[i], mv[i] = v[i], ((u64 *)own->data)[i] = k[i];
         model(mk, mv, t, t + n, n, rev);
         List of = *keys; // the sort takes the list of the keys with it
         of.data = rt_alloc((u64)n * 8, 0);
         if (n > 0) memcpy(of.data, keys->data, (size_t)n * 8);
+        List of2 = of; // and once more for the bools
+        of2.data = rt_alloc((u64)n * 8, 0);
+        if (n > 0) memcpy(of2.data, of.data, (size_t)n * 8);
         sortByKeys(vals, keys, now, rev);
-        *keys = of;
+        *keys = of2;
         for (i64 i = 0; i < n; i++)
             if (((u64 *)vals->data)[i] != mv[i]) { printf("sortByKeys: list %lld, n %lld, mode %d, rev %d, place %lld\n", (long long)r, (long long)n, mode, rev, (long long)i); bad++; break; }
+        List *bools = list_new(n, 1, 0); // elements of one byte
+        for (i64 i = 0; i < n; i++) ((u8 *)bools->data)[i] = (u8)(i * 7 % 5 % 2);
+        sortByKeys(bools, keys, now, rev);
+        *keys = of;
+        for (i64 i = 0; i < n; i++)
+            if (((u8 *)bools->data)[i] != (u8)(mv[i] * 7 % 5 % 2)) { printf("sortByKeys of bools: list %lld, n %lld, mode %d, rev %d, place %lld\n", (long long)r, (long long)n, mode, rev, (long long)i); bad++; break; }
         plenty = rnd(2), most = 0;
         sortList(own, now, rev); // stable too: the same pointers in the same order; sortByKeys has freed the other list
         for (i64 i = 0; i < n; i++)

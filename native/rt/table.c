@@ -465,7 +465,8 @@ static inline Row row_next(Table *t, i64 col, u64 v, Walk *w, i64 n) { // n: w->
 // The rows that have one of n values, each in its column: a short list of them, or the shortest. The indexes that are there
 // are asked first, and another one is made only if these leave a long list: a unique group needs no index of a column where
 // nearly all rows have the same value. The values are in row, or, without row, at holds pairs of a column and a value. If there
-// is no index and no memory for one: NO_INDEX, for the first of the columns.
+// is no index and no memory for one: NO_INDEX, for the first of the columns. *by is the number of the value that gave the list, -1
+// with NO_INDEX.
 #define SHORT 2 // to look at one more row costs less than to ask one more index, to look at many does not
 
 static i64 col_at(const i64 *at, const u64 *row, i64 i) { return row ? at[i] : at[2 * i]; }
@@ -478,26 +479,27 @@ static bool all_reflexive(Table *t, i64 i, i64 n, const i64 *at, const u64 *row)
     return true;
 }
 
-static __attribute__((noinline)) Rows fewest_first_search(Table *t, i64 n, const i64 *at, const u64 *row) {
+static __attribute__((noinline)) Rows fewest_first_search(Table *t, i64 n, const i64 *at, const u64 *row, i64 *by) {
     Rows few = {NO_INDEX, 0};
+    *by = -1;
     if (!all_reflexive(t, 0, n, at, row)) return (Rows){0, 0};
     for (int make = 0; make < 2; make++)
         for (i64 i = 0; i < n && !(few.n != NO_INDEX && few.n <= SHORT); i++) {
             i64 c = col_at(at, row, i);
             if ((c != 0 && !t->index[c]) != make) continue;
             Rows rows = rows_with(t, c, value_at(at, row, i));
-            if (rows.n != NO_INDEX && (few.n == NO_INDEX || rows.n < few.n)) few = rows;
+            if (rows.n != NO_INDEX && (few.n == NO_INDEX || rows.n < few.n)) few = rows, *by = i;
         }
     return few;
 }
 
-static Rows fewest(Table *t, i64 n, const i64 *at, const u64 *row) {
+static Rows fewest(Table *t, i64 n, const i64 *at, const u64 *row, i64 *by) {
     Rows few = {INT64_MAX, 0};
     for (i64 i = 0; i < n; i++) {
         Index *x = t->index[col_at(at, row, i)];
-        if (!x) return fewest_first_search(t, n, at, row);
+        if (!x) return fewest_first_search(t, n, at, row, by);
         Rows rows = index_rows(x, value_at(at, row, i));
-        if (rows.n < few.n) few = rows;
+        if (rows.n < few.n) few = rows, *by = i;
         if (few.n <= SHORT) return few.n == 0 || all_reflexive(t, i + 1, n, at, row) ? few : (Rows){0, 0};
     }
     return few;
@@ -1057,7 +1059,8 @@ static Wrong conflict(Table *t, Row r) {
     }
     const i64 *set = t->d->sets;
     for (i64 k = 0; k < t->d->nsets; k++, set += 1 + set[0]) {
-        Walk w = {fewest(t, set[0], set + 1, r), 0, 0};
+        i64 by; // all are asked below
+        Walk w = {fewest(t, set[0], set + 1, r, &by), 0, 0};
         if (no_room(w.rows)) return (Wrong){.what = NO_MEMORY};
         for (Row o; (o = row_next(t, set[1], r[set[1]], &w, w.rows.n));) {
             bool same = o != r;
@@ -1616,33 +1619,40 @@ void table_delete(TableDecl *d, Row r) {
 
 Row table_get(TableDecl *d, i64 id) { return by_id(ready(d), id); }
 
-static bool matches(Table *t, Row r, i64 n, const u64 *conds) {
+// Whether r meets the conditions; number `by` found it and is not asked again (-1: all are asked).
+static bool matches(Table *t, Row r, i64 n, const u64 *conds, i64 by) {
     for (i64 i = 0; i < n; i++)
-        if (!rt_eq(field_desc(t->d->row, (i64)conds[2 * i]), r[conds[2 * i]], conds[2 * i + 1])) return false;
+        if (i != by && !rt_eq(field_desc(t->d->row, (i64)conds[2 * i]), r[conds[2 * i]], conds[2 * i + 1])) return false;
     return true;
 }
 
-// The rows that meet the first condition, or a shorter list of those that meet one of them; n > 0.
-static Rows candidates(Table *t, i64 n, const u64 *conds) {
-    Rows rows = n == 1 ? rows_with(t, (i64)conds[0], conds[1]) : fewest(t, n, (const i64 *)conds, 0);
+// The rows that meet the first condition, or a shorter list of those that meet one of them, number *by; n > 0. *by is -1 if every row
+// has to be looked at, and while a change is open: if there was no memory in the middle of it and the program goes on, a row stands
+// under what it was.
+static Rows candidates(Table *t, i64 n, const u64 *conds, i64 *by) {
+    *by = -1;
+    Rows rows = n == 1 ? rows_with(t, (i64)conds[0], conds[1]) : fewest(t, n, (const i64 *)conds, 0, by);
     if (no_room(rows)) rt_no_memory();
+    if (tx.nopen) *by = -1;
     return rows;
 }
 
 Row table_find(TableDecl *d, i64 n, const u64 *conds) {
     Table *t = ready(d);
     if (n == 0) return ids_after(&t->rows, 0, true);
-    Walk w = {candidates(t, n, conds), 0, 0};
+    i64 by;
+    Walk w = {candidates(t, n, conds, &by), 0, 0};
     i64 many = w.rows.n;
     for (Row r; (r = row_next(t, (i64)conds[0], conds[1], &w, many));)
-        if (n == 1 || matches(t, r, n, conds)) return r;
+        if (n == 1 || matches(t, r, n, conds, by)) return r;
     return 0;
 }
 
 List *table_all(TableDecl *d, i64 n, const u64 *conds) {
     if (n == 0) return table_list(d);
     Table *t = ready(d);
-    Walk w = {candidates(t, n, conds), 0, 0};
+    i64 by;
+    Walk w = {candidates(t, n, conds, &by), 0, 0};
     if (n == 1 && w.rows.n != NO_INDEX) {
         List *l = list_new(w.rows.n, 8, SCAN);
         if (w.rows.n) rows_copy(w.rows, l->data);
@@ -1651,18 +1661,19 @@ List *table_all(TableDecl *d, i64 n, const u64 *conds) {
     List *l = list_new(0, 8, SCAN);
     i64 many = w.rows.n;
     for (Row r; (r = row_next(t, (i64)conds[0], conds[1], &w, many));)
-        if (n == 1 || matches(t, r, n, conds)) list_push(l, (u64)r);
+        if (n == 1 || matches(t, r, n, conds, by)) list_push(l, (u64)r);
     return l;
 }
 
 i64 table_count(TableDecl *d, i64 n, const u64 *conds) {
     Table *t = ready(d);
     if (n == 0) return t->n;
-    Walk w = {candidates(t, n, conds), 0, 0};
+    i64 by;
+    Walk w = {candidates(t, n, conds, &by), 0, 0};
     if (n == 1 && w.rows.n != NO_INDEX) return w.rows.n;
     i64 c = 0;
     i64 many = w.rows.n;
-    for (Row r; (r = row_next(t, (i64)conds[0], conds[1], &w, many));) c += n == 1 || matches(t, r, n, conds);
+    for (Row r; (r = row_next(t, (i64)conds[0], conds[1], &w, many));) c += n == 1 || matches(t, r, n, conds, by);
     return c;
 }
 

@@ -3305,7 +3305,7 @@ declare hidden void @rt_out_float(double) nounwind
 ;;@rt_out_int
 declare hidden void @rt_out_int(i64) nounwind
 ;;@rt_out_parts
-declare hidden void @rt_out_parts(ptr readonly, i64, i64) nounwind
+declare hidden void @rt_out_parts(ptr, i64, i64) nounwind
 ;;@rt_out_str
 declare hidden void @rt_out_str(ptr readonly) nounwind
 ;;@rt_pad
@@ -3993,7 +3993,7 @@ define available_externally hidden ptr @strBack(ptr readonly %0, i64 %1) #0 {
 ;;@strCat
 declare hidden ptr @strCat(ptr readonly, ptr readonly) nounwind
 ;;@strCatN
-declare hidden ptr @strCatN(ptr readonly, i64) nounwind
+declare hidden ptr @strCatN(ptr, i64) nounwind
 ;;@strCatN_at
 declare hidden ptr @strCatN_at(ptr, ptr, i64) nounwind
 ;;@strCat_at
@@ -4005,7 +4005,7 @@ declare hidden ptr @strChars(ptr readonly) nounwind
 ;;@strCmp
 declare hidden i64 @strCmp(ptr readonly, ptr readonly) nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 ;;@strConcatN
-declare hidden ptr @strConcatN(ptr readonly, i64) nounwind
+declare hidden ptr @strConcatN(ptr, i64) nounwind
 ;;@strConcatN_at
 declare hidden ptr @strConcatN_at(ptr, ptr, i64) nounwind
 ;;@strEq @rt_same_bytes

@@ -351,17 +351,21 @@ static i64 int_text(i64 v, u64 *w) {
     return 2;
 }
 
+// The rest of a print with a text larger than the buffer. The array lies in the frame of the caller and stays there as it is: such a
+// text would be alive until the next print of the same line, so the array is emptied. All of it: a short text can be a slice of it.
+static __attribute__((noinline, cold)) void out_large(i64 *a, i64 n, u64 is_int, i64 from) {
+    for (i64 i = from; i < n; i++, is_int >>= 1) {
+        if (is_int & 1) rt_out_int(a[i]);
+        else rt_out_str((Str *)a[i]);
+    }
+    __builtin_memset(a, 0, (size_t)n * 8);
+}
+
 // print: all its parts, with what stands between and behind them, straight into the buffer. a[i] is a whole number if bit i
 // of ints is set, else a Str *.
-void rt_out_parts(const i64 *a, i64 n, i64 ints) {
+void rt_out_parts(i64 *a, i64 n, i64 ints) {
     u64 is_int = (u64)ints;
-    if (rt_out_hook) {
-        for (i64 i = 0; i < n; i++, is_int >>= 1) {
-            if (is_int & 1) rt_out_int(a[i]);
-            else rt_out_str((Str *)a[i]);
-        }
-        return;
-    }
+    if (rt_out_hook) return out_large(a, n, is_int, 0);
     rt_seen = true;
     i64 at = out_n;
     for (i64 i = 0; i < n; i++, is_int >>= 1) {
@@ -376,8 +380,8 @@ void rt_out_parts(const i64 *a, i64 n, i64 ints) {
             Str *s = (Str *)a[i];
             k = s->len;
             if (at + k > (i64)sizeof out_buf) {
-                out_n = at, rt_out_str(s), at = out_n;
-                continue;
+                out_n = at;
+                return out_large(a, n, is_int, i);
             }
             copy_bytes(out_buf + at, s->p, k);
         }

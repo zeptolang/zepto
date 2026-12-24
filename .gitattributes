@@ -1,7 +1,6 @@
 # GitHub does not know Zepto, so its bar of languages shows only the rest. The tests in Python are not counted there: they were 41 % of
-# it, and are no part of the language. Nor is the interpreter in OCaml in tests/oracle, which only looks for faults. This changes nothing but that bar.
+# it, and are no part of the language. This changes nothing but that bar.
 tests/**/*.py                linguist-detectable=false
 **/tests/**/*.py             linguist-detectable=false
 native/release_test/**/*.py  linguist-detectable=false
 native/rt/test_*/**/*.py     linguist-detectable=false
-tests/oracle/**/*.ml         linguist-detectable=false

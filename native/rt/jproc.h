@@ -34,6 +34,7 @@ void jproc_stop(void);   // after jproc_settle: ends the process
 
 // For the loop of the server: a file descriptor that can be read when there is news (-1: no process), and the question
 // before it sleeps: true if lines are on their way, so that it will be woken.
+// From the first question on lines wait for jproc_go; before, the server writes each one itself.
 i64 jproc_fd(void);
 bool jproc_rest(void);
 void jproc_news(void); // the descriptor was readable

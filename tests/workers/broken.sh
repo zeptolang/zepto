@@ -20,6 +20,7 @@ try answers-at-once order jproc.c '    i64 done = P.dead_error ? P.last_end : on
     while' '    i64 done = P.dead_error ? P.last_end : P.at;
     while'
 try no-take-over journal_killed jproc.c '    i64 e = write_out(P.fd, later(done, J->direct), put);' '    i64 e = 0;'
+try a-line-of-call-that-nobody-passes-on port_taken jproc.c 'if (P.loop && n <= RING' 'if (n <= RING'
 try no-wait-for-the-lock server_killed journal.c '|| i == 500 ||' '|| i == 0 ||'
 try second-server-waits stopped journal.c '|| server_runs(path))' '|| (server_runs(path) && i == 499))'
 try errors-ignored failing jproc.c '            if (error) set(&J->error, word(file, -error));

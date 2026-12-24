@@ -1,0 +1,12 @@
+// serve() finds its port taken, and the program goes on with call().   PROGRAM PORT FOLDER fail|end|wait
+table Item { key: str unique }
+
+route POST "/items" (key: str) -> 201 int { return Item.add(key=key).id }
+
+fn main() {
+    try { serve(port=int(args()[0]), data=args()[1]) } catch e { eprint(f"not served: {e}") }
+    for k in range(3) { eprint(f"answer {call("POST", f"/items?key=k{k}").status}") }
+    eprint("ready")
+    if args()[2] == "fail" { fail("the program ends with an error") }
+    if args()[2] == "wait" { for i in range(1000000000000) { if i < 0 { print(i) } } }
+}

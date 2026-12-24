@@ -204,7 +204,7 @@ fn make_struct(g: NG, t: Type, argv: [Expr]) -> NVal {
     let n = 0
     for i in range(len(argv)) {
         if not inside[i] {
-            g.store(p, 8 * i, v[n].r)
+            g.set_field(p, i, v[n].r)
             n += 1
             continue
         }
@@ -234,7 +234,7 @@ fn make_struct(g: NG, t: Type, argv: [Expr]) -> NVal {
             call = last_ins(g)
             n += 1
         }
-        g.store(p, 8 * i, l)
+        g.set_field(p, i, l)
         g.embedded.puts.append(ListPut(field_key(s, i), g.f, g.made[g.b], at, call, last_ins(g)))
     }
     return NVal(p, t)

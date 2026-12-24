@@ -44,7 +44,7 @@ fn ir_text(m: Module, target: str) -> str {
             out.append(f"block {bi}\n")
             for x in b.ins {
                 let sym = if x.sym == "" { "-" } else { x.sym }
-                let hdr = if x.hdr { 1 } else { 0 }
+                let hdr = if x.hdr { "1" } elif x.part != 0 { f"p{x.part}" } else { "0" }
                 let s = f"{x.op} {x.dst} {x.a} {x.b} {x.c} {x.imm} {cond_texts[x.cond]} {x.size} {hdr} {x.line} {x.file} {sym} {x.t} {x.e}"
                 if len(x.args) > 0 { s += " " + " ".join([str(a) for a in x.args]) }
                 out.append(s + "\n")

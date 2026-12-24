@@ -120,7 +120,7 @@ fn native_what(e: Expr) -> str {
 fn store_items(g: NG, l: int, et: Type, xs: [NVal]) {
     let data = g.load(l, list_data_off, ty_int).r
     for i, x in enumerate(xs) {
-        g.emit(Ins("store", a=data, imm=i * elem_size(et), c=x.r, size=elem_size(et)))
+        g.emit(Ins("store", a=data, imm=i * elem_size(et), c=x.r, size=elem_size(et), part=part_of(et)))
     }
 }
 
@@ -702,7 +702,7 @@ fn place_of(g: NG, e: Expr) -> NPlace {
             }
             return NPlace(() => load_field(g, xr, st.sdecl!, i), (v: NVal) => {
                 if field_key(st.sdecl!, i) in g.embedded.at { fail(f"native: internal error: `.{name}` lies in its struct and is assigned") }
-                g.store(xr, 8 * i, v.r)
+                g.set_field(xr, i, v.r)
             })
         }
         Index(_, x, ie) => {

@@ -29,7 +29,8 @@ def places():
         # the line that defines it, not one that only names it
         if not re.search(r"^(?:\w+ )*_Noreturn (?:\w+ )*void " + s + r"\([^;]*\{", c, re.M): out.append(f"native/rt: {s} is no _Noreturn function any more")
     # law hdr_store: a list is written through elem_store or a literal, everything else goes to a new object, a box or a global
-    # Which file calls how often what writes into memory: `Ins("store"`, `store(`, `elem_store(`, `storeg`, without the functions of these names.
+    # Which file calls how often what writes into memory: `Ins("store"`, `store(`, `elem_store(`, `set_field(`, `storeg`, without the functions of these names.
+    # gen.zepto: `set_field` is `store` for field i of a struct with a block of its own: it writes the word of the field, no head of a list
     # texts.zepto: `array_of`, a new place in the frame for the parts of a text
     # (embed.zepto: the fields of a new struct; the headers behind them are written by list_put and list_new_at)
     # escape.zepto: with ZEPTO_ESCAPE=check into a place in the frame that holds no value which is read again; and `cap`, not a length nor a
@@ -40,9 +41,9 @@ def places():
     # reads the old head after either (flat_held).
     # obj.zepto: three for function values, and `keys_of`, the elements of a new list; `loadg` and `storeg` stand for three words in bss with
     # small numbers (rules_lenient), no list is there
-    known = {"data.zepto": 8, "embed.zepto": 2, "escape.zepto": 2, "flat.zepto": 3, "gen.zepto": 5, "ncalls.zepto": 2, "obj.zepto": 5, "tables.zepto": 5, "test.zepto": 4, "texts.zepto": 1, "web.zepto": 6}
+    known = {"data.zepto": 8, "embed.zepto": 2, "escape.zepto": 2, "flat.zepto": 3, "gen.zepto": 6, "ncalls.zepto": 2, "obj.zepto": 5, "tables.zepto": 5, "test.zepto": 4, "texts.zepto": 1, "web.zepto": 6}
     for f in sorted(glob.glob(os.path.join(root, "compiler/ir/*.zepto"))):
-        n, want = len(re.findall(r'Ins\("storeg?"|[.](?:elem_)?store\(', open(f).read())), known.get(os.path.basename(f), 0)
+        n, want = len(re.findall(r'Ins\("storeg?"|[.](?:elem_)?(?:store|set_field)\(', open(f).read())), known.get(os.path.basename(f), 0)
         if n != want: out.append(f"{f}: {n} places write memory, {want} were looked at: does one of them write a length or a data pointer of a list, a string or a map that a program holds?")
     # law hdr: `optimize` and the checker take a load marked `hdr` for the length or the data pointer of a list, a string or a map. Any other
     # place in memory changes without a call. Which file asks how often for such a load, and which instructions carry the mark.

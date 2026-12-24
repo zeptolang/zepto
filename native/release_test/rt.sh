@@ -38,8 +38,8 @@ p, extra, store = sys.argv[1:]; s = open(p).read(); extra, tables = open(extra).
 def change(a, b, n=1):
     global s
     assert s.count(a) == n, (a, s.count(a)); s = s.replace(a, b)
-change('void *rt_alloc(u64 size, int kind) {', 'static void want_set(void *, u64);\nstatic void want_clear(Arena *, u64, i64);\nstatic void *alloc_(u64 size, int kind);\n'
-       'void *rt_alloc(u64 size, int kind) {\n    void *p = alloc_(size, kind);\n    if (size <= MAX_SMALL && !rt_in_arena(p)) want_set(p, size);\n    return p;\n}\nstatic void *alloc_(u64 size, int kind) {')
+change('void *rt_alloc(u64 size, int kind) {', 'static void part_new(void *, u64);\nstatic void want_set(void *, u64);\nstatic void want_clear(Arena *, u64, i64);\nstatic void *alloc_(u64 size, int kind);\n'
+       'void *rt_alloc(u64 size, int kind) {\n    void *p = alloc_(size, kind);\n    part_new(p, size);\n    if (size <= MAX_SMALL && !rt_in_arena(p)) want_set(p, size);\n    return p;\n}\nstatic void *alloc_(u64 size, int kind) {')
 change('if (alive == 0) {', 'if (alive == 0) {\n                want_clear(a, pg, -1);')
 change('                run[0] = ~0ull, run[1] = ~end;', '                for (u64 q = i; q < to; q++) want_clear(a, pg, (i64)q);\n                run[0] = ~0ull, run[1] = ~end;')
 open(p, 'w').write(s + extra)

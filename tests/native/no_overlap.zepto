@@ -1,0 +1,161 @@
+# Fields of structs and elements of lists: release builds tell LLVM that these lie apart (Ins.part in compiler/llvm/llgen.zepto).
+# Here are the cases where that could be wrong: structs that lie in the block of a list, that are both alone and in a list, that hold
+# the heads of their lists, and blocks that are used again. In check mode the program tests each access.
+
+struct P { a: int, b: int }
+struct Q { a: int, b: int, c: int }
+struct Cell { n: int, next: Cell? }
+struct Bag { size: int, xs: [int] = [], names: {str: int} = {}, last: int = 0 }
+struct Row { id: int, cells: [int] }
+enum Shape {
+    Dot(x: int, y: int)
+    Line(from_: int, to: int, wide: int)
+    Empty
+}
+
+fn sum_p(p: P) -> int {
+    let s = p.a
+    p.a = s + 1
+    return s * 3 + p.a + p.b
+}
+
+fn swap(p: P, q: P) -> int {  # may be the same one
+    let t = p.a
+    p.a = q.b
+    q.b = t
+    return p.a * 10 + q.b
+}
+
+fn mixed(xs: [int], p: P, i: int) -> int {
+    let s = 0
+    for k in range(4) {
+        xs[i] = p.a + k
+        p.b = xs[i] + p.b
+        s += xs[i] * p.b + p.a
+        p.a = xs[(i + k) % len(xs)]
+    }
+    return s
+}
+
+fn side(n: int) -> int {  # P lies in the list, a changed element is read again
+    let ps: [P] = []
+    for i in range(n) { ps.append(P(i, 2 * i)) }
+    let s = 0
+    for i in range(n) {
+        ps[i].a += ps[n - 1 - i].b
+        ps[n - 1 - i].b = ps[i].a - i
+        s += sum_p(ps[i]) + swap(ps[i], ps[(i + 1) % n])
+    }
+    return s
+}
+
+fn kept(n: int) -> int {  # Q is kept elsewhere, so each has a block of its own
+    let all: [Q] = []
+    let by: {int: Q} = {}
+    for i in range(n) {
+        let q = Q(i, i + 1, i + 2)
+        all.append(q)
+        by[i % 7] = q
+    }
+    let s = 0
+    for i in range(n) {
+        by[i % 7].a += all[i].c
+        all[i].c = by[i % 7].a % 1000
+        s += all[i].c + by[(i + 1) % 7].b
+    }
+    return s
+}
+
+fn chain(n: int) -> int {
+    let head: Cell? = none
+    for i in range(n) { head = Cell(i, head) }
+    let s = 0
+    let at = head
+    while at != none {
+        at.n = at.n * 2 + s % 3
+        s += at.n
+        at = at.next
+    }
+    return s
+}
+
+fn bags(n: int) -> int {
+    let bs = [Bag(i) for i in range(5)]
+    let s = 0
+    for i in range(n) {
+        let b = bs[i % 5]
+        b.xs.append(i)
+        b.size = len(b.xs) + b.last
+        b.xs[0] = b.size
+        b.last = b.xs[0] % 11
+        b.names[str(i % 3)] = b.size + b.xs[-1]
+        s += b.size + b.last + b.names[str(i % 3)]
+    }
+    return s
+}
+
+fn shape(s: Shape) -> int {
+    return match s {
+        Dot(x, y) => x * 2 + y
+        Line(a, b, w) => a + b * w
+        Empty => 1
+    }
+}
+
+fn turn(n: int) -> int {  # blocks of the same size, now a struct, now a tuple, an enum or a list
+    let s = 0
+    for i in range(n) {
+        let q = Q(i, i * 2, i * 3)
+        let t = (q.c, q.b, q.a)
+        q.a = t.0 + t.2
+        let h = if i % 3 == 0 { Shape.Dot(q.a, t.1) } elif i % 3 == 1 { Shape.Line(q.a, q.b, 3) } else { Shape.Empty }
+        let l = [q.a, shape(h), t.0]
+        l[i % 3] = q.b
+        q.b = l[(i + 1) % 3]
+        s = (s + q.a + q.b + l[0] + l[2] + shape(h)) % 1000003
+    }
+    return s
+}
+
+fn rows(n: int) -> int {
+    let rs = [Row(i, [i, i + 1, i + 2]) for i in range(n)]
+    let s = 0
+    for r in rs {
+        for k in range(len(r.cells)) {
+            r.cells[k] += r.id
+            r.id = r.cells[k] % 17
+        }
+        s += r.id + sum(r.cells)
+    }
+    rs.sort(key=(r: Row) => r.id)
+    while len(rs) > 1 {
+        let r = rs.pop()
+        r.id += rs[0].id
+        rs[0].id = r.id % 101
+        s += rs[0].id
+    }
+    return s
+}
+
+fn places(n: int, names: [str]) -> int {  # both lists may lie in the same place of the frame, one after the other
+    let s = 0
+    for i in range(n) {
+        let a = [i, i + 1, i + 2]
+        a[i % 3] = a[(i + 1) % 3] * 2
+        s += a[0] + a[1] * 3 + a[2]
+        let b = [names[i % 3], names[(i + 1) % 3], names[(i + 2) % 3]]
+        b[i % 3] = names[0]
+        s += len(b[0]) + len(b[1]) * 2 + len(b[2]) * 5
+    }
+    return s
+}
+
+fn main() {
+    print(places(1000, ["a", "bcd", "efghi"]))
+    let shared: [int] = [1, 2, 3, 4, 5]
+    let p = P(1, 2)
+    print(sum_p(p), swap(p, p), swap(p, P(7, 8)))
+    print(mixed(shared, p, 2), shared, p.a, p.b)
+    print(side(50), kept(500), chain(300))
+    print(bags(400), turn(20000), rows(200))
+}

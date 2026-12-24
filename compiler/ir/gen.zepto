@@ -20,6 +20,9 @@ struct NLoop { brk: int, cont: int, tries: int, holds: int }
 
 let no_reg = -1
 
+# part_of is the name (Ins.part) of the elements of a list of et: numbers, or addresses. A list keeps the type of its elements.
+fn part_of(et: Type) -> int { return if scalar(et) { -1 } else { -2 } }
+
 struct NG {
     c: Checker
     m: Module
@@ -1345,13 +1348,20 @@ struct NG {
 
     # field is load of a field of a struct.
     fn field(self, base: int, i: int, t: Type) -> NVal {
-        let v = self.load(base, 8 * i, t)
+        let ins = Ins("load", self.reg(t), base, imm=8 * i, size=8, part=i + 1)
+        self.emit(ins)
+        let v = NVal(ins.dst, t)
         self.known.obj.append(v.r)
         return v
     }
 
     fn store(self, base: int, off: int, v: int) {
         self.emit(Ins("store", a=base, imm=off, c=v, size=8))
+    }
+
+    # set_field is store for field i of a struct that has a block of its own.
+    fn set_field(self, base: int, i: int, v: int) {
+        self.emit(Ins("store", a=base, imm=8 * i, c=v, size=8, part=i + 1))
     }
 
     fn hdr(self, base: int, off: int) -> int {
@@ -1371,7 +1381,7 @@ struct NG {
 
     fn elem_load(self, l: int, idx: int, et: Type) -> NVal {
         let dst = self.reg(et)  # Go allocates the result before the data pointer
-        let i = Ins("load", dst, self.hdr(l, list_data_off), idx, size=elem_size(et))
+        let i = Ins("load", dst, self.hdr(l, list_data_off), idx, size=elem_size(et), part=part_of(et))
         self.emit(i)
         let k = prune(et).k
         if k == KList or k == KStruct or k == KStr { self.known.ptr.append(dst) }
@@ -1381,7 +1391,7 @@ struct NG {
     fn elem_store(self, l: int, idx: int, v: NVal, et: Type) {
         let data = self.hdr(l, list_data_off)
         if scalar(et) { self.known.flat.append(data) }
-        self.emit(Ins("store", a=data, b=idx, c=v.r, size=elem_size(et)))
+        self.emit(Ins("store", a=data, b=idx, c=v.r, size=elem_size(et), part=part_of(et)))
     }
 
     fn bound(self, idx: int, n: int) {

@@ -7,6 +7,7 @@ import os, shutil, subprocess, sys, tempfile
 
 here = os.path.dirname(os.path.abspath(__file__))
 root = os.path.dirname(os.path.dirname(os.path.dirname(here)))
+NAMED = root + '/tests/native/no_overlap.zepto'
 PLANTS = {
     'nothing': ('', []),
     'a call leaves the headers as they are': ('proof', [('compiler/native/opt.zepto', 'if is_call(ins.op) {\n            avail.clear()', 'if ins.op == "callr" {\n            avail.clear()')]),
@@ -24,11 +25,20 @@ PLANTS = {
     'a list in the frame goes although it is the value of get': ('proof', [('compiler/ir/escape.zepto', '| map_getOr -..> |', '| map_getOr -... |')]),
     'a place begins inside of a text': ('proof', [('compiler/ir/escape.zepto', 'at += max([ESC_WORDS[s.kinds[o]] for o in os])', 'at += max([ESC_WORDS[s.kinds[o]] - (if s.kinds[o] == ESC_TEXT { 2 } else { 0 }) for o in os])')]),
     'a loop over a text goes one too far': ('run', [('compiler/ir/data.zepto', 'g.brc(2, i, n, 0, bd, after)\n        g.enter(bd)\n        char_next(', 'g.brc(3, i, n, 0, bd, after)\n        g.enter(bd)\n        char_next(')]),
+    # The named parts of the memory (Ins.part), with the program no_overlap.zepto.
+    'the values of an enum are named as fields are': ('run', [('compiler/ir/embed.zepto', '    return g.load(x, 8 * (i + 1) - variant_bits(g, v), prune(v.fields[i].t!))',
+        '    let r = g.load(x, 8 * (i + 1) - variant_bits(g, v), prune(v.fields[i].t!))\n    last_ins(g).part = 1\n    return r'),
+        ('compiler/ir/ncalls.zepto', '                    g.store(pr, 8 * (i + 1), r)', '                    g.set_field(pr, i + 1, r)')], NAMED),
+    'a field is written under the name of the next one': ('run', [('compiler/ir/gen.zepto', 'c=v, size=8, part=i + 1)', 'c=v, size=8, part=i + 2)')], NAMED),
+    'a field is written as an element': ('run', [('compiler/ir/gen.zepto', 'c=v, size=8, part=i + 1)', 'c=v, size=8, part=-1)')], NAMED),
+    'elements are read as field 0': ('run', [('compiler/ir/gen.zepto', 'idx, size=elem_size(et), part=part_of(et))', 'idx, size=elem_size(et), part=1)')], NAMED),
+    'all elements are read as numbers': ('run', [('compiler/ir/gen.zepto', 'idx, size=elem_size(et), part=part_of(et))', 'idx, size=elem_size(et), part=-1)')], NAMED),
+    'nothing, with the named parts': ('', [], NAMED),
     'the parts of a text begin at place 1': ('proof', [('compiler/ir/data.zepto', 'g.mov(n, g.list_len(part))\n        g.mov(i, g.konst(0))', 'g.mov(n, g.list_len(part))\n        g.mov(i, g.konst(1))')]),
 }
 
 def one(name, dir, zc):
-    want, edits = PLANTS[name]
+    want, edits, *program = PLANTS[name]
     d = f'{dir}/{list(PLANTS).index(name)}'
     shutil.copytree(f'{dir}/src', d)
     for file, a, b in edits:
@@ -38,7 +48,7 @@ def one(name, dir, zc):
     # The compiler with the plant is built by the one without it, so that only the program suffers.
     q = subprocess.run([zc, 'build', d, '-o', d + '/zc'], capture_output=True, text=True)
     if q.returncode: return False, 'not built: ' + (q.stdout + q.stderr)[-300:]
-    q = subprocess.run(['sh', f'{root}/native/release_test/ll.sh', d + '/zc', f'{here}/checkplant.zepto', d + '/out'],
+    q = subprocess.run(['sh', f'{root}/native/release_test/ll.sh', d + '/zc', *(program or [f'{here}/checkplant.zepto']), d + '/out'],
                        capture_output=True, text=True, env={**os.environ, 'CHECK': '1'})
     proof = [l for l in (q.stdout + q.stderr).splitlines() if 'llcheck:' in l]
     if q.returncode: return False, 'the program was not built: ' + (q.stdout + q.stderr)[-300:]

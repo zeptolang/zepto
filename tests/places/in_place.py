@@ -13,7 +13,11 @@ Z = '''struct P {
 let ga: [int] = []
 let gs: {int} = {}
 let fuel = 0
-fn cap(k: int, v: [int]) -> int { return if len(v) < 40 { min(k, 3) } else { min(k, 1) } }
+let grown = 0
+fn cap(k: int, v: [int]) -> int {  # v may be another list than the one that grows
+    grown += 1
+    return if len(v) < 40 and grown < 6 { min(k, 3) } else { min(k, 1) }
+}
 fn low() {
     fuel -= 1
     if fuel < 0 { fail("too long") }
@@ -22,6 +26,7 @@ fn reset() {
     ga = [1, 2, 3]
     gs = {1, 2, 3}
     fuel = 60
+    grown = 0
 }
 fn rep(v: [int], k: int) -> int { v *= cap(k, v)
     return len(v) }
@@ -41,14 +46,16 @@ class P:
     def __init__(self, xs, s): self.xs = xs; self.s = s
     def twice(self, k): self.xs *= cap(k, self.xs); return len(self.xs)
     def less(self, o): self.s -= o; return len(self.s)
-def cap(k, v): return min(k, 3) if len(v) < 40 else min(k, 1)
+def cap(k, v):
+    global grown
+    grown += 1; return min(k, 3) if len(v) < 40 and grown < 6 else min(k, 1)
 def low():
     global fuel
     fuel -= 1
     if fuel < 0: raise Fail()
 def reset():
-    global ga, gs, fuel
-    ga = [1, 2, 3]; gs = {1, 2, 3}; fuel = 60
+    global ga, gs, fuel, grown
+    ga = [1, 2, 3]; gs = {1, 2, 3}; fuel = 60; grown = 0
 def rep(v, k): v *= cap(k, v); return len(v)
 def both(v, w): v &= w; return len(v)
 def odd(v, w): v ^= w; return v
@@ -73,7 +80,7 @@ class Gen:
         if k == 7: return f"rep({r.choice(LISTS)}, {r.randrange(3)})"
         if k == 8: return f"{r.choice(['p', 'q'])}.twice({r.randrange(3)})"
         return f"f({r.randrange(3)})"
-    def list(self, sc): r = self.r; return r.choice([lambda: r.choice(LISTS), lambda: f"[{self.int(sc)}, {self.int(sc)}]", lambda: f"{r.choice(LISTS)}[1:]", lambda: f"{r.choice(LISTS)} + {r.choice(LISTS)}"])()
+    def list(self, sc): r = self.r; return r.choice([lambda: f"{r.choice(LISTS)}[:30]", lambda: f"[{self.int(sc)}, {self.int(sc)}]", lambda: f"{r.choice(LISTS)}[1:30]", lambda: f"{r.choice(LISTS)}[:9] + {r.choice(LISTS)}[-9:]"])()
     def set(self, sc): r = self.r; return r.choice([lambda: r.choice(SETS), lambda: f"{{{self.int(sc)}, {self.int(sc)}}}", lambda: f"({r.choice(SETS)} | {r.choice(SETS)})", lambda: f"odd({r.choice(SETS)}, {r.choice(SETS)})"])()
     def stmt(self, sc, d, loop=False):
         """lines (Zepto, Python) """

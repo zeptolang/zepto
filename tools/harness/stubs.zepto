@@ -144,6 +144,10 @@ fn zx_rt_table_all(d: int, n: int, conds: int) -> int {
     return 0
 }
 
+fn zx_rt_table_part(d: int, n: int, conds: int, at: int) -> int {
+    return 0
+}
+
 fn zx_rt_table_add(d: int, row: int) -> int {
     return 0
 }

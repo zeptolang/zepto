@@ -135,10 +135,17 @@ i64 table_count(TableDecl *t, i64 n, const u64 *conds); // len(T) with n == 0
 // The table as a list: [r for r in T], T[-20:], sorted(T, ...). A new list of the rows themselves.
 List *table_list(TableDecl *t);
 
-// for r in T { ... } without that list: r = table_next(t, &pos), from pos 0 until it gives 0. It goes over the rows
-// that are there when it begins; rows added meanwhile are not visited. Only for loops whose body surely does not change
-// this table (when in doubt, table_list).
+// for r in T { ... } and for r in T.all(...) { ... }: the next rows of that list, or 0 at the end. *at is 0 before the first call, and -1
+// when these are the last ones. What the loop goes over is settled when it begins: rows added meanwhile do not come, and rows
+// deleted meanwhile do. In one process the first call gives the whole list. Where the tables are shared, a list of all rows would be a copy of all.
+List *table_part(TableDecl *t, i64 n, const u64 *conds, i64 *at);
+
+// The next row after the one that *pos holds, from 0 until it gives 0, without a list. Only while nobody changes this table.
 Row table_next(TableDecl *t, i64 *pos);
+
+List *listSlice(List *l, i64 a, i64 ka, i64 b, i64 kb, i64 step); // list.c
+// T[a:b]: listSlice of table_list, but only these rows are copied where the tables are shared.
+List *table_slice(TableDecl *t, i64 a, i64 ka, i64 b, i64 kb, i64 step);
 
 // A copy of a value with everything in it that could be changed (lists, maps, sets, structs), for what is read out of a
 // row or stored into one. Never in the arena of a request when the value goes into a row: table.c sees to that itself

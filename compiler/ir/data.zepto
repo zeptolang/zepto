@@ -174,7 +174,8 @@ fn expr_data(g: NG, e: Expr, t: Type) -> NVal {
                     xs.append(y!)
                 }
             }
-            let a = g.operands(xs)
+            let tb = if runs_code(g, xs[1:]) { none } else { table_ident(g, x) }  # what runs there may add rows
+            let a = if tb != none { [NVal(table_addr(g, tb!), ty_int)] + g.operands(xs[1:]) } else { g.operands(xs) }
             let args = [a[0].r]
             for i, y in enumerate([lo, hi]) {
                 if y == none {
@@ -191,7 +192,7 @@ fn expr_data(g: NG, e: Expr, t: Type) -> NVal {
             } else {
                 args.append(g.konst(1))
             }
-            let fname = if g.vty(x).k == KList { "listSlice" } else { "strSlice" }
+            let fname = if g.vty(x).k != KList { "strSlice" } elif tb != none { "table_slice" } else { "listSlice" }
             return NVal(g.rt(fname, t, args), t)
         }
         Field(_, x, name, _) => return field_expr(g, e, x, name, t)
@@ -418,12 +419,33 @@ fn is_call_of(g: NG, e: Expr, want: str) -> bool {
     }
 }
 
-# parts_of: a loop over s.split(), s.split(sep) or s.splitlines() needs no list of all pieces. It evaluates s and sep and
-# gives the function that emits the call for the next few of them, a list or 0, and where the frame has the place of the
-# next ones (-1: nothing is left), or none if e is something else.
+# rows_part: parts_of for the rows of a table, with n conditions.
+fn rows_part(g: NG, t: Type, table: int, n: int, conds: int) -> (fn() -> int, int)? {
+    let at = array_of(g, [g.konst(0)])
+    let start = g.pos
+    return (() => {
+        let was = g.pos
+        g.at(start)
+        let part = g.rt("table_part", t, [table, n, conds, at])
+        g.at(was)
+        return part
+    }, at)
+}
+
+# parts_of: a loop over s.split(), s.split(sep) or s.splitlines() needs no list of all pieces, and one over a table or T.all(...)
+# none of all rows where several processes share the tables. It evaluates what e needs and gives the function that emits the call for
+# the next few of them, a list or 0, and where the frame has the place of the next ones (-1: nothing is left), or none if e is
+# something else.
 fn parts_of(g: NG, e: Expr) -> (fn() -> int, int)? {
     if not g.bare(e) { return none }
+    let tb = table_ident(g, e)
+    if tb != none { return rows_part(g, g.vty(e), table_addr(g, tb!), g.konst(0), g.konst(0)) }
     match e {
+        Call(_, Field(_, x, "all", _), _, named) if table_ident(g, x) != none => {
+            let s = table_ident(g, x)!
+            let a = g.operands(g.argv(e))
+            return rows_part(g, g.vty(e), table_addr(g, s), g.konst(len(named)), table_conds(g, s, named, a))
+        }
         Call(_, Field(_, _, name, _), _, _) => {
             if name != "split" and name != "splitlines" { return none }
             let argv = g.argv(e)
@@ -507,7 +529,7 @@ fn loop_data(g: NG, e: Expr, pat: LetPat, body: fn()) {
         g.mov(i, g.konst(0))
         g.jmp(bd)
         g.enter(bd)
-        let piece = g.elem_load(l, i, ty_str)
+        let piece = g.elem_load(l, i, g.vty(if numbered { g.argv(e)[0] } else { e }).elem())
         if numbered {
             g.assign_pat(pat.subs[0], NVal(g.op("add", 0, count, g.konst(0)), ty_int), true)
             g.assign_pat(pat.subs[1], piece, true)

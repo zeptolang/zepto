@@ -125,5 +125,15 @@ try "what was printed is lost when the number of workers is wrong" settings jpro
 try "main asks only once" asks_again workers.c '(r = same_runs(runs)) >= 0' '(r = same_runs(runs)) > 1'
 try "the next piece of a large request does not get what the others still hold" large_bodies web.c 'if (rt_others && found) not_before = 0;' ';'
 try "a recording that has stopped does not count any more" recording_stops jproc.c 'if (rec_on) return wanted = 0;' 'if (rec_on) return 0;'
+try "a loop does not get the rows that were deleted on its way" "same loops" table.c 'if (!r && l->gone) r = l->gone[l->next];' ';'
+try "a loop does not get what goes with a deleted row" "same loops" table.c 'view_on && ok && k; k = k->also) ok = leave' 'view_on && ok && k; k = 0) ok = leave'
+try "the table forgets a loop that goes on" "same loops" view.c 'if (store_dying(l)) *p' 'if (true) *p'
+try "the table knows a loop that is dead" "same loops" view.c 'if (store_dying(l)) *p' 'if (false) *p'
+try "a loop gets only the first one that was deleted" "same loops" table.c 'if (!l->gone) {' 'if (l->gone) return true;
+        if (!l->gone) {'
+try "a deleted row still belongs to the transaction that is over" "same loops" table.c 'REC(r) = 0, view_loosen(t, r);' 'view_loosen(t, r);'
+try "a slice of a table gives the shared rows themselves" "same loops" table.c 'return all_own(t, listSlice(' 'return (listSlice('
+try "a loop copies all rows at once" old_ones_go table.c 'part->len < PART) {' 'true) {'
+try "each deleted row keeps its copy until the end" old_ones_go table.c 'if (view_on && k->old == r) {' 'if (0) {'
 seq "$n" | xargs -P "${JOBS:-3}" -n 1 sh tests/workers/read_broken.sh "$zc" one "$t" > "$t/found"
 sort "$t/found"; [ $bad = 0 ] && [ "$(grep -c "^caught: " "$t/found")" = "$n" ] && echo "ALL $n CAUGHT" || { echo "SOME NOT CAUGHT"; exit 1; }

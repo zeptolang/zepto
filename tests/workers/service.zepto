@@ -17,6 +17,13 @@ table Doc {
     words: {str: int} = {}
 }
 
+// many small rows, and the old ones go from time to time
+table Visit {
+    at: int
+    by: int = 0
+    note: str = ""
+}
+
 struct NewItem {
     key: str
     text: str = ""
@@ -200,6 +207,21 @@ route GET "/hold" (n: int) -> Events {
         send(str(len(l)))
         sleep(0.05)
     }
+}
+
+route POST "/visits" (from: int, n: int) -> int {
+    for i in range(from, from + n) { Visit.add(at=i, by=i % 100, note="v" * 200) }
+    return len(Visit)
+}
+route POST "/visits/{by}" (by: int) -> int {
+    let n = 0
+    for v in Visit { if v.by == by { n += v.at; if n % 7 == 0 { v.by = 100 } } }
+    return n
+}
+route POST "/visits/gone" (before: int) -> int {
+    let n = 0
+    for v in Visit { if v.at < before { v.delete(); n += 1 } }
+    return n
 }
 
 route POST "/leave" (key: str) {

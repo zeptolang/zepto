@@ -169,7 +169,44 @@ fn one(o: Op) -> str {
     if k == "loop add" { for n in Leaf { if len(Leaf) < 60 { Leaf.add(node_id=n.node_id, n=n.n + 100 + len(Leaf)) } } }
     if k == "clear" { for n in [n for n in Node if n.parent_id == none] { n.link_id = none }; for n in Node.all(parent_id=none) { n.delete() } }
     if k == "fail" { fail(418, "undone") }
+    if k == "leaves gone" { for l in Leaf { if l.id >= o.id and l.id % 3 != 0 { l.delete() } } }
+    if k == "leaves gone, fail" { for l in Leaf { if l.id >= o.id { l.delete() } }; fail(418, "undone") }
+    if k == "leaves n" { for l in Leaf { if l.id >= o.id { l.n += 5000; l.data.append("c") } } }
+    if k == "leaves moved" { for l in Leaf { if l.id >= o.id { l.n += 9000; l.delete() } } }
+    if k == "leaf new" { return str(Leaf.add(node_id=1, n=o.n).id) }
+    if k.startswith("walk") or k == "slices" { return walk(o) }
     return "ok"
+}
+
+# Goes over leaves, 1000 or so. After each 50 the operation o.s is run, here or (o.m = 1) as a request of its own, which stores what this one
+# has done so far; the row that it is for comes o.id later. Which rows come, and what is in them?
+fn walk(o: Op) -> str {
+    let seen: [int] = []
+    let sum = 0
+    let step = (l: Leaf) => {
+        seen.append(l.id)
+        sum = (sum * 31 + l.n + len(l.data) + l.node_id) % 1000000007
+        if len(seen) % 50 != 0 { return }
+        let op = Op(o.s, l.id + o.id, 7000 + len(seen), s="w")
+        if o.m == 1 { seen.append(-fetch(f"http://127.0.0.1:{args()[0]}/run", method="POST", body=to_json([op]), headers={"Content-Type": "application/json"}).status) } else { seen.append(-len(careful(op))) }
+    }
+    if o.k == "walk" { for l in Leaf { step(l) } }
+    if o.k == "walk all" { for l in Leaf.all() { step(l) } }
+    if o.k == "walk some" { for l in Leaf.all(node_id=o.n) { step(l) } }
+    if o.k == "walk two" { for l in Leaf.all(node_id=o.n, other_id=none) { step(l) } }
+    if o.k == "walk numbers" { for i, l in enumerate(Leaf) { sum += i; step(l) } }
+    if o.k == "walk list" { let l = [l.id + l.n for l in Leaf if l.n % 7 != 0]; return str(l) }
+    if o.k == "walk twice" { for a in Leaf.all(node_id=o.n) { for b in Leaf { if b.n == a.n { step(b) } } } }
+    if o.k == "walk until" { for l in Leaf { step(l); if l.id % 1000 >= o.n { break } }; for i in range(300) { sum += len([0] * i) }; for l in Leaf { if l.id % 1000 < o.n { continue }; step(l) } }
+    if o.k == "walk back" { sum = first(o) }
+    if o.k == "slices" { for l in Leaf[1:4] { l.data.append("s") } }
+    if o.k == "slices" { return str([[l.id for l in x] for x in [Leaf[:3], Leaf[-3:], Leaf[70:75], Leaf[o.n:o.id], Leaf[::-250], Leaf[5000:]]]) + str([l.data for l in Leaf[1:9]]) }
+    return f"{sum} {seen}"
+}
+
+fn first(o: Op) -> int {
+    for l in Leaf { if l.id > o.n { l.delete(); return l.n } }
+    return -1
 }
 
 fn careful(o: Op) -> str {

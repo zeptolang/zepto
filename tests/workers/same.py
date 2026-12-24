@@ -366,6 +366,20 @@ def moving(): # at the start all rows move, but never more than some are there t
     if ids != ["6", "7", "8"]: raise Different(f"after the start: ids {ids}")
     if mb[0] < 120 or mb[1] > mb[0] + 40: raise Different(f"a start with 120 MB of rows: without and with the switch the program had so many MB: {mb}")
 
+def loops(): # over more rows than come at once, while they are changed, deleted, added, by the loop itself or by requests that commit on its way
+    fill = [[o("node", s=f"p{i}", n=i) for i in range(1, 6)]] + [[o("leaf", 1 + i % 5, n=i, m=i, s="d") for i in range(k, k + 200)] for k in range(0, 1000, 200)]
+    ways = ["walk", "walk all", "walk some", "walk two", "walk numbers", "walk twice", "walk until"]; does = ["leaf gone", "leaves gone", "leaves gone, fail", "leaves n", "leaves moved", "leaf new", "node gone", "clear", "loop gone"]
+    def run(s):
+        got = [s.run(*x) for x in fill]
+        for i, (way, do) in enumerate((w, d) for w in ways for d in does):
+            for m in (0, 1):
+                k = 0 if do in ("node gone", "clear") else (3, 130, 0, 60)[(i + m) % 4]
+                got += [s.run(o(way, k, 700 if way == "walk until" else 2, m, do), o("slices", 60, 20), o("walk list")), s.ask("GET", "/leaves")]
+                if m or i % 5 == 0: got += [s.run(o("clear")), s.ask("GET", "/leaves")] + [s.run(*x) for x in [[{**p, "s": f"{p['s']} {i} {m}"} for p in fill[0]]]]; first = json.loads(got[-1][1])[0] if got[-1][0] == 200 else 1; got += [s.run(*[{**p, "id": int(first) + p["id"] - 1} for p in x]) for x in fill[1:]]
+        return got
+    got = both("loops", two("loops"), run)
+    if len([1 for a in got if a[0] == 200]) < len(got) * .8: raise Different(f"loops: this is no test: {[a for a in got if a[0] != 200][:3]}")
+
 def anew(): # at which change is the file written anew, if lines are lost before, or the new file cannot take the place?
     def fill(s, k):
         def some(i): c = s.conn(); return [s.ask("POST", f"/set?n={n}", c=c)[0] for n in range(i, k, 16)]
@@ -426,7 +440,7 @@ def main():
     text = open(HERE + "/same.zepto").read(); old = "\n".join(l for l in text.split("\n") if not l.startswith("migrate "))
     def build(name, t): os.mkdir(f"{BOX}/{name}.src"); open(f"{BOX}/{name}.src/main.zepto", "w").write(t); subprocess.run([ZC, "build", f"{BOX}/{name}.src", "-o", f"{BOX}/{name}", "--rt", RT, "--tls", TLS], check=True)
     for name, t in (("new", text), ("old", old)): build(name, t)
-    lo, hi = map(int, SEEDS.split("-")); cases = [(f.__name__, f) for f in (first_search, migrated, far_apart, long_values, like_addresses, after_serve, second_folder, unwritable, half_stored, far_back, let_go, waits, full_at_once, full_long, full_beside, full_lines, refused, tried, moving, anew)] + [(f"full {a}", lambda a=a: full(*a)) for a in ((20, "log", 48), (3000, "log", 48), (10000, "wide", 48), (30, "key", 32))] + [(f"seed {s}", lambda s=s: play(s)) for s in range(lo, hi + 1)]
+    lo, hi = map(int, SEEDS.split("-")); cases = [(f.__name__, f) for f in (first_search, migrated, far_apart, long_values, like_addresses, after_serve, second_folder, unwritable, half_stored, far_back, let_go, waits, full_at_once, full_long, full_beside, full_lines, refused, tried, moving, loops, anew)] + [(f"full {a}", lambda a=a: full(*a)) for a in ((20, "log", 48), (3000, "log", 48), (10000, "wide", 48), (30, "key", 32))] + [(f"seed {s}", lambda s=s: play(s)) for s in range(lo, hi + 1)]
     cases = [c for c in cases if ONLY in c[0] and BUT not in c[0]]; bad = []
     def one(c):
         if FIRST and bad: return

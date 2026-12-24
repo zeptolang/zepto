@@ -616,6 +616,21 @@ def serve_twice(exe, test, w):
         p.send_signal(signal.SIGTERM)
     out, err = p.communicate(timeout=20); check((out, err, p.returncode) == ("between 3\nafter 3\n", "", 0), f"{w}: the end of both", out, err, p.returncode); s.kids = kids; s.gone()
 
+def old_ones_go(exe, test, w):
+    """The tables are full. A route that goes over all rows of a table still has room, whether it changes a few of them or deletes many."""
+    if not w: return # one process, once full, refuses every delete until something else has gone
+    s = Server(test, folder("oo"), w, ZEPTO_MEMORY="32M"); n = 0
+    while True:
+        a = s.ask("POST", f"/visits?from={n}&n=200", {})
+        if a[0] != 200: break
+        n += 200
+    check(a[0] == 500 and n > 30000, "the tables are full", n, a); was = memory_of(s)
+    check(all_ok(a := [s.ask("POST", f"/visits/{k}", {}) for k in range(5)]), "a few change", a)
+    cuts = [0, n // 10, n // 10 + n // 5, n // 2, n * 3 // 4, n]
+    for part, whole in zip(cuts[1:], [b - a for a, b in zip(cuts, cuts[1:])]):
+        check((a := s.ask("POST", f"/visits/gone?before={part}", {})) == (200, str(whole)), "old rows go", a, part, whole)
+    check((a := s.ask("POST", f"/visits?from=0&n=200", {})) == (200, "200"), "new ones come", a); s.stop(); return f"{n} rows, {was} MB"
+
 def main_killed(exe, test, w):
     """The program is killed while readers are in long routes: nobody is left, and it starts again at once on the same port and the same folder."""
     if w < 2: return
@@ -986,7 +1001,7 @@ try:
     cpu = "arm64" if platform.machine() in ("arm64", "aarch64") else "amd64"; exes = []
     for rt, name in ((RT, "service"), (RT_TEST, "service-test")):
         exes.append(f"{BOX}/{name}"); subprocess.run([ZC, "build", HERE + "/service.zepto", "-o", exes[-1], "--target", f"{'linux' if LINUX else 'darwin'}/{cpu}", "--rt", rt, "--tls", os.path.dirname(RT) + "/tls_arm64.elf"], check=True)
-    for f in (order, failing, once, twice, big_lines, piles, bell, gone, full, closed, mixed, no_line, rewritten, stopped, journal_killed, server_killed, in_turn, full_pipe, few_files, clocks, tokens, settings, recording_stops, service_inside, rows_with_maps, asks_again, large_bodies, together, short_once, main_is_free, refused_changes, stands_still, reader_writes, main_hears_nothing, days, logged, large_heads, stop_slow, stop_behind, template_first, first_ones, limited, starved, asked, main_gives, emptied, streams_hold, large_waits, serve_twice, slow_holds, held, main_killed, template_killed, readers_killed):
+    for f in (order, failing, once, twice, big_lines, piles, bell, gone, full, closed, mixed, no_line, rewritten, stopped, journal_killed, server_killed, in_turn, full_pipe, few_files, clocks, tokens, settings, recording_stops, service_inside, rows_with_maps, asks_again, large_bodies, together, short_once, main_is_free, refused_changes, stands_still, reader_writes, main_hears_nothing, days, logged, large_heads, stop_slow, stop_behind, template_first, first_ones, limited, starved, asked, main_gives, emptied, streams_hold, large_waits, serve_twice, slow_holds, held, old_ones_go, main_killed, template_killed, readers_killed):
         if ONLY and f.__name__ != ONLY: continue
         for w in (MANY, 0):
             t = time.time(); n = len(bad)

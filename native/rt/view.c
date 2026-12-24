@@ -104,6 +104,11 @@ static void forget_dead(void) {
             for (i64 k = 0; k < n; k++) view_forget(t, gone[k]);
             if (n == 256) from = gone[255] + 1;
         }
+        for (u64 *p = &t->v.loops; *p;) {
+            Loop *l = (Loop *)~*p;
+            if (store_dying(l)) *p = l->also;
+            else p = &l->also;
+        }
     }
 }
 

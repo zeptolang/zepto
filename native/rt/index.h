@@ -112,6 +112,15 @@ typedef struct Index {
 // of which the program always gets a copy.
 enum { WORD, SHARED, OWN };
 
+// A loop over the rows of a table where the tables are shared (table_part). The table knows it until it is over, but does not keep it alive:
+// a loop can end in many ways.
+typedef struct Loop {
+    u64 also; // ~address of another one over the same table, or 0
+    List *ids;
+    i64 next;  // the place in ids of the first row that has not come yet
+    Row *gone; // the rows that were deleted before they came, at their places in ids; or 0
+} Loop;
+
 typedef struct Table {
     TableDecl *d;
     Ids rows;
@@ -128,6 +137,7 @@ typedef struct Table {
         const void *part; // the table there, as the view began
         bool touched;     // the view has changed it
         ById own;         // the rows of this worker
+        u64 loops;        // ~address of the first Loop, or 0
     } v;
 } Table;
 

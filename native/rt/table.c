@@ -521,6 +521,10 @@ static void tx_keep(void) {
         next = k->next;
         Table *t = k->t;
         Row r = k->r;
+        if (!r) { // see table_delete
+            ids_trim(&t->rows, k->id), view_forget(t, k->id), store_free(k);
+            continue;
+        }
         REC(r) = 0;
         if (!k->deleted) {
             if (k->saved) drop_values(t, k->old, r, 0, SHARED_SEEN);
@@ -544,6 +548,7 @@ void tx_undo(void) {
     for (Rec *k = tx.first; k; k = k->next) {
         Table *t = k->t;
         Row r = k->r;
+        if (!r) continue; // see table_delete. view_reset brings it back
         bool own_was = k->open || k->loose; // r holds what the program has put there
         u64 *own = own_was ? k->was : r;
         if (k->added) { // nobody has seen this id
@@ -1254,6 +1259,33 @@ static bool referring(struct Pointer *p, Row r, Rows *out) {
     return rows_with(p->from, p->col, field_desc(p->from->d->row, p->col)->kind == K_OPT ? (u64)r : r[0], out); // r points to its id, and stays while out is walked
 }
 
+// Where the tables are shared, a loop over rows (table_part) has their ids, and copies a few rows each time. If one of them is gone when
+// its turn comes, the loop needs it all the same, as it was when it was deleted.
+static bool leave(Table *t, Row r) {
+    i64 id = (i64)r[0];
+    for (u64 x = t->v.loops; x; x = ((Loop *)~x)->also) {
+        Loop *l = (Loop *)~x;
+        const i64 *ids = l->ids->data;
+        i64 from = l->next, to = l->ids->len;
+        while (from < to) {
+            i64 mid = from + (to - from) / 2;
+            if (ids[mid] < id) from = mid + 1;
+            else to = mid;
+        }
+        if (from == l->ids->len || ids[from] != id) continue;
+        if (!l->gone) {
+            u64 size = 8 * (u64)l->ids->len;
+            Row *gone = store_alloc(size);
+            if (!gone) return false;
+            memset(gone, 0, size);
+            store_retire(gone); // the collector takes it with the loop
+            l->gone = gone;
+        }
+        l->gone[from] = r;
+    }
+    return true;
+}
+
 void table_delete(TableDecl *d, Row r) {
     Table *t = alive(d, r);
     Doomed all = {0, 0};
@@ -1289,6 +1321,7 @@ void table_delete(TableDecl *d, Row r) {
                 failStatus(409, rt_sprintf("%s %d cannot be deleted: %s %d refers to it", to->name, id, q->from->d->name, by));
             }
         }
+    for (Rec *k = all.first; view_on && ok && k; k = k->also) ok = leave(k->t, k->r);
     if (!ok) {
         spare_them(&all);
         rt_no_memory();
@@ -1309,6 +1342,10 @@ void table_delete(TableDecl *d, Row r) {
             parts_drop(k->parts), k->parts = 0;
         }
         k->deleted = true;
+        if (view_on && k->old == r) { // nobody has changed it: its id is enough from here on, also for going back. A variable may have it
+            REC(r) = 0, view_loosen(t, r);
+            k->r = k->filed = k->was = k->old = 0;
+        }
     }
     if (UNLIKELY(view_on) && view_lame) rt_no_memory();
 }
@@ -1350,22 +1387,34 @@ static List *all_own(Table *t, List *l) {
     return l;
 }
 
-List *table_all(TableDecl *d, i64 n, const u64 *conds) {
-    if (n == 0) return table_list(d);
-    Table *t = ready(d);
+static List *listed(Table *t) { // all rows, shared ones as they are
+    List *l = list_new(t->n, 8, SCAN);
+    if (view_on) return byid_all(&t->rows.tree, (const void **)l->data), l;
+    Row r = 0;
+    for (i64 i = 0; i < t->n; i++) ((u64 *)l->data)[i] = (u64)(r = ids_after(&t->rows, r ? (i64)r[0] : 0, !r));
+    return l;
+}
+
+static List *matching(Table *t, i64 n, const u64 *conds) { // the same with those that meet the conditions
+    if (n == 0) return listed(t);
     Rows rows;
     candidates(t, n, conds, &rows);
     if (n == 1) {
         List *l = list_new(rows.n, 8, SCAN);
         if (rows.n) rows_copy(&rows, l->data);
-        return all_own(t, l);
+        return l;
     }
     List *l = list_new(0, 8, SCAN);
     Walk w;
     walk(&w, &rows);
     for (Row r; rows.n && (r = walk_next(&w));)
         if (matches(t, r, n, conds)) list_push(l, (u64)r);
-    return all_own(t, l);
+    return l;
+}
+
+List *table_all(TableDecl *d, i64 n, const u64 *conds) {
+    Table *t = ready(d);
+    return all_own(t, matching(t, n, conds));
 }
 
 i64 table_count(TableDecl *d, i64 n, const u64 *conds) {
@@ -1383,14 +1432,51 @@ i64 table_count(TableDecl *d, i64 n, const u64 *conds) {
 
 List *table_list(TableDecl *d) {
     Table *t = ready(d);
-    List *l = list_new(t->n, 8, SCAN);
-    if (view_on) {
-        byid_all(&t->rows.tree, (const void **)l->data);
-        return all_own(t, l);
+    return all_own(t, listed(t));
+}
+
+List *table_slice(TableDecl *d, i64 a, i64 ka, i64 b, i64 kb, i64 step) {
+    Table *t = ready(d);
+    return all_own(t, listSlice(listed(t), a, ka, b, kb, step));
+}
+
+// --- loops where the tables are shared: see leave ---
+
+enum { PART = 64 }; // rows at once
+
+static __attribute__((noinline)) List *part_of_view(Table *t, i64 n, const u64 *conds, i64 *at) {
+    Loop *l = (Loop *)*at;
+    if (!l) {
+        List *ids = matching(t, n, conds);
+        for (i64 i = 0; i < ids->len; i++) ((u64 *)ids->data)[i] = ((Row *)ids->data)[i][0];
+        l = store_alloc(sizeof(Loop));
+        if (!l) rt_no_memory();
+        *l = (Loop){t->v.loops, ids, 0, 0};
+        store_retire(l); // it lives as long as the frame of the loop points to it: forget_dead
+        t->v.loops = ~(u64)l, *at = (i64)l;
     }
-    Row r = 0;
-    for (i64 i = 0; i < t->n; i++) ((u64 *)l->data)[i] = (u64)(r = ids_after(&t->rows, r ? (i64)r[0] : 0, !r));
-    return l;
+    List *part = list_new(PART, 8, SCAN);
+    part->len = 0;
+    while (l->next < l->ids->len && part->len < PART) {
+        Row r = by_id(t, ((i64 *)l->ids->data)[l->next]);
+        if (!r && l->gone) r = l->gone[l->next];
+        if (r) list_push(part, (u64)r); // else it was added, and a failed fsync has taken it back
+        l->next++;
+    }
+    if (l->next == l->ids->len) {
+        u64 *p = &t->v.loops;
+        while (*p != ~(u64)l) p = &((Loop *)~*p)->also;
+        *p = l->also, *at = -1;
+    }
+    return part->len ? part : 0;
+}
+
+List *table_part(TableDecl *d, i64 n, const u64 *conds, i64 *at) {
+    Table *t = ready(d);
+    if (UNLIKELY(view_on) && !view_direct) return part_of_view(t, n, conds, at);
+    List *l = matching(t, n, conds);
+    *at = -1;
+    return l->len ? l : 0;
 }
 
 Row table_next(TableDecl *d, i64 *pos) { // pos is the last row

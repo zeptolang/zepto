@@ -475,6 +475,8 @@ rec_table_find	ptr	ptr,i64,ptr	nounwind
 rec_table_get	ptr	ptr,i64	nounwind
 rec_table_list	ptr	ptr	nounwind
 rec_table_next	ptr	ptr,ptr	nounwind
+rec_table_part	ptr	ptr,i64,ptr,ptr	nounwind
+rec_table_slice	ptr	ptr,i64,i64,i64,i64,i64	nounwind
 rec_text	void	i32,ptr	nounwind
 rec_time	void	ptr,ptr	nounwind
 rec_token	ptr	i64	nounwind
@@ -790,10 +792,12 @@ table_last	i64	ptr	nofree norecurse nosync nounwind willreturn memory(read, inac
 table_list	ptr	ptr	nounwind
 table_load	void	ptr,ptr	nounwind
 table_next	ptr	ptr,ptr	nounwind
+table_part	ptr	ptr,i64,ptr,ptr	nounwind
 table_read	i1	ptr,ptr,i1	nounwind
 table_row	ptr	ptr,i64	nounwind
 table_set_last	void	ptr,i64	nofree norecurse nosync nounwind willreturn memory(readwrite, inaccessiblemem: none)
 table_size	i64	ptr	nofree norecurse nosync nounwind willreturn memory(read, inaccessiblemem: none)
+table_slice	ptr	ptr,i64,i64,i64,i64,i64	nounwind
 table_stored	ptr	ptr,i64,i1	nounwind
 tables_back	i64	i64	nounwind
 tables_changing	i64		nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)

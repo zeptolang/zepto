@@ -8,7 +8,7 @@ of what is lost. What `Theorems.lean` proves for all runs is looked for here in 
 -/
 namespace Journal
 
-deriving instance Hashable for Cell, FOp, File, Disk, J, Wait, S
+deriving instance Hashable for Cell, FOp, File, Disk, J, Wait, Way, S
 instance : Inhabited (Act T) := ⟨.kill⟩
 
 /-- All results that the calls of a piece of code can have, also those that end before it does (a kill). -/
@@ -33,6 +33,8 @@ structure Bounds where
   fetches : Nat := 0
   ordered : Bool := true
   gap : Bool := false
+  /-- how lines are written -/
+  ways : List Way := [.keep]
   /-- look only for answers that told too much -/
   toldOnly : Bool := false
   deriving BEq, Hashable
@@ -51,7 +53,7 @@ def next (fx : Fixes) : S Nat × Bounds → List (Act Nat × S Nat × Bounds) :=
       | none => []) ++
     (if b.powers > 0 then powers s b go else [])
   | some h =>
-    (if b.commits > 0 then coded (journalWrite fx s.j b.commits) (.commit b.commits) { b with commits := b.commits - 1 } else []) ++
+    (if b.commits > 0 then b.ways.flatMap fun way => coded (journalWrite fx s.j b.commits way) (.commit b.commits way) { b with commits := b.commits - 1 } else []) ++
     coded (dataSync fx s.j) .sync b ++
     (if b.compacts > 0 then coded (compact fx s.j h) .compact { b with compacts := b.compacts - 1 } else []) ++
     (if s.waiting.isEmpty && !s.told.contains h then go .read (some b) else []) ++

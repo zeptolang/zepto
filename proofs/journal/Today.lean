@@ -43,45 +43,45 @@ def first : Act Nat := .startNew [.ok, .ok, .ok, .ok, .ok, .ok, .ok, .ok]
 
 /-- The start does not make last what it has read: a line, kill -9 before its fsync, a new start, a reader, a power loss. -/
 theorem without_openSyncs : Lost { fixed with openSyncs := false } :=
-  lost ([first, .commit 1 [.ok], .kill, .start [.ok], .read, .sync [], .power [] 0, .start [.ok]]) ([]) ([1]) (by decide)
+  lost ([first, .commit 1 .direct [.ok], .kill, .start [.ok], .read, .sync [], .power [] 0, .start [.ok]]) ([]) ([1]) (by decide)
 
 /-- The cut after a failed fsync is not made last: a line, its fsync fails, 500, a power loss. -/
 theorem without_cutSyncs : Back { fixed with cutSyncs := false } :=
-  back ([first, .commit 1 [.ok], .sync [.no false, .ok], .power [.done] 0, .start [.ok, .ok, .ok]]) ([1]) (1) (by decide)
+  back ([first, .commit 1 .keep [], .sync [.ok, .no false, .ok], .power [.done] 0, .start [.ok, .ok, .ok]]) ([1]) (1) (by decide)
 
 /-- An fsync that fails for one line is not reported to the others: a line; a write that fails and cannot be cut off; one more line, whose
 own fsync fails; the fsync of the turn, which says "stored"; a power loss. -/
 theorem without_cutSyncs' : Lost { fixed with cutSyncs := false } :=
-  lost ([first, .commit 1 [.ok], .commit 2 [.no true, .no false], .commit 3 [.ok, .ok, .no false, .ok], .sync [.ok], .power [] 0, .start [.ok, .ok, .ok]])
+  lost ([first, .commit 1 .keep [], .commit 2 .direct [.ok, .no true, .no false], .commit 3 .keep [.ok, .ok, .no false, .ok], .sync [.ok], .power [] 0, .start [.ok, .ok, .ok]])
     ([]) ([1]) (by decide)
 
 /-- The fsync of the folder fails after the file was written anew, and nobody says so: a power loss brings the old file back. -/
 theorem without_dirSyncs : Lost { fixed with dirSyncs := false } :=
-  lost ([first, .commit 1 [.ok], .compact [.ok, .ok, .ok, .ok, .no false, .ok], .sync [], .power [] 1, .start [.ok, .ok, .ok]])
+  lost ([first, .commit 1 .keep [], .compact [.ok, .ok, .ok, .ok, .no false, .ok], .sync [], .power [] 1, .start [.ok, .ok, .ok]])
     ([]) ([1]) (by decide)
 
 /-- `fetch` on a connection that is open already writes before the fsync of the turn. -/
 theorem without_fetchWaits : Lost { fixed with fetchWaits := false } :=
-  lost ([first, .commit 1 [.ok], .fetch, .power [] 0, .start [.ok, .ok, .ok]]) ([]) ([1]) (by decide)
+  lost ([first, .commit 1 .keep [], .fetch, .power [] 0, .start [.ok, .ok, .ok]]) ([]) ([1]) (by decide)
 
 /-- The assumption `Repaired` is needed as well: killed between a failed fsync and the cut, on a system that forgets that the lines are not
 stored (Linux): the next start believes its own fsync. -/
 theorem without_repaired : Lost fixed :=
-  lost [first, .commit 1 [.ok], .sync [.no false], .start [.ok, .ok, .ok], .read, .sync [], .power [] 0, .start [.ok, .ok, .ok]] [] [1] (by decide)
+  lost [first, .commit 1 .keep [], .sync [.ok, .no false], .start [.ok, .ok, .ok], .read, .sync [], .power [] 0, .start [.ok, .ok, .ok]] [] [1] (by decide)
 
 /-- The same without a kill at the wrong moment: killed with a line that waits for its fsync; the fsync of the next start fails, the program
 ends itself, a service manager starts it again. -/
 theorem without_repaired' : Lost fixed :=
-  lost [first, .commit 1 [.ok], .kill, .start [.ok, .no false], .start [.ok, .ok, .ok], .read, .sync [], .power [] 0, .start [.ok, .ok, .ok]] [] [1] (by decide)
+  lost [first, .commit 1 .direct [.ok], .kill, .start [.ok, .no false], .start [.ok, .ok, .ok], .read, .sync [], .power [] 0, .start [.ok, .ok, .ok]] [] [1] (by decide)
 
 /-- And as long as the disk is bad: the cut behind the failed fsync fails, too, and the program is killed before a later one works. -/
 theorem without_repaired'' : Lost fixed :=
-  lost [first, .commit 1 [.ok], .sync [.no false, .no false], .kill, .start [.ok, .ok, .ok], .read, .sync [], .power [] 0, .start [.ok, .ok, .ok]] [] [1] (by decide)
+  lost [first, .commit 1 .keep [], .sync [.ok, .no false, .no false], .kill, .start [.ok, .ok, .ok], .read, .sync [], .power [] 0, .start [.ok, .ok, .ok]] [] [1] (by decide)
 
 /-- And `FrontToBack` for `starts_again`: if a later write of the file reaches the disk without the one before it, the program does not start. Nothing
 is lost then, but somebody has to repair the file. -/
 theorem out_of_order : ∃ s : S Nat, Reach fixed (fun _ _ => True) s ∧ s.mem = none ∧ read s.disk.main.cells = none := by
-  have : (play fixed init [first, .commit 1 [.ok], .commit 2 [.ok], .power [.torn, .done] 0]).any (fun s => s.mem = none ∧ read s.disk.main.cells = none) = true := by decide
+  have : (play fixed init [first, .commit 1 .direct [.ok], .commit 2 .direct [.ok], .power [.torn, .done] 0]).any (fun s => s.mem = none ∧ read s.disk.main.cells = none) = true := by decide
   obtain ⟨s, h1, h2⟩ := (Option.any_eq_true _ _).mp this
   exact ⟨s, play_reach .init h1, of_decide_eq_true h2⟩
 
@@ -111,14 +111,31 @@ theorem playFair_reach {s s' : S Nat} {as : List (Act Nat)} (h : RunInOrder s) (
       exact ih (.step a h (fair_ok hf) h1) h2
     · simp at hp
 
-/-- The theorems are not about nothing: a stored change; two more whose fsync fails, and the fsync after the cut too (both requests are
-told so, 500); a change that comes when the disk works again; the file is written anew, and the program killed between the
-rename and the fsync of the folder; the power fails, the old file comes back with half a line; a new start, one more change, an answer.
+/-- The theorems are not about nothing: a stored change; two of one turn whose fsync fails, and the fsync after the cut too (both requests are
+told so, 500); a change that comes when the disk works again; the file is written anew, with the line that is still kept, and the program killed between the
+rename and the fsync of the folder; the power fails, the old file comes back; a new start, one more change, an answer.
 At the end the tables hold what was told, in its order, and nothing that was refused. -/
 theorem something_happens : ∃ s : S Nat, RunInOrder s ∧ s.mem = some [1, 5] ∧ s.told = [[1], [1, 5]] ∧ s.refused = [2, 3] := by
-  have : (playFair init [first, .commit 1 [.ok], .sync [.ok], .commit 2 [.ok], .commit 3 [.ok], .sync [.no false, .ok, .no false], .commit 4 [.ok, .ok, .ok],
-      .compact [.ok, .ok, .ok, .ok], .power [.torn] 1, .start [.ok, .ok, .ok], .commit 5 [.ok], .sync [.ok]]).any
+  have : (playFair init [first, .commit 1 .keep [], .sync [.ok, .ok], .commit 2 .keep [], .commit 3 .keep [], .sync [.ok, .ok, .no false, .ok, .no false], .commit 4 .keep [.ok, .ok],
+      .compact [.ok, .ok, .ok, .ok], .power [] 1, .start [.ok, .ok, .ok], .commit 5 .keep [], .sync [.ok, .ok]]).any
       (fun s => s.mem = some [1, 5] ∧ s.told = [[1], [1, 5]] ∧ s.refused = [2, 3]) = true := by decide
+  obtain ⟨s, h1, h2⟩ := (Option.any_eq_true _ _).mp this
+  exact ⟨s, playFair_reach .init h1, of_decide_eq_true h2⟩
+
+/-- A turn with three changes whose one write ends in the middle of the second line: the first one is in the file already, and nevertheless all three requests
+hear that nothing happened, and nothing did, also after a power loss. An answer of a request that came before them has left. -/
+theorem short_write : ∃ s : S Nat, RunInOrder s ∧ s.mem = some [1, 5] ∧ s.told = [[1], [1], [1, 5]] ∧ s.refused = [2, 3, 4] := by
+  have : (playFair init [first, .commit 1 .keep [], .sync [.ok, .ok], .read, .commit 2 .keep [], .commit 3 .keep [], .commit 4 .keep [], .sync [.ok, .no true, .ok, .ok],
+      .power [] 0, .start [.ok, .ok, .ok], .commit 5 .keep [], .sync [.ok, .ok]]).any
+      (fun s => s.mem = some [1, 5] ∧ s.told = [[1], [1], [1, 5]] ∧ s.refused = [2, 3, 4]) = true := by decide
+  obtain ⟨s, h1, h2⟩ := (Option.any_eq_true _ _).mp this
+  exact ⟨s, playFair_reach .init h1, of_decide_eq_true h2⟩
+
+/-- `kill -9` in the middle of that write: the lines that had reached the file are there after the next start, though nobody was told of them. So a request
+whose connection ends without an answer may have happened. -/
+theorem killed_in_the_write : ∃ s : S Nat, RunInOrder s ∧ s.mem = some [1, 2] ∧ s.told = [[1]] ∧ s.refused = [] := by
+  have : (playFair init [first, .commit 1 .keep [], .sync [.ok, .ok], .commit 2 .keep [], .commit 3 .keep [], .sync [.ok, .no true], .start [.ok, .ok, .ok]]).any
+      (fun s => s.mem = some [1, 2] ∧ s.told = [[1]] ∧ s.refused = []) = true := by decide
   obtain ⟨s, h1, h2⟩ := (Option.any_eq_true _ _).mp this
   exact ⟨s, playFair_reach .init h1, of_decide_eq_true h2⟩
 
@@ -134,3 +151,5 @@ end Journal
 #print axioms Journal.without_repaired''
 #print axioms Journal.out_of_order
 #print axioms Journal.something_happens
+#print axioms Journal.short_write
+#print axioms Journal.killed_in_the_write

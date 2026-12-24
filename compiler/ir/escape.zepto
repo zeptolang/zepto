@@ -130,7 +130,6 @@ struct EscFn {
     no: [int] = []         # and the other one
     freq: [float] = []     # how often a block runs when the function is called once
     loops: [[int]] = []    # the blocks of every loop
-    heads: [bool] = []     # whether a loop begins with this block
     np: int = 0
     # what callers know, per parameter:
     keeps: [float] = []    # how often it is kept
@@ -159,6 +158,7 @@ struct EscFn {
     bigs: [int] = []
     lists: [int] = []
     leaks: [EscLeak] = []
+    joined: {int} = set()  # the registers with what a join gives
     lost: [int] = []       # the splits that were dropped and still have to become ordinary calls (esc_sweep)
     place: [int] = []      # per object: 0 none, 1 in the frame, 2 `to`
     slot: [int] = []       # per object: the first word in the frame
@@ -424,7 +424,6 @@ fn esc_freq(s: EscFn) {
             }
         }
     }
-    s.heads = is_head
     let fr = [0.0] * n
     fr[0] = 1.0
     let passed = [false] * n
@@ -567,6 +566,7 @@ fn esc_solve(s: EscFn, fns: [EscFn]) {
             } else {
                 let rule = s.rule[k]
                 for j, r in enumerate(i.args) {
+                    if j + 1 < len(rule) and rule[j + 1] == "*" { s.joined.add(i.dst) }
                     if j + 1 < len(rule) and rule[j + 1] in "><*" { flows.append(r << 32 | i.dst << 3 | (if rule[j + 1] == "<" { 1 } elif rule[j + 1] == "*" { 5 } else { 0 })) }
                 }
             }
@@ -998,7 +998,7 @@ fn esc_refuse_all(s: EscFn) {
                 let v = esc_word(s, l.reg, x) & m << 2
                 if v == 0 { continue }
                 for o in range(max(x * ESC_PER, s.np + 1), min((x + 1) * ESC_PER, len(s.at))) {
-                    if s.pieces[o] and v >> o % ESC_PER * 2 & 3 != 0 { cost[o] += l.often }
+                    if s.pieces[o] and v >> o % ESC_PER * 2 & 3 != 0 { cost[o] += esc_often(s, l) }
                 }
             }
         }
@@ -1070,9 +1070,16 @@ fn esc_wanted(s: EscFn) -> [bool] {
     return out
 }
 
-# How often a value may be kept, for each time that it is made, and still have a place. At most one piece of a split.
+# How often a value may be kept, for each time that it is made, and still have a place. At most one piece of a split, and that only in a loop:
+# elsewhere it is often a small function that splits off a single piece and hands it on, and that loses more by the place than the list costs.
 fn esc_most(s: EscFn, o: int) -> float {
-    return (if s.pieces[o] { 1.01 } else { 0.5 }) * s.freq[s.blk[s.at[o]]]
+    let b = s.blk[s.at[o]]
+    return (if not s.pieces[o] { 0.5 } elif any([b in l for l in s.loops]) { 1.01 } else { 0.3 }) * s.freq[b]
+}
+
+# How often this leak keeps a piece of a split. What a join gives is one only if the list has a single element.
+fn esc_often(s: EscFn, l: EscLeak) -> float {
+    return if l.reg in s.joined { l.often * 0.1 } else { l.often }
 }
 
 # esc_decide: which sites get a place. Every site that is dropped only makes room for the others.
@@ -1107,9 +1114,9 @@ fn esc_decide(s: EscFn, fns: [EscFn], again: bool) {
                         bad = true
                     } elif l.what == ESC_BACK {
                         returned[o] = true
-                        back[o] += l.often
+                        back[o] += if s.pieces[o] { esc_often(s, l) } else { l.often }
                     } else {
-                        cost[o] += l.often
+                        cost[o] += if s.pieces[o] { esc_often(s, l) } else { l.often }
                     }
                 }
             }
@@ -1300,8 +1307,7 @@ struct EscEnds {
     blank: [bool] = []         # per place: a way leads to where it is given back on which nothing was made there, so it must say so from the first
 }
 
-# `rounds`: per place of a split, the loops that are left with it.
-fn esc_ends(s: EscFn, slots: [int], rounds: {int: [[int]]}) -> EscEnds {
+fn esc_ends(s: EscFn, slots: [int]) -> EscEnds {
     let ends = EscEnds()
     let holds: [[int]] = [[] for r in range(len(s.pts) // s.words)]  # per register: the places it may point to
     let made: {int: int} = {}
@@ -1396,15 +1402,6 @@ fn esc_ends(s: EscFn, slots: [int], rounds: {int: [[int]]}) -> EscEnds {
             if y < 0 { continue }
             for p, x in enumerate(last[b]) {
                 if x and filled[b][p] and not first[y][p] and not (p in ends.start.get(y, [])) { ends.start[y] = ends.start.get(y, []) + [p] }
-            }
-        }
-    }
-    for p, loops in rounds.items() {
-        for body in loops {
-            for b in body {
-                for y in [s.yes[b], s.no[b]] {
-                    if y >= 0 and not (y in body) and filled[b][p] and not first[y][p] and not (p in ends.start.get(y, [])) { ends.start[y] = ends.start.get(y, []) + [p] }
-                }
             }
         }
     }
@@ -1587,20 +1584,7 @@ fn esc_rewrite(s: EscFn, fns: [EscFn], check: bool) {
             drops.append("")
         }
     }
-    # The place of a split holds addresses of a text, too. In a loop without another one in it, it is filled again soon: it is emptied where the
-    # loop is left. Eight stores for every line would cost a good part of what the place gains.
-    let rounds: {int: [[int]]} = {}
-    for o in sites {
-        if s.kinds[o] != ESC_SPLIT { continue }
-        let b = s.blk[s.at[o]]
-        let around = [l for l in s.loops if b in l]
-        if len(around) == 0 { continue }
-        let body = min(around, key=l => len(l))
-        if sum([1 for x in body if s.heads[x]]) != 1 { continue }
-        let p = lists.index(s.slot[o])
-        rounds[p] = rounds.get(p, []) + [body]
-    }
-    let ends = if len(lists) > 0 { esc_ends(s, lists, rounds) } else { EscEnds() }
+    let ends = if len(lists) > 0 { esc_ends(s, lists) } else { EscEnds() }
     let give_back = (like: Ins, places: [int]) => {
         for p in places {
             if drops[p] == "" {
@@ -1610,9 +1594,7 @@ fn esc_rewrite(s: EscFn, fns: [EscFn], check: bool) {
                 empty(like, lists[p], true)
                 continue
             }
-            if drops[p] != "split_drop" or not any([s.blk[k] in l for l in rounds.get(p, [])]) {
-                put(like, "call", false, 0, drops[p], [put(like, "frame", true, lists[p], "", [])])
-            }
+            put(like, "call", false, 0, drops[p], [put(like, "frame", true, lists[p], "", [])])
             if check {
                 spoil(like, lists[p], wide[p])
                 empty(like, lists[p], drops[p] != "map_drop")

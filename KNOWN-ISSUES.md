@@ -49,7 +49,7 @@ Tests for most of them are in `tests/fuzz/found` and `tests/web/found`. Differen
 
 ## Speed
 
-- One of the 56 programs that we compare needs 6 % more instructions than with 0.2.8, though 14 % less memory. It keeps the words of lines in tuples and maps; we have not looked for the cause yet. The others need at most 2 % more, and the mean is 3 % lower.
+- One of the 56 programs that we compare needs 6 % more instructions than with 0.2.8, though 14 % less memory. It keeps the words of lines in tuples and maps; we have not looked for the cause yet. The others need at most about 2 % more, and the mean is 3 % lower.
 - A function that calls itself and has a map of its own gets less deep than with 0.2.8 before the stack is full: on a Mac about 6 million calls in place of 22. With a list of structs it is 5 in place of 7.
 
 ## Language

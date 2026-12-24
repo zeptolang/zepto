@@ -1626,28 +1626,35 @@ List *str_split(Str *s) {
 _Static_assert(sizeof(SplitPlace) == 28 * 8 && PLACE_SPLIT == PLACE_LIST, "ESC_WORDS of compiler/ir/escape.zepto; in_place");
 
 // The pieces of p[0:n] that begin at st[i] and end at en[i].
+static inline void split_clear(SplitPlace *to) {
+#ifdef __clang__
+    __builtin_memset_inline(to->a, 0, sizeof to->a + sizeof to->h); // 6 pairs of stores instead of a call
+#else
+    memset(to->a, 0, sizeof to->a + sizeof to->h);
+#endif
+}
 static inline List *split_put(SplitPlace *to, const u8 *p, const i64 *st, const i64 *en, i64 cnt) {
+    split_clear(to); // the collector reads all of it
     for (i64 i = 0; i < cnt; i++) {
         i64 n = en[i] - st[i];
         to->h[i].len = n, to->h[i].p = p + st[i];
         to->a[i] = __builtin_expect(n > 1, 1) ? &to->h[i] : n ? one_byte(p[st[i]]) : empty();
     }
-    for (i64 i = cnt; i < PLACE_SPLIT; i++) to->a[i] = 0, to->h[i].len = 0, to->h[i].p = 0; // the collector reads all of it
     List *l = &to->l;
     l->len = cnt, l->cap = PLACE_SPLIT, l->data = to->a, l->esz = 8, l->kind = SCAN;
     return l;
 }
 // The list in the heap. The place held a list before, or nobody knows what.
 static __attribute__((noinline)) List *split_far(SplitPlace *to, Str *s, Str *sep, i64 most) {
-    if (in_frame(s->p)) s = text_own(s);
-    else if (in_frame(s)) { // the pieces point to the bytes, but one that is all of s is s itself: a head for it
-        Str *h = rt_alloc(sizeof(Str), SCAN);
-        h->len = s->len, h->p = s->p, s = h;
-    }
+    if (in_frame(s->p)) s = text_own(s); // the pieces point to its bytes
     if (to) to->l.cap = 0;
     rt_long_job(s->len);
     List *l = sep ? gen_split(s, sep, most) : str_split_job(s);
-    if (to) memset(to->a, 0, sizeof to->a + sizeof to->h); // only now: sep may lie there
+    if (l->len == 1 && ((Str **)l->data)[0] == s && in_frame(s)) { // one piece that is all of s is s itself
+        Str *h = rt_alloc(sizeof(Str), SCAN);
+        h->len = s->len, h->p = s->p, ((Str **)l->data)[0] = h;
+    }
+    if (to) split_clear(to); // only now: sep may lie there
     return l;
 }
 static inline const u8 *split_bytes(Str *s) { return __builtin_expect(in_frame(s->p), 0) ? text_own(s)->p : s->p; }
@@ -1704,7 +1711,7 @@ void split_drop(SplitPlace *to) { // where nobody reads the list and its pieces 
     if (!l->cap) return;
     if (!in_place(l)) rt_free(l->data, l->cap * 8); // it has grown
     l->cap = 0, l->data = 0;
-    memset(to->a, 0, sizeof to->a + sizeof to->h);
+    split_clear(to);
 }
 
 // A line ends with \n, \r\n or \r.

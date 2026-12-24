@@ -1625,6 +1625,15 @@ List *str_split(Str *s) {
 // itself, so they are read before it is written; bytes that lie in a frame could be written over while a piece is read, and move.
 _Static_assert(sizeof(SplitPlace) == 28 * 8 && PLACE_SPLIT == PLACE_LIST, "ESC_WORDS of compiler/ir/escape.zepto; in_place");
 
+// A piece that is kept is copied if it is short (text_own), else it keeps the bytes that it points to. The heap copies the pieces of up to
+// SPLIT_COPY bytes, so that they do not keep a large text of which s is a part: a split with a longer piece than text_own copies goes there.
+static inline bool split_keeps(const i64 *st, const i64 *en, i64 cnt) {
+    if (cnt == 0 || en[cnt - 1] - st[0] <= PLACE_TEXT || en[cnt - 1] - st[0] > SPLIT_COPY) return false;
+    i64 most = 0;
+    for (i64 i = 0; i < cnt; i++) most = en[i] - st[i] > most ? en[i] - st[i] : most;
+    return most > PLACE_TEXT;
+}
+
 // The pieces of p[0:n] that begin at st[i] and end at en[i].
 static inline void split_clear(SplitPlace *to) {
 #ifdef __clang__
@@ -1684,6 +1693,7 @@ static List *split_sep(SplitPlace *to, Str *s, Str *sep, i64 most) { // most: so
     }
     if (k == PLACE_SPLIT) return split_far(to, s, sep, most);
     en[k] = n;
+    if (split_keeps(st, en, k + 1)) return split_far(to, s, sep, most);
     return split_put(to, p, st, en, k + 1);
 }
 List *str_split__at(SplitPlace *to, Str *s, Str *sep) { return split_sep(to, s, sep, -1); }
@@ -1703,6 +1713,7 @@ List *str_split_at(SplitPlace *to, Str *s) { // the loop of str_split_job
         if (ks > PLACE_SPLIT) return split_far(to, s, 0, 0);
     }
     if (ke < ks) en[ke] = n;
+    if (split_keeps(st, en, ks)) return split_far(to, s, 0, 0);
     return split_put(to, p, st, en, ks);
 }
 

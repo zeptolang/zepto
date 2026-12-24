@@ -114,7 +114,10 @@ static void splits(Frame *f, Str **cur, Splits *z) {
     else if (how == 1) what = "str_split_", want = str_split_(cs, csep), got = str_split__at(to, s, sep);
     else what = "str_split__", want = str_split__(cs, csep, n), got = str_split___at(to, s, sep, n);
     CHECK(got->len == want->len);
-    CHECK((got == (List *)to) == (to && want->len <= PLACE_SPLIT));
+    i64 longest = 0;
+    for (i64 q = 0; q < want->len; q++) longest = ((Str **)want->data)[q]->len > longest ? ((Str **)want->data)[q]->len : longest;
+    if (got == (List *)to && to) CHECK(want->len <= PLACE_SPLIT);
+    else if (to && want->len <= PLACE_SPLIT) CHECK(longest > PLACE_TEXT); // it would keep all of a larger text
     if (to && got != &to->l) CHECK(to->l.cap == 0);
     memset(f->t, 0xdd, sizeof f->t), memset(cur, 0, N * sizeof *cur); // the places of texts are filled anew while the pieces are read
     if (below(8) == 0) rt_gc();

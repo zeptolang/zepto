@@ -23,6 +23,7 @@ PROGRAMS = {
     "the pieces of a text": "\n".join(f"    let f{i} = (str({i} + len(args())) * 6000000 + \",b\").split(\",\")\n    print(len(f{i}[0]), f{i}[1])" for i in range(8)) + f"\n{AFTER})",
     "a loop with a split is left": f"    for i in range(3) {{\n        let f = (str(i) * 40000000 + \",b\").split(\",\")\n        print(len(f[0]), f[1])\n    }}\n{AFTER})",
     "a loop with a split in a loop": f"    let last = \"\"\n    for i in range(3) {{\n        for j in range(2) {{\n            let f = (str(i) * 40000000 + \",b\").split(\",\")\n            last = f[1]\n        }}\n        let r = [{BIG} for i in range(12)]\n        print(len(r), last)\n    }}",
+    "a long piece of a small part of a large text": "    let seen: {str: int} = {}\n    for i in range(12) {\n        let file = (\"x\" * 60 + f\"{i:04d}\\tb\\n\") * 150000\n        let line = file[:66]\n        let p = line.split(\"\\t\")\n        seen[p[0]] = i\n    }\n    print(len(seen))",
 }
 bad = 0
 with tempfile.TemporaryDirectory() as d:

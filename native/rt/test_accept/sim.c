@@ -128,6 +128,7 @@ void rt_free_block(void *p, u64 size) {
     free(p);
 #endif
 }
+#include "no_gc.h" // from ../test_map
 
 bool rt_plenty(u64 bytes) { (void)bytes; return true; } // for the sort of list.c
 
@@ -1076,6 +1077,10 @@ static void regress_all(void) {
         table_before(team, t1), t1[1] = (u64)S("t1c"); // open mid-change without table_after!
         u64 cond[2] = {1, (u64)S("t1b")};
         table_find(team, 1, cond); // build index mid-tx
+        u64 both[4] = {1, (u64)S("t1b"), 2, 0}; // its name is t1c, though the index still has it under t1b
+        if (table_count(team, 2, both) || table_find(team, 2, both) || table_all(team, 2, both)->len) { printf("FOUND: regress a row in the middle of a change is found by what it was\n"); bad++; return; }
+        both[1] = (u64)S("t3");
+        if (table_count(team, 2, both) != 1 || !table_find(team, 2, both) || table_all(team, 2, both)->len != 1) { printf("FOUND: regress another row is not found in the middle of a change\n"); bad++; return; }
         table_delete(team, t2);
         alloc_fails_always = true;
         tx_undo(); // must not call rt_alloc once!

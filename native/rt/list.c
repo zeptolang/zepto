@@ -120,7 +120,9 @@ List *list_copy(List *l) {
 }
 
 void list_reverse(List *l) {
-    if (l->esz == 8) {
+    if (l->esz > 8) {
+        flat_reverse(l);
+    } else if (l->esz == 8) {
         u64 *a = (u64 *)l->data;
         for (i64 i = 0, j = l->len - 1; i < j; i++, j--) {
             u64 t = a[i];
@@ -189,6 +191,10 @@ u64 list_popFront(List *l) {
 }
 
 static void delete_at(List *l, i64 i) {
+    if (l->esz > 8) {
+        flat_delete(l, i);
+        return;
+    }
     u8 *d = l->data;
     memmove(d + i * l->esz, d + (i + 1) * l->esz, (l->len - i - 1) * l->esz);
     list_set(l, l->len - 1, 0);
@@ -204,6 +210,7 @@ u64 list_popAt(List *l, i64 i) {
 
 static inline __attribute__((always_inline)) i64 find(List *l, u64 x, Desc *d) {
     i64 n = l->len;
+    if (d->kind == K_STRUCT && l->esz > 8) return flat_place(l, x);
     if (d->kind == K_INT || d->kind == K_STRUCT) {
         const u64 *a = (const u64 *)l->data;
         for (i64 i = 0; i < n; i++)
@@ -241,6 +248,7 @@ void listRemove(List *l, u64 x, Desc *d) { delete_at(l, listIndex(l, x, d)); }
 
 i64 listCount(List *l, u64 x, Desc *d) {
     i64 n = l->len, c = 0;
+    if (d->kind == K_STRUCT && l->esz > 8) return flat_place(l, x) >= 0;
     if (d->kind == K_INT || d->kind == K_STRUCT) {
         const u64 *a = (const u64 *)l->data;
         for (i64 i = 0; i < n; i++) c += (a[i] == x);
@@ -272,7 +280,7 @@ List *listRepeat(List *a, i64 n) {
     if (n < 0 || a->len == 0) n = 0;
     if (a->len != 0 && n > ((i64)1 << 40) / a->len) failc("out of memory");
     List *r = list_new(a->len * n, a->esz, a->kind);
-    if (a->len == 1) {
+    if (a->len == 1 && a->esz <= 8) {
         u64 x = list_get(a, 0);
         if (a->esz == 1) memset(r->data, (int)x, n);
         else if (x != 0)
@@ -304,7 +312,9 @@ List *listSlice(List *l, i64 a, i64 ka, i64 b, i64 kb, i64 step) {
     rt_bounds(l->len, a, ka, b, kb, step, &lo, &hi);
     u64 n = rangeCount(lo, hi, step);
     List *r = list_new((i64)n, l->esz, l->kind);
-    if (l->esz == 8) {
+    if (l->esz > 8) {
+        for (u64 k = 0; k < n; k++, lo = (i64)((u64)lo + (u64)step)) memcpy((u8 *)r->data + k * l->esz, (u8 *)l->data + lo * l->esz, l->esz);
+    } else if (l->esz == 8) {
         const u64 *src = (const u64 *)l->data;
         u64 *dst = (u64 *)r->data;
         for (u64 k = 0; k < n; k++, lo = (i64)((u64)lo + (u64)step)) dst[k] = src[lo];
@@ -598,6 +608,10 @@ void sortByKeys(List *l, List *keys, Desc *kd, i64 rev); // desc.c
 void sortList(List *l, Desc *d, i64 rev) {
     i64 n = l->len;
     if (n < 2) return;
+    if (l->esz > 8) {
+        flat_sort(l, 0, d, rev);
+        return;
+    }
     if (l->esz == 1) { // bools: false first
         i64 t = 0;
         const u8 *p = (const u8 *)l->data;
@@ -1020,6 +1034,10 @@ u64 heappop(List *h, Desc *d) {
 void heapify(List *h, Desc *d) {
     i64 n = h->len;
     if (n < 2) return;
+    if (h->esz > 8) {
+        flat_heapify(h, d);
+        return;
+    }
     if (h->esz == 8) {
         u64 *a = (u64 *)h->data;
         if (is_t2ii(d)) {

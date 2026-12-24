@@ -2,7 +2,7 @@
 # Installs Zepto for this user:   curl -fsSL https://raw.githubusercontent.com/zeptolang/zepto/main/install.sh | sh
 # It downloads one archive, compares it with its SHA-256 sum, unpacks it into ~/.zepto and links the command as
 # ~/.zepto/bin/zepto. Nothing else is changed; to uninstall, delete ~/.zepto (and ~/.cache/zepto, which versions up to 0.2.7 made).
-#   ZEPTO_VERSION  a version such as 0.2.8 (default: the latest release)
+#   ZEPTO_VERSION  a version such as 0.2.9 (default: the latest release)
 #   ZEPTO_HOME     the folder instead of ~/.zepto
 #   ZEPTO_FROM     where the archives and SHA256SUMS are: a URL or a folder (default: the releases on GitHub)
 set -eu

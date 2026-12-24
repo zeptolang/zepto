@@ -19,10 +19,10 @@ PLANTS = {
          '        if len(plant_catch) == 0 { plant_hdr[key] = len(self.f.cls) }\n'),
         ('compiler/ir/gen.zepto', '        self.block(handler, no_reg)\n', '        plant_catch.append(1)\n        self.block(handler, no_reg)\n        plant_catch.pop()\n'),
         ('compiler/llvm/llcheck.zepto', 'struct LLFacts {\n', 'let plant_hdr: {(str, int, int): int} = {}\nlet plant_catch: [int] = []\n\nstruct LLFacts {\n')]),
-    'a loop that appends reads the list only once': ('proof', [('compiler/ir/loops.zepto', 'let lp_quiet = {"strEq", "strCmp"}', 'let lp_quiet = {"strEq", "strCmp", "list_push"}')]),
+    'a loop that appends reads the list only once': ('proof', [('compiler/ir/loops.zepto', 'let lp_quiet = {"strEq", "strCmp"}', 'let lp_quiet = {"strEq", "strCmp", "list_push"}'), ('compiler/ir/loops.zepto', 'let lp_grows = {"list_push", "list_extend"}', 'let lp_grows = {"list_extend"}')]),
     'a list in the frame goes although a function has given it back': ('proof', [('compiler/ir/escape.zepto', 'if esc_takes(fns[g], j) and fns[g].back[j] {', 'if false {')]),
     'a list in the frame goes although it is the value of get': ('proof', [('compiler/ir/escape.zepto', '| map_getOr -..> |', '| map_getOr -... |')]),
-    'a place begins inside of a text': ('proof', [('compiler/ir/escape.zepto', 'used += ESC_WORDS[kind]\n', 'used += ESC_WORDS[kind] - (if kind == ESC_TEXT { 2 } else { 0 })\n')]),
+    'a place begins inside of a text': ('proof', [('compiler/ir/escape.zepto', 'at += max([ESC_WORDS[s.kinds[o]] for o in os])', 'at += max([ESC_WORDS[s.kinds[o]] - (if s.kinds[o] == ESC_TEXT { 2 } else { 0 }) for o in os])')]),
     'a loop over a text goes one too far': ('run', [('compiler/ir/data.zepto', 'g.brc(2, i, n, 0, bd, after)\n        g.enter(bd)\n        char_next(', 'g.brc(3, i, n, 0, bd, after)\n        g.enter(bd)\n        char_next(')]),
     'the parts of a text begin at place 1': ('proof', [('compiler/ir/data.zepto', 'g.mov(n, g.list_len(part))\n        g.mov(i, g.konst(0))', 'g.mov(n, g.list_len(part))\n        g.mov(i, g.konst(1))')]),
 }

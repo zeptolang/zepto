@@ -137,7 +137,31 @@ fetch_	ptr	ptr,ptr,ptr,ptr,double,i64	nounwind
 fetch_now	ptr	ptr,ptr,ptr,ptr,double,i1	nounwind
 ffloorDiv	double	double,double	nounwind
 file_exists	i64	ptr	nounwind
+flat_best	i64	ptr,i64,ptr	nounwind
+flat_bestOr	i64	ptr,i64,ptr,i64	nounwind
+flat_delete	void	ptr,i64	nounwind
+flat_for	ptr	i64,i64,i32,i64	nounwind
+flat_for_at	ptr	ptr,i64,i64,i32,i64	nounwind
 flat_get	ptr	ptr,i64	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
+flat_heapify	void	ptr,ptr	nounwind
+flat_heappop	ptr	ptr,ptr	nounwind
+flat_heappop2	ptr	ptr	nounwind
+flat_heappush	void	ptr,ptr,i64,i64,i64,i64	nounwind
+flat_heappush2	void	ptr,i64,i64	nounwind
+flat_insert	void	ptr,i64,i64,i64,i64,i64	nounwind
+flat_is	void	ptr,i64	nounwind
+flat_leave	void	ptr	nounwind
+flat_new	ptr	i64,i64,i32	nounwind
+flat_new_at	ptr	ptr,i64,i64,i32	nounwind
+flat_place	i64	ptr,i64	nofree norecurse nosync nounwind willreturn memory(argmem: read)
+flat_pop	ptr	ptr,i64	nounwind
+flat_popAt	ptr	ptr,i64	nounwind
+flat_popFront	ptr	ptr,i64	nounwind
+flat_reverse	void	ptr	nofree norecurse nosync nounwind memory(readwrite, inaccessiblemem: none)
+flat_room	ptr	ptr,i64	nounwind
+flat_room_grow	void	ptr	nounwind
+flat_sort	void	ptr,ptr,ptr,i64	nounwind
+flat_spoil	void	ptr,i64	nounwind
 floatToBig	ptr	double	nounwind
 floatToInt	i64	double	nounwind
 flushOut	void		nounwind
@@ -289,7 +313,7 @@ list_popFront	i64	ptr	nounwind
 list_push	void	ptr,i64	nounwind
 list_push_grow	void	ptr,i64	nounwind
 list_put	void	ptr,ptr	nofree norecurse nosync nounwind willreturn memory(argmem: readwrite)
-list_reverse	void	ptr	nofree norecurse nosync nounwind memory(readwrite, inaccessiblemem: none)
+list_reverse	void	ptr	nounwind
 list_rows	i32	ptr,ptr,ptr	nounwind
 list_scan	void	ptr,ptr	nofree norecurse nosync nounwind willreturn memory(argmem: write)
 make_dir	void	ptr	nounwind
@@ -514,8 +538,10 @@ rt_arena_end	void	i64	nounwind
 rt_assert_fail	void	ptr,ptr,i64,ptr,ptr,i64	noreturn nounwind
 rt_bad_bound	void	i64	noreturn nounwind
 rt_bad_index	void	ptr,i64	noreturn nounwind
+rt_begins	ptr	ptr	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 rt_bounds	void	i64,i64,i64,i64,i64,i64,ptr,ptr	nounwind
 rt_box	ptr	i64	nounwind
+rt_carry	void	ptr,ptr,i64,i64	nounwind
 rt_cat	ptr	ptr,ptr	nounwind
 rt_cat_at	ptr	ptr,ptr,ptr	nounwind
 rt_cat_forget	void	ptr,ptr	nofree norecurse nosync nounwind willreturn memory(readwrite, argmem: none, inaccessiblemem: none)
@@ -529,6 +555,7 @@ rt_eq	i64	ptr,i64,i64	nounwind
 rt_err_str	void	ptr	nounwind
 rt_errno_name	ptr	i64	nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)
 rt_errno_text	ptr	i64	nounwind
+rt_extend	i1	ptr,i64,i64	nounwind
 rt_fetch_test	void		nofree norecurse nosync nounwind willreturn memory(write, argmem: none, inaccessiblemem: none)
 rt_fork	i64		nounwind
 rt_free_block	void	ptr,i64	nounwind

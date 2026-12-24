@@ -41,7 +41,7 @@ print("ready", flush=True)
 for line in sys.stdin:
     j = json.loads(line)
     try:
-        p = subprocess.run([j["exe"]], stdin=open(j["inp"], "rb"), capture_output=True, timeout=j["timeout"], cwd=j["cwd"], env={"PATH": "/usr/bin:/bin", "ZEPTO_MEMORY": "1500M"})
+        p = subprocess.run([j["exe"]], stdin=open(j["inp"], "rb"), capture_output=True, timeout=j["timeout"], cwd=j["cwd"], env={"PATH": "/usr/bin:/bin", "ZEPTO_MEMORY": j["memory"]})
         r = [base64.b64encode(p.stdout).decode(), base64.b64encode(p.stderr).decode(), p.returncode]
     except subprocess.TimeoutExpired:
         r = None
@@ -51,10 +51,10 @@ for line in sys.stdin:
 runner, runner_lock = None, threading.Lock()
 emulator_again = Counter()
 
-def execute(prog, inp, cwd, timeout):
+def execute(prog, inp, cwd, timeout, memory):
     if not TARGET.startswith('linux'):
         try:
-            p = subprocess.run([prog], stdin=open(inp), capture_output=True, timeout=timeout, cwd=cwd, env={k: v for k, v in os.environ.items() if k != 'RT'})
+            p = subprocess.run([prog], stdin=open(inp), capture_output=True, timeout=timeout, cwd=cwd, env={**{k: v for k, v in os.environ.items() if k != 'RT'}, 'ZEPTO_MEMORY': memory})
         except subprocess.TimeoutExpired:
             return None
         return p.stdout, p.stderr, p.returncode
@@ -65,21 +65,21 @@ def execute(prog, inp, cwd, timeout):
             # Nothing is written before the runner is there: when heavy's first place is taken, the docker exec that
             # tries it may read what stands on stdin before it gives up.
             assert runner.stdout.readline() == 'ready\n'
-        runner.stdin.write(json.dumps({'exe': prog, 'inp': inp, 'cwd': cwd, 'timeout': timeout}) + '\n'); runner.stdin.flush()
+        runner.stdin.write(json.dumps({'exe': prog, 'inp': inp, 'cwd': cwd, 'timeout': timeout, 'memory': memory}) + '\n'); runner.stdin.flush()
         r = json.loads(runner.stdout.readline())
     return None if r is None else (base64.b64decode(r[0]), base64.b64decode(r[1]), r[2])
 
-def run(prog, inp):
+def run(prog, inp, memory):
     cwd = prog + '.cwd'  # a folder of its own: some programs write files
     os.makedirs(cwd, exist_ok=True)
     t = time.time()
     own = prog.endswith('.native')
     timeout = 20 if own or TARGET != 'linux/amd64' else 200  # what takes 15 s here can take 110 s in the emulator
-    r = execute(prog, inp, cwd, timeout)
+    r = execute(prog, inp, cwd, timeout, memory)
     for _ in range(3):  # the emulator itself falls over at about one start in 250, with a C program too: once more
         if not (r and r[2] == -11 and not r[1] and not own and TARGET == 'linux/amd64'): break
         emulator_again[prog] += 1
-        r = execute(prog, inp, cwd, timeout)
+        r = execute(prog, inp, cwd, timeout, memory)
     if r is None:
         return ('TIMEOUT',), timeout
     p = argparse.Namespace(stdout=r[0], stderr=r[1], returncode=r[2])
@@ -95,6 +95,8 @@ traces = Counter()
 def one(job):
     n, (name, f, inputs) = job
     res = {}
+    said = re.match(r'#.*ZEPTO_MEMORY=(\w+)', open(f).readline())  # what a program is to be run with
+    memory = said[1] if said else os.environ.get('ZEPTO_MEMORY', '1500M')
     for v in variants:
         out = f'{work}/{n}.{v}'
         t = time.time()
@@ -110,11 +112,11 @@ def one(job):
         traced = 0
         bad, lines, done, slow, own_t, rel_t, d = 0, 0, 0, 0, 0, 0, ''
         for i in inputs:
-            x, tx = run(out + '.native', i)
+            x, tx = run(out + '.native', i, memory)
             if x == ('TIMEOUT',):  # over 20 s with the own generator: no more inputs of this program
                 slow += 1
                 break
-            y, ty = run(out, i)
+            y, ty = run(out, i, memory)
             done += 1
             own_t, rel_t = own_t + tx, rel_t + ty
             traced += x != ('TIMEOUT',) and b'    at ' in x[2]

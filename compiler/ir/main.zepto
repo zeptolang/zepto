@@ -128,7 +128,7 @@ fn main() {
     }
     let res = NCompiled()
     try {
-        res = compile_source(files, dir, hint, rt.syms, testing)
+        res = compile_source(files, dir, hint, rt.syms, testing, release=release)
     } catch e {
         if unsupported != "" {
             eprint(f"self: not supported yet: {unsupported}")

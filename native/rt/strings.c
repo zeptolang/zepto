@@ -1139,29 +1139,50 @@ Str *str_join(Str *sep, List *l) {
 
 i64 strHas(Str *s, Str *sub) { return index_of(s->p, s->len, sub->p, sub->len) >= 0; }
 
-static int has_lower_slow(Str *s, Str *sub) {
-    Str *l = str_lower(s);
-    return index_of(l->p, l->len, sub->p, sub->len) >= 0;
+// A byte beyond ASCII comes, and no place before i is the one: those that end before that byte, then the whole text.
+static __attribute__((noinline, cold)) i64 has_lower_slow(Str *s, Str *sub, i64 i) {
+    i64 end = i;
+    while (end < s->len && s->p[end] < 0x80) end++;
+    Str head = {end - i, s->p + i};
+    return strHasLower(&head, sub) || strHas(str_lower(s), sub);
 }
 
+static inline v16 small(v16 v) { return v_or(v, v_and(letters(v, 'A'), v_all(0x20))); }
+
+// Whether the n bytes at p, all ASCII, are those at t when they are in small letters.
+static bool same_small(const u8 *p, const u8 *t, i64 n) {
+    i64 i = 0;
+    for (; n - i >= 16; i += 16)
+        if (!v_zero(v_xor(small(v_load(p + i)), v_load(t + i)))) return false;
+    if (i >= n) return true;
+    u64 all = v_first(n - i);
+    return (v_mask(v_eq(small(v_load_part(p + i, n - i)), v_load_part(t + i, n - i))) & all) == all;
+}
+
+// sub in s.lower(), without making that text: 16 places at a time by the first and the last byte of sub, as in
+// index_of_long. That holds for ASCII only: a letter beyond it can change its length or become ASCII. So no byte may be
+// passed over unseen before the answer is no, nor before a place that is compared.
 i64 strHasLower(Str *s, Str *sub) {
-    if (sub->len == 0) return 1;
-    u8 c = sub->p[0];
-    if (c >= 0x80) return has_lower_slow(s, sub);
-    for (i64 i = 0; i < s->len; i++) {
-        u8 b = s->p[i];
-        if (b >= 0x80) return has_lower_slow(s, sub);
-        if (b >= 'A' && b <= 'Z') b += 'a' - 'A';
-        if (b == c && s->len - i >= sub->len) {
-            i64 j = 1;
-            for (; j < sub->len; j++) {
-                u8 d = s->p[i + j];
-                if (d >= 0x80) return has_lower_slow(s, sub);
-                if (d >= 'A' && d <= 'Z') d += 'a' - 'A';
-                if (d != sub->p[j]) break;
-            }
-            if (j == sub->len) return 1;
+    const u8 *p = s->p, *t = sub->p;
+    i64 n = s->len, m = sub->len, places = n - m + 1;
+    if (m == 0) return 1;
+    if (places <= 0) return ascii_len(p, n) == n ? 0 : has_lower_slow(s, sub, 0);
+    if (m > 17 && ascii_len(p + 16, m - 17) != m - 17) return has_lower_slow(s, sub, 0); // between the first two blocks
+    v16 a = v_all(t[0]), z = v_all(t[m - 1]), high = v_all(0x80);
+    for (i64 i = 0; i < places; i += 16) {
+        u64 k;
+        if (i + 16 <= places) {
+            v16 x = v_load(p + i), y = v_load(p + i + m - 1);
+            if (v_any(v_ge(v_or(x, y), high))) return has_lower_slow(s, sub, i);
+            k = v_mask(v_and(v_eq(small(x), a), v_eq(small(y), z)));
+        } else {
+            i64 r = places - i, q = n - i < 16 ? n - i : 16; // of x also the bytes that begin no place
+            v16 x = v_load_part(p + i, q), y = v_load_part(p + i + m - 1, r);
+            if (v_mask(v_ge(x, high)) & v_first(q) || v_mask(v_ge(y, high)) & v_first(r)) return has_lower_slow(s, sub, i);
+            k = v_mask(v_and(v_eq(small(x), a), v_eq(small(y), z))) & v_first(r);
         }
+        for (k &= V_ONES; k; k &= k - 1)
+            if (m <= 2 || same_small(p + i + v_at(k) + 1, t + 1, m - 2)) return 1;
     }
     return 0;
 }

@@ -123,6 +123,7 @@ void *rt_alloc(u64 size, int kind) {
 }
 u64 rt_gives(u64 size) { return size < 128 ? size : (size + 63) & ~63ull; }
 void rt_free_block(void *p, u64 size) { (void)size, free(p); }
+#include "no_gc.h"
 bool rt_plenty(u64 bytes) { (void)bytes; return true; } // for the sort of list.c
 void rt_gc(void) {}
 static void host_init(void *top) { host_stack(top); }

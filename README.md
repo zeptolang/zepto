@@ -30,7 +30,7 @@ This is the whole service. It checks its input, answers in JSON and keeps the ro
 
 The question behind it: **can a model write a language it has never seen, from a description that fits in the prompt?** [SPEC.md](SPEC.md) is that description, the whole language in about 3,500 words. Paste it into the prompt and ask for a program.
 
-**An experiment, version 0.2.8.** The code was written with LLM agents, and nobody independent has audited it. Do not trust it with data you cannot lose, and do not put it on the open internet. The language will change.
+**An experiment, version 0.2.9.** The code was written with LLM agents, and nobody independent has audited it. Do not trust it with data you cannot lose, and do not put it on the open internet. The language will change.
 
 - All rows are in memory, so the data has to fit there.
 - A service has one thread and its routes run one at a time: one that computes for long holds up the others.
@@ -38,7 +38,7 @@ The question behind it: **can a model write a language it has never seen, from a
 - It runs on Macs with Apple processors and on Linux, not on Windows.
 - What is known to be wrong is in [KNOWN-ISSUES.md](KNOWN-ISSUES.md).
 
-New in 0.2.8: repairs. **0.2.7 could overwrite rows, lose changes or compute wrong numbers without a message**, in rare cases: whoever uses it should update and build their programs again. The [notes](https://github.com/zeptolang/zepto/releases) name the cases that we know. Also new: `zepto replay` and `zepto diff` (below), `base64_encode` and `base64_decode`, and programs built with `--release` are faster and build in a fraction of a second. Data files of 0.2.6 and 0.2.7 open as they are.
+New in 0.2.9: repairs. **0.2.8 and the versions before it lost some changes of rows, and took some values that break a rule or a `unique`, without a message**: whoever uses them should update and build their programs again. The [notes](https://github.com/zeptolang/zepto/releases) name the cases that we know, and what is refused now although it passed before. Tables that have reached the limit for memory take deletes and changes again. Data files of 0.2.6, 0.2.7 and 0.2.8 open as they are. Whoever comes from 0.2.7 should read the notes of 0.2.8 too: that version could overwrite rows and compute wrong numbers.
 
 ## Try it
 
@@ -68,7 +68,7 @@ zepto run examples/polls 8000 data
 
 The last line starts a web service on port 8000 that keeps its tables in the folder `data`.
 
-Nothing else has to be installed, except for `zepto build --release`: on a Mac clang 17 or newer (`xcode-select --install`), on Linux clang 18 or newer (`apt install clang`). Tested with clang 18 (Ubuntu 24.04) to 22. On x86-64 the tests of the language and of services pass on a real processor; the long tests ran on an emulated one only.
+Nothing else has to be installed, except for `zepto build --release`: on a Mac clang 17 or newer (`xcode-select --install`), on Linux clang 18 or newer (`apt install clang`). Tested with clang 18 (Ubuntu 24.04) to 22. On x86-64 the tests of the language and of services passed on a real processor with 0.2.9; the long tests ran on an emulated one only.
 
 The compiler takes about 20 ms for `examples/shop.zepto` on an Apple processor, the whole command `zepto build` less than 0.1 seconds, and with `--release` 0.1 to 0.3 seconds. There is no Zepto for Intel Macs or Windows.
 
@@ -135,7 +135,7 @@ Best of seven runs, seconds, the same algorithms in three languages (Zepto 0.2.7
 
 `tests/perf` has the programs. Integer overflow and list indexes are checked in both kinds of build, and both give the same results and the same errors, except right at the limit for memory: it can run out one step earlier in one of them, and a program that catches "out of memory" with `try` and goes on can end with a wrong result, in either build (see [KNOWN-ISSUES.md](KNOWN-ISSUES.md)).
 
-Four small kernels say little about other programs. So we also measure 12 programs that those who work on the speed of Zepto are not allowed to read, on a quiet Mac with an Apple processor. Built with `--release`, version 0.2.8 was 1.16 times as fast as Go in seconds and 1.22 times in processor cycles (Go's collector works on several cores at once), and needed 1.08 times the cycles of C; for 0.2.7 these numbers were 0.92, 0.96 and 1.37. Go was ahead in 3 of the 12 in cycles, in 4 in seconds. Memory was 1.6 times that of Go and 3 times that of C. Twelve programs are few: if they are drawn again from these twelve, the mean against Go in seconds lies between about 1.0 and 1.35 in 95 % of the cases, and other programs could lie further off, slower than Go too.
+Four small kernels say little about other programs. So we also measure 12 programs that those who work on the speed of Zepto are not allowed to read, on a quiet Mac with an Apple processor. These are the numbers of version 0.2.8; 0.2.9 has not been measured this way yet. Built with `--release`, 0.2.8 was 1.16 times as fast as Go in seconds and 1.22 times in processor cycles (Go's collector works on several cores at once), and needed 1.08 times the cycles of C; for 0.2.7 these numbers were 0.92, 0.96 and 1.37. Go was ahead in 3 of the 12 in cycles, in 4 in seconds. Memory was 1.6 times that of Go and 3 times that of C. Twelve programs are few: if they are drawn again from these twelve, the mean against Go in seconds lies between about 1.0 and 1.35 in 95 % of the cases, and other programs could lie further off, slower than Go too.
 
 ## Examples
 

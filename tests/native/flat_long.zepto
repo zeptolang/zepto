@@ -1,0 +1,18 @@
+# A list that grows to n elements of four words (n is the argument). native/release_test/flatcases.py compares how much memory it takes at most
+# with the elements side by side and in blocks of their own: the old place of a list and the new one must not both be there as a whole.
+struct Long { a: int, b: int, c: int, d: str }
+fn main() {
+    let n = int(args()[0])
+    let ps: [Long] = []
+    for i in range(n) { ps.append(Long(i, i * 2, i * 3, "x")) }
+    let t = 0
+    for p in ps { t = (t * 3 + p.a + p.c + len(p.d)) % 1000003 }
+    let q: [Long] = []
+    for i in range(n // 2) { q.append(Long(i, 1, 2, "y")) }
+    for i in range(n // 2) {
+        let x = q.pop(0)
+        t = (t * 3 + x.a) % 1000003
+        if i % 3 == 0 { q.append(x) }
+    }
+    print(t, len(ps), len(q))
+}

@@ -13,6 +13,9 @@ READ = {
                                                                                    ('bigQuo', 2), ('bigRem', 2)) for i in range(k)},
     **{f'{n}_at {i}': 'as without a place, and the place gets a copy' for n, k in (('bigAdd', 2), ('bigSub', 2), ('bigMul', 2), ('bigDiv', 2), ('bigMod', 2), ('bigNeg', 1)) for i in range(k)},
     'fmtStr 0': 'only called with places, then as fmtStr_at',
+    **{f'{n} {i}': 'the descriptor of the elements' for n, i in (('flat_best', 2), ('flat_bestOr', 2), ('flat_heappop', 1), ('flat_heappush', 1))},
+    **{f'{n} 0': 'flat_room_grow compares its address with that of its data, and lets these begin behind it, in the same place' for n in ('flat_insert', 'flat_heappush', 'flat_heappush2')},
+    **{f'{n} {i}': 'how many elements' for n, i in (('flat_for', 0), ('flat_for', 3), ('flat_for_at', 1))},
     'intBase 0': 'its message quotes the text, as a copy', 'strToInt 0': 'as intBase', 'strToIntBase 0': 'as intBase', 'showBig 0': 'divides a copy',
     **{f'{n} 2': 'the descriptor of the elements' for n in ('listCount', 'listFind', 'listHas', 'listIndex', 'listRemove')},
     **{f'{n} 1': 'a key that is looked up; add_set of map.c copies a new one' for n in ('map_at', 'map_find', 'map_getOr', 'map_has', 'map_pop', 'map_popOr', 'map_setdefault', 'map_set', 'set_add', 'set_discard', 'set_remove')},
@@ -29,6 +32,8 @@ READ = {
     'rt_show 1': 'the text is made of copies',
     **{f'grow_{n} 0': 'a variable that grows, always in a frame: it holds the address of its own first buffer, and no text lies there (grow_make copies below 256 bytes)'
        for n in ('clear', 'int', 'new', 'set', 'text')},
+    **{f'{n} 0': 'flat.c: the addresses of its elements go to rt_cmp, rt_eq and memmove, which keep nothing; no list of flat.c has a place'
+       for n in ('heapify', 'listCount', 'listFind', 'listHas', 'listIndex', 'listRemove', 'list_popAt', 'list_reverse')},
     'grow_word 1': 'up to 8 bytes as a number', 'strIsChar 0': 'only compared (strEq)',
     'str_next_line_at 1': 'the variable with the position',
     **{f'{n}_at {i}': PLACE for n, k in (('fmtStr', 1), ('rt_cat', 2), ('strCat', 2), ('strCatN', 1), ('strConcatN', 1), ('strRepeat', 1), ('strSlice', 1), ('strSub', 1),

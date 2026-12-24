@@ -1,0 +1,2060 @@
+# Programs that would notice if the elements of a list lay side by side in the block of the list (flat_reader.md has a table of them).
+# Each case has an element type of its own, and as far as possible only one reason for or against: if one case prints something wrong,
+# its name says which rule is missing. "May be flat" marks the harmless ones.
+
+# ---- A name for an element, and the list moves ----
+
+# A name for an element still means it after 200 appends have moved the list, in both directions.
+struct HeldAppend { x: int, pad: int = 0 }
+fn case_held_append() {
+    let ps = [HeldAppend(1)]
+    let p = ps[0]
+    for i in range(200) { ps.append(HeldAppend(-i)) }
+    p.x = 77
+    let seen = ps[0].x
+    ps[0].x = 78
+    print("held_append", seen, p.x)
+}
+
+# insert at the front moves every element by one place, without a new block.
+struct HeldInsert { x: int, pad: int = 0 }
+fn case_held_insert() {
+    let ps = [HeldInsert(1), HeldInsert(2), HeldInsert(3)]
+    let p = ps[1]
+    ps.insert(0, HeldInsert(0))
+    p.x = 50
+    print("held_insert", [q.x for q in ps], p.x)
+}
+
+# pop(i) and remove close the gap from one side: one of the two names then means a neighbour.
+struct HeldGap { x: int, pad: int = 0 }
+fn case_held_gap() {
+    let ps = [HeldGap(i) for i in range(6)]
+    let low = ps[1]
+    let high = ps[4]
+    ps.pop(2)
+    ps.remove(ps[2])
+    low.x = 10
+    high.x = 40
+    print("held_gap", [q.x for q in ps], low.x, high.x)
+}
+
+# Many pop(0) and appends: a list used as a queue moves its elements to the front of its block now and then.
+struct HeldQueue { x: int, pad: int = 0 }
+fn case_held_queue() {
+    let q = [HeldQueue(i) for i in range(10)]
+    let last = q[-1]
+    for i in range(9) {
+        q.pop(0)
+        for k in range(30) { q.append(HeldQueue(1000 + k)) }
+    }
+    last.x = 7
+    print("held_queue", q[0].x, last.x, len(q))
+}
+
+# sort puts other elements at the place that a name points to.
+struct HeldSort { x: int, pad: int = 0 }
+fn case_held_sort() {
+    let ps = [HeldSort(3), HeldSort(1), HeldSort(2)]
+    let p = ps[0]
+    ps.sort(key=q => q.x)
+    p.x += 100
+    print("held_sort", p.x, [q.x for q in ps])
+}
+
+# reverse does the same.
+struct HeldReverse { x: int, pad: int = 0 }
+fn case_held_reverse() {
+    let ps = [HeldReverse(i) for i in range(5)]
+    let p = ps[0]
+    ps.reverse()
+    p.x = 9
+    print("held_reverse", p.x, [q.x for q in ps])
+}
+
+# clear, then the block is filled again: the old element lives on under its name.
+struct HeldClear { x: int, pad: int = 0 }
+fn case_held_clear() {
+    let ps = [HeldClear(1), HeldClear(2)]
+    let p = ps[0]
+    ps.clear()
+    ps.append(HeldClear(99))
+    p.x += 1
+    print("held_clear", p.x, ps[0].x)
+}
+
+# After the move only the list is written and the name only read: "nobody writes through the name" is no reason to keep a copy.
+struct ReadOnly { x: int, pad: int = 0 }
+fn case_only_list_written() {
+    let ps = [ReadOnly(1)]
+    let p = ps[0]
+    for i in range(150) { ps.append(ReadOnly(-i)) }
+    ps[0].x = 5
+    print("only_list_written", p.x)
+}
+
+# Nothing is written at all: the name is still the same object as the element.
+struct StillSame { x: int, pad: int = 0 }
+fn case_still_same() {
+    let ps = [StillSame(1), StillSame(2)]
+    let p = ps[1]
+    for i in range(150) { ps.append(StillSame(2)) }
+    print("still_same", p == ps[1], p in ps, ps.count(p))
+}
+
+# The place of an element gets a new struct: the old one must neither change nor write into the new one.
+struct Replaced { x: int, pad: int = 0 }
+fn case_replaced() {
+    let ps = [Replaced(1), Replaced(2)]
+    let old = ps[0]
+    ps[0] = Replaced(9)
+    old.x += 1
+    print("replaced", old.x, ps[0].x)
+}
+
+# The list has two names: it grows through the one, the element was taken through the other.
+struct TwoNames { x: int, pad: int = 0 }
+fn case_two_names() {
+    let ps = [TwoNames(1)]
+    let qs = ps
+    let p = ps[0]
+    for i in range(150) { qs.append(TwoNames(-i)) }
+    p.x = 5
+    print("two_names", ps[0].x, len(ps))
+}
+
+# The same with parameters: nothing in the function says that a and b are one list.
+struct TwoParams { x: int, pad: int = 0 }
+fn fill_second(a: [TwoParams], b: [TwoParams]) {
+    let p = a[0]
+    for i in range(150) { b.append(TwoParams(-i)) }
+    p.x = 5
+}
+fn case_two_params() {
+    let ps = [TwoParams(1)]
+    fill_second(ps, ps)
+    print("two_params", ps[0].x)
+}
+
+# A function value changes the list; no name of the list stands between taking the element and using it.
+struct ByClosure { x: int, pad: int = 0 }
+fn case_moved_by_closure() {
+    let ps = [ByClosure(1)]
+    let more = () => { for i in range(150) { ps.append(ByClosure(-i)) } }
+    let p = ps[0]
+    more()
+    p.x = 5
+    print("moved_by_closure", ps[0].x)
+}
+
+# An element lives longer than its list: the only address left points into the middle of a block that nobody holds.
+struct Outlives { x: int, name: str }
+fn middle_one(n: int) -> Outlives {
+    let ps = [Outlives(n + i, f"name {n + i}") for i in range(120)]
+    return ps[60]
+}
+fn case_outlives_list() {
+    let kept = middle_one(0)
+    let total = 0
+    for i in range(3000) { total += middle_one(1000 * i).x % 1000 }
+    kept.x += 1
+    print("outlives_list", kept.x, kept.name, total)
+}
+
+# Another variable starts with a struct of its own and later means an element, over several rounds of a loop.
+struct Flows { x: int, pad: int = 0 }
+fn case_flows() {
+    let ps = [Flows(1), Flows(8), Flows(3)]
+    let best = Flows(0)
+    for i in range(3) {
+        if ps[i].x > best.x { best = ps[i] }
+        for k in range(60) { ps.append(Flows(0)) }
+    }
+    best.x = 80
+    print("flows", ps[1].x, best.x)
+}
+
+# ---- Elements that wait in the middle of an expression ----
+
+# The first argument is taken before the second one moves the list.
+struct ArgWaits { x: int, pad: int = 0 }
+fn grow_args(ps: [ArgWaits]) -> int {
+    for i in range(150) { ps.append(ArgWaits(-i)) }
+    return 40
+}
+fn put_x(p: ArgWaits, x: int) { p.x = x }
+fn case_argument_waits() {
+    let ps = [ArgWaits(1)]
+    put_x(ps[0], grow_args(ps))
+    print("argument_waits", ps[0].x)
+}
+
+# The element before the dot is taken before the argument of its method moves the list.
+struct SelfWaits {
+    x: int, pad: int = 0
+    fn add(self, n: int) { self.x += n }
+}
+fn grow_self(ps: [SelfWaits]) -> int {
+    for i in range(150) { ps.append(SelfWaits(-i)) }
+    return 40
+}
+fn case_receiver_waits() {
+    let ps = [SelfWaits(1)]
+    ps[0].add(grow_self(ps))
+    print("receiver_waits", ps[0].x)
+}
+
+# `+=` on a field: the element is found, then the right side moves the list, then the sum is stored.
+struct PlusWaits { x: int, pad: int = 0 }
+fn grow_plus(ps: [PlusWaits]) -> int {
+    for i in range(150) { ps.append(PlusWaits(-i)) }
+    return 40
+}
+fn case_plus_waits() {
+    let ps = [PlusWaits(1)]
+    ps[0].x += grow_plus(ps)
+    print("plus_waits", ps[0].x)
+}
+
+# As before, but the right side puts another struct at this place: the sum belongs to the old one, the new one stays as it is.
+# So looking for the address again after the right side is wrong here too.
+struct PlusReplaced { x: int, pad: int = 0 }
+fn put_other(ps: [PlusReplaced]) -> int {
+    ps[0] = PlusReplaced(500)
+    return 40
+}
+fn case_plus_replaced() {
+    let ps = [PlusReplaced(1)]
+    ps[0].x += put_other(ps)
+    print("plus_replaced", ps[0].x)
+}
+
+# `nodes[i].left = build(...)`, where build appends to nodes. May be flat, if the address is taken after the right side.
+struct Knot { v: int, left: int = -1, right: int = -1 }
+let knots: [Knot] = []
+fn build_knot(depth: int) -> int {
+    knots.append(Knot(depth))
+    let at = len(knots) - 1
+    if depth > 0 {
+        knots[at].left = build_knot(depth - 1)
+        knots[at].right = build_knot(depth - 1)
+    }
+    return at
+}
+fn count_knots(at: int) -> int {
+    return if at < 0 { 0 } else { 1 + count_knots(knots[at].left) + count_knots(knots[at].right) }
+}
+fn case_field_from_builder() {
+    print("field_from_builder", count_knots(build_knot(7)), len(knots))
+}
+
+# The same tree, but the node has a name while its children are built.
+struct Twig { v: int, left: int = -1, right: int = -1 }
+let twigs: [Twig] = []
+fn build_twig(depth: int) -> int {
+    let at = len(twigs)
+    twigs.append(Twig(depth))
+    let t = twigs[at]
+    if depth > 0 {
+        t.left = build_twig(depth - 1)
+        t.right = build_twig(depth - 1)
+    }
+    return at
+}
+fn count_twigs(at: int) -> int {
+    return if at < 0 { 0 } else { 1 + count_twigs(twigs[at].left) + count_twigs(twigs[at].right) }
+}
+fn case_node_held_while_building() {
+    print("node_held_while_building", count_twigs(build_twig(7)), len(twigs))
+}
+
+# The new struct is built from the old one at the same place. May be flat, if it is complete before the place is written.
+struct InPlace { a: int, b: int, name: str }
+fn case_built_in_place() {
+    let ps = [InPlace(1, 2, "p"), InPlace(3, 4, "q")]
+    ps[0] = InPlace(ps[0].b, ps[0].a, f"{ps[0].name}{ps[0].a}")
+    ps[1] = InPlace(name=ps[0].name, b=ps[1].a, a=ps[1].b)
+    print("built_in_place", ps)
+}
+
+# Building the new struct fails half way: the old one must be whole. May be flat under the same condition.
+struct HalfWay { a: int, b: int }
+fn case_fails_half_way() {
+    let ps = [HalfWay(1, 0), HalfWay(5, 6)]
+    let text = "good"
+    try { ps[0] = HalfWay(ps[0].a + 100, 10 // ps[0].b) } catch e { text = e }
+    try { ps.append(HalfWay(7, 10 // ps[0].b)) } catch e { text += "; " + e }
+    print("fails_half_way", ps, text)
+}
+
+# The argument of append appends too: the place at the end may not be chosen before. May be flat under this condition.
+struct Nested { a: int, b: int }
+let nested: [Nested] = []
+fn add_nested() -> int {
+    for i in range(3) { nested.append(Nested(-1, i)) }
+    return len(nested)
+}
+fn case_append_in_append() {
+    for i in range(50) { nested.append(Nested(i, add_nested())) }
+    print("append_in_append", len(nested), sum([p.a for p in nested]), sum([p.b for p in nested]), nested[3].b)
+}
+
+# The value of an `if` is an element.
+struct FromIf { x: int, pad: int = 0 }
+fn case_from_if() {
+    let ps = [FromIf(1), FromIf(2)]
+    let p = if len(ps) > 1 { ps[1] } else { FromIf(0) }
+    ps.insert(0, FromIf(9))
+    p.x = 20
+    print("from_if", [q.x for q in ps])
+}
+
+# The value of a `match` is an element.
+struct FromMatch { x: int, pad: int = 0 }
+fn case_from_match() {
+    let ps = [FromMatch(1), FromMatch(2)]
+    let p = match len(ps) {
+        0 => FromMatch(0)
+        2 => ps[0]
+        _ => ps[1]
+    }
+    ps.reverse()
+    p.x = 20
+    print("from_match", [q.x for q in ps])
+}
+
+# The right side of `??` is an element.
+struct FromOr { x: int, pad: int = 0 }
+fn no_such(x: int) -> FromOr? { return if x > 100 { FromOr(x) } else { none } }
+fn case_from_default() {
+    let ps = [FromOr(1), FromOr(2)]
+    let p = no_such(3) ?? ps[0]
+    ps.insert(0, FromOr(9))
+    p.x = 20
+    print("from_default", [q.x for q in ps])
+}
+
+# A function gives back one of its parameters, so its result is an element although it never sees a list.
+struct Better { x: int, pad: int = 0 }
+fn better(a: Better, b: Better) -> Better { return if a.x > b.x { a } else { b } }
+fn case_parameter_returned() {
+    let ps = [Better(1), Better(2)]
+    let p = better(ps[0], ps[1])
+    ps.insert(0, Better(9))
+    p.x = 20
+    print("parameter_returned", [q.x for q in ps])
+}
+
+# A method gives back self.
+struct Chain {
+    x: int, pad: int = 0
+    fn plus(self, n: int) -> Chain {
+        self.x += n
+        return self
+    }
+}
+fn case_self_returned() {
+    let ps = [Chain(1), Chain(2)]
+    let p = ps[0].plus(1).plus(1)
+    ps.insert(0, Chain(9))
+    p.plus(20)
+    print("self_returned", [q.x for q in ps])
+}
+
+# The condition of a comprehension moves the list between taking the element and using it.
+struct FilterMoves { x: int, pad: int = 0 }
+fn keep_and_grow(ps: [FilterMoves], p: FilterMoves) -> bool {
+    if len(ps) < 300 {
+        for i in range(100) { ps.append(FilterMoves(0)) }
+        ps[0].x += 1000
+    }
+    return p.x > 0
+}
+fn case_filter_moves() {
+    let ps = [FilterMoves(1), FilterMoves(2)]
+    print("filter_moves", [p.x for p in ps if keep_and_grow(ps, p)])
+}
+
+# ---- Parameters, self, globals ----
+
+# A method adds to the list that its own element lies in (a cell that divides), and changes itself afterwards.
+struct Cell {
+    mass: int, pad: int = 0
+    fn split(self) {
+        cells.append(Cell(self.mass // 2))
+        self.mass -= self.mass // 2
+    }
+}
+let cells: [Cell] = []
+fn case_self_splits() {
+    cells.append(Cell(1024))
+    for i in range(7) {
+        for k in range(len(cells)) { cells[k].split() }
+    }
+    print("self_splits", len(cells), sum([c.mass for c in cells]), cells[0].mass)
+}
+
+# The list is changed three calls further down.
+struct Deep { x: int, pad: int = 0 }
+let deep: [Deep] = []
+fn deep_one(p: Deep) {
+    deep_two(p.x)
+    p.x += 1
+}
+fn deep_two(n: int) { deep_three(n + 1) }
+fn deep_three(n: int) {
+    for i in range(150) { deep.insert(0, Deep(-n)) }
+}
+fn case_three_calls_down() {
+    deep.append(Deep(5))
+    deep_one(deep[0])
+    print("three_calls_down", deep[-1].x, deep[0].x)
+}
+
+# The function that moves the list is a function value from a list: at the call nobody sees what it does.
+struct Indirect { x: int, pad: int = 0 }
+let indirect: [Indirect] = []
+fn case_unknown_function() {
+    let steps: [fn(Indirect)] = [
+        p => { p.x += 1 },
+        p => {
+            indirect.insert(0, Indirect(0))
+            p.x += 10
+        },
+    ]
+    indirect.append(Indirect(1))
+    for s in steps { s(indirect[-1]) }
+    print("unknown_function", [p.x for p in indirect])
+}
+
+# Recursion: each level holds the parameter while the levels below move the list.
+struct Dive { n: int, sum: int = 0 }
+let dives: [Dive] = []
+fn dive(p: Dive) {
+    if p.n == 0 { return }
+    dives.append(Dive(p.n - 1))
+    dive(dives[-1])
+    p.sum = p.n + dives[len(dives) - p.n].sum
+}
+fn case_recursion() {
+    dives.append(Dive(120))
+    dive(dives[0])
+    print("recursion", dives[0].sum, dives[60].sum, len(dives))
+}
+
+# self puts itself into a list: the variable of the caller and the element are one struct.
+struct Enrolled {
+    km: int, pad: int = 0
+    fn enroll(self) { garage.append(self) }
+}
+let garage: [Enrolled] = []
+fn case_self_enrolls() {
+    let car = Enrolled(1)
+    car.enroll()
+    car.km = 5
+    garage[0].km += 1
+    print("self_enrolls", car.km, garage[0].km)
+}
+
+# A global variable means an element, set in one function and used in another.
+struct Current { x: int, pad: int = 0 }
+let current = Current(0)
+let currents = [Current(1), Current(2), Current(3)]
+fn choose(i: int) { current = currents[i] }
+fn case_global_name() {
+    choose(1)
+    currents.insert(0, Current(0))
+    current.x = 20
+    print("global_name", [c.x for c in currents])
+}
+
+# The default value of a parameter is a global struct that also lies in a list.
+struct Nobody { calls: int, pad: int = 0 }
+let nobody = Nobody(0)
+fn call_up(who: Nobody = nobody) { who.calls += 1 }
+fn case_default_parameter() {
+    let people = [Nobody(10), nobody]
+    call_up()
+    call_up(people[1])
+    print("default_parameter", people[1].calls, nobody.calls)
+}
+
+# The default value of a field is a global struct that also lies in a list.
+struct Owner { seats: int, pad: int = 0 }
+struct Seat { row: int, owner: Owner = house }
+let house = Owner(0)
+fn case_default_field() {
+    let owners = [house]
+    for i in range(3) { Seat(i).owner.seats += 1 }
+    print("default_field", owners[0].seats)
+}
+
+# ---- Loops ----
+
+# The body of the loop makes the list grow and then changes the loop variable.
+struct LoopGrows { x: int, pad: int = 0 }
+fn case_loop_grows() {
+    let ps = [LoopGrows(1), LoopGrows(2)]
+    for p in ps {
+        if len(ps) < 200 {
+            for i in range(100) { ps.append(LoopGrows(0)) }
+        }
+        p.x += 10
+    }
+    print("loop_grows", ps[0].x, ps[1].x, ps[2].x, len(ps))
+}
+
+# The body removes the element of the loop variable and then still reads and changes it.
+struct LoopRemoves { hp: int, name: str }
+fn case_loop_removes() {
+    let ps = [LoopRemoves(0, "a"), LoopRemoves(5, "b"), LoopRemoves(0, "c"), LoopRemoves(6, "d")]
+    let gone = ""
+    for p in ps {
+        if p.hp == 0 {
+            ps.remove(p)
+            p.hp = -1
+            gone += p.name
+        }
+    }
+    print("loop_removes", gone, [p.hp for p in ps])
+}
+
+# The body puts another struct at the place of the loop variable.
+struct LoopReplaces { x: int, pad: int = 0 }
+fn case_loop_replaces() {
+    let ps = [LoopReplaces(1), LoopReplaces(2)]
+    let seen: [int] = []
+    for i, p in enumerate(ps) {
+        ps[i] = LoopReplaces(p.x * 10)
+        p.x += 1
+        seen.append(p.x)
+    }
+    print("loop_replaces", seen, [p.x for p in ps])
+}
+
+# The element of the round before is kept in a variable. Nothing moves, so it may be flat, but not if the loop variable is a copy
+# at one fixed place: then `before` would always be the present one, and the changes would be lost.
+struct Stop { at: int, gap: int = 0 }
+fn case_round_before() {
+    let stops = [Stop(3), Stop(5), Stop(9)]
+    let before: Stop? = none
+    for s in stops {
+        if before != none { before.gap = s.at - before.at }
+        before = s
+    }
+    print("round_before", [s.gap for s in stops])
+}
+
+# Two loops over the same list tell an element from the others by `!=`. May be flat, but not with copies as loop variables.
+struct Body { x: int, pull: int = 0 }
+fn case_all_pairs() {
+    let bodies = [Body(1), Body(1), Body(4)]
+    for a in bodies {
+        for b in bodies {
+            if a != b { a.pull += b.x }
+        }
+    }
+    print("all_pairs", [b.pull for b in bodies])
+}
+
+# The top of a stack is changed after something was pushed on it.
+struct Frame { n: int, state: int = 0 }
+fn case_stack_top() {
+    let stack = [Frame(100)]
+    let result = 0
+    while len(stack) > 0 {
+        let top = stack[-1]
+        if top.state == 0 and top.n > 0 {
+            stack.append(Frame(top.n - 1))
+            top.state = 1
+        } else {
+            result += top.n
+            stack.pop()
+        }
+    }
+    print("stack_top", result)
+}
+
+# The result of pop is used after the next append has filled its place. May be flat, if pop copies the element out.
+struct Popped { x: int, pad: int = 0 }
+fn case_popped() {
+    let ps = [Popped(1), Popped(2)]
+    let p = ps.pop()
+    ps.append(Popped(9))
+    p.x += 1
+    print("popped", p.x, ps[1].x)
+}
+
+# Taken from the front, changed, put back at the end (tasks in turn). May be flat, if pop(0) copies the element out.
+struct Task { id: int, left: int }
+fn case_round_robin() {
+    let queue = [Task(i, 1 + i % 5) for i in range(120)]
+    let done: [int] = []
+    while len(queue) > 0 {
+        let t = queue.pop(0)
+        t.left -= 1
+        if t.left > 0 { queue.append(t) } else { done.append(t.id) }
+    }
+    print("round_robin", len(done), done[:3], done[-3:], sum([i * done[i] for i in range(120)]))
+}
+
+# Popped, put back, and changed only then.
+struct PutBack { x: int, pad: int = 0 }
+fn case_put_back() {
+    let ps = [PutBack(1), PutBack(2), PutBack(3)]
+    let p = ps.pop(0)
+    ps.append(p)
+    p.x = 50
+    print("put_back", [q.x for q in ps])
+}
+
+# ---- One struct at several places ----
+
+# A struct is changed after it was appended.
+struct Later { x: int, y: int = 0 }
+fn case_changed_after_append() {
+    let ps: [Later] = []
+    for i in range(3) {
+        let p = Later(i)
+        ps.append(p)
+        p.y = i * 10
+    }
+    print("changed_after_append", [p.y for p in ps])
+}
+
+# The struct is changed in the list, and the variable from before the append is only read.
+struct ReadLater { x: int, pad: int = 0 }
+fn case_read_after_append() {
+    let ps: [ReadLater] = []
+    let p = ReadLater(1)
+    ps.append(p)
+    ps[0].x = 7
+    print("read_after_append", p.x, p == ps[0])
+}
+
+# The same struct is appended twice.
+struct Twice { x: int, pad: int = 0 }
+fn case_appended_twice() {
+    let p = Twice(1)
+    let ps: [Twice] = []
+    ps.append(p)
+    ps.append(p)
+    ps[0].x = 5
+    print("appended_twice", ps[1].x)
+}
+
+# One struct made before the loop: all places hold it, so all show the last value.
+struct OneForAll { x: int, pad: int = 0 }
+fn case_one_for_all() {
+    let p = OneForAll(0)
+    let ps: [OneForAll] = []
+    for i in range(4) {
+        p.x = i
+        ps.append(p)
+    }
+    print("one_for_all", [q.x for q in ps])
+}
+
+# A list literal names one struct twice.
+struct InLiteral { x: int, pad: int = 0 }
+fn case_literal_twice() {
+    let p = InLiteral(1)
+    let ps = [p, InLiteral(2), p]
+    ps[2].x = 5
+    print("literal_twice", ps[0].x, p.x)
+}
+
+# One struct in two lists.
+struct InTwo { x: int, pad: int = 0 }
+fn case_two_lists() {
+    let a = [InTwo(1), InTwo(2)]
+    let b: [InTwo] = []
+    b.append(a[1])
+    b[0].x = 20
+    a[1].x += 1
+    print("two_lists", a[1].x, b[0].x)
+}
+
+# An element is appended to its own list, again and again: it is one struct at 131 places. Its address also lies in the block that
+# append is just replacing by a larger one.
+struct OwnList { x: int, pad: int = 0 }
+fn case_own_element_appended() {
+    let ps = [OwnList(1)]
+    for i in range(130) { ps.append(ps[0]) }
+    ps[77].x = 3
+    print("own_element_appended", sum([p.x for p in ps]))
+}
+
+# A list is appended to itself: each struct is then in it twice.
+struct Doubled { x: int, pad: int = 0 }
+fn case_doubled() {
+    let ps = [Doubled(i) for i in range(5)]
+    ps += ps
+    ps.extend(ps)
+    ps[7].x = 100
+    print("doubled", [p.x for p in ps])
+}
+
+# `ps[0] = ps[1]` makes two places hold one struct.
+struct Assigned { x: int, pad: int = 0 }
+fn case_assigned_place() {
+    let ps = [Assigned(1), Assigned(2)]
+    ps[0] = ps[1]
+    ps[1].x = 20
+    print("assigned_place", ps[0].x)
+}
+
+# A slice is a new list of the same structs, also when it is only looped over.
+struct Sliced { x: int, pad: int = 0 }
+fn case_slice() {
+    let ps = [Sliced(i) for i in range(5)]
+    for p in ps[1:3] { p.x += 100 }
+    for p in ps[::-2] { p.x += 1000 }
+    print("slice", [p.x for p in ps])
+}
+
+# copy() of a list copies the list, not the structs.
+struct ListCopied { x: int, pad: int = 0 }
+fn case_list_copy() {
+    let ps = [ListCopied(1), ListCopied(2)]
+    let qs = ps.copy()
+    qs.append(ListCopied(3))
+    qs[0].x = 10
+    print("list_copy", ps[0].x, len(ps))
+}
+
+# `+` makes a new list of the same structs.
+struct Joined { x: int, pad: int = 0 }
+fn case_joined() {
+    let a = [Joined(1)]
+    let b = [Joined(2)]
+    let both = a + b
+    both[1].x = 20
+    a[0].x = 10
+    print("joined", b[0].x, both[0].x)
+}
+
+# All parts of all orders in one list, with extend: the parts of the orders must change with it.
+struct Part { qty: int, pad: int = 0 }
+struct Order { parts: [Part], pad: int = 0 }
+fn case_extended() {
+    let orders = [Order([Part(1), Part(2)]), Order([Part(3)])]
+    let all: [Part] = []
+    for o in orders { all.extend(o.parts) }
+    for p in all { p.qty *= 10 }
+    print("extended", orders[0].parts[1].qty, orders[1].parts[0].qty)
+}
+
+# The order of a ranking is written into the structs of the unsorted list.
+struct Ranked { points: int, rank: int = 0 }
+fn case_sorted() {
+    let ps = [Ranked(5), Ranked(9), Ranked(7)]
+    for i, p in enumerate(sorted(ps, key=q => -q.points)) { p.rank = i + 1 }
+    print("sorted", [p.rank for p in ps])
+}
+
+# reversed gives the same structs.
+struct Turned { x: int, pad: int = 0 }
+fn case_reversed() {
+    let ps = [Turned(1), Turned(2), Turned(3)]
+    let n = 0
+    for p in reversed(ps) {
+        n += 1
+        p.x = n
+    }
+    print("reversed", [p.x for p in ps])
+}
+
+# A comprehension that picks elements: the picked ones are the same structs.
+struct Picked { x: int, pad: int = 0 }
+fn case_picked() {
+    let ps = [Picked(i) for i in range(6)]
+    let even = [p for p in ps if p.x % 2 == 0]
+    for p in even { p.x = 0 }
+    ps[1].x = 11
+    print("picked", [p.x for p in ps], len(even))
+}
+
+# The same with two loops in the comprehension.
+struct PickedDeep { x: int, pad: int = 0 }
+struct Team { members: [PickedDeep], pad: int = 0 }
+fn case_picked_deep() {
+    let teams = [Team([PickedDeep(1)]), Team([PickedDeep(2), PickedDeep(3)])]
+    let all = [m for t in teams for m in t.members]
+    all[2].x = 30
+    print("picked_deep", teams[1].members[1].x)
+}
+
+# enumerate as a list of its own: it holds pairs with the structs in them.
+struct Numbered { x: int, pad: int = 0 }
+fn case_enumerated() {
+    let ps = [Numbered(1), Numbered(2)]
+    let pairs = enumerate(ps)
+    for i in range(150) { ps.append(Numbered(0)) }
+    pairs[1][1].x = 20
+    print("enumerated", ps[1].x, len(pairs))
+}
+
+# zip as a list of its own.
+struct Zipped { x: int, pad: int = 0 }
+fn case_zipped() {
+    let ps = [Zipped(1), Zipped(2)]
+    let pairs = zip(ps, ["a", "b"])
+    ps.reverse()
+    pairs[0][0].x = 10
+    print("zipped", ps[1].x, pairs[0][1])
+}
+
+# min and max give an element, not a copy of it.
+struct Extreme { x: int, pad: int = 0 }
+fn case_min_max() {
+    let ps = [Extreme(5), Extreme(1), Extreme(9)]
+    let low = min(ps, key=p => p.x)
+    let high = max(ps, key=p => p.x)
+    ps.sort(key=p => p.x)
+    low.x -= 100
+    high.x += 100
+    print("min_max", [p.x for p in ps])
+}
+
+# The key function keeps the elements that it gets in a second list.
+struct KeyKeeps { x: int, pad: int = 0 }
+fn case_key_keeps() {
+    let ps = [KeyKeeps(3), KeyKeeps(1), KeyKeeps(2)]
+    let order: [KeyKeeps] = []
+    ps.sort(key=p => {
+        order.append(p)
+        return p.x
+    })
+    order[0].x = 30
+    print("key_keeps", [p.x for p in ps], len(order))
+}
+
+# `let a, b = ps` takes two elements at once.
+struct Unpacked { x: int, pad: int = 0 }
+fn case_unpacked() {
+    let ps = [Unpacked(1), Unpacked(2)]
+    let a, b = ps
+    ps.insert(0, Unpacked(0))
+    a.x += 10
+    b.x += 20
+    print("unpacked", [p.x for p in ps])
+}
+
+# Swapped with a third variable, in the way of other languages: `t` must not change when its old place is overwritten.
+struct SwapThree { x: int, pad: int = 0 }
+fn case_swap_with_variable() {
+    let ps = [SwapThree(1), SwapThree(2)]
+    let t = ps[0]
+    ps[0] = ps[1]
+    ps[1] = t
+    print("swap_with_variable", [p.x for p in ps])
+}
+
+# Swapped at once. May be flat, if both are copied out before one is stored.
+struct SwapTwo { x: int, name: str }
+fn case_swap_at_once() {
+    let ps = [SwapTwo(i, str(i)) for i in range(7)]
+    for i in range(3) { ps[i], ps[6 - i] = ps[6 - i], ps[i] }
+    print("swap_at_once", [p.x for p in ps], [p.name for p in ps])
+}
+
+# Swapped at once, while one of the two has a name.
+struct SwapHeld { x: int, pad: int = 0 }
+fn case_swap_held() {
+    let ps = [SwapHeld(1), SwapHeld(2)]
+    let p = ps[0]
+    ps[0], ps[1] = ps[1], ps[0]
+    p.x = 10
+    print("swap_held", [q.x for q in ps])
+}
+
+# ---- Structs that something else than a list holds ----
+
+# A field of another struct names an element (the boss is one of the staff).
+struct Person { pay: int, pad: int = 0 }
+struct Firm { staff: [Person], boss: Person }
+fn case_field_names_element() {
+    let staff = [Person(1), Person(2)]
+    let firm = Firm(staff, staff[1])
+    for i in range(150) { firm.staff.append(Person(0)) }
+    firm.boss.pay = 99
+    print("field_names_element", staff[1].pay)
+}
+
+# Elements name each other (the next one in a ring).
+struct Ring { v: int, next: Ring? }
+fn case_elements_linked() {
+    let ring: [Ring] = []
+    for i in range(120) { ring.append(Ring(i)) }
+    for i in range(120) { ring[i].next = ring[(i + 1) % 120] }
+    for i in range(40) { ring.insert(0, Ring(-1)) }
+    let at = ring[40]
+    for i in range(240) {
+        at.v += 1
+        if at.next != none { at = at.next }
+    }
+    print("elements_linked", sum([r.v for r in ring]), at.v)
+}
+
+# A map finds the elements by name. It holds addresses, and then the list moves.
+struct Named { name: str, n: int = 0 }
+fn case_map_of_elements() {
+    let ps = [Named("a"), Named("b"), Named("c")]
+    let by_name = {p.name: p for p in ps}
+    for i in range(150) { ps.append(Named("more")) }
+    by_name["b"].n = 5
+    ps[2].n = 6
+    print("map_of_elements", [p.n for p in ps[:3]], by_name["c"].n)
+}
+
+# The list comes out of a map: values() makes a list of structs that the map still holds.
+struct FromMap { n: int, pad: int = 0 }
+fn case_map_values() {
+    let m = {"a": FromMap(3), "b": FromMap(1), "c": FromMap(2)}
+    let ps = m.values()
+    ps.sort(key=p => p.n)
+    for i, p in enumerate(ps) { p.n = i * 100 }
+    print("map_values", m["a"].n, m["b"].n, m["c"].n)
+}
+
+# The second argument of get is an element, and it is the result if the key is missing.
+struct GetDefault { n: int, pad: int = 0 }
+fn case_get_default() {
+    let ps = [GetDefault(1), GetDefault(2)]
+    let m = {"a": GetDefault(10)}
+    let p = m.get("b", ps[1])
+    m.setdefault("c", ps[0])
+    ps.reverse()
+    p.n = 20
+    m["c"].n = 11
+    print("get_default", [q.n for q in ps])
+}
+
+# Groups: a map of lists shares its structs with the first list.
+struct Grouped { kind: str, n: int }
+fn case_groups() {
+    let ps = [Grouped("x", 1), Grouped("y", 2), Grouped("x", 3)]
+    let groups: {str: [Grouped]} = {}
+    for p in ps { groups.setdefault(p.kind, []).append(p) }
+    for p in groups["x"] { p.n *= 10 }
+    print("groups", [p.n for p in ps])
+}
+
+# An optional holds an element.
+struct MaybeHeld { x: int, pad: int = 0 }
+fn find_held(ps: [MaybeHeld], x: int) -> MaybeHeld? {
+    for p in ps {
+        if p.x == x { return p }
+    }
+    return none
+}
+fn case_optional() {
+    let ps = [MaybeHeld(1), MaybeHeld(2)]
+    let p = find_held(ps, 2)
+    ps.insert(0, MaybeHeld(0))
+    if p != none { p.x = 20 }
+    print("optional", [q.x for q in ps])
+}
+
+# The value of an enum holds an element.
+struct Carried { x: int, pad: int = 0 }
+enum Hand { Empty, Holds(what: Carried) }
+fn case_enum() {
+    let ps = [Carried(1), Carried(2)]
+    let hand: Hand = Holds(ps[0])
+    ps.reverse()
+    match hand {
+        Holds(c) => c.x = 10
+        Empty => print("nothing")
+    }
+    print("enum", [p.x for p in ps])
+}
+
+# A tuple holds an element. The tuple may be copied, the struct in it may not.
+struct InTuple { x: int, pad: int = 0 }
+fn case_tuple_with_struct() {
+    let a = InTuple(1)
+    let ts = [(1, a), (2, InTuple(2))]
+    let t = ts[0]
+    for i in range(150) { ts.append((i, a)) }
+    ts[0] = (5, InTuple(6))
+    t[1].x = 10
+    print("tuple_with_struct", ts[0][1].x, ts[-1][1].x, a.x)
+}
+
+# Function values keep the loop variable: each of them its own element, also after the list has moved.
+struct Captured { x: int, pad: int = 0 }
+fn case_captured() {
+    let ps = [Captured(1), Captured(2), Captured(3)]
+    let adders: [fn(int)] = []
+    for p in ps { adders.append(n => { p.x += n }) }
+    for i in range(150) { ps.append(Captured(0)) }
+    adders[0](10)
+    adders[2](30)
+    print("captured", ps[0].x, ps[1].x, ps[2].x)
+}
+
+# A struct has a function value that changes the struct itself (a button that counts). It is made before the append.
+struct Button { n: int, on: fn() }
+fn case_callback() {
+    let buttons: [Button] = []
+    for i in range(3) {
+        let b = Button(i, () => print("not set"))
+        b.on = () => { b.n += 10 }
+        buttons.append(b)
+    }
+    buttons[1].on()
+    buttons[1].on()
+    print("callback", [b.n for b in buttons])
+}
+
+# A function inside a function sets the variable of the outer one to an element.
+struct InnerFn { x: int, pad: int = 0 }
+fn case_inner_function() {
+    let ps = [InnerFn(1), InnerFn(2)]
+    let chosen = InnerFn(0)
+    fn choose_one(i: int) { chosen = ps[i] }
+    choose_one(1)
+    ps.insert(0, InnerFn(9))
+    chosen.x = 20
+    print("inner_function", [p.x for p in ps])
+}
+
+# ---- Trees: a struct with a list of its own type ----
+
+# A child gets children after it was hung into the tree.
+struct Leaf { v: int, kids: [Leaf] = [] }
+fn sum_leaf(t: Leaf) -> int { return t.v + sum([sum_leaf(k) for k in t.kids]) }
+fn case_child_grows_later() {
+    let root = Leaf(1)
+    let child = Leaf(2)
+    root.kids.append(child)
+    child.kids.append(Leaf(4))
+    child.v = 8
+    print("child_grows_later", sum_leaf(root))
+}
+
+# A parser of brackets keeps the open nodes on a stack: each lies in the list of its parent and on the stack.
+struct Bracket { inside: int = 0, kids: [Bracket] = [] }
+fn show_bracket(b: Bracket) -> str { return f"({b.inside}" + "".join([show_bracket(k) for k in b.kids]) + ")" }
+fn case_open_nodes() {
+    let root = Bracket()
+    let open = [root]
+    for c in "(()())()((()))" {
+        if c == "(" {
+            let b = Bracket()
+            open[-1].kids.append(b)
+            for o in open { o.inside += 1 }
+            open.append(b)
+        } else {
+            open.pop()
+        }
+    }
+    print("open_nodes", show_bracket(root))
+}
+
+# A struct lies in its own list.
+struct Loop { v: int, kids: [Loop] = [] }
+fn case_in_itself() {
+    let a = Loop(1)
+    a.kids.append(a)
+    a.kids[0].v = 5
+    a.kids.append(Loop(2))
+    print("in_itself", a.v, len(a.kids[0].kids), a.kids[0].kids[0].v)
+}
+
+# A node is replaced by its only child: the source lies in a list that the overwritten struct holds.
+struct Hoist { v: int, kids: [Hoist] = [] }
+fn case_hoisted() {
+    let root = Hoist(0, [Hoist(1, [Hoist(2, [Hoist(3)])])])
+    let old = root.kids[0]
+    root.kids[0] = root.kids[0].kids[0]
+    old.kids[0].v = 20
+    print("hoisted", root.kids[0].v, old.v, root.kids[0].kids[0].v)
+}
+
+# Two levels: the lamp is held while its room and the list of rooms move. Room may be flat, Lamp not.
+struct Lamp { on: bool, pad: int = 0 }
+struct Room { name: str, lamps: [Lamp] }
+fn case_two_levels() {
+    let rooms = [Room("a", [Lamp(false), Lamp(false)])]
+    let lamp = rooms[0].lamps[1]
+    for i in range(150) {
+        rooms.append(Room("b", []))
+        rooms[0].lamps.append(Lamp(false))
+    }
+    lamp.on = true
+    print("two_levels", rooms[0].lamps[1].on, len(rooms[0].lamps), rooms[0].name, rooms[150].name)
+}
+
+# ---- The same object, or only the same content ----
+
+# in, index, count and remove look for the same object. 151 others have the same content.
+struct Same { x: int, pad: int = 0 }
+fn case_looked_for() {
+    let p = Same(1)
+    let ps = [Same(1) for _ in range(151)]
+    ps.append(p)
+    let at = if p in ps { ps.index(p) } else { -1 }
+    let n = ps.count(p)
+    if p in ps { ps.remove(p) }
+    print("looked_for", at, n, len(ps), p in ps)
+}
+
+# The dead are removed while going over a copy of the list: remove must find an element of the one list in the other.
+struct Fighter { hp: int, pad: int = 0 }
+fn case_removed_by_copy() {
+    let ps = [Fighter(0), Fighter(3), Fighter(0), Fighter(0), Fighter(4)]
+    for p in ps.copy() {
+        if p.hp == 0 and p in ps { ps.remove(p) }
+    }
+    print("removed_by_copy", [p.hp for p in ps])
+}
+
+# `==` of two lists compares the structs in them as objects.
+struct Compared { x: int, pad: int = 0 }
+fn case_lists_compared() {
+    let a = [Compared(1), Compared(2)]
+    let b = [a[0], a[1]]
+    let c = [Compared(1), Compared(2)]
+    print("lists_compared", a == b, a == c, a[0] == b[0], a[0] == c[0])
+}
+
+# A struct without fields takes no room: side by side all would have one address, and `==` could not tell them apart.
+# Not flat, or at least one byte each.
+struct Token {}
+fn case_no_fields() {
+    let ps = [Token() for _ in range(120)]
+    let equal = 0
+    for a in ps {
+        for b in ps {
+            if a == b { equal += 1 }
+        }
+    }
+    print("no_fields", equal, ps[0] == ps[1], ps.index(ps[7]))
+}
+
+# Elements compared by `==` with each other and with new structs, nothing held. May be flat: the address is the object.
+struct Alike { x: int, pad: int = 0 }
+fn case_alike() {
+    let ps = [Alike(1), Alike(1)]
+    print("alike", ps[0] == ps[0], ps[0] == ps[1], Alike(1) in ps, ps.count(ps[1]))
+}
+
+# ---- Lists of optional structs ----
+
+# A piece on a board: taken into a variable, its old field emptied, then put down elsewhere, still known by the variable.
+struct Piece { name: str, moves: int = 0 }
+fn case_board() {
+    let board: [Piece?] = [none] * 8
+    board[0] = Piece("rook")
+    let p = board[0]
+    board[0] = none
+    board[5] = p
+    if p != none { p.moves = 1 }
+    print("board", board[0] == none, board[5], [b != none for b in board].count(true))
+}
+
+# `[x] * n` with an optional struct: one struct at n places. (The compiler refuses this for a plain struct.)
+struct Repeated { x: int, pad: int = 0 }
+fn maybe_repeated(x: int) -> Repeated? { return if x > 0 { Repeated(x) } else { none } }
+fn case_repeated() {
+    let ps = [maybe_repeated(1)] * 100
+    let first = ps[0]
+    if first != none { first.x = 7 }
+    print("repeated", ps[0], ps[99])
+}
+
+# ---- Errors, JSON ----
+
+# The list has moved when an error ends the `try`; afterwards the name is used.
+struct Caught { x: int, pad: int = 0 }
+fn case_caught() {
+    let ps = [Caught(1)]
+    let p = ps[0]
+    let seen = 0
+    try {
+        for i in range(300) {
+            ps.append(Caught(100 // (250 - i)))
+            seen = i
+        }
+    } catch e {
+        p.x = 5
+    }
+    print("caught", ps[0].x, seen, len(ps))
+}
+
+# A list that parse_json has made, and to_json of an element that was changed through a name.
+struct Load { name: str, qty: int = 1 }
+fn case_json() {
+    let text = "[" + ", ".join([f'{{"name": "n{i}"}}' for i in range(150)]) + "]"
+    let ps: [Load] = parse_json(text)
+    let p = ps[1]
+    ps.insert(0, Load("first"))
+    p.qty = 42
+    print("json", to_json(ps[1]), to_json(ps[2]), len(ps))
+}
+
+# ---- Harmless ones with structs: may be flat ----
+
+# Every operation that moves elements, on many fields of different sizes, and no name for an element. May be flat.
+struct Wide { on: bool, w: float, n: int, name: str, off: bool = false, tags: [str] = [], big_n: big = 1, opt: int?, f: float = 0.5 }
+fn case_wide() {
+    let ps: [Wide] = []
+    for i in range(130) { ps.append(Wide(i % 2 == 0, i / 4, i, f"w{i}", tags=[str(i)], opt=if i % 3 == 0 { i } else { none })) }
+    ps.insert(1, Wide(true, -0.5, 1000, "new", true))
+    ps.pop(5)
+    ps.pop(0)
+    ps.sort(key=p => (p.on, -p.w))
+    ps.reverse()
+    ps[3] = Wide(false, 2.5, -7, "put")
+    ps[4].tags.append("more")
+    ps[4].big_n *= big(2) ** 70
+    print("wide", ps[:2], len(ps), sum([p.n for p in ps]), sum([p.w for p in ps]))
+    print(ps[3], ps[4], ps[-1])
+    print(to_json(ps[2]), ps[128].name, ps[60].opt, ps[61].opt, ps[62].opt)
+}
+
+# Built, changed, and appended as the last thing. May be flat.
+struct Built { x: int, y: int = 0 }
+fn case_built_then_appended() {
+    let ps: [Built] = []
+    for i in range(150) {
+        let p = Built(i)
+        p.y = p.x * 2
+        ps.append(p)
+    }
+    for p in ps { p.x += 1 }
+    for i in range(len(ps)) { ps[i].y += ps[i].x }
+    print("built_then_appended", sum([p.x for p in ps]), sum([p.y for p in ps]))
+}
+
+# copy() of a struct makes another one, and only this one is stored. May be flat. (The copies share the list in the field.)
+struct Stamp { x: int, marks: [int] = [] }
+fn case_struct_copy() {
+    let ink = Stamp(0)
+    let ps: [Stamp] = []
+    for i in range(3) {
+        ink.x = i
+        ink.marks.append(i)
+        ps.append(ink.copy())
+    }
+    ink.x = 99
+    print("struct_copy", [p.x for p in ps], [len(p.marks) for p in ps])
+}
+
+# Two elements as arguments, changed in the function; once it is the same one twice. May be flat, but the changes must arrive.
+struct Account { sum: int, pad: int = 0 }
+fn move_money(a: Account, b: Account, n: int) {
+    a.sum -= n
+    b.sum += n
+}
+fn case_two_arguments() {
+    let ps = [Account(100), Account(0)]
+    move_money(ps[0], ps[1], 30)
+    move_money(ps[1], ps[1], 5)
+    print("two_arguments", [p.sum for p in ps])
+}
+
+# The struct goes through a function and back to its own place; sometimes a new one comes. May be flat.
+struct Stepped { x: int, pad: int = 0 }
+fn step(p: Stepped) -> Stepped {
+    if p.x > 2 { return Stepped(0) }
+    p.x += 1
+    return p
+}
+fn case_back_to_its_place() {
+    let ps = [Stepped(i) for i in range(4)]
+    for i in range(len(ps)) { ps[i] = step(ps[i]) }
+    print("back_to_its_place", [p.x for p in ps])
+}
+
+# Loops over enumerate and zip that change the elements. May be flat, but the changes must arrive in the lists.
+struct Paired { n: int, x: int = 0 }
+fn case_enumerate_zip_loops() {
+    let a = [Paired(i) for i in range(4)]
+    let b = [Paired(10 * i) for i in range(4)]
+    for i, p in enumerate(a) { p.x = i * i }
+    for p, q in zip(a, b) {
+        p.n += q.n
+        q.x = p.x
+    }
+    print("enumerate_zip_loops", [p.n for p in a], [q.x for q in b])
+}
+
+# Two elements share a struct in a field. Unit may be flat, but only by copying the address in the field, not the shared struct.
+struct Point { x: int, pad: int = 0 }
+struct Unit { at: Point, id: int }
+fn case_shared_inner() {
+    let at = Point(1)
+    let units = [Unit(at, i) for i in range(3)]
+    units.reverse()
+    units[0].at.x = 5
+    units.insert(0, Unit(Point(9), 9))
+    print("shared_inner", [u.at.x for u in units], at.x)
+}
+
+# Only the elements know their strings and lists while much memory is used up. May be flat, but whoever collects garbage must look
+# into the block of the list.
+struct Kept { n: int, name: str, tags: [str] }
+fn case_garbage_collected() {
+    let ps: [Kept] = []
+    let ts: [(int, str, [str])] = []
+    for i in range(300) {
+        ps.append(Kept(i, f"name {i}", [f"tag {i}"]))
+        ts.append((i, f"word {i}", [f"part {i}"]))
+    }
+    let sum_len = 0
+    for i in range(20000) {
+        let waste = [f"waste {i} {k}" for k in range(20)]
+        sum_len += len(waste[i % 20])
+    }
+    let wrong = 0
+    for i in range(300) {
+        if ps[i].name != f"name {i}" or ps[i].tags != [f"tag {i}"] { wrong += 1 }
+        if ts[i] != (i, f"word {i}", [f"part {i}"]) { wrong += 1 }
+    }
+    print("garbage_collected", wrong, sum_len)
+}
+
+# The key function changes the elements that are being sorted. May be flat, if it gets the elements and not copies.
+struct Counted { x: int, looked: int = 0 }
+fn case_key_changes() {
+    let ps = [Counted(3), Counted(1), Counted(2)]
+    ps.sort(key=p => {
+        p.looked += 1
+        return p.x
+    })
+    print("key_changes", ps)
+}
+
+# The last one takes the place of a removed one. May be flat: when it is gone from the end, one place holds it.
+struct Particle { x: int, pad: int = 0 }
+fn case_last_fills_gap() {
+    let ps = [Particle(i) for i in range(120)]
+    let i = 0
+    while i < len(ps) {
+        if ps[i].x % 3 == 0 {
+            ps[i] = ps[-1]
+            ps.pop()
+        } else {
+            i += 1
+        }
+    }
+    ps.append(Particle(1000))
+    print("last_fills_gap", len(ps), sum([p.x for p in ps]), ps[0].x, ps[-2].x)
+}
+
+# The loop goes over a list in an element while the outer list moves. May be flat: the inner list has a block of its own.
+struct Station { near: [int], seen: bool = false }
+fn case_search_grows() {
+    let all = [Station([1, 2])]
+    let i = 0
+    while i < len(all) {
+        for k in all[i].near {
+            if len(all) < 200 { all.append(Station([k + 1, k + 2])) }
+        }
+        all[i].seen = true
+        i += 1
+    }
+    print("search_grows", len(all), sum([sum(s.near) for s in all]), all[199].near)
+}
+
+# The living ones form a new list under the same name. May be flat: nobody knows the old list any more.
+struct Alive { hp: int, pad: int = 0 }
+fn case_filtered_again() {
+    let ps = [Alive(i) for i in range(150)]
+    for round in range(3) {
+        for p in ps { p.hp -= 40 }
+        ps = [p for p in ps if p.hp > 0]
+    }
+    print("filtered_again", len(ps), ps[0].hp, ps[-1].hp)
+}
+
+# ---- Lists in lists: the length, the capacity and the address of a row lie in the outer list ----
+
+# A name for a row, the outer list moves, and then the row grows.
+fn case_row_held() {
+    let grid = [[1, 2]]
+    let row = grid[0]
+    for i in range(150) { grid.append([i]) }
+    row.append(3)
+    row[0] = 9
+    print("row_held", grid[0], row)
+}
+
+# The same where the type of a row has a name of its own (`type`): it is the same type.
+enum Place { Home, Shop, Lake }
+type Trip = [Place]
+fn first_trip(trips: [Trip]) -> Trip { return trips[0] }
+fn case_row_type_name() {
+    let trips: [[Place]] = [[Home]]
+    let t = first_trip(trips)
+    for i in range(150) { trips.append([Shop]) }
+    t.append(Lake)
+    print("row_type_name", trips[0])
+}
+
+# A line is appended while it is empty and filled later (a parser).
+fn case_line_filled_later() {
+    let line: [str] = []
+    let lines = [line]
+    for w in "a b / c / d e f".split() {
+        if w == "/" {
+            line = []
+            lines.append(line)
+        } else {
+            line.append(w)
+        }
+    }
+    print("line_filled_later", lines)
+}
+
+# One row is filled, appended and emptied, and this again: all places hold the same row, so all show its last content.
+fn case_row_cleared() {
+    let row: [float] = []
+    let rows: [[float]] = []
+    for i in range(3) {
+        row.clear()
+        for k in range(i + 1) { row.append(k / 2 + i) }
+        rows.append(row)
+    }
+    print("row_cleared", rows)
+}
+
+# copy() and `[:]` of the outer list share the rows.
+fn case_rows_shared() {
+    let a = [[true], [false]]
+    let b = a.copy()
+    let c = a[:]
+    b[0].append(false)
+    c[1][0] = true
+    c[1].append(true)
+    print("rows_shared", a, a[0] == b[0])
+}
+
+# One row at two places of one list, and at 130 more: `rows.append(rows[0])`.
+fn case_row_twice() {
+    let rows: [[big]] = [[big(2) ** 70]]
+    for i in range(130) { rows.append(rows[0]) }
+    rows[99].append(1)
+    print("row_twice", len(rows[0]), sum([len(r) for r in rows]))
+}
+
+# `+=` changes the row that has a name, `rows[0] = rows[0] + ...` makes a new one.
+fn case_row_plus() {
+    let rows: [[int?]] = [[1, none]]
+    let row = rows[0]
+    rows[0] += [3]
+    let first = len(row)
+    rows[0] = rows[0] + [4]
+    row.append(none)
+    print("row_plus", first, row, rows[0])
+}
+
+# Rows are swapped while one of them has a name.
+fn case_rows_swapped() {
+    let rows = [[(1, 1)], [(2, 2), (2, 3)]]
+    let row = rows[0]
+    rows[0], rows[1] = rows[1], rows[0]
+    row.append((9, 9))
+    print("rows_swapped", rows)
+}
+
+# Rows are swapped and nobody holds one. May be flat, if both are copied out before one is stored.
+enum Tile { Wall, Free, Door }
+fn case_rows_swapped_only() {
+    let rows = [[Wall], [Free, Door], [Door, Door, Door]]
+    rows[0], rows[2] = rows[2], rows[0]
+    rows[0].append(Free)
+    print("rows_swapped_only", rows)
+}
+
+# A row is put at a place and changed through its name afterwards.
+fn case_row_assigned() {
+    let rows: [[str?]] = [[] for _ in range(3)]
+    let row: [str?] = ["a", none]
+    rows[1] = row
+    rows[2] = rows[1]
+    row.append("b")
+    rows[2].append("c")
+    print("row_assigned", rows)
+}
+
+# The loop goes over a row; the body moves the outer list and makes the row longer.
+enum Step { Left, Right, Stay }
+fn case_loop_over_row() {
+    let rows = [[Left, Right]]
+    let rounds = 0
+    for s in rows[0] {
+        rounds += 1
+        for i in range(60) { rows.append([Stay]) }
+        if len(rows[0]) < 6 { rows[0].append(s) }
+    }
+    print("loop_over_row", rounds, rows[0], len(rows))
+}
+
+# The row before the dot is taken before the argument moves the outer list.
+fn add_flags(rows: [[bool?]]) -> bool {
+    for i in range(150) { rows.append([none]) }
+    return true
+}
+fn case_row_receiver_waits() {
+    let rows: [[bool?]] = [[false]]
+    rows[0].append(add_flags(rows))
+    print("row_receiver_waits", rows[0], len(rows))
+}
+
+# The left side of `+` is a row; the right side puts another row at its place.
+fn other_row(rows: [[float?]]) -> [float?] {
+    rows[0] = [9.5, 9.5, 9.5]
+    return [none]
+}
+fn case_row_plus_waits() {
+    let rows: [[float?]] = [[1.5]]
+    print("row_plus_waits", rows[0] + other_row(rows), rows[0])
+}
+
+# The row is taken before the index is worked out, and the index puts another row there.
+fn index_and_put(rows: [[big?]]) -> int {
+    rows[0] = [7, 8, 9]
+    return 1
+}
+fn case_row_index_waits() {
+    let rows: [[big?]] = [[1, 2, 3]]
+    let first = rows[0]
+    let x = rows[0][index_and_put(rows)]
+    rows[0] = first
+    rows[0][index_and_put(rows)] = 100
+    print("row_index_waits", x, first, rows[0])
+}
+
+# The new row is written from the old one at the same place. May be flat, if it is complete before the place is written.
+enum Note { Low, High, Rest }
+fn case_row_in_place() {
+    let rows = [[Low, High], [Rest]]
+    rows[0] = [rows[0][1], rows[0][0], rows[1][0]]
+    rows[1] = rows[0][1:] + rows[1]
+    print("row_in_place", rows)
+}
+
+# The body of the loop puts another row at the place of the loop variable.
+fn case_row_replaced_in_loop() {
+    let rows = [[(true, true)], [(true, false), (false, false)]]
+    let n = 0
+    for i, row in enumerate(rows) {
+        rows[i] = []
+        n += len(row)
+    }
+    print("row_replaced_in_loop", n, rows)
+}
+
+# values() of a map of lists is a list of rows, and the map still holds them.
+fn case_map_of_rows() {
+    let m = {"a": [{"x": 1}], "b": []}
+    for row in m.values() { row.append({"y": len(row)}) }
+    let rows = m.values()
+    rows[1].append({"z": 5})
+    print("map_of_rows", m)
+}
+
+# The rows lie in structs, and a list collects them.
+struct Player { hand: [{int}], pad: int = 0 }
+fn case_rows_of_fields() {
+    let players = [Player([{1}]), Player([{2}])]
+    let hands = [p.hand for p in players]
+    hands[0].append({3})
+    players[1].hand.append({4, 5})
+    print("rows_of_fields", len(players[0].hand), len(hands[1]))
+}
+
+# Three levels: a row of the middle level is held while a level above it grows.
+fn case_three_levels() {
+    let cube = [[[{"a"}]]]
+    let plane = cube[0]
+    let row = cube[0][0]
+    for i in range(130) {
+        cube.append([])
+        cube[0].append([])
+    }
+    row.append({"b"})
+    if len(plane) > 1 { plane[1].append({"c"}) }
+    print("three_levels", len(cube[0][0]), len(cube[0][1]), len(plane), len(cube))
+}
+
+# A heap of rows: the row has a name while it moves in the heap.
+fn case_heap_of_rows() {
+    let h: [[(int, int, bool)]] = []
+    let row = [(5, 5, true)]
+    heappush(h, row)
+    for i in range(9) { heappush(h, [(9 - i, 5, false)]) }
+    row.append((0, 0, true))
+    let sizes: [int] = []
+    while len(h) > 0 { sizes.append(len(heappop(h))) }
+    print("heap_of_rows", sizes)
+}
+
+# Rows, one per search path, are popped at the front and copied longer at the end. May be flat, if pop(0) copies the header out.
+enum Turn { Start, Leftward, Rightward }
+fn case_paths() {
+    let paths = [[Start]]
+    let done = 0
+    let longest: [Turn] = []
+    while len(paths) > 0 {
+        let path = paths.pop(0)
+        if len(path) > 5 {
+            done += 1
+            longest = path
+        } else {
+            for t in [Leftward, Rightward] { paths.append(path + [t]) }
+        }
+    }
+    print("paths", done, longest)
+}
+
+# A line is appended when it is full, and the name gets a new list. May be flat: nobody uses the old line under its name again.
+fn case_line_then_new() {
+    let lines: [[(str, bool)]] = []
+    let line: [(str, bool)] = []
+    for c in "ab,c,,def" {
+        if c == "," {
+            lines.append(line)
+            line = []
+        } else {
+            line.append((c, c > "b"))
+        }
+    }
+    lines.append(line)
+    print("line_then_new", [len(x) for x in lines], lines[1], lines[3][2])
+}
+
+# A grid that is only read and changed by its fields, also through a name for a row; the outer list never moves. May be flat.
+enum Field { Dead, Live }
+fn case_grid() {
+    let grid = [[Dead] * 12 for _ in range(12)]
+    for r in range(12) {
+        let row = grid[r]
+        row[r] = Live
+        row[11 - r] = Live
+    }
+    for row in grid { row.append(Dead) }
+    let turned = [[row[c] for row in grid] for c in range(13)]
+    print("grid", sum([row.count(Live) for row in grid]), len(grid[0]), len(turned), turned[3] == grid[3][:12], turned[12].count(Dead))
+}
+
+# Rows are looked for, counted, sorted and compared by content. May be flat, but not by comparing the bytes of the headers.
+fn case_rows_by_content() {
+    let words = [[(f"b{i % 3}", "x", i % 3)] for i in range(6)]
+    let same = [[(f"b{i // 2}", "x", i // 2)] for i in range(6)]
+    let before = words == same
+    words.sort()
+    print("rows_by_content", before, words == same, words.count([("b1", "x", 1)]), words.index([("b2", "x", 2)]), [("b9", "x", 9)] in words)
+    words.remove([("b0", "x", 0)])
+    words.append([("a", "y", 0)])
+    print(len(words), min(words), max(words), sorted(words) == words)
+}
+
+# A row is appended to itself and to another one; the outer list stays where it is. May be flat.
+enum Beat { Tick, Tock }
+fn case_row_doubled() {
+    let rows = [[Tick, Tock], [Tock]]
+    for i in range(3) { rows[0].extend(rows[0]) }
+    rows[1] += rows[0]
+    rows[1] += rows[1]
+    print("row_doubled", len(rows[0]), len(rows[1]), rows[1][:5], rows[1].count(Tick))
+}
+
+# ---- Tuples: they never change, so a copy is always allowed, but an address goes stale ----
+
+# The place of a tuple is overwritten while the old tuple has a name.
+fn case_tuple_replaced() {
+    let ts = [(1, "one"), (2, "two")]
+    let t = ts[0]
+    ts[0] = (9, "nine")
+    print("tuple_replaced", t, ts[0])
+}
+
+# The head of the snake is read again after insert and pop have moved everything.
+fn case_snake() {
+    let body = [(float(i), 0.0) for i in range(5)]
+    for i in range(3) {
+        let head = body[0]
+        let tail = body[-1]
+        body.insert(0, (head[0] - 1.0, head[1] + 1.0))
+        body.pop()
+        if head == body[0] or tail == body[-1] or head != body[1] { print("snake is wrong") }
+    }
+    print("snake", body)
+}
+
+# A tuple of the list is the argument of append, insert and extend on the same list: append may just be replacing the block, and
+# insert may have moved the elements already.
+fn case_own_tuple_added() {
+    let ts = [(1, 2, "a"), (3, 4, "b")]
+    for i in range(130) { ts.append(ts[i]) }
+    ts.insert(0, ts[-1])
+    ts.insert(1, ts[2])
+    ts.insert(0, ts.pop())
+    ts += ts
+    print("own_tuple_added", len(ts), ts[:5], ts[-2:], sum([t[0] for t in ts]))
+}
+
+# A tuple is taken apart into names; the place is overwritten before they are used. (Taking it apart only when needed is wrong.)
+fn case_tuple_taken_apart() {
+    let ts = [("a", 1), ("b", 2)]
+    let name, n = ts[0]
+    ts[0] = ("changed", 100)
+    let seen: [str] = []
+    for word, k in ts {
+        ts[1] = ("late", 200)
+        ts.append(("more", 3))
+        seen.append(f"{word}{k}")
+        if len(ts) > 4 { break }
+    }
+    print("tuple_taken_apart", name, n, seen)
+}
+
+# A pattern of `match` takes the tuple apart; its names are used after the place was overwritten.
+fn case_tuple_in_match() {
+    let ts = [(true, 1), (false, 2)]
+    let n = match ts[0] {
+        (true, k) => {
+            ts[0] = (false, 100)
+            ts.clear()
+            ts.append((true, 200))
+            k
+        }
+        (_, k) => -k
+    }
+    print("tuple_in_match", n)
+}
+
+# Tuples of a list are keys and values of maps and elements of sets; then the list is sorted and overwritten.
+fn case_tuple_as_key() {
+    let ts = [(3, true), (1, false), (2, true)]
+    let where: {(int, bool): int} = {}
+    let last: {str: (int, bool)} = {}
+    let seen: {(int, bool)} = set()
+    for i, t in enumerate(ts) {
+        where[t] = i
+        seen.add(ts[i])
+        last["t"] = t
+        last[str(i)] = ts[i]
+    }
+    ts.sort()
+    ts[2] = (7, false)
+    print("tuple_as_key", where, seen, last, (3, true) in seen, where[(3, true)])
+}
+
+# Tuples of a list in all other places: a field, an optional, an enum, a tuple, a function value, another list, a global.
+struct Holder { t: (str, str), pad: int = 0 }
+enum Wrapped { NoTuple, Wrap(t: (str, str)) }
+let kept_pair = ("", "")
+fn case_tuple_kept() {
+    let ts = [("a", "b"), ("c", "d")]
+    let holder = Holder(ts[0])
+    let maybe: (str, str)? = none
+    for t in ts {
+        if maybe == none { maybe = t }
+    }
+    let wrapped: Wrapped = Wrap(ts[0])
+    let outer = (1, ts[0])
+    let get = () => outer[1]
+    let t = ts[1]
+    let get_t = () => t
+    let others = [ts[1]]
+    kept_pair = ts[0]
+    ts.clear()
+    for i in range(130) { ts.append(("x", "y")) }
+    print("tuple_kept", holder.t, maybe, wrapped, outer, get(), get_t(), others, kept_pair)
+}
+
+# Quicksort keeps the pivot, whose place is overwritten by the swaps.
+fn quick(ts: [(int, int, int)], lo: int, hi: int) {
+    if lo >= hi { return }
+    let pivot = ts[(lo + hi) // 2]
+    let i = lo
+    let j = hi
+    while i <= j {
+        while ts[i] < pivot { i += 1 }
+        while pivot < ts[j] { j -= 1 }
+        if i <= j {
+            ts[i], ts[j] = ts[j], ts[i]
+            i += 1
+            j -= 1
+        }
+    }
+    quick(ts, lo, j)
+    quick(ts, i, hi)
+}
+fn case_pivot() {
+    let ts = [(i * 37 % 101, i % 7, i) for i in range(120)]
+    quick(ts, 0, 119)
+    let wrong = [i for i in range(119) if ts[i + 1] < ts[i]]
+    print("pivot", len(wrong), ts[0], ts[1], ts[119])
+}
+
+# The smallest of a heap has a name while others are pushed; the popped one is used after the next push.
+fn case_heap_top() {
+    let h: [(int, float)] = []
+    for i in range(20) { heappush(h, (50 - i, i / 2)) }
+    let top = h[0]
+    for i in range(20) { heappush(h, (i, 0.0)) }
+    let least = heappop(h)
+    heappush(h, (-5, -0.5))
+    let next = heappop(h)
+    heappush(h, (77, 0.0))
+    print("heap_top", top, least, next, len(h))
+}
+
+# A tuple waits as an operand, as an argument and as an element of a list literal while the call after it overwrites its place.
+fn put_tuple(ts: [(bool, str, int)]) -> (bool, str, int) {
+    ts[0] = (true, "new", 9)
+    return (false, "old", 1)
+}
+fn case_tuple_waits() {
+    let ts = [(false, "old", 1)]
+    let equal = ts[0] == put_tuple(ts)
+    ts[0] = (false, "old", 1)
+    let not_more = ts[0] <= put_tuple(ts)
+    ts[0] = (false, "old", 1)
+    let list = [ts[0], put_tuple(ts)]
+    ts[0] = (false, "old", 1)
+    print("tuple_waits", equal, not_more, list, ts[0], put_tuple(ts), ts[0])
+}
+
+# The function gets a tuple of the list as a parameter and changes the list before it reads the parameter.
+fn refill(ts: [(str, float)], t: (str, float)) -> str {
+    let before = t[0]
+    ts.clear()
+    for i in range(130) { ts.append(("junk", 0.5)) }
+    return f"{before} {t[0]} {t[1]}"
+}
+fn case_tuple_parameter() {
+    let ts = [("a", 1.5), ("b", 2.5)]
+    print("tuple_parameter", refill(ts, ts[1]), len(ts))
+}
+
+# A function gives back a tuple of a list that ends with the function.
+fn largest_of(n: int) -> (big, int) {
+    let ts = [(big(n + i) ** 9, i) for i in range(120)]
+    return ts[110]
+}
+fn case_tuple_outlives_list() {
+    let kept = largest_of(1000)
+    let total = 0
+    for i in range(3000) { total += largest_of(i)[1] }
+    print("tuple_outlives_list", kept, total)
+}
+
+# Tuples in tuples: the name means the inner one, which lies in the middle of an element.
+fn case_inner_tuple() {
+    let ts = [((1, "x"), false), ((2, "y"), true)]
+    let inner = ts[1][0]
+    ts.reverse()
+    ts[0] = ((8, "z"), false)
+    print("inner_tuple", inner, ts)
+}
+
+# A tuple with a list in it: a copy of the tuple holds the same list, not a copy of the list.
+fn case_tuple_with_list() {
+    let ts = [("a", [1.5]), ("b", [])]
+    let t = ts[0]
+    ts.insert(0, ("c", []))
+    t[1].append(2.5)
+    ts[2][1].append(3.5)
+    for name, xs in ts { xs.append(0.0) }
+    print("tuple_with_list", ts, t)
+}
+
+# Turned and swapped by index. May be flat, if the tuples are copied out before one is stored.
+fn case_tuples_swapped() {
+    let ts = [(i, str(i), i / 2) for i in range(7)]
+    for i in range(3) { ts[i], ts[6 - i] = ts[6 - i], ts[i] }
+    ts.append(ts.pop(0))
+    let a, b, c = ts[:3]
+    ts[0], ts[1], ts[2] = c, a, b
+    print("tuples_swapped", ts)
+}
+
+# The tuple of the round before is compared with the present one, and equal neighbours are overwritten.
+fn case_tuple_round_before() {
+    let ts = [(i // 3, str(i // 3), true) for i in range(9)]
+    let before = ts[0]
+    let same = 0
+    for i in range(1, 9) {
+        let t = ts[i]
+        if t == before { same += 1 }
+        ts[i] = (-i, "", false)
+        before = t
+    }
+    print("tuple_round_before", same, before, ts[8])
+}
+
+# Edges of a graph: filled, sorted, summed, looked for, and no tuple is held over a change. May be flat, even without copies.
+fn case_edges() {
+    let edges: [(int, int, float)] = []
+    for i in range(130) { edges.append((i * 7 % 13, i * 5 % 11, i / 2)) }
+    edges.sort(key=e => (e[2] % 7.0, e[0]))
+    let total = 0.0
+    for a, b, w in edges {
+        if a < b { total += w }
+    }
+    print("edges", total, edges[0], edges[-1], (0, 0, 0.0) in edges, edges.index((7, 5, 0.5)), max(edges), to_json(edges[:2]))
+}
+
+fn main() {
+    case_held_append()
+    case_held_insert()
+    case_held_gap()
+    case_held_queue()
+    case_held_sort()
+    case_held_reverse()
+    case_held_clear()
+    case_only_list_written()
+    case_still_same()
+    case_replaced()
+    case_two_names()
+    case_two_params()
+    case_moved_by_closure()
+    case_outlives_list()
+    case_flows()
+    case_argument_waits()
+    case_receiver_waits()
+    case_plus_waits()
+    case_plus_replaced()
+    case_field_from_builder()
+    case_node_held_while_building()
+    case_built_in_place()
+    case_fails_half_way()
+    case_append_in_append()
+    case_from_if()
+    case_from_match()
+    case_from_default()
+    case_parameter_returned()
+    case_self_returned()
+    case_filter_moves()
+    case_self_splits()
+    case_three_calls_down()
+    case_unknown_function()
+    case_recursion()
+    case_self_enrolls()
+    case_global_name()
+    case_default_parameter()
+    case_default_field()
+    case_loop_grows()
+    case_loop_removes()
+    case_loop_replaces()
+    case_round_before()
+    case_all_pairs()
+    case_stack_top()
+    case_popped()
+    case_round_robin()
+    case_put_back()
+    case_changed_after_append()
+    case_read_after_append()
+    case_appended_twice()
+    case_one_for_all()
+    case_literal_twice()
+    case_two_lists()
+    case_own_element_appended()
+    case_doubled()
+    case_assigned_place()
+    case_slice()
+    case_list_copy()
+    case_joined()
+    case_extended()
+    case_sorted()
+    case_reversed()
+    case_picked()
+    case_picked_deep()
+    case_enumerated()
+    case_zipped()
+    case_min_max()
+    case_key_keeps()
+    case_unpacked()
+    case_swap_with_variable()
+    case_swap_at_once()
+    case_swap_held()
+    case_field_names_element()
+    case_elements_linked()
+    case_map_of_elements()
+    case_map_values()
+    case_get_default()
+    case_groups()
+    case_optional()
+    case_enum()
+    case_tuple_with_struct()
+    case_captured()
+    case_callback()
+    case_inner_function()
+    case_child_grows_later()
+    case_open_nodes()
+    case_in_itself()
+    case_hoisted()
+    case_two_levels()
+    case_looked_for()
+    case_removed_by_copy()
+    case_lists_compared()
+    case_no_fields()
+    case_alike()
+    case_board()
+    case_repeated()
+    case_caught()
+    case_json()
+    case_wide()
+    case_built_then_appended()
+    case_struct_copy()
+    case_two_arguments()
+    case_back_to_its_place()
+    case_enumerate_zip_loops()
+    case_shared_inner()
+    case_garbage_collected()
+    case_key_changes()
+    case_last_fills_gap()
+    case_search_grows()
+    case_filtered_again()
+    case_row_held()
+    case_row_type_name()
+    case_line_filled_later()
+    case_row_cleared()
+    case_rows_shared()
+    case_row_twice()
+    case_row_plus()
+    case_rows_swapped()
+    case_rows_swapped_only()
+    case_row_assigned()
+    case_loop_over_row()
+    case_row_receiver_waits()
+    case_row_plus_waits()
+    case_row_index_waits()
+    case_row_in_place()
+    case_row_replaced_in_loop()
+    case_map_of_rows()
+    case_rows_of_fields()
+    case_three_levels()
+    case_heap_of_rows()
+    case_paths()
+    case_line_then_new()
+    case_grid()
+    case_rows_by_content()
+    case_row_doubled()
+    case_tuple_replaced()
+    case_snake()
+    case_own_tuple_added()
+    case_tuple_taken_apart()
+    case_tuple_in_match()
+    case_tuple_as_key()
+    case_tuple_kept()
+    case_pivot()
+    case_heap_top()
+    case_tuple_waits()
+    case_tuple_parameter()
+    case_tuple_outlives_list()
+    case_inner_tuple()
+    case_tuple_with_list()
+    case_tuples_swapped()
+    case_tuple_round_before()
+    case_edges()
+}

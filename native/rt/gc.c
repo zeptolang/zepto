@@ -25,6 +25,7 @@
 #define SLOT_SHIFT 21 // 2 MB slots relative to heap_lo; every arena is > 2 MB so at most 2 overlap any slot
 #define SLOT_N 8192   // covers 16 GB of virtual address span in O(1)
 #define SCAN_CHUNK_WORDS 512ull
+#define CARRY (1ull << 20) // rt_carry
 
 _Static_assert(sizeof(Arena) <= HEAD_PAGES * PAGE - 8, "Arena exceeds HEAD_PAGES");
 
@@ -560,6 +561,85 @@ void rt_free_block(void *p, u64 size) {
         size = sz;
     }
     given_back(size);
+}
+
+// --- for lists whose elements lie side by side (flat.c), and which are therefore large ---
+
+static Arena *arena_of(void *p) { // as in rt_free_block; 0 if p does not lie in the heap
+    if (rt_in_arena(p)) return 0;
+    i64 lo = 0, hi = narenas - 1;
+    while (lo < hi) {
+        i64 mid = (lo + hi + 1) >> 1;
+        if ((u64)arenas[mid] <= (u64)p) lo = mid;
+        else hi = mid - 1;
+    }
+    return hi < 0 || (u64)p - (u64)arenas[lo] >= arenas[lo]->npages * PAGE ? 0 : arenas[lo];
+}
+
+// The beginning of the block of the heap that p points into: for a list whose data pop(0) has moved on. p itself, if it lies in
+// no block that rt_free could give back.
+void *rt_begins(void *p) {
+    Arena *a = arena_of(p);
+    if (!a) return p;
+    if (a->npages != ARENA_PAGES) return (u8 *)a + HEAD_PAGES * PAGE; // a mapping of its own
+    u64 off = (u64)p - (u64)a, pg = off >> PAGE_SHIFT;
+    if (a->state[pg] == P_SMALL) return (u8 *)p - (u32)(off & (PAGE - 1)) % (u32)class_size[a->cls[pg]];
+    if (a->state[pg] == P_CONT) pg -= a->back[pg];
+    return a->state[pg] == P_LARGE ? (u8 *)a + (pg << PAGE_SHIFT) : p;
+}
+
+static bool all_free(Arena *a, u64 from, u64 to) {
+    for (u64 q = from; q < to; q++)
+        if (a->state[q] != P_FREE || a->given[q >> 6] >> (q & 63) & 1) return false;
+    return true;
+}
+
+// rt_extend makes the block p of `size` bytes (what rt_alloc was asked for) `want` bytes long where it stands, if it has whole pages and
+// those behind it are free. The new bytes are zero. A collection that is due comes first, as in rt_alloc; it finds more free pages, never fewer.
+bool rt_extend(void *p, u64 size, u64 want) {
+    if (size <= MAX_SMALL || want > rt_limit_one) return false;
+    Arena *a = arena_of(p);
+    if (!a || a->npages != ARENA_PAGES) return false;
+    u64 off = (u64)p - (u64)a, pg = off >> PAGE_SHIFT;
+    if (off & (PAGE - 1) || a->state[pg] != P_LARGE || a->lsize[pg] != size) return false;
+    u64 from = pg + ((size + PAGE - 1) >> PAGE_SHIFT), to = pg + ((want + PAGE - 1) >> PAGE_SHIFT);
+    if (to > ARENA_PAGES || !all_free(a, from, to)) return false;
+    if (since_gc + (want - size) >= threshold) collect(want - size);
+    if (not_for_route((to - from) * PAGE)) return false;
+    for (u64 q = from; q < to; q++) { // as in take
+        u64 dbit = 1ull << (q & 63);
+        if (a->dirty[q >> 6] & dbit) {
+            memset(a->base + q * PAGE, 0, PAGE);
+            a->dirty[q >> 6] &= ~dbit;
+        }
+        a->state[q] = P_CONT, a->back[q] = (u16)(q - pg);
+        a->cls[q] = 0, a->atomic[q] = a->atomic[pg];
+        a->pinfo[q] = 1;
+    }
+    a->free_pages -= (u16)(to - from), ready -= (to - from) * PAGE;
+    if (a->first_free >= from && a->first_free < to) {
+        while (to < ARENA_PAGES && a->state[to] != P_FREE) to++;
+        a->first_free = (u16)to;
+    }
+    a->lsize[pg] = want;
+    since_gc += want - size;
+    return true;
+}
+
+// rt_carry copies n bytes from p to another block and gives the block of p, of `size` bytes, back. One with a mapping of its own goes back to
+// the system piece by piece on the way, so that both are never in memory as a whole. (A smaller one stays in the heap: the next list of this
+// length would only have to fetch its pages again.)
+void rt_carry(void *to, void *p, u64 n, u64 size) {
+    Arena *a = n > CARRY ? arena_of(p) : 0;
+    u64 k = 0;
+    if (a && a->npages != ARENA_PAGES && (u64)p == (u64)a + HEAD_PAGES * PAGE && a->lsize[HEAD_PAGES] == size) {
+        for (; n - k > CARRY; k += CARRY) {
+            memcpy((u8 *)to + k, (u8 *)p + k, CARRY);
+            sys_munmap((u8 *)p + k, CARRY);
+        }
+    }
+    memcpy((u8 *)to + k, (u8 *)p + k, n - k);
+    rt_free(p, size); // unmaps the whole mapping, with the holes
 }
 
 // --- memory of a request (web.c) ---

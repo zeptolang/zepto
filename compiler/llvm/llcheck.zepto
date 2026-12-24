@@ -85,7 +85,7 @@ let ll_parts = {"str_split_part", "str_split_part_", "str_splitlines_part"}
 let ll_own_lists = {"list_for", "list_for_at"} | ll_parts
 let ll_or_none = {"str_next_line", "str_next_line_at"} | ll_parts  # 0 at the end: compared with it before it is read
 let ll_quiet = {"rt_alloc", "strEq", "strCmp", "idiv", "imod", "ipow", "ishl", "ishr", "fdiv", "ffloorDiv", "fmod", "fpow", "fsqrt", "floatToInt"}  # these change no list
-let ll_drops = {"list_drop", "map_drop"}  # nor these, but for the one in the place that they get
+let ll_drops = {"list_drop", "map_drop", "split_drop"}  # nor these, but for the one in the place that they get
 let ll_back = {"rt_none_check", "map_find", "map_getOr", "map_popOr"}  # may give back one of their arguments, as may functions of the program
 let ll_place_words = 12  # of a list in the frame (escape.c: ListPlace)
 let ll_try_words = 22  # of the frame of a try (core.c: TryFrame)
@@ -96,6 +96,7 @@ fn ll_written(sym: str) -> int {
     if sym.startswith("grow_") { return 15 }  # strings.h: Growing
     if sym == "list_new_in" or sym == "list_for_at" or sym == "list_drop" { return ll_place_words }
     if sym == "flat_new_at" or sym == "flat_for_at" { return 20 }  # escape.zepto: ESC_WIDE
+    if sym == "split_drop" or sym.startswith("str_split") and sym.endswith("_at") { return 28 }  # escape.h: SplitPlace
     return if sym.endswith("_at") { 8 } else { 1 }  # a text or a big; else an array of the program, which lies beside all places
 }
 

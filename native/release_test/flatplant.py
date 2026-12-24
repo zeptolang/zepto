@@ -105,7 +105,7 @@ def one(j):
                 try: q = subprocess.run([d + '/p'], capture_output=True, timeout=60, env=flatcases.memory(program, mode)); got = q.returncode, q.stdout
                 except subprocess.TimeoutExpired: got = 'slow'
             if first is None: first = got
-            elif got != first: found.append(f'{program} with {mode.split()[0]}'); break
+            if got != first or got[0] != 0: found.append(f'{program} with {mode.split()[0]}'); break
         q = subprocess.run([sys.executable, here + '/flatcases.py', '--say', d + '/zc', program], capture_output=True, text=True)
         if q.returncode: found.append(f'{program}, the table: {len(q.stdout.splitlines())}')
     what = 'found by ' + '; '.join(found) if found else 'NOT FOUND'

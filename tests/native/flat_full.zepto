@@ -112,9 +112,12 @@ fn deep_two(n: int) -> int {
     return t + (if n > 0 { deep_two(n - 1) } else { 0 })
 }
 
-# The same with a map, which is needed together with the list: both have room.
+# The same with a map, which is needed together with the list: both have room, if the short list before shares its place with the long one.
 fn deep_map(n: int) -> int {
     let count: {str: int} = {}
+    let few: [int] = []
+    for i in range(3) { few.append(i) }
+    count["k"] = len(few) - 3
     let big: [Two] = []
     for i in range(20000) { big.append(Two(i, i % 5, "k")) }
     for p in big { count[p.c] = count.get(p.c, 0) + p.b }

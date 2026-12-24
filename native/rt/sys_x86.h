@@ -145,10 +145,13 @@ static inline void *cpu_coro_prep(u8 *hi, void (*entry)(void *), void *arg, u64 
 
 // gc.c: void rt_gc(void) stores the callee-saved registers and calls rt_gc_from with their place.
 // (No register of SSE outlives a call, so a pointer in one is on the stack already.)
+// The 0 only aligns the stack, but it is read like the rest: what an older call left there kept a dead block of 40 MB alive.
 #define CPU_GC_ASM \
     ".text\n" ASM_FN("rt_gc") \
-    "  pushq %rbp\n  movq %rsp, %rbp\n  pushq %rbx\n  pushq %r12\n  pushq %r13\n  pushq %r14\n  pushq %r15\n  subq $8, %rsp\n" \
+    "  pushq %rbp\n  movq %rsp, %rbp\n  pushq %rbx\n  pushq %r12\n  pushq %r13\n  pushq %r14\n  pushq %r15\n  pushq $0\n" \
     "  movq %rsp, %rdi\n  callq " ASM_NAME("rt_gc_from") "\n" \
-    "  addq $8, %rsp\n  popq %r15\n  popq %r14\n  popq %r13\n  popq %r12\n  popq %rbx\n  popq %rbp\n  ret\n"
+    "  addq $8, %rsp\n  popq %r15\n  popq %r14\n  popq %r13\n  popq %r12\n  popq %rbx\n  popq %rbp\n  ret\n" \
+    ASM_FN("rt_clean_below") \
+    "  xorl %eax, %eax\n  movq $-64, %rcx\n1:\n  movq %rax, (%rsp,%rcx,8)\n  incq %rcx\n  jnz 1b\n  ret\n"
 
 #endif

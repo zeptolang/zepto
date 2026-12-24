@@ -35,12 +35,14 @@
 # the words of bss, and everything else (elements, fields, boxes, cells, the frame). Only calls write the first, and
 # flat.zepto, where it wipes the head of a list that was taken out (store with hdr).
 #
-# Of everything else two parts are named (Ins.part): word n of a struct that has a block of its own, for each n, and the elements of
-# lists. No two of these overlap; what has no name may be any of them. It holds because
+# Of everything else two parts are named (Ins.part): word n of a struct that has a block of its own, for each n, the elements of
+# lists of numbers, and those of lists of addresses. No two of these overlap; what has no name may be any of them. It holds because
 #   - an address of a struct is always the first word of its block, so a word has one number. Where the struct lies in the block of a
 #     list (flat.zepto) it has no name; tuples, values of enums, boxes, rows of tables and the cells of closures never have one.
 #     A struct never lies in a frame, and the heads of lists inside a struct (embed.zepto) are read as heads.
-#   - the elements of a list lie in a block that holds nothing else, or in a frame.
+#   - the elements of a list lie in a block that holds nothing else, or in a place of a frame, which only lists use again (esc_slots) and
+#     which never holds a struct. The type of the elements stays the same as long as the list lives. Where a place holds first a list
+#     of numbers and then one of addresses, there may be no call between the two: a border stands there (ll_borders).
 #   - the runtime, inlined or not, has no names: it may touch everything.
 #   - a block gets a second life only after a real call: the collector, list_drop_full, next_run. LLVM moves nothing over these.
 # In check mode the program itself tests it: rt_check_part in release_test/check.c.
@@ -161,6 +163,7 @@ struct LLGen {
     obj: {str: str} = {}  # symbol of the data -> its LLVM global
     decl: {str: str} = {}
     hints: {str: bool} = {}
+    borders: {int} = set()  # of the function: see ll_borders
     parts: {int} = set()  # the named parts of the memory that the module speaks of
     sigs: {str: LLSig} = {}
     sigs_read: bool = false
@@ -373,6 +376,7 @@ struct LLGen {
         for r, c in enumerate(f.cls) {
             if r not in param { self.p(f"  store {self.volatile(r)}{ll_type(c)} {ll_zero(c)}, ptr %v{r}, align 8\n") }
         }
+        self.borders = ll_borders(f)
         self.limit = ""
         let calls = false
         for b in f.blocks {
@@ -536,6 +540,7 @@ struct LLGen {
     # the same name: fmod is the % of Zepto, and LLVM would compute the fmod of C when it knows the arguments.
     # noinline (#4): owned.zepto, own_apart.
     fn call(self, i: Ins) {
+        if i.sym in ll_place_lists and i.args[0] in self.borders { self.p("  call void asm sideeffect \"\", \"~{memory}\"()\n") }
         if self.at_ins in self.fused {
             self.fused_call(self.fuses[self.fused[self.at_ins]], i)
             return
@@ -719,7 +724,7 @@ struct LLGen {
     # part is the number of the note for a named part of the memory (Ins.part).
     fn part(self, n: int) -> str {
         self.parts.add(n)
-        return str(1000000000 + 2 * (n + 1))
+        return str(1000000000 + 2 * (n + 2))
     }
 
     fn ins(self, i: Ins) {
@@ -989,6 +994,32 @@ fn ll_release(out: str, m: Module, target: str, rt_path: str, tls_path: str, inl
     }
 }
 
+let ll_place_lists = {"list_new_in", "list_for_at"}  # (place, length, size of an element, kind: 1 for numbers, ...)
+
+# ll_borders are the registers with a place in the frame where lists of numbers and lists of addresses begin. LLVM may move nothing over
+# the start of a list there: it believes that the two kinds of elements never lie in the same words.
+fn ll_borders(f: Func) -> {int} {
+    let num: {int: int} = {}  # the places and the constants; a register with two values gets -1
+    for b in f.blocks {
+        for i in b.ins {
+            if i.dst == -1 { continue }
+            num[i.dst] = if (i.op == "frame" or i.op == "const") and i.dst not in num { i.imm } else { -1 }
+        }
+    }
+    let kinds: {int: {int}} = {}
+    let starts: [(int, int)] = []
+    for b in f.blocks {
+        for i in b.ins {
+            if i.op != "call" or i.sym not in ll_place_lists { continue }
+            let at = num.get(i.args[0], -1)
+            starts.append((i.args[0], at))
+            if at not in kinds { kinds[at] = set() }
+            kinds[at].add(num.get(i.args[3], -1))
+        }
+    }
+    return {r for r, at in starts if at == -1 or len(kinds[at]) > 1 or -1 in kinds[at]}
+}
+
 # ll_text is the module as LLVM IR. tls is the blob of fetch, needed when the module uses it.
 fn ll_text(m: Module, darwin: bool, tls: TlsImage?, inline: str = "") -> str {
     let g = LLGen(darwin, m, ll_new_places(m), tls)
@@ -1024,8 +1055,8 @@ fn ll_text(m: Module, darwin: bool, tls: TlsImage?, inline: str = "") -> str {
     }
     g.p(ll_tail)
     for n in sorted(g.parts) {
-        let at = 1000000000 + 2 * (n + 1)
-        let name = if n == -1 { "element" } else { f"field {n - 1}" }
+        let at = 1000000000 + 2 * (n + 2)
+        let name = if n == -1 { "number" } elif n == -2 { "address" } else { f"field {n - 1}" }
         g.p(f"!{at} = !{{!{at + 1}, !{at + 1}, i64 0}}\n!{at + 1} = !{{!\"{name}\", !4, i64 0}}\n")
     }
     g.out.extend(g.places.out)

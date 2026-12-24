@@ -120,7 +120,7 @@ fn native_what(e: Expr) -> str {
 fn store_items(g: NG, l: int, et: Type, xs: [NVal]) {
     let data = g.load(l, list_data_off, ty_int).r
     for i, x in enumerate(xs) {
-        g.emit(Ins("store", a=data, imm=i * elem_size(et), c=x.r, size=elem_size(et), part=-1))
+        g.emit(Ins("store", a=data, imm=i * elem_size(et), c=x.r, size=elem_size(et), part=part_of(et)))
     }
 }
 

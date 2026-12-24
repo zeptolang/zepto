@@ -3,7 +3,7 @@
 #define WANT(a) (*(u16 **)((u8 *)(a) + HEAD_PAGES * PAGE - 8))
 
 // The named parts of the memory (llgen.zepto): for each word of an arena the part that it was in this life of its block, 0 if nobody
-// has said one: 255 for an element, n + 1 for field n.
+// has said one: 255 for an element that is a number, 254 for an address, n + 1 for field n.
 static struct { u8 *base, *parts; u64 bytes; } part_of[4096];
 
 static u8 *part_at(u64 p) {
@@ -26,7 +26,7 @@ static void part_new(void *p, u64 size) { // a new block: nothing has been said 
 
 i64 rt_check_part(u64 p, i64 part) {
     u8 *w = part_at(p);
-    if (!w || part > 254 && part != 255) return 0;
+    if (!w || part > 255) return 0;
     if (*w && *w != part) return *w;
     *w = part;
     return 0;

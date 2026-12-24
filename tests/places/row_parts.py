@@ -379,6 +379,7 @@ route POST "/do/{i}" (i: int) -> str {
 ''' + "".join(f"    if i == {i} {{ step{i}() }}\n" for i in range(steps)) + '''    say(str(kept))
     return "|".join(noted)
 }
+route GET "/turn" () -> int { return turn }
 route GET "/all" () -> str { return "#".join([sr(x) for x in R]) }
 fn main() { serve(port=int(args()[0]), data=args()[1]) }
 '''
@@ -465,7 +466,10 @@ def one(pk, seed, rel, rt, drop=(), calls=None):
             size = os.path.getsize(d + "/data.log"); got = s.events(f"/do/{i}") if WAIT else s("POST", f"/do/{i}")
             if hit:
                 if os.path.exists(d + "/flag"): os.remove(d + "/flag")
-                else: may = [((500, "fsync"), was, turn)]; HITS.append(seed)
+                else:  # the rows are taken back, a global is not: `turn` counts every /other that had begun
+                    now = int(s("GET", "/turn")[1]); HITS.append(seed)
+                    if not turn <= now <= max(m[2] for m in may): return "BAD", (done, f"after a failed fsync in step{i} turn is {now}, before it {turn}, the model {[m[2] for m in may]}"), f
+                    may = [((500, "fsync"), was, now)]
             told = open(d + "/data.log").read()[size:]
             if "MOVED" in got[1] or "moved" in told: good = True; return "stopped: elements of the list moved", failed, f  # said aloud; Python goes on
             if "integer overflow" in told or any(abs(x) > 2**63 for x in g["numbers"]()): good = True; return "stopped: integer overflow", failed, f
@@ -502,3 +506,4 @@ if __name__ == "__main__":
         else: failed += t
     print(f"{os.path.basename(a.package)} seeds {a.seed}..{a.seed + a.n - 1}: " + ", ".join(f"{n} {k}" for k, n in sorted(c.items())) + f"; {failed} steps failed in both" + (f", {len(HITS)} fsyncs failed" if a.rt else ""))
     for t, n in sorted(why.items(), key=lambda x: -x[1])[:12]: print(f"   refused {n}: {t[:200]}")
+    sys.exit(1 if c.get("BAD") or not c.get("right") else 0)

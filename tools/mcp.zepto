@@ -509,7 +509,7 @@ fn mcp_job(at: str, path: str) {
         }
         let m = res.m!
         m.target = host_target()
-        write_executable(out, read_ir(ir_text(m, m.target)), rt, rt_path, "")
+        write_executable(out, own_ir(m, m.target), rt, rt_path, "")
     }
     if call.timeout == 0 { call.timeout = if call.tool == "run" { 10 } else { 60 } }
     write_file(at + ".req", to_json(call))

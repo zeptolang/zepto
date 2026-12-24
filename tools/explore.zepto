@@ -32,7 +32,7 @@ fn build_with_harness(cmd: str, path: str, out: str, target: str, rt_path: str, 
     } else {
         p.hostile()
     }
-    write_executable(out, read_ir(ir_text(m, target)), rt, rt_path, tls_path)
+    write_executable(out, own_ir(m, target), rt, rt_path, tls_path)
     return 0
 }
 

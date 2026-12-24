@@ -158,11 +158,11 @@ fn main() {
     }
     if release {
         if out == "" { zc_usage() }
-        ll_release(out, read_ir(ir_text(m, target)), target, rt_path, tls_path, inline)
+        ll_release(out, own_ir(m, target), target, rt_path, tls_path, inline)
         return
     }
     if start >= 0 {
-        start_program(read_ir(ir_text(m, target)), rt, rt_path, tls_path, start)
+        start_program(own_ir(m, target), rt, rt_path, tls_path, start)
         return
     }
     if out == "" {
@@ -175,8 +175,7 @@ fn main() {
             out = path
         }
     }
-    # The executable is made from the text, as compiler/native reads it: one path for both commands.
-    write_executable(out, read_ir(ir_text(m, target)), rt, rt_path, tls_path)
+    write_executable(out, own_ir(m, target), rt, rt_path, tls_path)
 }
 
 # start_program makes the program and goes over into it; it comes back only with an error.

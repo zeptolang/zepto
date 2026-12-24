@@ -3613,7 +3613,7 @@ fn build_start(files: [Source], out: str) {
     }
     m.main_fn = "f_zx_main"
     m.init_fn = "test_noop_init"
-    write_executable(out, read_ir(ir_text(m, m.target)), rt, rt_path, "")
+    write_executable(out, own_ir(m, m.target), rt, rt_path, "")
 }
 
 # ch_stored is everything that decides how a program reads its data.

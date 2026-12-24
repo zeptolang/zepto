@@ -12,7 +12,7 @@ def Journal.fixed : Fixes :=
 inductive Journal.Act : Type → Type
 number of parameters: 1
 constructors:
-Journal.Act.commit : {T : Type} → T → List Res → Act T
+Journal.Act.commit : {T : Type} → T → Way → List Res → Act T
 Journal.Act.compact : {T : Type} → List Res → Act T
 Journal.Act.sync : {T : Type} → List Res → Act T
 Journal.Act.read : {T : Type} → Act T
@@ -24,14 +24,14 @@ Journal.Act.startNew : {T : Type} → List Res → Act T
 def Journal.step : {T : Type} → [DecidableEq T] → Fixes → S T → Act T → Option (S T) :=
 fun {T} [DecidableEq T] fx s x =>
   match x with
-  | Act.commit t rs => do
+  | Act.commit t way rs => do
     let h ← s.mem
     if t ∈ s.used then none
       else
         have s :=
           { j := s.j, disk := s.disk, mem := s.mem, waiting := s.waiting, told := s.told, refused := s.refused,
             doubt := s.doubt, used := t :: s.used, was := (h ++ [t]) :: s.was };
-        match (journalWrite fx s.j t).run s.disk rs with
+        match (journalWrite fx s.j t way).run s.disk rs with
         | (d, none) => some (s.over d)
         | (d, some (j, no)) =>
           if no < 0 then
@@ -45,7 +45,7 @@ fun {T} [DecidableEq T] fx s x =>
                   refused := s.refused, doubt := s.doubt, used := s.used, was := s.was }.settle
   | Act.compact rs => do
     let h ← s.mem
-    if s.j.broken = true then none
+    if (s.j.broken || s.j.keptLost) = true then none
       else
         match (compact fx s.j h).run s.disk rs with
         | (d, some (some j)) =>
@@ -159,9 +159,8 @@ Journal.starts_again {T : Type} [DecidableEq T] {s : S T} (h : RunInOrder s) (hm
           ∃ s',
             step fixed s (Act.startNew [Res.ok, Res.ok, Res.ok, Res.ok, Res.ok, Res.ok, Res.ok, Res.ok]) = some s' ∧
               s'.mem = some (s.disk.main.start ++ l)
-Journal.after_loss {T : Type} [DecidableEq T] {s s' : S T} {b : Bool} {rs : List Res} (h : Run s) {m : List T}
-  (hm : s.mem = some m) (hd : s.j.done ≠ s.j.seq) (hs : step fixed s (Act.sync (Res.no b :: rs)) = some s')
-  (ha : s'.mem ≠ none) :
+Journal.after_loss {T : Type} [DecidableEq T] {s s' : S T} {rs : List Res} (h : Run s) {m : List T}
+  (hm : s.mem = some m) (hs : step fixed s (Act.sync rs) = some s') (ha : s'.j.losses ≠ s.j.losses) :
   ∃ m',
     s'.mem = some m' ∧
       m' <+: m ∧
@@ -170,13 +169,16 @@ Journal.after_loss {T : Type} [DecidableEq T] {s s' : S T} {b : Bool} {rs : List
             s'.told = s.told ++ List.map (fun x => x.seen) (List.filter (fun w => w.seen.isPrefixOf m') s.waiting) ∧
               ∀ (w : Wait T),
                 w ∈ s.waiting → ¬w.seen <+: m' → ∀ (t : T), w.own = some t → ¬t ∈ m' ∧ (t ∈ s'.refused ∨ t ∈ s'.doubt)
-Journal.takes_again {T : Type} [DecidableEq T] {s : S T} {m : List T} (hm : s.mem = some m) {t : T} (ht : ¬t ∈ s.used) :
-  ∃ s₁ s₂ s₃,
-    step fixed s (Act.sync [Res.ok]) = some s₁ ∧
-      s₁.mem = some m ∧
-        step fixed s₁ (Act.commit t [Res.ok, Res.ok, Res.ok]) = some s₂ ∧
-          s₂.mem = some (m ++ [t]) ∧
-            step fixed s₂ (Act.sync [Res.ok]) = some s₃ ∧ m ++ [t] ∈ s₃.told ∧ s₃.j.broken = false
+Journal.takes_again {T : Type} [DecidableEq T] {s : S T} (h : Run s) {m : List T} (hm : s.mem = some m) {t : T}
+  (ht : ¬t ∈ s.used) (way : Way) :
+  ∃ n₁ n₂ n₃ s₁ s₂ s₃ m',
+    step fixed s (Act.sync (fine n₁)) = some s₁ ∧
+      s₁.mem = some m' ∧
+        m' <+: m ∧
+          (s.j.keptLost = false → m' = m) ∧
+            step fixed s₁ (Act.commit t way (fine n₂)) = some s₂ ∧
+              s₂.mem = some (m' ++ [t]) ∧
+                step fixed s₂ (Act.sync (fine n₃)) = some s₃ ∧ m' ++ [t] ∈ s₃.told ∧ s₃.j.broken = false
 Journal.without_openSyncs :
   Lost
     (have __src := fixed;
@@ -202,16 +204,21 @@ Journal.without_repaired' : Lost fixed
 Journal.without_repaired'' : Lost fixed
 Journal.out_of_order : ∃ s, Reach fixed (fun x x_1 => True) s ∧ s.mem = none ∧ Journal.read s.disk.main.cells = none
 Journal.something_happens : ∃ s, RunInOrder s ∧ s.mem = some [1, 5] ∧ s.told = [[1], [1, 5]] ∧ s.refused = [2, 3]
-ok  today: start without fsync: 508 states
-ok  today: the cut is not made last: 215 states
-ok  today: fsync of the folder fails: 1029 states
-ok  today: fetch before the fsync: 135 states
-ok  killed between a failed fsync and the cut: 1678 states
-ok  today: killed before the fsync of the folder: 1840 states
+Journal.short_write : ∃ s, RunInOrder s ∧ s.mem = some [1, 5] ∧ s.told = [[1], [1], [1, 5]] ∧ s.refused = [2, 3, 4]
+Journal.killed_in_the_write : ∃ s, RunInOrder s ∧ s.mem = some [1, 2] ∧ s.told = [[1]] ∧ s.refused = []
+ok  today: start without fsync: 387 states
+ok  today: the cut is not made last: 119 states
+ok  today: fsync of the folder fails: 539 states
+ok  today: fetch before the fsync: 91 states
+ok  killed between a failed fsync and the cut: 1019 states
+ok  today: killed before the fsync of the folder: 1291 states
 ok  today: the line that proves the disk: 476 states
 ok  today: an fsync that fails for one line is not reported to the others: 9856 states
-ok  good: 4 changes, 3 failures, no kill: 32863 states, nothing found
-ok  good: 3 changes, 1 failure, writes out of order: 6791 states, nothing found
-ok  good: 2 changes, 3 failures: 12102 states, nothing found
-ok  good: 2 power losses: 6245 states, nothing found
-ok  good: rewriting, fetch: 18657 states, nothing found
+ok  good: 4 changes, 3 failures, no kill: 9305 states, nothing found
+ok  good: 3 changes, 1 failure, writes out of order: 3167 states, nothing found
+ok  good: 2 changes, 3 failures: 6737 states, nothing found
+ok  good: 2 power losses: 3984 states, nothing found
+ok  good: 3 changes written at once, 3 failures: 37000 states, nothing found
+ok  good: 3 changes, each kept or written, 1 failure: 9567 states, nothing found
+ok  good: 3 changes, each kept or written, 1 failure, no kill, writes out of order, rewriting: 9190 states, nothing found
+ok  good: rewriting, fetch: 12030 states, nothing found

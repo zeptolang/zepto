@@ -107,8 +107,9 @@ def Code.run [DecidableEq T] : Code T α → Disk T → List Res → Disk T × O
   | .sys _ _, d, [] => (d, none)
   | .sys s k, d, r :: rs => (k (r == .ok)).run (s.on d r) rs
 
-/-- The variables of `journal.c`; `size` and `doneSize` in lines after `start`. -/
-structure J where
+/-- The variables of `journal.c`; `size` and `doneSize` in lines after `start`. `kept` and `keptLost` are those of `jproc.c`: the lines of this
+turn of the loop that are not in the file yet (`size` and `seq` count them already), and whether writing them has failed. -/
+structure J (T : Type) where
   size : Nat := 0
   seq : Nat := 0
   done : Nat := 0
@@ -117,6 +118,8 @@ structure J where
   lostTo : Nat := 0
   broken : Bool := false
   losses : Nat := 0
+  kept : List T := []
+  keptLost : Bool := false
   deriving Repr, BEq, DecidableEq
 
 /-- What today's code does not do yet (`false`); the theorems say what each is needed for. -/
@@ -136,40 +139,62 @@ def fixed : Fixes := ⟨true, true, true, true⟩
 
 /-- After a failure (only with the fix `cutSyncs`): the cut, and an fsync that makes it last. The disk takes data again if both
 succeed. -/
-def repair (j : J) (k : J → Code T α) : Code T α :=
+def repair (j : J T) (k : J T → Code T α) : Code T α :=
   .sys (.cut j.size) fun ok => if !ok then k { j with broken := true } else
   .sys .sync fun ok => k { j with broken := !ok }
 
-/-- `journal_write` (journal.c): the number of the line, -1 (500), or -2 (503). -/
-def journalWrite (fx : Fixes) (j : J) (t : T) : Code T (J × Int) :=
-  let failed : Code T (J × Int) :=
-    .sys (.cut j.size) fun ok => .ret ({ j with broken := j.broken || !ok }, if j.broken then -2 else -1)
-  let stored : Code T (J × Int) :=
-    .ret ({ j with
-      size := j.size + 1, seq := j.seq + 1, broken := false
-      done := if j.broken then j.seq + 1 else j.done
-      doneSize := if j.broken then j.size + 1 else j.doneSize }, j.seq + 1)
-  if !j.broken then .sys (.write t) fun ok => if ok then stored else failed
-  else if fx.cutSyncs then
-    if j.done ≠ j.seq then .ret (j, -2) else -- an fsync that fails here would not be reported to `data_sync`, and lines wait for it
-    repair j fun j => if j.broken then .ret (j, -2) else
+/-- `jproc_write` (jproc.c): what is kept goes into the file. It is one `write` for all lines, and one that ends early or fails has written some
+whole lines and perhaps a piece of the next: the same as one `write` for each line, of which one fails. -/
+def writeLines (j : J T) (k : J T → Code T α) : List T → Code T α
+  | [] => k { j with kept := [] }
+  | t :: r => .sys (.write t) fun ok => if ok then writeLines j k r else k { j with keptLost := true }
+
+def writeKept (j : J T) (k : J T → Code T α) : Code T α := if j.keptLost then k j else writeLines j k j.kept
+
+/-- What `jproc_keep` (jproc.c) does with a line. The theorems hold whichever it chooses, for each line anew. -/
+inductive Way
+  /-- the line is kept until `data_sync` -/
+  | keep
+  /-- what is kept is written first, because there are 256 KB of it, and then the line is kept -/
+  | flush
+  /-- what is kept is written, and then the line itself: outside of a turn of the loop, when a recording is made, when the disk has no room for it
+  or cannot promise it, or when it is very long -/
+  | direct
+  deriving Repr, BEq, DecidableEq
+
+/-- `put_line` (journal.c) while the disk works: the number of the line, -1 (500), or -2 (503). -/
+def putLine (j : J T) (t : T) : Way → Code T (J T × Int)
+  | .keep => .ret (if j.keptLost then (j, -2) else ({ j with size := j.size + 1, seq := j.seq + 1, kept := j.kept ++ [t] }, j.seq + 1))
+  | .flush => writeKept j fun j => .ret (if j.keptLost then (j, -2) else ({ j with size := j.size + 1, seq := j.seq + 1, kept := [t] }, j.seq + 1))
+  | .direct => writeKept j fun j => if j.keptLost then .ret (j, -2) else
     .sys (.write t) fun ok =>
       if ok then .ret ({ j with size := j.size + 1, seq := j.seq + 1 }, j.seq + 1)
       else .sys (.cut j.size) fun ok => .ret ({ j with broken := !ok }, -1)
+
+/-- `journal_write` (journal.c). -/
+def journalWrite (fx : Fixes) (j : J T) (t : T) (way : Way) : Code T (J T × Int) :=
+  if !j.broken then putLine j t way
+  else if fx.cutSyncs then
+    if j.done ≠ j.seq then .ret (j, -2) else -- an fsync that fails here would not be reported to `data_sync`, and lines wait for it
+    repair j fun j => if j.broken then .ret (j, -2) else putLine j t way
   else -- the line itself has to prove that the disk takes data again
+    let failed : Code T (J T × Int) := .sys (.cut j.size) fun _ => .ret (j, -2)
     .sys (.cut j.size) fun ok => if !ok then .ret (j, -2) else
     .sys (.write t) fun ok => if !ok then failed else
-    .sys .sync fun ok => if ok then stored else failed
+    .sys .sync fun ok => if !ok then failed else
+    .ret ({ j with size := j.size + 1, seq := j.seq + 1, broken := false, done := j.seq + 1, doneSize := j.size + 1 }, j.seq + 1)
 
-/-- `data_sync` (journal.c). -/
-def dataSync (fx : Fixes) (j : J) : Code T (J × Int) :=
+/-- `data_sync` (journal.c): first the lines of the turn go into the file, then the fsync. If one of the two fails, all lines since the last
+`data_sync` are lost. (If `done = seq`, nothing is kept: `Live.keptDone` in Theorems.lean.) -/
+def dataSync (fx : Fixes) (j : J T) : Code T (J T × Int) :=
   if j.done = j.seq then .ret (j, j.seq) else
-  let lost : J :=
-    { j with size := j.doneSize, lostFrom := j.done, lostTo := j.seq, seq := j.seq + 1, done := j.seq + 1, broken := true, losses := j.losses + 1 }
-  .sys .sync fun ok =>
-    if ok then .ret ({ j with done := j.seq, doneSize := j.size }, j.seq)
-    else if fx.cutSyncs then repair lost fun j => .ret (j, -1)
-    else .sys (.cut j.doneSize) fun _ => .ret (lost, -1)
+  let lost : J T :=
+    { j with
+      size := j.doneSize, lostFrom := j.done, lostTo := j.seq, seq := j.seq + 1, done := j.seq + 1, broken := true, losses := j.losses + 1
+      kept := [], keptLost := false }
+  let lose : Code T (J T × Int) := if fx.cutSyncs then repair lost fun j => .ret (j, -1) else .sys (.cut j.doneSize) fun _ => .ret (lost, -1)
+  writeKept j fun j => if j.keptLost then lose else
+  .sys .sync fun ok => if ok then .ret ({ j with done := j.seq, doneSize := j.size }, j.seq) else lose
 
 /-- `journal_rewrite` (journal.c); `h`: the changes that the tables in memory hold. `gone`: the program ends itself. -/
 def rewrite (fx : Fixes) (h : List T) (failed gone done : Code T α) : Code T α :=
@@ -179,13 +204,13 @@ def rewrite (fx : Fixes) (h : List T) (failed gone done : Code T α) : Code T α
   .sys .rename fun ok => if !ok then failed else
   .sys .dirSync fun ok => if !ok && fx.dirSyncs then gone else done
 
-/-- `journal_compact` (journal.c), while the service runs. `none`: the program ends itself. -/
-def compact (fx : Fixes) (j : J) (h : List T) : Code T (Option J) :=
+/-- `journal_compact` (journal.c), while the service runs. The new file holds the lines that are kept, too: `h` has them. `none`: the program ends itself. -/
+def compact (fx : Fixes) (j : J T) (h : List T) : Code T (Option (J T)) :=
   rewrite fx h (.sys .newDrop fun _ => .ret (some j)) (.ret none) <|
-    .sys .reopen fun ok => .ret (if ok then some { j with size := 0, doneSize := 0, done := j.seq } else none)
+    .sys .reopen fun ok => .ret (if ok then some { j with size := 0, doneSize := 0, done := j.seq, kept := [], keptLost := false } else none)
 
 /-- The end of `data_open` (journal.c): `n` lines could be read. -/
-def dataOpen (fx : Fixes) (n : Nat) : Code T (Option J) :=
+def dataOpen (fx : Fixes) (n : Nat) : Code T (Option (J T)) :=
   .sys (.cut n) fun ok => if !ok then .ret none else
   if fx.openSyncs then
     .sys .sync fun ok => if !ok then .ret none else
@@ -193,7 +218,7 @@ def dataOpen (fx : Fixes) (n : Nat) : Code T (Option J) :=
   else .ret (some { size := n, doneSize := n })
 
 /-- `data_open` when the file is mostly history, and at the first start in an empty folder: it is written anew first. -/
-def dataOpenNew (fx : Fixes) (h : List T) : Code T (Option J) := rewrite fx h (.ret none) (.ret none) (dataOpen fx 0)
+def dataOpenNew (fx : Fixes) (h : List T) : Code T (Option (J T)) := rewrite fx h (.ret none) (.ret none) (dataOpen fx 0)
 
 /-! ## The server around it -/
 
@@ -206,7 +231,7 @@ structure Wait (T : Type) where
   deriving Repr, BEq, DecidableEq
 
 structure S (T : Type) where
-  j : J
+  j : J T
   disk : Disk T
   /-- the changes that the tables in memory hold; `none`: the program does not run -/
   mem : Option (List T)
@@ -245,7 +270,7 @@ def inOrder : List Fate → Bool
   | .done :: fs => inOrder fs
 
 inductive Act (T : Type)
-  | commit (t : T) (rs : List Res)     -- a route that changes something: `tx_commit`
+  | commit (t : T) (way : Way) (rs : List Res) -- a route that changes something: `tx_commit`
   | compact (rs : List Res)
   | sync (rs : List Res)               -- `data_sync`, and what web.c `sync_and_flush` does with the answers
   | read                               -- a route that changes nothing: its answer waits
@@ -267,18 +292,18 @@ def S.settle (s : S T) : S T := if s.j.broken then s else { s with refused := s.
 def S.over (s : S T) (d : Disk T) : S T := { s with disk := d, mem := none, waiting := [], doubt := [] }
 
 def step [DecidableEq T] (fx : Fixes) (s : S T) : Act T → Option (S T)
-  | .commit t rs => do
+  | .commit t way rs => do
     let h ← s.mem
     if t ∈ s.used then none else
     let s := { s with used := t :: s.used, was := (h ++ [t]) :: s.was }
-    match (journalWrite fx s.j t).run s.disk rs with
+    match (journalWrite fx s.j t way).run s.disk rs with
     | (d, none) => some (s.over d)
     | (d, some (j, no)) =>
       if no < 0 then some (S.settle { s with j, disk := d, refused := t :: s.refused, waiting := s.waiting ++ [⟨j.seq, h, none⟩] })
       else some (S.settle { s with j, disk := d, mem := some (h ++ [t]), waiting := s.waiting ++ [⟨no.toNat, h ++ [t], some t⟩] })
   | .compact rs => do
     let h ← s.mem
-    if s.j.broken then none else -- it comes only after a line that was written
+    if s.j.broken || s.j.keptLost then none else -- it comes only after a line that was written
     match (compact fx s.j h).run s.disk rs with
     | (d, some (some j)) => some { s with j, disk := d }
     | (d, _) => some (s.over d)

@@ -310,12 +310,14 @@ def refs(d):
         s.ask("/cut", **{"from": last - 4000}); time.sleep(.5); left = s.ask("/cut", **{"from": 0})[1]; check(left < n, f"{what}: rows that an `every` deletes", left, n, s.said()[-300:]); n = s.ask("/parts_go", **{"from": last - 1101}, n=1)[1]
         check(s.ask("/garbage", "GET", mb=20)[0] == 200, f"{what}: an ordinary request", s.said()[-300:]); last -= 20000
     s.watched(lambda: work(s, "full")); check(s.most < 64 * 1.125 + 24, "more than the limit of 64 MB", s.most); s.end()
-    for mb in range(32, 65):
-        s = Service(d, ZEPTO_MEMORY=f"{mb}M")
-        if s.p.poll() is None: break
-        check("the data was not changed" in s.said(), f"a start with {mb} MB", s.said()); s.end()
-    print(f"  {n} rows at 64 MB; the least limit for them is {mb} MB", flush=True)
-    s.watched(lambda: work(s, f"after a start with {mb} MB")); check(s.most < mb * 1.125 + 24, f"more than the limit of {mb} MB", s.most); s.end()
+    no, kb = 31 << 10, 64 << 10 # to the last pages: a service that starts must have room for a delete
+    while kb - no > 32:
+        s = Service(d, ZEPTO_MEMORY=f"{(m := (no + kb) // 2)}K")
+        if s.p.poll() is None: kb = m
+        else: check("the data was not changed" in s.said() or m < 32 << 10, f"a start with {m} KB", s.said()); no = m
+        s.end()
+    print(f"  {n} rows at 64 MB; the least limit for them is {kb} KB", flush=True); s = Service(d, ZEPTO_MEMORY=f"{kb}K")
+    s.watched(lambda: work(s, f"after a start with {kb} KB")); check(s.most < kb / 1024 * 1.125 + 24, f"more than the limit of {kb} KB", s.most); s.end()
 
 def settings(d):
     for v in ("12", "31M", "5x", "64MB", "-1", "1e9", "M", " 64M", "99999999999999999999G", "OFF"):

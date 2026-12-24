@@ -180,6 +180,7 @@ Str *rt_size_text(u64 bytes) { return rt_sprintf("%d bytes", (i64)bytes); }
 Str *rt_limit_text(void) { return S("none"); }
 bool rt_limit_look(void) { return false; }
 bool rt_limit_is_off(void) { return true; }
+bool rt_room_to_serve(void) { return true; }
 bool rt_is_no_memory(Str *msg) { return str_startswith(msg, S("out of memory")); }
 bool rt_reserve(bool on) { return on; }
 _Noreturn void rt_no_memory(void) { failc("out of memory"); }
@@ -926,6 +927,56 @@ static void reg_nan_search(void) {
     index_room = ALWAYS, tx_undo(), request_over();
 }
 
+// 11. A delete with all that goes with it: without indexes the same rows go, they are written to the file in the same order, and the
+// same row keeps it from going.
+static u64 reg_ref(u32 *turn, i64 n, bool opt) { // one of the rows 1 to n, or often none
+    u32 x = *turn = *turn * 1664525 + 1013904223;
+    if (!opt) return 1 + (x >> 8) % (u64)n;
+    if (n == 0 || x >> 30) return 0;
+    u64 *box = rt_alloc(8, ATOMIC);
+    *box = 1 + (x >> 8) % (u64)n;
+    return (u64)box;
+}
+static void reg_trees(void) {
+    i64 kept = 0;
+    static u8 first[CAP], now[CAP];
+    for (u32 seed = 1; seed <= 300; seed++) {
+        i64 len = 0, was = 0;
+        for (int k = 0; k < 3; k++) {
+            data_close(), reset_disk(), tables_reset(), memset(fds, 0, sizeof fds); // the folder stays open for its lock
+            acc_declare_tree(), data_open(S("d"));
+            index_room = k == 0 ? ALWAYS : k == 1 ? NEVER : AT_TIMES;
+            u32 turn = seed;
+            for (i64 i = 0; i < 4; i++) table_add(acc_table(0), (u64[]){0, (u64)i});
+            for (i64 i = 0; i < 25; i++) table_add(acc_table(1), (u64[]){0, reg_ref(&turn, 4, false), reg_ref(&turn, i, true)});
+            for (i64 i = 0; i < 50; i++) table_add(acc_table(2), (u64[]){0, reg_ref(&turn, i, true), reg_ref(&turn, 25, false), reg_ref(&turn, 4, true)});
+            for (i64 i = 0; i < 6; i++) table_add(acc_table(3), (u64[]){0, reg_ref(&turn, 50, true), reg_ref(&turn, 25, true)});
+            tx_commit(), data_sync(), request_over();
+            len = 0;
+            for (i64 i = 0; i < 12; i++) {
+                TableDecl *td = acc_table(i % 3);
+                Row r = table_get(td, (i64)reg_ref(&turn, i % 3 == 0 ? 4 : 25 * (i % 3), false));
+                if (!r) continue;
+                TryFrame f;
+                Str *e = rt_try_enter(&f);
+                if (!e) table_delete(td, r), rt_try_leave(&f);
+                else tx_undo(), memcpy(now + len, e->p, e->len), len += e->len, kept++;
+                tx_commit(), data_sync(), request_over();
+            }
+            File *f = &D->f[D->now.file[lookup("d/tables.jsonl")]];
+            memcpy(now + len, f->data, f->len), len += f->len;
+            if (k == 0) memcpy(first, now, len), was = len;
+            else if (len != was || memcmp(first, now, len)) {
+                i64 at = 0;
+                while (at < len && at < was && first[at] == now[at]) at++;
+                printf("FOUND: regress trees, seed %u, indexes %s: another file or answer\n  with     %.60s\n  without  %.60s\n", seed, k == 1 ? "never" : "at times", first + at, now + at), bad++;
+            }
+        }
+    }
+    if (kept < 300 || kept > 6000) printf("FOUND: regress trees: %lld deletes were refused\n", (long long)kept), bad++;
+    index_room = ALWAYS, data_close(), reset_disk(), tables_reset();
+}
+
 static void regress_all(void) {
     // 1. OOM inside `try` on table_add, table_after (rule/unique/fk), and cascade table_delete.
     acc_declare();
@@ -1241,7 +1292,8 @@ static void regress_all(void) {
     }
     reg_take_backs();
     reg_nan_search();
-    if (!bad) printf("regress: all 10 checks ok\n");
+    reg_trees();
+    if (!bad) printf("regress: all 11 checks ok\n");
 }
 
 int main(int argc, char **argv) {
@@ -1257,6 +1309,8 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "script")) {
         acc_declare();
         data_open(S("d"));
+        u64 sum = 14695981039346656037u;
+        i64 len = 0;
         for (i64 i = 0; i < nlines; i++) {
             Answer a;
             acc_route(str_c(lines[i]), &a);
@@ -1265,10 +1319,14 @@ int main(int argc, char **argv) {
             printf("%lld %.*s\n%.*s\n", (long long)a.status, (int)a.text->len, a.text->p, (int)d->len, d->p);
             if (ix) printf("FOUND: %.*s\n", (int)ix->len, ix->p);
             data_sync();
+            File *f = &D->f[D->now.file[lookup("d/tables.jsonl")]]; // what this line has added to the file, or all of it if it was written anew
+            for (i64 k = f->len >= len ? len : 0; k < f->len; k++) sum = (sum ^ f->data[k]) * 1099511628211u;
+            len = f->len;
             D->nbytes = 0;
             for (i64 k = 0; k < NFILES; k++) D->f[k].npend = 0;
         }
         blocks_left("after the script");
+        fprintf(stderr, "sim: written %016llx\n", (unsigned long long)sum);
         fprintf(stderr, "sim: store_same said yes %lld times, no %lld times\n", (long long)sames, (long long)changes);
         fflush(stdout);
         return 0;

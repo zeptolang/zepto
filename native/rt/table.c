@@ -277,7 +277,7 @@ typedef struct Table {
     struct Named **named; // per column, mostly 0
     bool naming;   // a column has had one
     i64 npointers; // columns of any table that refer to this one
-    struct Pointer { struct Table *from; i64 col; bool cascade; u64 looked; } *pointers; // looked: Look.no
+    struct Pointer { struct Table *from; i64 col; bool cascade; u64 looked; Rec *kept; Row by; } *pointers; // the last three: table_delete
     struct Held *held; // per column, while migrates run: the equal values from before (table_doubles); or 0
 } Table;
 
@@ -1481,6 +1481,58 @@ static __attribute__((noinline)) Row look_next(Look *l, struct Pointer *p, Table
     return 0;
 }
 
+// Those that go in the order in which indexes find them: under each one who refers to it, pointer by pointer, by id. They are
+// written to the data file like that, and a playback, which may have room for the index, compares it.
+typedef struct Below {
+    Rec *k;
+    struct Below *next;
+} Below;
+
+static Rec *last_id_first(Rec *a) {
+    if (!a || !a->also) return a;
+    Rec *mid = a, *out, **at = &out;
+    for (Rec *end = a->also; end && end->also; end = end->also->also) mid = mid->also;
+    Rec *b = last_id_first(mid->also);
+    mid->also = 0, a = last_id_first(a);
+    while (a && b) {
+        Rec **x = a->r[0] > b->r[0] ? &a : &b;
+        *at = *x, at = &(*at)->also, *x = *at;
+    }
+    *at = a ? a : b;
+    return out;
+}
+
+static __attribute__((noinline)) void in_order(Doomed *all) {
+    u64 n = 0;
+    for (Rec *k = all->first; k; k = k->also) {
+        k->below = 0;
+        for (i64 c = 0; c < k->t->d->ncols; c++) n += (k->t->d->cols[c].flags & COL_CASCADE) != 0;
+    }
+    Below *b = store_alloc(n * sizeof(Below)), *end = b;
+    if (!b) return; // to delete in another order is better than not to delete
+    Rec *root = all->first, *down = last_id_first(root);
+    for (i64 i = program->ntables - 1; i >= 0; i--) { // the reverse of the order of pointers: each goes to the front
+        TableDecl *d = program->tables[i];
+        for (i64 c = d->ncols - 1; c >= 0; c--) {
+            if (!(d->cols[c].flags & COL_CASCADE)) continue;
+            Table *to = d->cols[c].ref->table;
+            for (Rec *k = down; k; k = k->also) {
+                u64 id = k->t == d->table ? filed(k->r, c) : 0;
+                if (id && field_desc(d->row, c)->kind == K_OPT) id = *(u64 *)id;
+                Row r = id ? by_id(to, (i64)id) : 0;
+                if (!r || !REC(r) || !REC(r)->doomed) continue;
+                *end = (Below){k, REC(r)->below}, REC(r)->below = end++;
+            }
+        }
+    }
+    for (Rec *k = down; k; k = k->also) k->doomed = false;
+    root->doomed = true, root->also = 0, all->first = all->last = root;
+    for (Rec *k = root; k; k = k->also)
+        for (Below *x = k->below; x; x = x->next)
+            if (!x->k->doomed) x->k->doomed = true, x->k->also = 0, all->last->also = x->k, all->last = x->k;
+    store_free(b);
+}
+
 static _Noreturn void refuse_delete(Doomed *all, Table *t, Row r, Table *from, Row o) {
     i64 id = (i64)r[0], by = (i64)o[0];
     spare_them(all);
@@ -1492,7 +1544,7 @@ void table_delete(TableDecl *d, Row r) {
     Doomed all = {0, 0};
     static u64 looks; // a number for each time that rows are looked for, so that each pointer goes through its rows once
     Row to;
-    bool ok = doom(&all, t, r);
+    bool ok = doom(&all, t, r), looked = false;
     // Everything that goes with it, found before anything is deleted: what refers to r, then what refers to these, and so on.
     for (Look l = {.first = all.first}; ok && l.first; l.first = l.last->also) {
         l.last = all.last, looks++;
@@ -1506,7 +1558,7 @@ void table_delete(TableDecl *d, Row r) {
                     for (Row o; ok && (o = walk_next(&w));)
                         if (!REC(o) || !REC(o)->doomed) ok = doom(&all, q->from, o);
                 } else if (w.rows.n == NO_INDEX && (ok = serving)) {
-                    q->looked = looks, look_for(&l, k->t);
+                    q->looked = looks, looked = true, look_for(&l, k->t);
                     for (Row o = 0; ok && (o = look_next(&l, q, k->t, o, &to));) {
                         ok = doom(&all, q->from, o);
                         if (q->from == k->t) l.ids[ID_WORD(o[0])] |= ID_BIT(o[0]); // the rows behind it may refer to it
@@ -1516,21 +1568,26 @@ void table_delete(TableDecl *d, Row r) {
             if (k == l.last) break;
         }
     }
+    if (ok && looked && all.first != all.last) in_order(&all);
     looks++;
     for (Rec *k = all.first; ok && k && !tables_migrating; k = k->also) // who stays and refers to one that goes
         for (i64 p = 0; ok && p < k->t->npointers; p++) {
             struct Pointer *q = &k->t->pointers[p];
-            if (q->cascade || q->looked == looks) continue;
-            Walk w = {rows_with(q->from, q->col, reference(q, k->r)), 0, 0};
+            if (q->cascade) continue;
+            Walk w = {{0, 0}, 0, 0};
+            if (q->looked != looks) w.rows = rows_with(q->from, q->col, reference(q, k->r));
             if (w.rows.n > 0) {
                 for (Row o; (o = walk_next(&w));)
                     if (!REC(o) || !REC(o)->doomed) refuse_delete(&all, k->t, k->r, q->from, o);
-            } else if (w.rows.n == NO_INDEX && (ok = serving)) {
+            } else if (w.rows.n == NO_INDEX && (ok = serving)) { // the one that an index would find first
                 Look l = {all.first, all.last, {0}};
-                q->looked = looks, look_for(&l, k->t);
-                Row o = look_next(&l, q, k->t, 0, &to);
-                if (o) refuse_delete(&all, k->t, to, q->from, o);
+                u64 no = 0;
+                for (Rec *x = all.first; x; x = x->also) x->no = no++;
+                q->looked = looks, q->kept = 0, look_for(&l, k->t);
+                for (Row o = 0; (o = look_next(&l, q, k->t, o, &to));)
+                    if (!q->kept || REC(to)->no < q->kept->no) q->kept = REC(to), q->by = o;
             }
+            if (q->looked == looks && q->kept == k) refuse_delete(&all, k->t, k->r, q->from, q->by);
         }
     if (!ok) {
         spare_them(&all);
@@ -1928,7 +1985,7 @@ void tables_init(ProgramDecl *p) {
                 Table *to = d->cols[c].ref->table;
                 if (pass == 1) {
                     if (!to->pointers) to->pointers = rt_alloc(to->npointers * sizeof *to->pointers, SCAN), to->npointers = 0;
-                    to->pointers[to->npointers++] = (struct Pointer){d->table, c, (d->cols[c].flags & COL_CASCADE) != 0, 0};
+                    to->pointers[to->npointers++] = (struct Pointer){d->table, c, (d->cols[c].flags & COL_CASCADE) != 0, 0, 0, 0};
                 } else to->npointers++;
             }
         }

@@ -12,6 +12,7 @@ _Noreturn void failStatus(i64 status, Str *msg);
 i64 strEq(Str *a, Str *b);
 Str *showInt(i64 v);
 void acc_declare(void);
+void acc_declare_tree(void); // other tables in their place: rows that go with rows that go with rows
 TableDecl *acc_table(i64 i);
 Str *acc_dump(void);                       // every row of every table, and the highest ids
 typedef struct Answer { i64 status, wait; Str *text; } Answer;

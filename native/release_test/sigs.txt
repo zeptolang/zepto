@@ -179,7 +179,7 @@ iabs	i64	i64	nounwind
 iadd	i64	i64,i64	nounwind
 idiv	i64	i64,i64	nounwind
 ids_after	ptr	ptr,i64,i1	nounwind
-ids_all	void	ptr,ptr	nounwind
+ids_all	void	ptr,i64,ptr	nounwind
 ids_free	void	ptr	nounwind
 ids_place	i1	ptr,i64	nounwind
 ids_room	i1	ptr,i64	nounwind

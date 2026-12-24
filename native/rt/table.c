@@ -1381,19 +1381,19 @@ Row table_find(TableDecl *d, i64 n, const u64 *conds) {
     return 0;
 }
 
-static List *all_own(Table *t, List *l) {
-    Row *r = l->data;
-    for (i64 i = 0; view_on && i < l->len; i++) r[i] = own(t, r[i]);
+static inline __attribute__((always_inline)) List *all_own(Table *t, List *l) {
+    if (UNLIKELY(view_on))
+        for (i64 i = 0; i < l->len; i++) ((Row *)l->data)[i] = own(t, ((Row *)l->data)[i]);
     return l;
 }
 
 static List *listed(Table *t) { // all rows, shared ones as they are
     List *l = list_new(t->n, 8, SCAN);
-    ids_all(&t->rows, l->data);
+    ids_all(&t->rows, t->n, l->data);
     return l;
 }
 
-static List *matching(Table *t, i64 n, const u64 *conds) { // the same with those that meet the conditions
+static inline __attribute__((always_inline)) List *matching(Table *t, i64 n, const u64 *conds) { // the same with those that meet the conditions
     if (n == 0) return listed(t);
     Rows rows;
     candidates(t, n, conds, &rows);
@@ -1458,7 +1458,7 @@ static __attribute__((noinline)) List *part_of_view(Table *t, i64 n, const u64 *
     while (l->next < l->ids->len && part->len < PART) {
         Row r = by_id(t, ((i64 *)l->ids->data)[l->next]);
         if (!r && l->gone) r = l->gone[l->next];
-        if (r) list_push(part, (u64)r); // else it was added, and a failed fsync has taken it back
+        if (r) list_push(part, (u64)r); // it is always there: who has seen rows that a failed fsync takes back does not go on
         l->next++;
     }
     if (l->next == l->ids->len) {

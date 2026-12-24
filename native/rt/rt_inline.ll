@@ -1240,7 +1240,7 @@ define available_externally hidden i64 @idiv(i64 %0, i64 %1) #0 {
 ;;@ids_after
 declare hidden ptr @ids_after(ptr, i64, i1 zeroext) nounwind
 ;;@ids_all
-declare hidden void @ids_all(ptr, ptr) nounwind
+declare hidden void @ids_all(ptr, i64, ptr) nounwind
 ;;@ids_free
 declare hidden void @ids_free(ptr) nounwind
 ;;@ids_place

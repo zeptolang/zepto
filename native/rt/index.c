@@ -107,13 +107,13 @@ Row ids_after(Ids *x, i64 id, bool first) {
     return 0;
 }
 
-void ids_all(Ids *x, const void **out) {
+void ids_all(Ids *x, i64 n, const void **out) {
     if (UNLIKELY(view_on)) return byid_all(&x->tree, out);
-    for (i64 i = 0; i < x->n; i++)
-        for (i64 k = 0; k < LEAVES; k++) {
+    for (i64 i = 0; n; i++)
+        for (i64 k = 0; n && k < LEAVES; k++) {
             Row *leaf = x->spans[i].leaves[k];
-            for (i64 m = 0; leaf && m < LEAF; m++)
-                if (leaf[m]) *out++ = leaf[m];
+            for (i64 m = 0; leaf && n && m < LEAF; m++)
+                if (leaf[m]) *out++ = leaf[m], n--;
         }
 }
 
@@ -533,15 +533,18 @@ static void seg_shrink(Index *x, u64 h) {
 // The slot of a value, or 0. The value of a slot is that of its first row.
 static Slot *slot_of(Index *x, u64 v, u64 h) {
     Seg *g = seg_of(x, h);
-    for (u64 i = home(g, h); g->s[i].rows; i = i + 1 == g->size ? 0 : i + 1)
-        if (g->s[i].h == h && rt_eq(x->d, filed(rows_first(g->s[i].rows), x->col), v)) return &g->s[i];
+    for (u64 i = home(g, h); g->s[i].rows; i = i + 1 == g->size ? 0 : i + 1) {
+        if (g->s[i].h != h) continue;
+        u64 there = filed(rows_first(g->s[i].rows), x->col);
+        if (there == v || rt_eq(x->d, there, v)) return &g->s[i]; // both equal themselves
+    }
     return 0;
 }
 
 void index_rows(Index *x, u64 v, Rows *out) {
     if (UNLIKELY(view_on)) return vindex_rows(x, v, out);
     out->n = 0, out->ref = 0;
-    if (!reflexive(x->d, v)) return;
+    if (x->d->kind != K_INT && !reflexive(x->d, v)) return; // most columns that are searched have numbers
     Slot *s = slot_of(x, v, hash_of(x->d, v));
     if (s) out->n = rows_n(s->rows), out->ref = s->rows;
 }

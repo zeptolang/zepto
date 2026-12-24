@@ -674,6 +674,7 @@ fn place_fields(g: NG, plain: {str}) {
             u.i.op = "load"
             u.i.imm = 8 * number[u.key]
             u.i.size = 8
+            u.i.part = number[u.key] + 1
         }
     }
     let changed: {str: [ListPut]} = {}  # by block, in the order of the instructions

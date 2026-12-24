@@ -13,6 +13,8 @@ READ = {
                                                                                    ('bigQuo', 2), ('bigRem', 2)) for i in range(k)},
     **{f'{n}_at {i}': 'as without a place, and the place gets a copy' for n, k in (('bigAdd', 2), ('bigSub', 2), ('bigMul', 2), ('bigDiv', 2), ('bigMod', 2), ('bigNeg', 1)) for i in range(k)},
     'fmtStr 0': 'only called with places, then as fmtStr_at',
+    **{f'{n} 0': 'without a place the rule does not hold, and the argument is kept (esc_sweep)' for n in ('str_split', 'str_split_', 'str_split__')},
+    **{f'{n}_at 0': 'the pieces have its bytes, not the head; a list in the heap gets text_own of it (split_far)' for n in ('str_split', 'str_split_', 'str_split__')},
     **{f'{n} {i}': 'the descriptor of the elements' for n, i in (('flat_best', 2), ('flat_bestOr', 2), ('flat_heappop', 1), ('flat_heappush', 1))},
     **{f'{n} 0': 'flat_room_grow compares its address with that of its data, and lets these begin behind it, in the same place' for n in ('flat_insert', 'flat_heappush', 'flat_heappush2')},
     **{f'{n} {i}': 'how many elements' for n, i in (('flat_for', 0), ('flat_for', 3), ('flat_for_at', 1))},
@@ -79,7 +81,7 @@ def main():
                     continue
                 seen += 1
                 c = re.search(r'captures\(([^)]*)\)', p); c = c[1] if c else 'all'
-                if c in ('none', 'address') or c.startswith('ret:') and r[0] in 'TB': continue  # a T or B is called as _at where it matters
+                if c in ('none', 'address', 'address_is_null') or c.startswith('ret:') and r[0] in 'TB': continue  # a T or B is called as _at where it matters
                 if f'{name} {j}' in READ: used.add(f'{name} {j}'); continue
                 bad.append(f'{name}: the table says that argument {j} is only read, clang says: {p}')
     for x in sorted(set(READ) - used): print(f'READ has {x}, which clang can tell now')

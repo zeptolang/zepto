@@ -36,7 +36,8 @@ done
 # 1. Undefined symbols: only what rt.h and strings.h declare.
 allowed="rt_alloc str_new str_buf str_c fail failc failf rt_sprintf memcpy memmove memset memcmp list_new list_push rt_box
     bigOf bigToInt bigSign bigText formatFloat showFloat rt_parse_float rt_short_float rt_same_bytes strEq
-    rt_pad rt_runecount rt_cat chr str_upper strRuneLen strSub rt_arena_on"
+    rt_pad rt_runecount rt_cat chr str_upper strRuneLen strSub rt_arena_on
+    text_own rt_free_block rt_stack_hi"
 for f in strings fmt; do
     for s in $(nm -u "$t/$f.o" | awk '{print $2}'); do
         case " $(echo $allowed) " in
@@ -52,7 +53,10 @@ done
 # between hidden functions need no relocation, and any R_AARCH64 entry means pointers in data.)
 ld -r -o "$t/both.o" "$t/strings.o" "$t/fmt.o" || failed "cannot link strings.o and fmt.o"
 for s in $(nm -u "$t/both.o" | awk '{print $2}'); do
-    echo "void $s(void) {}"
+    case $s in
+    rt_stack_hi) echo "unsigned char *$s;" ;; # a variable: code expects it at an address that 8 divides
+    *) echo "void $s(void) {}" ;;
+    esac
 done >"$t/stubs.c"
 if gcc $CFLAGS -c "$t/stubs.c" -o "$t/stubs.o" && gcc -shared -nostdlib -o "$t/str.so" "$t/strings.o" "$t/fmt.o" "$t/stubs.o"; then
     echo "relocations in a shared link: $(readelf -rW "$t/str.so" | awk '$3 ~ /^R_/' | wc -l)"

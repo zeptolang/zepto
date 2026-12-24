@@ -1607,7 +1607,7 @@ List *str_split(Str *s) {
 // most PLACE_SPLIT pieces: compiler/ir/escape.zepto calls it. Else the list lies in the heap, and to->l says that it holds nothing.
 // The pieces are slices: they keep all of s alive until the place is given back. s and sep may lie in a frame, their heads in `to`
 // itself, so they are read before it is written; bytes that lie in a frame could be written over while a piece is read, and move.
-_Static_assert(sizeof(SplitPlace) == 28 * 8 && PLACE_SPLIT == PLACE_LIST, "ESC_WORDS of compiler/ir/escape.zepto; in_place");
+_Static_assert(sizeof(SplitPlace) == 28 * 8 && (int)PLACE_SPLIT == (int)PLACE_LIST, "ESC_WORDS of compiler/ir/escape.zepto; in_place");
 
 // A piece that is kept is copied if it is short (text_own), else it keeps the bytes that it points to. The heap copies the pieces of up to
 // SPLIT_COPY bytes, so that they do not keep a large text of which s is a part: a split with a longer piece than text_own copies goes there.

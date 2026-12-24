@@ -721,9 +721,17 @@ def template_first(exe, test, w):
         check("reader process" not in o, "the log after kill -9", o); check(there, "a process beside the service was ended, too")
     # The same with readers in a long route: they are ended by a signal, and the process that starts readers sees all ends at once.
     s = Server(test, folder("tf"), w); s.add("one"); ts = [threading.Thread(target=lambda: at_once(1, lambda _: s.ask("GET", "/slow/1?millions=1000000"))) for _ in range(4 * w)]; [t.start() for t in ts]; time.sleep(.3)
-    os.kill(s.kids[1], signal.SIGSTOP); s.kill(); end = time.time() + 5
-    while any(map(alive, s.kids[2:])) and time.time() < end: time.sleep(.01)
-    check(not any(map(alive, s.kids[2:])), "the readers end without the one that has started them"); os.kill(s.kids[1], signal.SIGCONT); s.gone(); [t.join() for t in ts]; check("reader process" not in s.said(), "the log when all end at once", s.said())
+    os.kill(s.kids[1], signal.SIGSTOP); s.kill(); s.gone(); [t.join() for t in ts]; check("reader process" not in s.said(), "the log when all end at once", s.said())
+    for sig in (signal.SIGTERM, signal.SIGKILL): # somebody has stopped that process: it does not hold the end up, and does not keep the port
+        s = Server(test, s.folder, w); ts = [threading.Thread(target=lambda: at_once(1, lambda _: s.ask("GET", "/slow/1?millions=1000000"))) for _ in range(w)]; [t.start() for t in ts]; time.sleep(.2); os.kill(s.kids[1], signal.SIGSTOP); t = time.time(); s.p.send_signal(sig)
+        try: s.p.wait(10); took = time.time() - t
+        except subprocess.TimeoutExpired: took = 10; os.kill(s.kids[1], signal.SIGCONT)
+        s.gone(); [t.join() for t in ts]; check(took < (4 if sig == signal.SIGTERM else 1), f"{sig.name} beside a stopped process that starts readers: the end took {took:.1f} s"); port = s.port
+        with socket.socket() as c:
+            c.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try: c.bind(("127.0.0.1", port)); c.listen(); free = True
+            except OSError: free = False
+        check(free, f"{sig.name}: the port is free"); shown += f", {sig.name} beside a stopped one {took:.1f} s"
     return shown
 
 def by(s, method, path, c=None): # the answer, and which process gave it (ZEPTO_TEST_POS)

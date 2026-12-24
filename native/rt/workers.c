@@ -393,6 +393,7 @@ void peer_new(i64 i, i64 fd) {
 
 void peer_gone(i64 i) {
     Peer *q = &peers[i];
+    if (!i && !worker_me) jproc_ends(0, 0); // main: the template ends or has ended, and later somebody else may have its number
     if (q->fd >= 0) sys_close(q->fd);
     for (Out *o = q->first; o; o = o->next)
         if (o->fd >= 0) sys_close(o->fd);
@@ -673,6 +674,7 @@ void workers_start(void (*child)(void)) {
     sys_close(s[1]);
     template_pid = pid;
     peers_make(n), peer_at(0, s[0]);
+    jproc_ends(0, pid); // it ends with main itself, but not while somebody has stopped it
 }
 
 void rest_a_moment(void) { rest(20000); }
@@ -708,9 +710,12 @@ static void until_ended(i64 fd) { // until the process on the other side has. No
 }
 
 void workers_end(void) {
-    i64 st;
+    i64 st, got, until = rt_now() + 1000000000;
     peer_gone(0); // the template ends now, and before that it ends the readers that are left
-    while (sys_call(260, 7, template_pid, (i64)&st, 0, 0, 0, 0) == -E_INTR) {}
+    while (!(got = sys_call(260, 7, template_pid, (i64)&st, 1, 0, 0, 0)) || got == -E_INTR) { // wait4, WNOHANG
+        if (rt_now() > until) kill_it(template_pid), until = INT64_MAX; // somebody has stopped it
+        rest(200);
+    }
     for (i64 i = 1; i < workers_n; i++) {
         if (peers[i].fd >= 0 && peer_read(i)) {
             kill_it(GET(words[i].pid)); // the template has been killed itself. The reader is there, so its number is still its own

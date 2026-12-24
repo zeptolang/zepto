@@ -1,0 +1,2 @@
+struct S { a: int }
+fn main() { let s = S() }

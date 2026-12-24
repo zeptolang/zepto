@@ -1,0 +1,22 @@
+caught
+caught
+2
+caught
+caught
+caught
+caught
+caught
+own 3
+P(x=3, s=none, l=[7]) {"x":3,"s":null,"l":[7]} {
+  "a": [
+    1.5,
+    2.0
+  ]
+} ["A",{"B":{"n":1,"t":"q"}}]
+[A, B(1, 'q')]
+JMap({'a': JList([JInt(1), JFloat(2.5), JNull, JBool(true), JStr('s')])}) {"a":[1,2.5,null,true,"s"]}
+{5: ('a', 1)}
+bad json
+[0, 1, 2]
+error: the end
+[1]

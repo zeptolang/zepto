@@ -1,0 +1,78 @@
+enum Color { Red, Green, Blue }
+struct Acc { n: int = 0, last: int?, best: float = 1 }
+let names = ["x", base]
+let base = "b" + str(len("ab"))
+fn count_to(n: int) -> [int] {
+    fn go(i: int, acc: [int]) -> [int] {
+        if i > n { return acc }
+        return go(i + 1, acc + [i])
+    }
+    return go(1, [])
+}
+fn first_big(xs: [int]) -> int? {
+    for x in xs {
+        try { if x // (x - 3) > 1 { return x } } catch e { continue }
+    }
+    return none
+}
+fn counter() -> fn() -> int {
+    let n = 0
+    return () => { n += 1; return n }
+}
+fn describe(c: Color?) -> str {
+    return match c {
+        none => "-"
+        Red | Blue => "rb"
+        c if c == Green => "g"
+        _ => "?"
+    }
+}
+fn main() {
+    print(names, count_to(4), first_big([1, 3, 4]), first_big([]))
+    let c = counter()
+    c()
+    print(c(), counter()())
+    print(describe(Red), describe(none), describe(Green))
+    let e = if len(names) > 5 { [] } else { [1] }
+    let o: [int]? = none
+    print(e, o ?? [], (o ?? [3]) + [4])
+    let a = Acc()
+    a.last = 4
+    if a.last != none {
+        a.last += 1
+        print(a.last + 1, a)
+    }
+    a.best /= 4
+    print(a.best, big(3) + 4, 2 * 1.5, big(2) ** 3 == 8)
+    print([(x, y) for x in range(3) for y in "ab" if x != 1])
+    let text = " Hello World "
+        .strip()
+        .lower()   # chained
+    let ok = len(text) > 3
+        and text.startswith("he")
+    print(text, ok, "o w" in text)
+    let grid: {(int, int): Color} = {(0, 0): Red, (1, 2): Blue}
+    grid[(5, 5)] = Green
+    for k, v in grid.items() { print(k[0] + k[1], v, end=" ") }
+    print(grid)
+    let q: [int] = []
+    for i in range(3) { q.append(i) }
+    for x in q { if x < 2 { q.append(x + 10) } }
+    print(q)
+    let cs = {Red, Blue}
+    print(Red in cs, Green in cs, len(cs))
+    let x, y = 1, 2.5
+    x, y = int(y), float(x)
+    print(x, y, f"{x:>{x + 2}}|{y:.{x}f}", 1_000, 0xff, 1e3)
+    match x { 1 => print("one"), 2 => { print("two") }, _ => print("many") }
+    let m = {"k": [1]}
+    let copy = m.copy()
+    copy["k"].append(2)
+    copy["z"] = []
+    print(m, copy, m == {"k": [1, 2]})
+    try { for k in m { m[k + "x"] = [] } } catch e { print("changed") }
+    let fns: [fn(int) -> int] = [x => x + 1, abs]
+    print([f(-5) for f in fns], sorted(["bb", "a"], key=len), max(["bb", "a"], key=len))
+    print(min([(2, "a"), (1, "z")]), sum([1, 2], 10), [3, 1].index(1), "x" * 3, [1] * 2)
+    print(set([3, 1, 3]), set() == {1}, list({"a": 1}), {1: 2}.values())
+}

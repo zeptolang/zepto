@@ -1,0 +1,2 @@
+struct S { a: int }
+fn main() { print(S(1) < S(2)) }

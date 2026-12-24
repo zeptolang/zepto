@@ -1,0 +1,32 @@
+struct P { x: int, s: str? , l: [int] = [7] }
+enum E { A, B(n: int, t: str) }
+fn t(f: fn() -> int) { try { print(f()) } catch e { print("caught") } }
+fn main() {
+    let xs = [1, 2]
+    let i = -1
+    let m = {"a": 1}
+    let z = 0
+    let big_ = 9223372036854775807
+    t(() => xs[i])
+    t(() => xs[5])
+    t(() => xs[-1])
+    t(() => m["q"])
+    t(() => 1 // z)
+    t(() => big_ + 1)
+    t(() => int("x"))
+    t(() => { let n: int? = none; return n! })
+    try { fail("own") } catch e { print(e, len(e)) }
+    let p: P = parse_json("{\"x\": 3, \"u\": [1, {}]}")
+    print(p, to_json(p), to_json({"a": [1.5, 2]}, indent=2), to_json([A, B(1, "q")]))
+    let e: [E] = parse_json(to_json([A, B(1, "q")]))
+    print(e)
+    let j: Json = parse_json("{\"a\": [1, 2.5, null, true, \"s\"]}")
+    print(j, to_json(j))
+    let im: {int: (str, int)} = parse_json("{\"5\": [\"a\", 1]}")
+    print(im)
+    try { let q: P = parse_json("{\"x\": \"3\"}") } catch er { print("bad json") }
+    assert 1 + 1 == 2, "maths"
+    let fs = [() => k for k in range(3)]
+    print([f() for f in fs])
+    fail("the end")
+}

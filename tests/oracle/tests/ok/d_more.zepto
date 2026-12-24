@@ -1,0 +1,94 @@
+struct Tree { v: int, l: Tree?, r: Tree?
+    fn insert(self, v: int) {
+        if v < self.v {
+            if self.l == none { self.l = Tree(v) } else { self.l.insert(v) }
+        } elif v > self.v {
+            if self.r == none { self.r = Tree(v) } else { self.r.insert(v) }
+        }
+    }
+    fn walk(self, f: fn(int)) {
+        if self.l != none { self.l.walk(f) }
+        f(self.v)
+        if self.r != none { self.r.walk(f) }
+    }
+}
+enum Expr {
+    Num(v: float)
+    Bin(op: str, a: Expr, b: Expr)
+    fn eval(self) -> float {
+        match self {
+            Num(v) => return v
+            Bin("+", a, b) => return a.eval() + b.eval()
+            Bin(op, a, b) if op == "*" => { return a.eval() * b.eval() }
+            Bin(op, _, _) => fail(f"op {op}")
+        }
+    }
+}
+type Pair = (int, str)
+fn trace(s: str, v: int) -> int { print(s, end=" "); return v }
+fn opt(x: int?) -> int {
+    if x == none or x < 0 { return 0 }
+    return x * 2
+}
+fn find(xs: [int], x: int) -> int {
+    for i, y in enumerate(xs) { if x == y { return i } }
+    return -1
+}
+let table: {str: [int]} = {}
+fn main() {
+    let t = Tree(5)
+    for v in [3, 8, 1, 4, 9] { t.insert(v) }
+    let got: [int] = []
+    t.walk(v => got.append(v))
+    print(got)
+    print(Bin("+", Num(1), Bin("*", Num(2), Num(3.5))).eval())
+    print(Bin("+", Num(1), Num(2)) == Bin("+", Num(1), Num(2)))
+    let p: Pair = (1, "x")
+    let ps = [p, (0, "z")]
+    ps.sort()
+    print(ps, opt(none), opt(4), find([1, 2], 2), find([1], 3))
+    table.setdefault("a", []).append(1)
+    table["b"] = [2]
+    table["b"][0] += 5
+    print(table, "a" in table, len(table))
+    let xs = [0, 0, 0]
+    xs[trace("i", 1)] = trace("v", 7)
+    print(xs)
+    let g = [[0] * 2 for _ in range(2)]
+    g[0][1] = 3
+    print(g, sum([sum(r) for r in g]))
+    let k = 10
+    while true {
+        k -= 1
+        if k % 2 == 0 { continue }
+        if k < 4 { break }
+    }
+    print(k)
+    let s = ""
+    for c in "añb" { s = c + s }
+    print(s)
+    let fs: {str: fn(int, int) -> int} = {"add": (a, b) => a + b, "max": (a, b) => max(a, b)}
+    for n, f in fs.items() { print(n, f(2, 3)) }
+    let word = {"a": 3, "b": 3, "c": 5}
+    print(sorted(word.items(), key=kv => (-kv[1], kv[0])))
+    let y = match (1, true) { (0, _) => "zero", (_, true) => "t", (_, false) => "f" }
+    print(y, [len(w) for w in ["ab", "c"]], list(map_(["a"], s => s + "!")))
+    let r = if k == 3 { let q = k * 2
+        q + 1 } else { 0 }
+    print(r)
+    try {
+        try { fail("in") } catch e { fail(e + "ner") }
+    } catch e { print(e) }
+    let node: Tree? = t
+    let depth = 0
+    while node != none {
+        depth += 1
+        node = node.l
+    }
+    print(depth, """two
+lines""", 'single "q"', "\u{1F600}\x41")
+    exit(3)
+}
+fn map_(xs: [str], f: fn(str) -> str) -> [str] { return [f(x) for x in xs] }
+test "adding" { assert find([4], 4) == 0 }
+test "wrong" { assert 1 == 2 }

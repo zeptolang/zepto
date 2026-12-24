@@ -1,0 +1,2 @@
+fn main() { let xs = [1]
+if len(xs) { print(1) } }

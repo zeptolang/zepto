@@ -1,0 +1,58 @@
+enum Shape { 
+    Circle(r: float), Empty
+    fn area(self) -> float { return match self { Circle(r) => pi * r ** 2, Empty => 0.0 } }
+}
+struct Item {
+    name: str
+    qty: int = 1
+    note: str?
+    tags: [str] = []
+    fn total(self, price: int) -> int { return self.qty * price }
+}
+struct Node { v: int, next: Node? }
+let counter = later + 1
+let later = 41
+fn add(a: int, b: int = 0) -> int { return a + b }
+fn bump() { counter += 1 }
+fn first_len(xs: [str]) -> int? {
+    if len(xs) == 0 { return none }
+    return len(xs[0])
+}
+fn main() {
+    let it = Item("pen", qty=3)
+    print(it.total(5), it.note, it.tags, it)
+    let other = Item("x")
+    other.tags.append("t")
+    print(Item("y").tags, other.tags, it == it, it == it.copy())
+    print(Circle(2.0).area(), Shape.Empty == Empty, Circle(1), Empty)
+    bump()
+    print(counter, add(1), add(b=2, a=1))
+    let n = 0
+    let inc = () => { n += 1 }
+    inc()
+    inc()
+    fn twice(x: int) -> int { n += x; return x * 2 }
+    print(twice(4), n)
+    let a, b = (1, "z")
+    let x, y = "k v".split()
+    print(a, b, x, y)
+    a, n = n, a
+    print(a, n)
+    let list = Node(1, Node(2, Node(3)))
+    let cur: Node? = list
+    let s = 0
+    while cur != none { s += cur.v; cur = cur.next }
+    print(s)
+    if list.next != none and list.next.v == 2 { print("two", list.next.v) }
+    print(first_len(["abc"]) ?? -1, first_len([]) ?? -1, first_len(["ab"])!)
+    let m = if a > n { a } else { n }
+    print(m, -7 // 2, -7 % 3, trunc_div(-7, 2), trunc_mod(-7, 2), 7 / 2, 2 ** 10, 2.0 ** 0.5)
+    for i, (p, q) in enumerate(zip([1, 2], ["a", "b"])) { print(i, p, q, end=";") }
+    print()
+    let w = match m { 1 | 2 => "small", k if k > 5 => f"big {k}", _ => "mid" }
+    print(w)
+    let t = (1, "a")
+    print(match t { (1, z) => z, _ => "no" }, t[1], t)
+    let o: int? = 5
+    print(match o { none => 0, v => v + 1 })
+}

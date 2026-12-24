@@ -1,6 +1,7 @@
-"""Pieces of large texts, held in many ways, against a version without the step (0.2.8): every piece is read again later. usage: text_pieces.py PACKAGE OLD [N] [SEED] [RT]"""
+"""Pieces of large texts, held in many ways, against a version without the step (0.2.8): every piece is read again later. usage: text_pieces.py PACKAGE OLD N SEED [RT] [deep]
+deep: the functions call themselves, with pieces, maps and lists that live across the call (little room in the frame: ESC_DEEP_MAX)"""
 import os, random, subprocess, sys, tempfile
-pk, old, n, seed0 = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]); rt = sys.argv[5] if len(sys.argv) > 5 else ""
+pk, old, n, seed0 = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]); DEEP = sys.argv[-1] == "deep"; rt = sys.argv[5] if len(sys.argv) > 5 + DEEP else ""
 HEAD = '''struct K { s: str = "", t: str? = none, xs: [str] = [] }
 let kept: [str] = []
 let last = ""
@@ -25,7 +26,8 @@ class G:
         r = s.r; out = []
         for _ in range(r.randint(1, 4)):
             x = r.random()
-            if x < .3: s.k += 1; v = f"v{s.k}"; out.append(f"let {v} = {s.t(vs)}"); vs = vs + [v]
+            if DEEP and r.random() < .25: out.append(r.choice([f"if d > 0 {{ n += len(f{s.i}({s.t(vs)}, k + 1, d - 1)) }}", f"if d > 0 {{ {r.choice(vs)} = f{s.i}({s.t(vs)}, k + 1, d - 1) }}", f"m[n % 4] = len({r.choice(vs)})", f"l.append(len({r.choice(vs)}) + k)"]))
+            elif x < .3: s.k += 1; v = f"v{s.k}"; out.append(f"let {v} = {s.t(vs)}"); vs = vs + [v]
             elif x < .45: out.append(f"{r.choice(vs)} = {s.t(vs)}")
             elif x < .55: out.append(f"n += keep({s.t(vs)})" if r.random() < .5 else f"last = {s.t(vs)}")
             elif x < .63: out.append(r.choice([f"q.s = {s.t(vs)}", f"q.t = {s.t(vs)}", f"q.xs.append({s.t(vs)})"]))
@@ -37,11 +39,11 @@ class G:
             elif d: s.k += 1; j = s.k; out += [f"for i{j} in range({r.randint(2, 4)}) {{"] + ["    " + z for z in s.stmts(vs, d - 1, True)] + ([r.choice([f"    if n % 5 == i{j} {{ break }}", f"    if n % 3 == 1 {{ continue }}"])] if r.random() < .4 else []) + [f"    n += len({r.choice(vs)}) % 7", "}"]
         return out + [f'n += len({r.choice(vs)})']
     def fn(s, i):
-        b = ["let n = 0", "let q = K()", "let a = big(k)", f"let b = {s.t(['p', 'a'])}"] + s.stmts(["p", "a", "b"], 2, False) + ["churn(k)", 'print(n, a[:20], b[:20], p[-20:], q.s[:20], (q.t ?? "none")[:20], [x[:9] for x in q.xs])', f"return {s.t(['a', 'b'])}"]
-        return f"fn f{i}(p: str, k: int) -> str {{\n" + "\n".join("    " + x for x in b) + "\n}\n"
+        s.i = i; b = (["let m: {int: int} = {k: 1}", "let l = [k, 2]"] if DEEP else []) + ["let n = 0", "let q = K()", "let a = big(k)", f"let b = {s.t(['p', 'a'])}"] + s.stmts(["p", "a", "b"], 2, False) + ["churn(k)"] + (["print(sum(list(m.values())), l)"] if DEEP else []) + ['print(n, a[:20], b[:20], p[-20:], q.s[:20], (q.t ?? "none")[:20], [x[:9] for x in q.xs])', f"return {s.t(['a', 'b'])}"]
+        return f"fn f{i}(p: str, k: int{', d: int' if DEEP else ''}) -> str {{\n" + "\n".join("    " + x for x in b) + "\n}\n"
 def text(seed):
     g = G(random.Random(seed)); m = 14
-    return HEAD + "".join(g.fn(i) for i in range(m)) + "fn main() {\n    let s = big(4)\n" + "".join(f'    for k in range(4) {{ try {{ let r = f{i}(s, k)\n        churn(k)\n        print("f{i}", k, len(r), r[:30], r[-30:])\n        if len(r) > 20 {{ s = r }} }} catch e {{ print("f{i} failed", e[:50]) }} }}\n' for i in range(m)) + '    for x in kept { print(x[:20], len(x), x[-20:]) }\n    print(last[:40])\n}\n'
+    return HEAD + "".join(g.fn(i) for i in range(m)) + "fn main() {\n    let s = big(4)\n" + "".join(f'    for k in range(4) {{ try {{ let r = f{i}(s, k{", 2" if DEEP else ""})\n        churn(k)\n        print("f{i}", k, len(r), r[:30], r[-30:])\n        if len(r) > 20 {{ s = r }} }} catch e {{ print("f{i} failed", e[:50]) }} }}\n' for i in range(m)) + '    for x in kept { print(x[:20], len(x), x[-20:]) }\n    print(last[:40])\n}\n'
 if __name__ == "__main__":
     bad = lines = refused = 0
     with tempfile.TemporaryDirectory() as d:

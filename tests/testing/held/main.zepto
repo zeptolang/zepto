@@ -1,0 +1,340 @@
+# While a method runs that only reads a part of a row, a route may wait, and nothing of the row is written.
+
+struct Item {
+    price: int
+    n: int = 1
+
+    fn total(self, rate: fn(int) -> int) -> int {
+        return rate(self.price * self.n)
+    }
+
+    fn plus(self, k: int) -> int {
+        return self.price + k
+    }
+}
+
+table Cart { items: [Item] = [], names: [str] = [] }
+
+# the arguments may change the column, but do not
+fn first(c: Cart) -> int {
+    if len(c.items) == 0 { c.items.append(Item(1)) }
+    return c.items[0].price
+}
+
+route POST "/pay/{id}" (id: int) -> str {
+    let c = Cart.get(id)!
+    let sum = c.items[0].plus(first(c))
+    return fetch(f"https://bank.test/pay/{sum}").body
+}
+
+# a function value fetches, and another one with as many parameters changes the column
+fn online(x: int) -> int {
+    return int(fetch(f"https://bank.test/rate/{x}").body)
+}
+
+fn total_of(c: Cart, rate: fn(int) -> int) -> int {
+    return c.items[0].total(rate)
+}
+
+route POST "/rate/{id}" (id: int) -> int {
+    return total_of(Cart.get(id)!, online)
+}
+
+route POST "/other/{id}" (id: int) {
+    let c = Cart.get(id)!
+    let drop = (k: int) => {
+        c.items.pop(k)
+        return 0
+    }
+    drop(0)
+}
+
+# the same, the row never changes, but a lambda with one parameter changes the column somewhere: a fetch after it
+route POST "/after/{id}" (id: int) -> str {
+    let c = Cart.get(id)!
+    let sum = c.items[0].total(p => p * 2)
+    return fetch(f"https://bank.test/pay/{sum}").body
+}
+
+test "fetch after arguments that might change the row" {
+    fake_fetch("https://bank.test/pay/10", Response("thanks"))
+    let c = Cart.add(items=[Item(5)])
+    let r = call("POST", f"/pay/{c.id}")
+    assert r.status == 200, r.body
+}
+
+test "fetch in a method that only reads" {
+    fake_fetch("https://bank.test/rate/5", Response("7"))
+    let c = Cart.add(items=[Item(5)])
+    let r = call("POST", f"/rate/{c.id}")
+    assert r.status == 200, r.body
+}
+
+test "fetch after a method that gets a function" {
+    fake_fetch("https://bank.test/pay/10", Response("thanks"))
+    let c = Cart.add(items=[Item(5)])
+    let r = call("POST", f"/after/{c.id}")
+    assert r.status == 200, r.body
+}
+
+struct Cell {
+    n: int = 1
+    t: [int] = [1, 2]
+
+    fn see(self, k: int) -> int {
+        return self.n * 100 + k
+    }
+
+    fn with(self, f: fn(int) -> int) -> int {
+        return self.n + f(1) + len(self.t)
+    }
+}
+
+table Cells { a: Cell, u: int unique = 0 }
+
+fn cut(b: Cells, stop: bool) -> int {
+    b.a.t.pop()
+    if stop { fail(400, "stop") }
+    return 1
+}
+
+fn nap(k: int) -> int {
+    sleep(0.01)
+    return k
+}
+
+fn go_with(b: Cells, f: fn(int) -> int) -> int {
+    return b.a.with(f)
+}
+
+route POST "/undo" () -> int {
+    return Cells.all()[0].a.see(cut(Cells.all()[0], true))
+}
+
+route POST "/ok" () -> int {
+    return Cells.all()[0].a.see(cut(Cells.all()[0], false))
+}
+
+route POST "/drop" () -> int {
+    let b = Cells.all()[0]
+    let f = (k: int) => {
+        b.a.t = []
+        return 0
+    }
+    return go_with(b, f)
+}
+
+route GET "/nap" () -> Events {
+    let b = Cells.all()[0]
+    send(go_with(b, nap))
+    sleep(0.01)
+    send(go_with(b, nap))
+}
+
+test "undo" {
+    let b = Cells.add(a=Cell())
+    assert call("POST", "/undo").status == 400
+    assert b.a.t == [1, 2]
+    assert call("POST", "/ok").body == "101"
+    assert b.a.t == [1]
+    assert call("POST", "/drop").body == "1", call("POST", "/drop").body
+}
+
+test "nap" {
+    let b = Cells.add(a=Cell())
+    let r = call("GET", "/nap")
+    assert r.status == 200 and "4" in r.body, r.body
+}
+
+test "plain sleep" {
+    let b = Cells.add(a=Cell())
+    assert go_with(b, nap) == 4
+}
+
+# a built-in function as a value: the call changes the row in the middle of the loop
+table Box { xs: [int] = [1, 2, 3] }
+
+route POST "/cut" () {
+    Box.all()[0].xs.pop()
+}
+
+let ask: fn(str, str) -> Response = call
+
+test "call as a value in a loop over a list of a row" {
+    let b = Box.add()
+    let out: [int] = []
+    for x in b.xs {
+        ask("POST", "/cut")
+        out.append(x)
+    }
+    assert out == [1, 2, 3]
+    assert b.xs == []
+}
+
+# a wait that comes after a failure, while the parts of two rows are held
+struct Crate {
+    n: int(0..10) = 1
+    xs: [int] = [1]
+
+    fn spoil(self) {
+        self.n = -5
+        fail("stop")
+    }
+
+    fn look(self, f: fn() -> int) -> str {
+        let a = str(self.xs)
+        f()
+        return f"{a} {self.xs}"
+    }
+}
+
+table Shelf { box: Crate, log: [str] = [] }
+
+route GET "/two-holds" () -> Events {
+    let r1 = Shelf.add(box=Crate())
+    let r2 = Shelf.add(box=Crate())
+    let s = r1.box.look(() => {
+        r1.box.xs.append(2)
+        r2.box.look(() => {
+            try {
+                r2.box.spoil()
+            } catch e {
+                r1.log.append(f"1 {e}")
+            }
+            try {
+                sleep(0.0)
+            } catch e {
+                r1.log.append(f"2 {e}")
+            }
+            return 0
+        })
+        r1.box.xs.append(3)
+        r1.box.xs.append(4)
+        return 0
+    })
+    send(f"{s} then {r1.box.xs} {r2.box.n}")
+}
+
+route GET "/one-changes" () -> Events {
+    let r1 = Shelf.add(box=Crate())
+    let r2 = Shelf.add(box=Crate())
+    let s = r1.box.look(() => {
+        r2.box.look(() => {
+            try {
+                r2.box.spoil()
+            } catch e {
+                r1.log.append(f"1 {e}")
+            }
+            try {
+                sleep(0.0)
+            } catch e {
+                r1.log.append(f"2 {e}")
+            }
+            return 0
+        })
+        r1.box.xs.append(3)
+        r1.box.xs.append(4)
+        return 0
+    })
+    send(f"{s} then {r1.box.xs} {r2.box.n}")
+}
+
+test "a wait after a failure in two holds" {
+    assert "[1] [1, 2] then [1, 2, 3, 4] 1" in call("GET", "/two-holds").body
+    assert "[1] [1] then [1, 3, 4] 1" in call("GET", "/one-changes").body
+    assert [s.log for s in Shelf.all()] == [["1 stop"], [], ["1 stop"], []]
+}
+
+# A method that changes its part cannot wait in the middle, also if its arguments have changed the row. One that reads it can, and
+# after a fetch it sees in a test what it sees in a service: the part as it was.
+struct Sum {
+    n: int = 0
+    t: [int] = [1]
+
+    fn put(self, k: int) {
+        self.n += k
+        sleep(0.01)
+        self.n += k
+    }
+
+    fn see(self, f: fn() -> int) -> str {
+        f()
+        return str(self.t)
+    }
+}
+
+table Account { sum: Sum = Sum() }
+
+fn more(a: Account) -> int {
+    a.sum.n += 100
+    return 1
+}
+
+route GET "/middle/{id}" (id: int) -> Events {
+    let a = Account.get(id)!
+    a.sum.put(more(a))
+    send(str(a.sum.n))
+}
+
+route GET "/after/{id}" (id: int) -> str {
+    let a = Account.get(id)!
+    return a.sum.see(() => {
+        fetch("https://bank.test/x")
+        a.sum.t.append(2)
+        return 0
+    })
+}
+
+test "a wait in the middle of a change" {
+    let a = Account.add()
+    assert call("GET", f"/middle/{a.id}").status == 500
+    assert a.sum.n == 0
+}
+
+test "a method that reads, after a fetch" {
+    fake_fetch("https://bank.test/x", Response("ok"))
+    let a = Account.add()
+    assert call("GET", f"/after/{a.id}").body == "[1]"
+    assert a.sum.t == [1, 2]
+}
+
+# `+=` and the like where the new value waits: the row has other blocks after the wait, and the change goes into those
+table Waiting {
+    p: Sum = Sum()
+    ps: [Sum] = [Sum()]
+    g: [[int]] = [[1]]
+    m: {str: [int]} = {"a": [1]}
+    ss: {str: {int}} = {"a": {1}}
+    xs: [int] = [1]
+    o: [int]? = [1]
+}
+
+fn later(k: int) -> int {
+    sleep(0.01)
+    return k
+}
+
+route GET "/later" () -> Events {
+    let w = Waiting.add()
+    w.xs += [later(2)]
+    w.p.t += [later(2)]
+    w.ps[-1].t += [later(2)]
+    w.g[0] += [later(2)]
+    w.m["a"] += [later(2)]
+    w.ss["a"] |= {later(2)}
+    if w.o != none { w.o += [later(2)] }
+    send(f"{w.xs} {w.p.t} {w.ps[0].t} {w.g} {w.m} {w.ss} {w.o}")
+    w.p.t *= later(2)
+    w.ss["a"] -= {later(2)}
+    w.ss["a"] ^= {later(5)}
+    w.p.t.append(later(3))
+    send(f"{w.p.t} {w.ss}")
+}
+
+test "an operator whose new value waits" {
+    let got = call("GET", "/later").body.split("\n\n")
+    assert got[0] == "data: [1, 2] [1, 2] [1, 2] [[1, 2]] {'a': [1, 2]} {'a': {1, 2}} [1, 2]"
+    assert got[1] == "data: [1, 2, 1, 2, 3] {'a': {1, 5}}"
+}
+
+fn main() {}

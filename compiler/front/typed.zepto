@@ -398,7 +398,7 @@ struct Typer {
                     return found
                 }
                 let given = (x: Expr?, d: str) => if x != none { at(x!) } else { d }
-                let info = self.c.calls.get(call_key(p, len(args)))
+                let info = self.c.calls.get(call_key(p, callee, len(args)))
                 if argv_form(form) {
                     if info == none { return [] }
                     let argv = if info.recv != none { [info.recv!] + info.argv } else { info.argv }
@@ -567,7 +567,7 @@ struct Typer {
             if s.decl != none { return "fn" }
             return self.syms.get(s.id, "local")
         }
-        if name == "pi" or name == "inf" { return "const" }
+        if (name == "pi" or name == "inf") and self.c.is_lang(p, name) { return "const" }
         let t = self.c.types.get(name)
         if t != none and prune(t).k == KStruct and prune(t).sdecl!.table and self.table_used(p) { return "table" }
         if self.is_variant(name) { return "variant" }
@@ -614,7 +614,7 @@ struct Typer {
                     }
                     return "(" + ",".join(ts) + ")"
                 }
-                let info = self.c.calls.get(call_key(p, len(args)))
+                let info = self.c.calls.get(call_key(p, callee, len(args)))
                 if info != none and info.method != none {
                     let m = info.method!
                     let owner = tstr(m.owner)

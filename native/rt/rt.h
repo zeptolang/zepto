@@ -67,12 +67,16 @@ typedef struct Big {
 // block keeps it. ATOMIC blocks hold no pointers and are not read.
 enum { SCAN = 0, ATOMIC = 1 };
 EVERYWHERE void *rt_alloc(u64 size, int kind);
+u64 rt_gives(u64 size); // the bytes that rt_alloc takes for a block of this size: whoever can use them all asks for so many
 void rt_free_block(void *p, u64 size);
 // rt_free gives back a block of rt_alloc(size) that nothing else can still use: at once, without a collection. Finding its page
 // costs more than a small block is worth.
 static inline void rt_free(void *p, u64 size) {
     if (size >= 128) rt_free_block(p, size);
 }
+void *rt_begins(void *p); // gc.c, and the next two
+bool rt_extend(void *p, u64 size, u64 want);
+void rt_carry(void *to, void *p, u64 n, u64 size);
 // SCRATCH(name, bytes) is a block without pointers for the time until the function that takes it returns: name.p.
 typedef struct Scratch {
     void *p;

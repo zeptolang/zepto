@@ -7,7 +7,8 @@
 # 1. Is every list that a constructor copies into the struct (list_put) OWNED there? Afterwards two headers would lead to
 #    the same elements, and the one that grows gives them back to the heap: nobody may ever use the old one again.
 # 2. Does a list of the field stay QUIET, so that nobody keeps it who does not hold the struct? Its address keeps the
-#    whole struct alive, with all it leads to. (Not asked if the struct holds nothing else but numbers.)
+#    whole struct alive, with all it leads to. (Not asked if the struct holds nothing else but numbers.) Nor may a function
+#    go on with a map or a set alone while others work, when it got the struct from a call and has let go of it: own_outlives.
 #
 # The registers of a function that are joined by `mov` are a class; what is said is said of classes, by one of them.
 #   a TAKE    an instruction after which somebody else may hold the list of a register: it is stored, returned, or given
@@ -21,21 +22,25 @@
 # All of them are taken for true until something speaks against them; then everything that relied on them is asked again.
 # What is left holds: a list in an OWNED class is new when it comes, and stays so with every step of the program.
 
-# How the runtime treats a list that it is given. First the result: N always a new list, - anything else. Then one sign
+# How the runtime treats a list, a map or a set that it is given. First the result: N always a new one, - anything else. Then one sign
 # per argument: . read or changed, but not kept and not the result, k taken. (Tested: native/release_test/ownrules.py.)
 let own_rules_text = """
 list_new N... | list_for N.... | list_copy N. | listConcat N.. | listRepeat N.. | listSlice N...... | rangeList N... | enumerate N.. | reversed N. | sorted N.k. | zip2 N.. | zip3 N...
-map_keys Nk | map_values Nk. | mapItems Nk | strChars Nk | str_split Nk | str_split_ Nkk | str_split__ Nkk. | str_splitlines Nk | str_bytes Nk | read_lines_ N
-list_put -.k | list_new_at -.... | list_more -... | list_cut -.. | list_push -.k | list_pop -. | list_popFront -. | list_popAt -.. | list_insert -..k | list_extend -.. | list_clear -. | list_reverse -.
+map_keys N. | map_values N.. | mapItems N. | strChars Nk | str_split Nk | str_split_ Nkk | str_split__ Nkk. | str_splitlines Nk | str_bytes Nk | read_lines_ N
+rt_alloc N.. | copyWords N... | list_put -.k | list_new_at -.... | list_more -... | list_cut -.. | list_push -.k | list_pop -. | list_popFront -. | list_popAt -.. | list_insert -..k | list_extend -.. | list_clear -. | list_reverse -.
 listRemove -.kk | listHas -.kk | listFind -.kk | listIndex -.kk | listCount -.kk | sortList -.k. | sortByKeys -..k. | bestByKeys -..k | best -..k | bestOr -..kk
-heappush -.kk | heappop -.k | heapify -.k | sumInt -. | sumFloat -. | sumFloatFrom -.. | sumBig -. | anyOf -. | allOf -. | setFrom -.k. | str_join -k. | joinHtml -. | bytes_ -.
+heappush -.kk | heappop -.k | heapify -.k | sumInt -. | sumFloat -. | sumFloatFrom -.. | sumBig -. | anyOf -. | allOf -. | setFrom N.k. | str_join -k. | joinHtml -. | bytes_ -.
 rt_show -k. | rt_eq -k.. | rt_cmp -k.. | json_write -k..
+map_empty Nk. | map_empty_in -.k. | map_put -.k | map_room -.. | map_copy N. | set_copy N. | set_union N.. | set_intersection N.. | set_difference N.. | set_symmetric N..
+map_find -.k | map_at -.k | map_has -.k | map_set -.kk | map_getOr -.kk | map_setdefault -.kk | map_pop -.k | map_popOr -.kk | map_clear -. | map_update -.. | eqMap -..k
+map_next -... | map_key -.. | map_val -.. | set_add -.k | set_remove -.k | set_discard -.k | set_update -.. | set_pop -. | set_issubset -.. | set_issuperset -.. | eqSet -..
 """
 
 let OWN_QUIET = 0
 let OWN_OWNED = 1
 let OWN_MOVED = 2
 let OWN_FRESH = 3
+let OWN_BLOCK = 4  # added to OWNED, MOVED and FRESH where the question is about a struct or a pair instead of a list (flat.zepto)
 
 let OWN_DEF = 0  # where a register stands in an instruction: dst, a, b, c, or argument n - OWN_ARG
 let OWN_A = 1
@@ -43,7 +48,10 @@ let OWN_B = 2
 let OWN_C = 3
 let OWN_ARG = 4
 let OWN_DATA = 16  # rt.h: struct List, the address of the elements
-let OWN_WORK = 1000000  # blocks that own_unread looks at in a program; behind that the answer is 2, which is always right
+let OWN_APART = 1  # `cond` of a call, which says nothing else there: own_apart
+let OWN_WORK = 1000000  # places and blocks that own_unread looks at in a program, and flat_later, each; behind that the answer is the careful one
+let OWN_LOOKED = 2000000  # instructions that own_outlives looks at in a program; behind that the answer is false
+let own_grows = {"rt_alloc", "list_push", "list_insert", "list_extend", "map_set", "map_setdefault", "map_update", "set_add", "set_update", "heappush"}  # one by one these may need much memory, too
 
 struct OwnFact {
     kind: int
@@ -67,6 +75,7 @@ struct OwnFn {
     slot: [int] = []
     next: [int] = []  # the place before this one
     enters: [int] = []  # calls that can come back a second time, with an error
+    writes: {int: [int]} = {}  # for flat.zepto, see flat_writes: the instructions that write a register
 }
 
 struct Owning {
@@ -79,9 +88,13 @@ struct Owning {
     todo: [int] = []
     later: [int] = []  # facts to look at once more: each one once, after all of `todo`, however many of those it relied on do not hold
     calls: {int: [(int, int)]} = {}  # who calls a function: function, instruction
-    valued: {str} = set()  # functions that are called in another way than by their name
+    valued: {str} = set()  # functions that are called in another way than by their name (but main, and what gives the global variables their values)
+    quiet: {str} = set()  # for flat.zepto: functions of the runtime that run no code of the program
+    wild: {int} = set()  # and the functions that call a function value, or one of the runtime that is not among these
     counted: bool = false
     work: int = 0
+    looked: int = 0
+    let_go: {(int, int): [(int, int)]} = {}  # own_let_go
 }
 
 fn own_root(s: OwnFn, r: int) -> int {
@@ -168,7 +181,7 @@ fn own_block(s: OwnFn, n: int) -> int {
 
 # own_number is the number of a fact; a new one is taken for true.
 fn own_number(o: Owning, kind: int, k: int, x: int) -> int {
-    let key = ((k << 24) | x) << 2 | kind
+    let key = ((k << 24) | x) << 3 | kind
     let n = o.index.get(key) ?? len(o.facts)
     if n == len(o.facts) {
         o.index[key] = n
@@ -199,7 +212,7 @@ fn own_solve(o: Owning) {
         let n = o.todo.pop()
         let f = o.facts[n]
         f.waits = false
-        let yes = match f.kind {
+        let yes = match f.kind & 3 {
             0 => own_quiet(o, f, n)
             1 => own_owned(o, f, n)
             2 => own_moved(o, f, n)
@@ -248,8 +261,9 @@ fn own_quiet(o: Owning, f: OwnFact, by: int) -> bool {
 
 fn own_owned(o: Owning, f: OwnFact, by: int) -> bool {
     let s = own_fn(o, f.fn_)
+    let block = f.kind & OWN_BLOCK
     for j, r in enumerate(s.f.params) {
-        if own_root(s, r) == f.x and not own_ask(o, OWN_MOVED, f.fn_, j, by) { return false }
+        if own_root(s, r) == f.x and not own_ask(o, OWN_MOVED | block, f.fn_, j, by) { return false }
     }
     let takes: [int] = []
     let classes = [f.x]  # and those with addresses of the elements
@@ -264,6 +278,7 @@ fn own_owned(o: Owning, f: OwnFact, by: int) -> bool {
                 if slot == OWN_DEF or i.op == "mov" or (i.op == "load" or i.op == "store") and slot == OWN_A {
                 } elif i.op == "add" or i.op == "addv" {
                     inner = i.dst
+                } elif i.op == "br" {
                 } else {
                     return false
                 }
@@ -271,7 +286,7 @@ fn own_owned(o: Owning, f: OwnFact, by: int) -> bool {
                 if i.op == "call" {
                     let k = o.known.get(i.sym)
                     if k != none {
-                        if not own_ask(o, OWN_FRESH, k, 0, by) { return false }
+                        if not own_ask(o, OWN_FRESH | block, k, 0, by) { return false }
                     } elif not (o.rules.get(i.sym) ?? "-").startswith("N") {
                         return false
                     }
@@ -279,7 +294,9 @@ fn own_owned(o: Owning, f: OwnFact, by: int) -> bool {
                     return false
                 }
             } elif i.op == "load" and slot == OWN_A and (i.imm == OWN_DATA or i.b != -1) {
-                inner = i.dst
+                if block == 0 { inner = i.dst }
+            } elif i.op == "call" and i.sym == "map_find" and slot == OWN_ARG {
+                if block == 0 { inner = i.dst }
             } elif own_takes(o, i, slot, by) {
                 takes.append(s.at[p])
             }
@@ -290,7 +307,7 @@ fn own_owned(o: Owning, f: OwnFact, by: int) -> bool {
     }
     if len(takes) == 0 { return true }
     let i = s.ins[takes[0]]
-    let given = if len(takes) == 1 and i.op == "call" and i.sym == "list_put" { i.args[1] } else { -1 }
+    let given = if len(takes) == 1 and i.op == "call" and (i.sym == "list_put" or i.sym == "map_put") { i.args[1] } else { -1 }
     let left = own_unread(o, s, classes, takes, given)
     f.again = left == 1
     return left < 2
@@ -412,7 +429,7 @@ fn own_moved(o: Owning, f: OwnFact, by: int) -> bool {
     own_calls(o)
     if o.m.funcs[f.fn_].name in o.valued { return false }
     for c in o.calls.get(f.fn_) ?? [] {
-        if not own_class(o, OWN_OWNED, c.0, own_fn(o, c.0).ins[c.1].args[f.x], by) { return false }
+        if not own_class(o, OWN_OWNED | f.kind & OWN_BLOCK, c.0, own_fn(o, c.0).ins[c.1].args[f.x], by) { return false }
     }
     return true
 }
@@ -420,7 +437,6 @@ fn own_moved(o: Owning, f: OwnFact, by: int) -> bool {
 fn own_calls(o: Owning) {
     if o.counted { return }
     o.counted = true
-    o.valued = set([o.m.main_fn, o.m.init_fn])
     for r in o.m.data_rel { o.valued.add(r.sym) }
     for k, f in enumerate(o.m.funcs) {
         let n = 0
@@ -430,7 +446,13 @@ fn own_calls(o: Owning) {
                     o.valued.add(i.sym)
                 } elif i.op == "call" {
                     let to = o.known.get(i.sym)
-                    if to != none { o.calls.setdefault(to, []).append((k, n)) }
+                    if to != none {
+                        o.calls.setdefault(to, []).append((k, n))
+                    } elif len(o.quiet) > 0 and i.sym not in o.quiet {
+                        o.wild.add(k)
+                    }
+                } elif i.op == "callr" {
+                    o.wild.add(k)
                 }
                 n += 1
             }
@@ -440,23 +462,123 @@ fn own_calls(o: Owning) {
 
 fn own_fresh(o: Owning, f: OwnFact, by: int) -> bool {
     for i in own_fn(o, f.fn_).ins {
-        if i.op == "ret" and i.a != -1 and not own_class(o, OWN_OWNED, f.fn_, i.a, by) { return false }
+        if i.op == "ret" and i.a != -1 and not own_class(o, OWN_OWNED | f.kind & OWN_BLOCK, f.fn_, i.a, by) { return false }
     }
     return true
 }
 
-# settle decides which fields lie inside, and gives the instructions that lower noted their final form.
-fn settle(g: NG) {
-    let e = g.embedded
-    if len(e.at) == 0 { return }
-    let o = Owning(g.m)
+# own_let_go finds the functions that call function k and give it as argument j a struct that comes from a call, and do not need it
+# any more: the function, and the class of the struct there.
+fn own_let_go(o: Owning, k: int, j: int) -> [(int, int)] {
+    let known = o.let_go.get((k, j))
+    if known != none { return known }
+    own_calls(o)
+    let found: [(int, int)] = []
+    let work = o.work  # what is looked at here does not count for the others
+    for c in o.calls.get(k) ?? [] {
+        let s = own_fn(o, c.0)
+        let x = own_root(s, s.ins[c.1].args[j])
+        if own_made(o, s, x) and own_unread(o, s, [x], [c.1], -1) == 0 { found.append((c.0, x)) }
+    }
+    o.looked += (o.work - work) * 8
+    o.work = work
+    o.let_go[(k, j)] = found
+    return found
+}
+
+# own_apart marks the calls that a class comes from: LLVM must not write these functions into the caller, whose frame would
+# keep addresses of the struct.
+fn own_apart(s: OwnFn, x: int) {
+    let p = s.head[x]
+    while p >= 0 {
+        if s.slot[p] == OWN_DEF and s.ins[s.at[p]].op == "call" { s.ins[s.at[p]].cond = OWN_APART }
+        p = s.next[p]
+    }
+}
+
+# own_made says whether what a class holds comes from calls alone.
+fn own_made(o: Owning, s: OwnFn, x: int) -> bool {
+    if any([own_root(s, r) == x for r in s.f.params]) { return false }
+    let p = s.head[x]
+    while p >= 0 {
+        o.looked += 1
+        if s.slot[p] == OWN_DEF and s.ins[s.at[p]].op not in ["mov", "call"] { return false }
+        p = s.next[p]
+    }
+    return true
+}
+
+# own_outlives says whether a function still needs the field whose address `i` takes at a call that may need much memory, when
+# nothing in it leads to the struct any more: `for k, v in load().index.items() { work(k) }`. This is asked only of a struct
+# that comes from a call, here or in a function that calls this one: one that was found in a list or a field is held there. (And
+# only of maps and sets: their fields never kept a struct in memory before they lay inside; those of lists did.)
+fn own_outlives(o: Owning, s: OwnFn, i: Ins) -> bool {
+    if o.looked > OWN_LOOKED { return false }
+    let field = own_root(s, i.dst)
+    let whole = own_root(s, i.a)
+    let makers = [(o.known[s.f.name], whole)]  # where the struct comes from a call
+    if not own_made(o, s, whole) {
+        makers = [m for j, r in enumerate(s.f.params) if own_root(s, r) == whole for m in own_let_go(o, o.known[s.f.name], j)]
+        if len(makers) == 0 { return false }
+    }
+    let reads: {int: int} = {}  # of an instruction: 1 the field, 2 the struct
+    let writes: {int: int} = {}
+    for k, c in enumerate([field, whole]) {
+        let p = s.head[c]
+        while p >= 0 {
+            let n = s.at[p]
+            o.looked += 1
+            if s.slot[p] != OWN_DEF {
+                reads[n] = (reads.get(n) ?? 0) | 1 << k
+            } elif s.ins[n].op != "mov" {
+                writes[n] = (writes.get(n) ?? 0) | 1 << k
+            }
+            p = s.next[p]
+        }
+    }
+    let live = [0] * len(s.ends)  # at the start of a block
+    let again = true
+    while again {
+        again = false
+        o.looked += len(s.ins)
+        if o.looked > OWN_LOOKED { return false }
+        for k in range(len(s.ends) - 1, -1, -1) {
+            let x = own_out(s, live, 0, k)
+            for n in range(s.ends[k] - 1, (if k == 0 { 0 } else { s.ends[k - 1] }) - 1, -1) {
+                let j = s.ins[n]
+                x = x & ~(writes.get(n) ?? 0) | (reads.get(n) ?? 0)
+                if x == 1 and (j.op == "callr" or j.op == "call" and (j.sym in o.known or j.sym in own_grows or (o.rules.get(j.sym) ?? "").startswith("N"))) {
+                    for m in makers { own_apart(own_fn(o, m.0), m.1) }
+                    return true
+                }
+            }
+            if x != live[k] {
+                live[k] = x
+                again = true
+            }
+        }
+    }
+    return false
+}
+
+# own_start is an Owning that knows nothing yet about the functions of m.
+fn own_start(m: Module) -> Owning {
+    let o = Owning(m)
     for l in own_rules_text.split("\n") {
         for r in l.split(" | ") {
             let p = r.split(" ")
             if len(p) == 2 { o.rules[p[0]] = p[1] }
         }
     }
-    for k, f in enumerate(g.m.funcs) { o.known[f.name] = k }
+    for k, f in enumerate(m.funcs) { o.known[f.name] = k }
+    return o
+}
+
+# settle decides which fields lie inside, and gives the instructions that lower noted their final form.
+fn settle(g: NG) {
+    let e = g.embedded
+    if len(e.at) == 0 { return }
+    let o = own_start(g.m)
     let heavy = {field_key(s, i) for s in g.c.prog.structs for i in range(len(s.fields)) if any([j != i and not scalar(f.t!) for j, f in enumerate(s.fields)])}
     let asked: [(str, int)] = []  # a field and the number of a fact
     let puts: [(ListPut, int)] = []
@@ -468,16 +590,61 @@ fn settle(g: NG) {
             puts.append((p, n))
         }
     }
+    let maps = {field_key(s, i) for s in g.c.prog.structs for i, f in enumerate(s.fields) if prune(f.t!).k in [KMap, KSet]}
+    let outlived: {str} = set()
     for u in e.uses {
         let k = o.known.get(u.f.name)
-        if k != none and u.key in heavy { asked.append((u.key, own_number(o, OWN_QUIET, k, own_root(own_fn(o, k), u.i.dst)))) }
+        if k != none and u.key in heavy {
+            asked.append((u.key, own_number(o, OWN_QUIET, k, own_root(own_fn(o, k), u.i.dst))))
+            if u.key in maps and own_outlives(o, own_fn(o, k), u.i) { outlived.add(u.key) }
+        }
     }
     own_solve(o)
     for x in puts {
         let p = x.0
         p.again = o.facts[x.1].again
+        if o.facts[x.1].holds { own_direct(own_fn(o, o.known[p.f.name]), p.call) }
     }
-    place_fields(g, {x.0 for x in asked if not o.facts[x.1].holds})
+    place_fields(g, {x.0 for x in asked if not o.facts[x.1].holds} | outlived)
+}
+
+# own_constant says whether a register is always the same number or address.
+fn own_constant(s: OwnFn, r: int) -> bool {
+    let n = 0
+    let p = s.head[own_root(s, r)]
+    while p >= 0 {
+        if s.slot[p] == OWN_DEF {
+            if s.ins[s.at[p]].op not in ["const", "addr"] { return false }
+            n += 1
+        }
+        p = s.next[p]
+    }
+    return n == 1
+}
+
+# own_direct: a list or map that was made empty for this constructor, and that nobody has looked at since, is made in its place.
+# (A parameter has no instruction that makes it: `if fresh { m = {} }` before the constructor does not mean that m is always new.)
+fn own_direct(s: OwnFn, put: Ins) {
+    let x = own_root(s, put.args[1])
+    if any([own_root(s, r) == x for r in s.f.params]) { return }
+    let p = s.head[x]
+    let made: Ins? = none
+    while p >= 0 {
+        let i = s.ins[s.at[p]]
+        if i.op == "call" and s.slot[p] == OWN_DEF and made == none and (i.sym == "list_new" or i.sym == "map_empty") {
+            made = i
+        } elif i.op != "mov" and i != put {
+            return
+        }
+        p = s.next[p]
+    }
+    if made == none or not all([own_constant(s, r) for r in made!.args]) { return }
+    put.sym = if made!.sym == "list_new" { "list_new_at" } else { "map_empty_in" }
+    put.args = [put.args[0]] + made!.args
+    made!.op = "const"
+    made!.sym = ""
+    made!.args = []
+    made!.imm = 0
 }
 
 # place_fields gives the lists their places in the structs, but not those of the fields in `plain`.
@@ -512,7 +679,7 @@ fn place_fields(g: NG, plain: {str}) {
     let changed: {str: [ListPut]} = {}  # by block, in the order of the instructions
     for p in e.puts {
         let at = e.at.get(p.key)
-        let made = len(p.call.args) == 4  # list_new_at(at, length, size, kind), or list_put(at, from)
+        let made = len(p.call.args) > 2  # list_new_at(at, length, size, kind), map_empty_in(at, keys, bits), or list_put or map_put(at, from)
         if at != none {
             p.at.imm = at
             if made or not p.again { continue }
@@ -520,7 +687,7 @@ fn place_fields(g: NG, plain: {str}) {
             p.again = false
             p.at.op = ""
             if made {  # a list of its own
-                p.call.sym = "list_new"
+                p.call.sym = if p.call.sym == "list_new_at" { "list_new" } else { "map_empty" }
                 p.call.dst = p.at.dst
                 p.call.args = p.call.args[1:]
             } else {  # the field gets the list itself

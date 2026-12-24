@@ -76,7 +76,7 @@ fn infer(c: Checker, e: Expr, want: Type?) -> Type {
         Compare(p, xs, ops) => compare(c, p, xs, ops)
         Coalesce(p, x, d) => coalesce(c, p, x, d, want)
         Unwrap(p, x) => {
-            let t = c.raw(x, none)
+            let t = c.raw_place(x, none)
             c.borrow(x)
             if t.k == KOpt {
                 t.elem()
@@ -93,6 +93,7 @@ fn infer(c: Checker, e: Expr, want: Type?) -> Type {
                 if bound != none { c.check_to(bound, ty_int, "a slice bound") }
             }
             if t.k == KList or t.k == KStr or t.k == KErr {
+                c.borrow(x)
                 t
             } else {
                 c.err(p, "", f"cannot take a slice of {t.str()}")
@@ -123,31 +124,28 @@ fn ident(c: Checker, p: Pos, name: str, want: Type?) -> Type {
     if vs != none {
         let v = pick(c, vs, want, p, name)
         if v == none { return ty_err }
+        c.took_name(p, name, v)
         if len(v.fields) == 0 { return v.edecl!.t! }
         if want == none or want.k != KFn {
             return c.err(p, f"write `{name}(...)`", f"variant `{name}` needs {len(v.fields)} value(s)")
         }
         return lambda_of(c, p, Ident(p, name), len(v.fields), want)
     }
-    if name == "pi" or name == "inf" { return ty_float }
+    let t = c.types.get(name)
+    if name == "pi" or name == "inf" {
+        let at, help = c.not_global(p, name, "number")
+        return if at == "" { ty_float } else { c.err(p, help, f"the global `{name}` cannot be used {at}") }
+    }
+    if t != none and prune(t).k == KStruct and prune(t).sdecl!.table { return list_of(t) }  # a table used as a list
     if is_builtin(name) {
         if want != none and want.k == KFn {
             return lambda_of(c, p, Ident(p, name), len(want.args), want)
         }
-        let help = f"call it, or wrap it: `x => {name}(x)`"
-        let l = c.global_of(name)
-        if l != none and c.cur != none {
-            help = f"above the global `{name}` (line {let_pos(l).line}) the name means the built-in function: move that declaration up, or rename it"
-        } elif l != none and c.early {
-            help = f"in a default value the name means the built-in function, not the global `{name}`: rename the global"
-        }
+        let _, help = c.not_global(p, name, "function")
+        if help == "" { help = f"call it, or wrap it: `x => {name}(x)`" }
         return c.err(p, help, f"the built-in function `{name}` needs arguments here")
     }
-    let t = c.types.get(name)
-    if t != none {
-        if prune(t).k == KStruct and prune(t).sdecl!.table { return list_of(t) }  # a table used as a list
-        return c.err(p, "", f"`{name}` is a type, not a value")
-    }
+    if t != none { return c.err(p, "", f"`{name}` is a type, not a value") }
     let help = c.hint(name)
     if help != "" {} elif foreign.get(name, "") != "" {
         help = foreign[name]
@@ -197,11 +195,12 @@ fn similar(c: Checker, name: str) -> str {
     return best
 }
 
-# lambda_of checks a function name used as a value, as (a, b) => name(a, b).
+# lambda_of checks a function name used as a value, as (a, b) => name(a, b). The parameters have a space in their names:
+# the function may be called `arg0`.
 fn lambda_of(c: Checker, p: Pos, callee: Expr, n: int, want: Type) -> Type {
-    c.fn_values.add(expr_key(callee))
-    let params = [Param(f"arg{i}", p) for i in range(n)]
-    let call_x = Call(p, callee, [Ident(p, f"arg{i}") for i in range(n)], [])
+    c.fn_values[expr_key(callee)] = want
+    let params = [Param(f" arg{i}", p) for i in range(n)]
+    let call_x = Call(p, callee, [Ident(p, f" arg{i}") for i in range(n)], [])
     let key = pos_key(p)
     let ikey = "i" + key
     let named = c.ident_syms.get(key)  # what the name means: the arguments of the lambda stand at its place
@@ -235,7 +234,8 @@ fn pick(c: Checker, vs: [Variant], want: Type?, p: Pos, name: str) -> Variant? {
             if w.k == KEnum and w.edecl == v.edecl { return v }
         }
     }
-    c.err(p, f"write `{vs[0].edecl!.name}.{name}`", f"several enums have a variant `{name}`")
+    let more = if c.hidden_name(name) { f"; `{name}` alone is not the one of the language here" } else { "" }
+    c.err(p, f"write `{vs[0].edecl!.name}.{name}`" + more, f"several enums have a variant `{name}`")
     return none
 }
 
@@ -256,9 +256,10 @@ fn unary(c: Checker, p: Pos, op: str, x: Expr) -> Type {
 # binary checks l op r; left is the type of l when it is known already (x op= y).
 fn binary(c: Checker, p: Pos, op: str, l: Expr, r: Expr, want: Type?, left: Type?) -> Type {
     let hint: Type? = none
-    if want != none and (want.k == KList or want.k == KSet) { hint = want }
+    let puts = op in ["+", "|", "^"]  # `-` and `&` put nothing of the right side into the result, and not all of the left one
+    if want != none and (want.k == KList or want.k == KSet) { hint = if puts { want } else { bare(want) } }
     let a = if left != none { left } else { c.check(l, hint) }
-    if a.k == KList and op == "+" or a.k == KSet { hint = a }
+    if a.k == KList and op == "+" or a.k == KSet { hint = if puts { as_declared(a, want) } else { bare(a) } }
     let b = c.check(r, hint)
     if a.k == KErr or b.k == KErr {
         if a.k == KErr and b.k != KErr and b.k != KInt { return b }
@@ -400,6 +401,9 @@ fn compare(c: Checker, p: Pos, xs: [Expr], ops: [str]) -> Type {
                 c.err(p, "", f"`in` does not work on {b.str()}")
                 continue
             }
+            if holds_partial(el, set()) {
+                c.err(p, "", f"values of type {el.str()} cannot be compared")
+            }
             if len(xs) == 2 {
                 c.conv(xs[i], a, el, "the left side of `in`")
             } elif not unify(a, el) {  # the comparison before it uses the same value as it is
@@ -440,7 +444,7 @@ fn compare(c: Checker, p: Pos, xs: [Expr], ops: [str]) -> Type {
 }
 
 fn coalesce(c: Checker, p: Pos, x: Expr, d: Expr, want: Type?) -> Type {
-    let t = c.raw(x, none)
+    let t = c.raw_place(x, none)
     if t.k == KErr {
         c.check(d, want)
         return ty_err
@@ -453,7 +457,7 @@ fn coalesce(c: Checker, p: Pos, x: Expr, d: Expr, want: Type?) -> Type {
     if t.k != KOpt {
         return c.err(p, "remove `?? ...`", f"the left side of `??` is {t.str()}, which is never none")
     }
-    let dt = c.check(d, t.args[0])
+    let dt = c.check(d, as_declared(bare(t.args[0]), want))
     if dt.k == KOpt {
         c.conv(d, dt, t, "the default")
         return t
@@ -465,7 +469,7 @@ fn coalesce(c: Checker, p: Pos, x: Expr, d: Expr, want: Type?) -> Type {
 fn index(c: Checker, p: Pos, x: Expr, i: Expr) -> Type {
     let changed = c.target_key != "" and c.target_key == expr_key(Index(p, x, i))
     c.target_key = ""  # an assignment in x sets it for itself
-    let t = c.check(x, none)
+    let t = c.check_place(x, none)
     if changed and (t.k == KStr or t.k == KTuple) {
         return c.err(p, "build a new one, or use a list", f"{t.str()} values cannot be changed")
     }
@@ -476,7 +480,7 @@ fn index(c: Checker, p: Pos, x: Expr, i: Expr) -> Type {
             ty_err
         }
         KMap => {
-            c.check_to(i, t.args[0], "the key")
+            c.check_to(i, if changed { t.args[0] } else { bare(t.args[0]) }, "the key")
             t.args[1]
         }
         KList | KStr => {
@@ -515,7 +519,7 @@ fn index(c: Checker, p: Pos, x: Expr, i: Expr) -> Type {
 fn type_name(c: Checker, e: Expr) -> Type? {
     match e {
         Ident(_, name) => {
-            if c.lookup(name) != none { return none }
+            if c.lookup(name) != none or c.in_prelude and is_builtin(name) { return none }
             let a = c.aliases.get(name)
             if a != none { return c.typ(a.te) }
             return c.types.get(name)
@@ -540,7 +544,7 @@ fn field(c: Checker, p: Pos, x: Expr, name: str, np: Pos, want: Type?) -> Type {
         }
         return c.err(np, "", f"enum `{tn.str()}` has no variant `{name}`")
     }
-    let t = c.check(x, none)
+    let t = c.check_place(x, none)
     c.borrow(x)
     c.last_field_owner = t
     return match t.k {
@@ -579,7 +583,7 @@ fn field(c: Checker, p: Pos, x: Expr, name: str, np: Pos, want: Type?) -> Type {
             ft
         }
         KOpt => c.err(np, f"check `x != none` first, or use `x!.{name}`", f"this value may be none, so it has no field `{name}`")
-        KEnum => c.err(np, "use `match` to get at the values of a variant", f"enum `{t.str()}` has no fields")
+        KEnum => c.err(np, c.with_instead(t.str(), "use `match` to get at the values of a variant"), f"enum `{t.str()}` has no fields")
         KVar => c.err(x.pos(), "give the variable or parameter a type", "the type of this value is not known yet")
         _ => c.err(np, "", f"{t.str()} has no field `{name}`")
     }
@@ -835,6 +839,7 @@ fn match_expr(c: Checker, p: Pos, x: Expr, arms: [Arm], want: Type?, val: bool) 
                 c.err(p, "add an arm for it, or `_ => ...`", f"this match does not handle `{missing[0]}`")
             } else {
                 div = false
+                c.open_matches.add(pos_key(p))
             }
         }
     }
@@ -951,7 +956,7 @@ fn alternatives(c: Checker, qs: [Pattern], check: fn(Pattern)) {
 # bind_name declares a name of a pattern, or finds it if an alternative before this one has declared it.
 fn bind_name(c: Checker, name: str, p: Pos, t: Type) -> Sym {
     let a = c.alts
-    if a == none { return c.define(name, p, t) }
+    if a == none { return c.define(name, p, bare(t)) }
     if not a.first {
         let s = a.names.get(name)
         if s == none {

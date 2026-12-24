@@ -1,0 +1,6 @@
+# A struct named like a built-in function: the parts are lost, print(to_json(7, 2)) says to_json(val=1, next=<an address>).
+struct to_json { val: int, next: int = 5 }
+
+fn main() {
+    print(to_json(7, 2), to_json(7).val)
+}

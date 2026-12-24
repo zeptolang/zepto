@@ -306,8 +306,11 @@ int main(int argc, char **argv) {
             memcpy(want + len, text + u, (size_t)(v - u));
             len += v - u;
         }
-        check(is(strConcatN(parts, np), want, len), "strConcatN");
-        check(is(strCatN(parts, np), want, len) && is(strCatN(parts, np), want, len), "strCatN");
+        // For a large result both empty the array that they were given: every call gets one of its own.
+        Str *own[3][9];
+        for (int j = 0; j < 3; j++) memcpy(own[j], parts, sizeof parts);
+        check(is(strConcatN(own[0], np), want, len), "strConcatN");
+        check(is(strCatN(own[1], np), want, len) && is(strCatN(own[2], np), want, len), "strCatN");
         Str *g = lit(text, 0), *old = g;
         i64 gl = 0, ol = 0;
         for (i64 j = 0; j < 60; j++) {

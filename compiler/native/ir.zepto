@@ -30,7 +30,7 @@ struct Func {
     blocks: [IrBlock] = []
     cls: [int] = []  # of every virtual register: 0 an integer register, 1 a float register
     frame_words: int = 0
-    noregs: bool = false
+    noregs: bool = false  # it has a call of rt_try_enter, which comes back a second time, with an error
     where_name: str = ""
     texts: [int] = []  # of every parameter: 1 a text, 2 a big, 4 a list, 8 a map or a set, 0 anything else (for compiler/ir/escape.zepto, not in the text)
 }

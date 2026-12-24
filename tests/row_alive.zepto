@@ -1,0 +1,152 @@
+# The `self` of a method on a part of a row is that part, also if the row changes by another way while the arguments are worked
+# out or while the method runs, and `row.xs += y` goes on with the list that was there before y. What is read out of the row is
+# a copy, also in a method of one of its parts. The first lines are those of the same program in Python.
+struct P {
+    n: int
+    tags: [str] = []
+    m: {str: int} = {}
+
+    fn plus(self, k: int) -> int {
+        return self.n + k
+    }
+
+    fn plus_popped(self, b: Box, k: int) -> int {
+        b.ps.pop()
+        return self.n + k
+    }
+
+    fn twice(self, f: fn()) -> int {
+        f()
+        f()
+        return self.n
+    }
+
+    fn next(self) -> int {
+        self.n += 1
+        return self.n
+    }
+
+    fn push(self) -> int {
+        self.tags.insert(0, "new")
+        return 0
+    }
+
+    fn walk(self, b: Box) {
+        for t in b.ps[0].tags {
+            self.tags.append(t + "!")
+        }
+        print("tags", self.tags)
+        print("index", b.ps[0].tags[self.push()], self.tags)
+        for p in b.ps {
+            self.n += 10
+            print("part", p.n)
+        }
+        print("comprehension", [p.n + self.next() * 0 for p in b.ps], self.n)
+        for k, v in self.m.items() {
+            b.ps[0].m["b"] = 100
+            print("entry", k, v)
+        }
+    }
+}
+
+table Box {
+    ps: [P] = []
+    last: P? = none
+    by: {str: P} = {}
+    xs: [int] = []
+    ss: {int} = set()
+    lists: {str: [int]} = {}
+    opt: [int]? = none
+}
+
+let waiting: fn() = () => { sleep(0.01) }  # nobody calls it, and it must not matter
+
+struct D1 { n: int = Box.all()[-1].ps[0].next() }
+struct D2 { n: int = Box.all()[-1].xs.pop() }
+enum D3 { V(n: int = Box.all()[-1].xs.pop()) }
+
+fn fresh() -> Box {
+    return Box.add(ps=[P(1), P(2), P(3)], last=P(4), by={"a": P(5), "b": P(6)}, xs=[1, 2], ss={1, 2}, lists={"a": [1, 2]}, opt=[1, 2])
+}
+
+fn put(b: Box) -> int {
+    b.xs = [9]
+    b.ss = {1, 8}
+    b.lists["a"] = [9]
+    b.opt = none
+    b.last = P(100, ["c"])
+    return 2
+}
+
+fn jump(b: Box) -> int {
+    for i in range(3) {
+        b.xs += if i == 1 { return len(b.xs) } else { [b.xs.pop()] }
+    }
+    return -1
+}
+
+fn main() {
+    let b = fresh()
+    print("pop end", b.ps[0].plus(b.ps.pop().n))
+    b = fresh()
+    print("pop front", b.ps[1].plus(b.ps.pop(0).n))
+    b = fresh()
+    print("pop itself", b.ps[2].plus(b.ps.pop().n))
+    b = fresh()
+    print("pop inside", b.ps[0].plus_popped(b, 5), len(b.ps))
+    b = fresh()
+    print("map pop", b.by["a"].plus(b.by.pop("a").n), len(b.by))
+    b = fresh()
+    print("last", b.last!.plus(put(b)), b.last!.n)
+    b = fresh()
+    print("twice", b.ps[0].twice(() => { b.ps[0].n += 1 }), b.ps[0].n)
+    b.xs += [put(b)]
+    print("+=", b.xs)
+    b = fresh()
+    b.xs *= put(b)
+    print("*=", b.xs)
+    b = fresh()
+    b.ss -= {put(b)}
+    print("-=", b.ss)
+    b = fresh()
+    b.lists["a"] += [put(b)]
+    print("+= in a map", b.lists)
+    b = fresh()
+    if b.opt != none { b.opt += [put(b)] }
+    print("+= optional", b.opt)
+    b = fresh()
+    b.xs += [b.xs.pop()]
+    print("+= popped", b.xs)
+    print("jump", jump(b), b.xs)
+    b = fresh()
+    try {
+        b.xs += [b.xs.pop(), int("x")]
+    } catch e {
+        print(e, b.xs)
+    }
+    b.xs.append(5)
+    print("after it", b.xs)
+
+    b = Box.add(ps=[P(1, ["a", "b"], {"a": 1, "b": 2}), P(50)], xs=[1, 2, 3])
+    b.ps[0].walk(b)
+    for p in b.ps {
+        D1()
+        print("default", p.n)
+    }
+    for x in b.xs {
+        D2()
+        print("default", x)
+    }
+    b.xs = [1, 2, 3]
+    for x in b.xs {
+        let v = V()
+        print("default", x)
+    }
+    b = fresh()
+    print("deleted", b.last!.plus(gone(b)))
+}
+
+fn gone(b: Box) -> int {
+    b.delete()
+    return 1
+}

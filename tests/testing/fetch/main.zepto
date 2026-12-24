@@ -48,9 +48,42 @@ test "an address that a service would refuse is refused here too" {
     fake_fetch("http://", Response("keys"))
     for url in ["http://169.254.169.254/latest/", "http://[fd00:a9fe:a9fe::1]/v1/token"] {
         let said = ""
-        try { fetch(url) } catch e { said = str(e) }
+        try {
+            fetch(url)
+        } catch e {
+            said = str(e)
+        }
         assert "gives out the keys" in said, url
     }
+}
+
+# A method that only reads its part of a row is no change of the row, though a function value with another number of
+# parameters changes the same column.
+struct Item {
+    price: int
+    n: int = 1
+
+    fn total(self, rate: fn(int) -> int) -> int {
+        return rate(self.price * self.n)
+    }
+}
+
+table Cart { items: [Item] = [] }
+
+route POST "/carts/{id}/pay" (id: int) -> str {
+    let sum = Cart.get(id)!.items[0].total(p => p * 2)
+    return fetch(f"https://bank.test/pay/{sum}").body
+}
+
+route POST "/carts/{id}/empty" (id: int) {
+    let empty = () => { Cart.get(id)!.items = [] }
+    empty()
+}
+
+test "fetch after a method that reads a part of a row" {
+    fake_fetch("https://bank.test/pay/10", Response("thanks"))
+    let c = Cart.add(items=[Item(5)])
+    assert "thanks" in call("POST", f"/carts/{c.id}/pay").body
 }
 
 test "every test starts without fakes" {

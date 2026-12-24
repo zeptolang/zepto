@@ -1,0 +1,32 @@
+pop end 4
+pop front 3
+pop itself 6
+pop inside 6 2
+map pop 10 1
+last 6 100
+twice 3 3
++= [1, 2, 2]
+*= [1, 2, 1, 2]
+-= {1}
++= in a map {'a': [1, 2, 2]}
++= optional [1, 2, 2]
++= popped [1, 2]
+jump 2 [1, 2]
+invalid number for int: 'x' [1]
+after it [1, 5]
+tags ['a', 'b', 'a!', 'b!']
+index new ['new', 'a', 'b', 'a!', 'b!']
+part 1
+part 50
+comprehension [21, 50] 23
+entry a 1
+entry b 2
+default 23
+default 50
+default 1
+default 2
+default 3
+default 1
+default 2
+default 3
+deleted 5

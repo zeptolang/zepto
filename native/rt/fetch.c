@@ -17,6 +17,7 @@
 // (refused), and HTTP_PROXY (ignored: the connection is made directly).
 #include "desc.h"
 #include "fetch.h"
+#include "map.h"
 #include "record.h"
 #include "tls.h"
 #include "rt.h"
@@ -42,6 +43,8 @@ extern bool rt_arena_on;
 
 i64 (*rt_fetch_changed)(void);
 bool (*rt_fetch_stored)(void);
+extern i64 (*rt_tables_wait)(void); // table.h: also in a test or a playback, where nothing waits, a method sees what it would see in a service
+extern void (*rt_tables_go_on)(i64 held);
 
 static const Desc str_desc = {K_STR, 0};
 static void *new_headers(void) { return map_new((Desc *)&str_desc, SCAN, SCAN); }
@@ -1340,7 +1343,7 @@ static void *request_headers(void *headers, Str *body, Str **keys, i64 *nkeys, S
     void *m = new_headers();
     i64 n = 0;
     bool typed = false;
-    for (i64 i = map_next(headers, 0, *(i64 *)headers); i >= 0; i = map_next(headers, i + 1, *(i64 *)headers)) {
+    for (i64 i = map_next(headers, 0, map_len(headers)); i >= 0; i = map_next(headers, i + 1, map_len(headers))) {
         Str *k = (Str *)map_key(headers, i);
         k = canonical(k->p, k->len);
         typed = typed || is(k, "Content-Type");
@@ -1610,7 +1613,7 @@ Response *fetch_now(Str *url, Str *method, Str *body, void *headers, f64 timeout
     if (!is_token(method)) failf("fetch %s: `%s` is not a method", shown, method);
     Str *why = 0;
     i64 nkeys = 0;
-    Str **keys = rt_alloc((*(i64 *)headers + 2) * 8, SCAN); // and Content-Type, Authorization
+    Str **keys = rt_alloc((map_len(headers) + 2) * 8, SCAN); // and Content-Type, Authorization
     void *m = request_headers(headers, body, keys, &nkeys, &why);
     if (why) failf("fetch %s: %s", shown, why);
     if (a->user && get(m, "Authorization")->len == 0) {
@@ -1682,7 +1685,7 @@ void fake_fetch_(Str *prefix, Str *body, i64 status, Str *type, void *headers) {
         f->prefix = kept(prefix), f->next = fakes, fakes = f;
     }
     f->a.body = kept(body), f->a.status = status, f->a.type = kept(type), f->a.headers = new_headers();
-    for (i64 i = map_next(headers, 0, *(i64 *)headers); i >= 0; i = map_next(headers, i + 1, *(i64 *)headers)) {
+    for (i64 i = map_next(headers, 0, map_len(headers)); i >= 0; i = map_next(headers, i + 1, map_len(headers))) {
         Str *k = (Str *)map_key(headers, i);
         map_set(f->a.headers, (u64)canonical(k->p, k->len), (u64)kept((Str *)map_val(headers, i)));
     }
@@ -1711,7 +1714,9 @@ Response *fetch_(Str *url, Str *method, Str *body, void *headers, f64 timeout, i
     if (rt_fetch_changed && rt_fetch_changed()) failc("fetch must come before the first change to a table: call fetch first, then change rows");
     if (!(timeout > 0)) failc("fetch: the timeout must be more than 0 seconds");
     rt_seen = true; // the other side sees it, even if its answer comes before this route has to wait
+    i64 held = rt_tables_wait ? rt_tables_wait() : 0;
     Response *r = in_test ? 0 : rec_run ? rec_fetch(url, method, body, headers, timeout, public) : fetch_now(url, method, body, headers, timeout, public);
+    if (rt_tables_go_on) rt_tables_go_on(held);
     if (r && rec_on != REC_PLAY) return r;
     Address *a = address_parse(url); // a test needs no fake answer to see that an address is refused, and a playback does not ask for it
     NetAddr to;

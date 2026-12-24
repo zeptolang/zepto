@@ -63,6 +63,8 @@ void *rt_alloc(u64 size, int kind) {
 }
 // What the runtime gives back at once must not be read again: other bytes stand there from now on.
 void rt_free_block(void *p, u64 size) { memset(p, 0xdb, size); }
+#define NO_ESCAPE
+#include "../test_map/no_gc.h"
 bool rt_plenty(u64 bytes) { (void)bytes; return true; } // for the sort of list.c
 
 static void reset_allocs(void) {
@@ -202,7 +204,7 @@ void rt_bounds(i64 n, i64 a, i64 ka, i64 b, i64 kb, i64 step, i64 *lo, i64 *hi) 
     (void)n; (void)a; (void)ka; (void)b; (void)kb; (void)step; *lo = *hi = 0;
 }
 typedef struct {
-    i64 n; // must be first word (json.c reads *(i64 *)m)
+    i64 n; // must be the first word (map_len of map.h reads its lower half)
     i64 is_int;
     u64 k[16];
     u64 v[16];

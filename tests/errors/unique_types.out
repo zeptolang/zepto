@@ -1,0 +1,36 @@
+unique_types.zepto:18:5: error: a column of type [int] cannot be `unique`
+        list: [int] unique
+        ^
+    help: it compares int, big, float, bool, str, and tuples, enums and `T?` of these: add such a column for what must differ
+unique_types.zepto:19:5: error: a column of type [int]? cannot be `unique`
+        maybe: [int]? unique
+        ^
+    help: it compares int, big, float, bool, str, and tuples, enums and `T?` of these: add such a column for what must differ
+unique_types.zepto:20:5: error: a column of type {str} cannot be `unique`
+        many: {str} unique
+        ^
+    help: it compares int, big, float, bool, str, and tuples, enums and `T?` of these: add such a column for what must differ
+unique_types.zepto:21:5: error: a column of type {str: int} cannot be `unique`
+        map: {str: int} unique
+        ^
+    help: it compares int, big, float, bool, str, and tuples, enums and `T?` of these: add such a column for what must differ
+unique_types.zepto:22:5: error: a column of type Place cannot be `unique`
+        place: Place unique
+        ^
+    help: it compares int, big, float, bool, str, and tuples, enums and `T?` of these: add such a column for what must differ
+unique_types.zepto:23:5: error: a column of type (int, [str]) cannot be `unique`
+        pair: (int, [str]) unique
+        ^
+    help: it compares int, big, float, bool, str, and tuples, enums and `T?` of these: add such a column for what must differ
+unique_types.zepto:24:5: error: a column of type Where cannot be `unique`
+        found: Where unique = Home
+        ^
+    help: it compares int, big, float, bool, str, and tuples, enums and `T?` of these: add such a column for what must differ
+unique_types.zepto:26:15: error: a column of type [int] cannot be `unique`
+        unique(n, list)
+                  ^
+    help: it compares int, big, float, bool, str, and tuples, enums and `T?` of these: add such a column for what must differ
+unique_types.zepto:27:15: error: a column of type Place cannot be `unique`
+        unique(n, place)
+                  ^
+    help: it compares int, big, float, bool, str, and tuples, enums and `T?` of these: add such a column for what must differ

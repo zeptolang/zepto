@@ -43,7 +43,16 @@ void buf_str(Buf *b, Str *s);
 void buf_c(Buf *b, const char *s);
 Str *buf_done(Buf *b);
 
-static inline u64 list_get(List *l, i64 i) { return l->esz == 8 ? ((u64 *)l->data)[i] : ((u8 *)l->data)[i]; }
+// An element of more than 8 bytes lies in the list itself (flat.c): its value is its address.
+static inline u64 list_get(List *l, i64 i) {
+    if (__builtin_expect(l->esz > 8, 0)) return (u64)l->data + (u64)(i * l->esz);
+    return l->esz == 8 ? ((u64 *)l->data)[i] : ((u8 *)l->data)[i];
+}
+i64 flat_place(List *l, u64 x);
+void flat_delete(List *l, i64 i);
+void flat_reverse(List *l);
+void flat_sort(List *l, List *keys, Desc *d, i64 rev);
+void flat_heapify(List *h, Desc *d);
 static inline void list_set(List *l, i64 i, u64 w) {
     if (l->esz == 8) ((u64 *)l->data)[i] = w;
     else ((u8 *)l->data)[i] = (u8)w;

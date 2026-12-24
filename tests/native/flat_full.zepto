@@ -1,0 +1,131 @@
+# Lists whose elements lie side by side when memory runs out: to be run with ZEPTO_MEMORY=32m (flatcases.py). What is in a list, and how much
+# fits into memory, must be as good as with elements that lie alone.
+# flat (int, int, str)
+# flat (int, str)
+# flat Last
+# flat Deep
+# flat (int, bool)
+# flat Two
+
+struct Last { a: int, b: int }
+struct Deep { a: int, b: int, c: str }
+struct Two { a: int, b: int, c: str }
+
+# fill puts all the memory there is into a list.
+fn fill(full: [[int]]) {
+    try { while true { full.append([7] * 200) } } catch e { }
+    try { while true { full.append([7]) } } catch e { }
+}
+
+# An element that is taken out and kept needs a block of its own. If there is none, it stays in the list.
+fn first(full: [[int]]) -> int {
+    let q: [(int, int, str)] = []
+    let done: {int: (int, int, str)} = {}
+    for i in range(5000) {
+        q.append((i, 2, "t"))
+        done[i] = (0, 0, "")
+    }
+    fill(full)
+    let got = 0
+    for i in range(4000) {
+        try {
+            done[i] = q.pop(0)
+            got += 1
+        } catch e { }
+    }
+    full.clear()
+    for i, x in enumerate(q) { if x.0 != i + 5000 - len(q) { print("first: not in order", i, x) } }
+    return 5000 - got - len(q)
+}
+
+fn last(full: [[int]]) -> int {
+    let q: [Last] = []
+    let done: {int: Last} = {}
+    for i in range(5000) {
+        q.append(Last(i, 2))
+        done[i] = Last(0, 0)
+    }
+    fill(full)
+    let got = 0
+    for i in range(4000) {
+        try {
+            done[i] = q.pop()
+            got += 1
+        } catch e { }
+    }
+    full.clear()
+    for i, x in enumerate(q) { if x.a != i { print("last: not in order", i, x) } }
+    return 5000 - got - len(q)
+}
+
+fn least(full: [[int]]) -> int {
+    let q: [(int, str)] = []
+    let done: {int: (int, str)} = {}
+    for i in range(5000) {
+        heappush(q, ((i * 7919) % 5003, "t"))
+        done[i] = (0, "")
+    }
+    fill(full)
+    let got = 0
+    for i in range(4000) {
+        try {
+            done[i] = heappop(q)
+            got += 1
+        } catch e { }
+    }
+    full.clear()
+    let before = -1
+    let left = len(q)
+    while len(q) > 0 {
+        let x = heappop(q)
+        if x.0 <= before { print("least: not in order", x) }
+        before = x.0
+    }
+    return 5000 - got - left
+}
+
+# The list is not needed any more when the function calls itself.
+fn deep(n: int) -> int {
+    let big: [Deep] = []
+    for i in range(20000) { big.append(Deep(i, i, "t")) }
+    let t = 0
+    for p in big { t += p.a % 3 }
+    return t + (if n > 0 { deep(n - 1) } else { 0 })
+}
+
+fn deep_popped(n: int) -> int {
+    let big: [(int, bool)] = []
+    for i in range(20000) { big.append((i, true)) }
+    let t = 0
+    while len(big) > 10000 { t += big.pop().0 % 3 }
+    return t + (if n > 0 { deep_popped(n - 1) } else { 0 })
+}
+
+# The same with a list whose elements lie alone: there is room for one of them in the frame, and they take turns.
+fn deep_two(n: int) -> int {
+    let few: [int] = []
+    for i in range(3) { few.append(i) }
+    let t = len(few)
+    let big: [Two] = []
+    for i in range(20000) { big.append(Two(i, i, "t")) }
+    for p in big { t += p.a % 3 }
+    return t + (if n > 0 { deep_two(n - 1) } else { 0 })
+}
+
+# The same with a long map, which is needed together with the list: both have room, if the short list before shares its place with the long one.
+fn deep_map(n: int) -> int {
+    let count: {int: int} = {}
+    let few: [int] = []
+    for i in range(3) { few.append(i) }
+    count[0] = len(few) - 3
+    let big: [Two] = []
+    for i in range(20000) { big.append(Two(i, i % 5, "k")) }
+    for p in big { count[p.a % 8000] = count.get(p.a % 8000, 0) + p.b }
+    let t = (len(count) + count[7]) % 1009
+    return t + (if n > 0 { deep_map(n - 1) } else { 0 })
+}
+
+fn main() {
+    print("lost", first([]), last([]), least([]))
+    print("deep", deep(200), deep_popped(200), deep_two(200), deep_map(200))
+}

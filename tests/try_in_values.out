@@ -1,0 +1,22 @@
+if 3
+match 53
+both [1, 10]
+pair 5 8.0
+message 5 is odd after 3
+inside (300, 2)
+in catch 30
+list 78 780
+map 506
+text first 7 9
+parameter 13
+parameter 20 31
+texts 1 first 7 14 78
+field 3 first 7 78 51 is odd
+method 9 8
+loop 72 [3, 13, 23]
+local 104
+function value 128
+around 43 433 is odd
+json a 3 first 7 78 51 is odd
+json b 1 first 7 78 51 is odd
+json c 3 own

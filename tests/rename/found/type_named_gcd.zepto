@@ -1,0 +1,14 @@
+# A struct or variant with the name of a built-in function that holds a function, in a global: a right program is refused
+# ("global `menu` needs its own value for its first value"), since a function given to a built-in one counts as called at once.
+struct gcd { name: str, run: fn() -> int }
+
+let commands = {"help": help}
+let menu = [gcd("help", help)]
+
+fn help() -> int {
+    return len(commands) + len(menu)
+}
+
+fn main() {
+    print(help())
+}

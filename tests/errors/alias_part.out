@@ -1,0 +1,4 @@
+alias_part.zepto:11:5: error: `q` is a copy of a part of a row, so this change is lost
+        q.xs.append(9)
+        ^
+    help: change the part through the row, as in `row.parts[i].qty += 1` or `row.tags.append(x)`, or put the changed copy back: `row.part = q`

@@ -79,11 +79,11 @@ table T { a: int, b: str, v: A }
         c(rc == 1 and intact and "have no value for the new column `v`" in err,
           "new struct column with rule and no migrate is refused", (rc, intact, err))
 
-        # 3. Migrate leaves row 2 unfilled (empty A(0)) -> refused after migrate by table rule check
+        # 3. Migrate leaves the empty value A(0) in row 2 -> refused after migrate by table rule check
         b3 = build("partial_mig", '''struct A { z: int(1..9) }
 table T { a: int, b: str, v: A }
 migrate "m" (row: T) {
-    if row.id == 1 { row.v = A(5) }
+    if row.id == 1 { row.v = A(5) } else { row.v = row.v }
 }
 ''')
         rc, err, intact = refused(b3, [HEAD, *ROWS])

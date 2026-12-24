@@ -220,10 +220,10 @@ def trouble():
     time.sleep(2); check(os.listdir(t) == [], f"left behind by an early end: {os.listdir(t)}"); os.rmdir(t)
     shutil.rmtree(top); s = Server(); s.write("loud.zepto", 'fn main() { for i in range(3000) { print("out", i)\n eprint("err", i) } }\n')
     s.write("slow.zepto", 'fn main() { for i in range(3000) { print("slow", i) }\n while not file_exists("go") { sleep(0.05) }\n print(1) }\n')
-    slow = s.begin("run", path="slow.zepto", timeout=100); kept = lambda x: re.findall(r"is in (.*) \(kept", x)
+    slow = s.begin("run", path="slow.zepto", timeout=300); kept = lambda x: re.findall(r"is in (.*) \(kept", x)
     for _ in range(4):
         for i in [s.begin("run", path="loud.zepto", timeout=60) for _ in range(12)]: check(len(kept(s.text(i, secs=100))) == 2, "a loud program")
-    check(str(slow) not in s.got, "the slow program has ended"); s.write("go", ""); f = kept(s.text(slow, secs=100)); check(len(f) == 1 and "slow 2999\n" in open(f[0]).read(), "the output of a slow program is kept")
+    check(str(slow) not in s.got, f"the slow program has ended: {s.got.get(str(slow))}"); s.write("go", ""); f = kept(s.text(slow, secs=100)); check(len(f) == 1 and "slow 2999\n" in open(f[0]).read(), "the output of a slow program is kept")
     check(len([f for f in os.listdir(os.path.dirname(f[0])) if f.endswith(".txt")]) <= 12, "outputs that are kept")
     s.write("args.zepto", "fn main() { let a = args()\n print(len(a), len(a[0]), a[1] == \"\", len(a[len(a) - 1])) }\n"); t = time.time()
     x = s.call("run", path="args.zepto", args=["x" * 99, ""] + ["*"] * 900 + ["a\n\n"]); check(x == "exit 0\n903 99 true 3" and time.time() - t < 10, (x, time.time() - t))

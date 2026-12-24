@@ -23,7 +23,8 @@
 #
 # What it relies on: only calls change the length and the place of the data of a list (loads marked hdr); memory of
 # elements, of fields and of globals does not overlap; a list or struct in a register, field or element that is not optional
-# is never 0, one in a global is 0 only before it is initialised.
+# is never 0, one in a global is 0 only before it is initialised. Where elements lie side by side (flat.zepto), `lea` gives the
+# address of one, and all that is read or written there are its fields: no `load` or `store` takes such an element as a whole.
 
 let lp_small = 1073741824  # 2^30: every atom that a test has seen is below
 let lp_most_ins = 300  # longer loops stay as they are
@@ -63,6 +64,7 @@ struct LpFacts {
     obj: [int] = []  # loaded from a field of a struct, or the address of a list that lies in one (embed.zepto)
     ptr: [int] = []  # an element that is a list, a text or a struct
     flat: [int] = []  # the data pointer for the store of a number
+    lists: [int] = []  # for flat.zepto: a list of pairs, structs or lists, and the number of the type of its elements
 }
 
 enum LpKind { LpAny, LpObj, LpPtr, LpFlat }
@@ -87,7 +89,9 @@ enum LpVal {
 
 # A list, text or struct that is the same in every round.
 struct LpPlace {
-    kind: str  # reg, glob, field (off of a), inner (a list in the struct a, at off), elem (idx of a), some (a, tested against none)
+    # reg, glob, field (off of a), inner (a list in the struct a, at off), elem (idx of a), side (the same where they lie side by
+    # side: off is the size of an element), some (a, tested against none)
+    kind: str
     a: int
     off: int = 0
     idx: LpSum? = none
@@ -818,6 +822,16 @@ struct LpLoop {
             }
             return LpNone
         }
+        if op == "lea" and i.b != -1 and not self.calls {  # flat.zepto: only calls move the elements, and with them this address
+            match self.look(i.a) {
+                LpData(n, _) => {
+                    let idx = self.num(i.b)
+                    if idx != none and len(self.counters_in(idx)) == 0 and self.size(idx, facts) < 4e18 { return LpNode(self.place("side", n, i.size, idx)) }
+                }
+                _ => {}
+            }
+            return LpNone
+        }
         if op == "load" and i.size == 8 and i.b == -1 and self.known[i.dst] == LpObj and i.imm not in self.stored {
             let n = self.node(i.a)
             return if n < 0 { LpNone } else { LpField(n, i.imm) }
@@ -1017,7 +1031,7 @@ struct LpLoop {
             self.make_small(self.rests_on(p.idx!.deps))
             let i = self.put_sum(p.idx!)
             self.test(6, i, n)
-            p.reg = self.emit(Ins("load", self.fresh(), self.put_data(p.a, list_data_off), i, size=8))
+            p.reg = self.emit(Ins(if p.kind == "side" { "lea" } else { "load" }, self.fresh(), self.put_data(p.a, list_data_off), i, size=if p.kind == "side" { p.off } else { 8 }))
         }
         return p.reg
     }
@@ -1130,7 +1144,7 @@ struct LpLoop {
                 r
             }
             LpData(n, off) => if self.places[n].reg >= 0 and not self.calls { self.put_data(n, off) } else { -1 }
-            LpNode(n) => if i.op == "load" or i.op == "add" { self.places[n].reg } else { -1 }
+            LpNode(n) => if i.op == "load" or i.op == "add" or i.op == "lea" { self.places[n].reg } else { -1 }
             LpGlob(off) => if i.op == "loadg" { self.loaded("glob", 0, off) } else { -1 }
             LpField(n, off) => if i.op == "load" { self.loaded("field", n, off) } else { -1 }
             _ => -1
@@ -1239,7 +1253,7 @@ struct LpLoop {
                     c = Ins("jmp", t=i.t, line=i.line, file=i.file)
                 } elif i.dst != -1 and i.dst in self.vals {
                     let v = self.vals[i.dst]
-                    if i.op == "load" or i.op == "loadg" or i.op == "add" and self.known[i.dst] == LpObj {
+                    if i.op in ["load", "loadg", "lea"] or i.op == "add" and self.known[i.dst] == LpObj {
                         let r = self.again(i, v)
                         if r >= 0 and self.keep and i.op != "add" { self.held(nb, i, [name(i.a), name(i.b)], r) }
                         if r >= 0 { c = Ins("mov", i.dst, r, line=i.line, file=i.file) }

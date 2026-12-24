@@ -7,6 +7,13 @@ fn scale(x: float, digits: int = round) -> float {
     return x
 }
 
+# the globals of another file: above and below do not matter, a default value does not know them
+let near = abs(-3)
+
+fn grow(x: float = pi, n: int = abs(-3)) -> float {
+    return x * float(n)
+}
+
 fn main() {
-    print(area, scale(1.5))
+    print(area, scale(1.5), near, grow())
 }

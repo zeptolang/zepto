@@ -1,0 +1,2 @@
+Date(y=2026, m=2, d=3) none own a 2 b
+Null Num(1.5) Arr([Text('a')]) [JStr('a'), JInt(1), JNull]

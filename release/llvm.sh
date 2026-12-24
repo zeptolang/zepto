@@ -75,8 +75,9 @@ case $full in *Apple*) need=17 ;; *) need=$least ;; esac # Apple counts in its o
 [ -n "$have" ] || die "$why, and $clang does not run: $("$clang" --version 2>&1 | head -n 1)" "$(help)"
 [ "$have" -ge $need ] || die "$why, and needs version $need or newer; $clang is $have" "install a newer clang, or set ZEPTO_CLANG"
 compile() { "$clang" "$@" "$tmp/p.ll" -o "$tmp/p.o" > "$tmp/log" 2>&1; } 2> /dev/null # what the shell says of a crash
-# LLVM promises nothing about its own switches: a clang that has lost one compiles without them
-compile "$@" $inner || { grep -q "Unknown command line argument" "$tmp/log" && compile "$@"; } || {
+# LLVM promises nothing about its own switches: a clang that has lost one compiles without this one, and still with the others.
+known() { for s in $inner; do [ $s = -mllvm ] || grep -qF -- "argument '$s'" "$tmp/log" || printf ' -mllvm %s' "$s"; done; }
+compile "$@" $inner || { grep -q "Unknown command line argument" "$tmp/log" && compile "$@" $(known); } || {
     cat "$tmp/log" >&2
     die "clang failed, which is a mistake in Zepto or a version of LLVM it does not know: $full"
 }

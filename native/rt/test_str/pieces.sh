@@ -9,7 +9,7 @@ b() { ${CC:-cc} -std=gnu11 -g -O1 -DZEPTO_RT_VISIBLE -D_FORTIFY_SOURCE=0 -fsanit
 S="../str.c ../strings.c"
 b pieces.c $S -o "$t/pieces" & p1=$!
 b -DSB_COPY=3000 pieces.c $S -o "$t/slices" & p2=$!   # the pieces of texts over 3000 bytes stay slices
-b sorts.c ../desc.c ../list.c $S -o "$t/sorts" & p3=$!
+b sorts.c ../desc.c ../list.c ../flat.c $S -o "$t/sorts" & p3=$!
 # of core.c only what print needs: the rest is called by nobody here, and what it names becomes an empty function
 b -c -Wno-pointer-to-int-cast out.c -o "$t/out.o" && {
     b "$t/out.o" -lm -o "$t/out" 2>&1 | sed -n "s/.*undefined reference to .\\([a-zA-Z0-9_]*\\).*/\\1/p; s/^  \"_\\([a-zA-Z0-9_]*\\)\", referenced.*/\\1/p" | sort -u |

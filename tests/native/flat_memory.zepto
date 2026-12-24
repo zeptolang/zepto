@@ -1,0 +1,450 @@
+# Lists whose elements lie side by side must not keep alive what the program does not need any more. native/release_test/flatcases.py runs this
+# with little memory (ZEPTO_MEMORY), and each case needs much more if the compiler gets it wrong. "side by side" and "stays": what it should decide.
+struct Node { v: int, next: Node? }
+struct Log { last: Node, n: int = 0 }
+
+# From here on nobody needs the first node but the log, and that moves on: a frame that still holds the first one holds them all.
+fn run(l: Log, n: int) -> int {
+    for _ in range(n) {
+        let m = Node(l.n)
+        l.last.next = m
+        l.last = m
+        l.n += 1
+    }
+    return l.n
+}
+
+# flat (int, Node)
+fn pairs(n: int) -> [(int, Node)] { return [(i, Node(i)) for i in range(n)] }
+fn popped() {
+    let ps = pairs(1)
+    let l = Log(ps.pop().1)
+    ps.append((7, Node(7)))  # for the old place in the list still holds it
+    let a = run(l, 1)  # many variables, so that no register holds the first node by chance
+    let b = run(l, 2)
+    let c = run(l, 3)
+    let d = run(l, 4)
+    let e = run(l, 5)
+    let f = run(l, 6)
+    let g = run(l, 7)
+    let h = run(l, 8)
+    let i = run(l, 9)
+    let j = run(l, 10)
+    let k = run(l, 3000000)
+    print("popped", a, b, c, d, e, f, g, h, i, j, k)
+}
+
+fn popped_front() {
+    let ps = pairs(1)
+    let l = Log(ps.pop(0).1)
+    ps.append((7, Node(7)))
+    let a = run(l, 1)  # many variables, so that no register holds the first node by chance
+    let b = run(l, 2)
+    let c = run(l, 3)
+    let d = run(l, 4)
+    let e = run(l, 5)
+    let f = run(l, 6)
+    let g = run(l, 7)
+    let h = run(l, 8)
+    let i = run(l, 9)
+    let j = run(l, 10)
+    let k = run(l, 3000000)
+    print("popped_front", a, b, c, d, e, f, g, h, i, j, k)
+}
+
+# The elements of a queue go back to the beginning of their block, and their old places are free.
+fn queued() {
+    let ps = pairs(8)
+    for i in range(5) { ps.pop(0) }
+    ps.append((7, Node(7)))
+    ps.pop(0)
+    ps.pop(0)
+    let l = Log(ps.pop(0).1)
+    let a = run(l, 1)  # many variables, so that no register holds the first node by chance
+    let b = run(l, 2)
+    let c = run(l, 3)
+    let d = run(l, 4)
+    let e = run(l, 5)
+    let f = run(l, 6)
+    let g = run(l, 7)
+    let h = run(l, 8)
+    let i = run(l, 9)
+    let j = run(l, 10)
+    let k = run(l, 3000000)
+    print("queued", a, b, c, d, e, f, g, h, i, j, k, len(ps))
+}
+
+# refuse (int, Node, bool): right, but it does not pay in the middle of a list; ZEPTO_FLAT=all does not ask
+fn waiting(n: int) -> [(int, Node, bool)] { return [(i, Node(i), true) for i in range(n)] }
+fn from_middle() {
+    let ps = waiting(1)
+    let l = Log(ps.pop(len(ps) - 1).1)
+    ps.append((7, Node(7), true))
+    let a = run(l, 1)  # many variables, so that no register holds the first node by chance
+    let b = run(l, 2)
+    let c = run(l, 3)
+    let d = run(l, 4)
+    let e = run(l, 5)
+    let f = run(l, 6)
+    let g = run(l, 7)
+    let h = run(l, 8)
+    let i = run(l, 9)
+    let j = run(l, 10)
+    let k = run(l, 3000000)
+    print("from_middle", a, b, c, d, e, f, g, h, i, j, k)
+}
+
+fn into_middle() {
+    let l = Log(Node(0))
+    let ps = waiting(0)
+    ps.insert(0, (1, Node(1), false))
+    l.last = ps[0].1
+    ps.clear()
+    let a = run(l, 1)  # many variables, so that no register holds the first node by chance
+    let b = run(l, 2)
+    let c = run(l, 3)
+    let d = run(l, 4)
+    let e = run(l, 5)
+    let f = run(l, 6)
+    let g = run(l, 7)
+    let h = run(l, 8)
+    let i = run(l, 9)
+    let j = run(l, 10)
+    let k = run(l, 3000000)
+    print("into_middle", a, b, c, d, e, f, g, h, i, j, k)
+}
+
+# flat Whole: what was taken out is given to a function as a whole
+struct Whole { node: Node, n: int }
+fn whole_log(w: Whole) -> Log { return Log(w.node, w.n) }
+fn whole() {
+    let ws = [Whole(Node(1), 0)]
+    let l = whole_log(ws.pop())
+    ws.append(Whole(Node(2), 0))
+    let a = run(l, 1)  # many variables, so that no register holds the first node by chance
+    let b = run(l, 2)
+    let c = run(l, 3)
+    let d = run(l, 4)
+    let e = run(l, 5)
+    let f = run(l, 6)
+    let g = run(l, 7)
+    let h = run(l, 8)
+    let i = run(l, 9)
+    let j = run(l, 10)
+    let k = run(l, 3000000)
+    print("whole", a, b, c, d, e, f, g, h, i, j, k)
+}
+
+# A search that holds the best move of every level. Its list is dead by then, and 2000 moves lie in it.
+# refuse Best: the list was made here
+struct Best { from_: int, to: int, gain: int }
+fn best_moves(n: int) -> [Best] { return [Best(i, n, (i * 7919 + n) % 1009) for i in range(2000)] }
+fn best(depth: int) -> int {
+    if depth == 0 { return 0 }
+    let ms = best_moves(depth)
+    let b = ms[0]
+    for m in ms { if m.gain > b.gain { b = m } }
+    let r = best(depth - 1)
+    return (r + b.gain * b.from_) % 1000003
+}
+
+# refuse Given: it was given to the function
+struct Given { from_: int, to: int, gain: int }
+fn given_moves(n: int) -> [Given] { return [Given(i, n, (i * 7919 + n) % 1009) for i in range(2000)] }
+fn given(depth: int, ms: [Given]) -> int {
+    if depth == 0 { return 0 }
+    let b = ms[depth % 7]
+    let r = given(depth - 1, given_moves(depth))
+    return (r + b.gain * b.from_) % 1000003
+}
+
+# refuse Held: it lies in a struct that was given to the function
+struct Held { from_: int, to: int, gain: int }
+struct Board { name: str, moves: [Held] }
+fn board(n: int) -> Board { return Board("b", [Held(i, n, (i * 7919 + n) % 1009) for i in range(2000)]) }
+fn held(depth: int, bd: Board) -> int {
+    if depth == 0 { return 0 }
+    let b = bd.moves[depth % 7]
+    let r = held(depth - 1, board(depth))
+    return (r + b.gain * b.from_) % 1000003
+}
+
+# refuse Picked: another function finds the element, and that is all that comes back
+struct Picked { from_: int, to: int, gain: int }
+fn pick(n: int) -> Picked {
+    let ms = [Picked(i, n, (i * 7919 + n) % 1009) for i in range(2000)]
+    return ms[n % 7]
+}
+fn picked(depth: int) -> int {
+    if depth == 0 { return 0 }
+    let b = pick(depth)
+    let r = picked(depth - 1)
+    return (r + b.gain * b.from_) % 1000003
+}
+
+# refuse Alone: only the element is handed on, two functions call each other
+struct Alone { from_: int, to: int, gain: int }
+fn alone_a(depth: int, b: Alone) -> int {
+    if depth == 0 { return 0 }
+    let r = alone_b(depth - 1)
+    return (r + b.gain * b.from_) % 1000003
+}
+fn alone_b(depth: int) -> int {
+    let ms = [Alone(i, depth, (i * 7919 + depth) % 1009) for i in range(2000)]
+    return alone_a(depth, ms[depth % 7])
+}
+
+# flat Needed: the list itself is needed as long as the element, on every level
+struct Needed { from_: int, to: int, gain: int }
+fn needed(depth: int, ms: [Needed]) -> int {
+    if depth == 0 { return 0 }
+    let b = ms[depth % 7]
+    let r = needed(depth - 1, ms)
+    return (r + b.gain * b.from_ + ms[0].gain) % 1000003
+}
+
+# refuse Tok: the struct gets another list while an element of the old one is needed, on every level
+struct Tok { kind: int, n: int }
+struct Parser { toks: [Tok], at: int = 0 }
+fn lex(n: int) -> [Tok] { return [Tok(i + n, i) for i in range(3000)] }
+fn include(p: Parser, depth: int) -> int {
+    if depth == 0 { return 0 }
+    p.toks = lex(depth)
+    let t = p.toks[depth % 7]
+    let r = include(p, depth - 1)
+    return (r + t.kind + p.at) % 1000003
+}
+
+# refuse Pawn: a method gives an element back, and only that is needed
+struct Pawn { from_: int, to: int, gain: int }
+struct Side {
+    pawns: [Pawn]
+    fn best(self) -> Pawn {
+        let b = self.pawns[0]
+        for m in self.pawns { if m.gain > b.gain { b = m } }
+        return b
+    }
+}
+fn side(n: int) -> Side { return Side([Pawn(i, n, (i * 7919 + n) % 1009) for i in range(2000)]) }
+fn played(depth: int) -> int {
+    if depth == 0 { return 0 }
+    let m = side(depth).best()
+    let r = played(depth - 1)
+    return (r + m.gain * m.from_) % 1000003
+}
+
+# refuse Row: a row of a global list is another one meanwhile
+struct Row { kind: int, n: int }
+let rows: [[Row]] = [[], []]
+fn row(n: int) -> [Row] { return [Row(i, n) for i in range(3000)] }
+fn walked(depth: int) -> int {
+    if depth == 0 { return 0 }
+    rows[depth % 2] = row(depth)
+    let t = rows[depth % 2][depth % 5]
+    let r = walked(depth - 1)
+    return r + t.kind
+}
+
+# refuse Entry: a map has another list for the key meanwhile
+struct Entry { a: int, b: int, gain: int }
+fn entries(n: int) -> [Entry] { return [Entry(i, n, (i * 7919 + n) % 1009) for i in range(2000)] }
+fn mapped(m: {str: [Entry]}, depth: int) -> int {
+    if depth == 0 { return 0 }
+    m["x"] = entries(depth)
+    let b = m["x"][depth % 7]
+    let r = mapped(m, depth - 1)
+    return (r + b.gain * b.a + len(m)) % 1000003
+}
+
+# refuse Retry: only a `catch` needs the element
+struct Retry { a: int, b: int, gain: int }
+fn retries(n: int) -> [Retry] { return [Retry(i, n, (i * 7919 + n) % 1009) for i in range(2000)] }
+fn tried(depth: int) -> int {
+    if depth == 0 { fail("bottom") }
+    let b = retries(depth)[depth % 7]
+    let r = 0
+    try {
+        r = tried(depth - 1)
+        if r % 3 != 1 { fail("again") }
+    } catch e {
+        r += b.gain * b.a + len(e)
+    }
+    return r % 1000003
+}
+
+# refuse Rec: no call at all, but the same variable gets five lists one after the other
+struct Rec { id: int, x: float, n: int }
+fn recs_of(n: int, k: int) -> [Rec] { return [Rec(i, float(i), k) for i in range(n)] }
+fn phases(n: int) {
+    let recs = recs_of(n, 1)
+    let first = recs[0]
+    recs = recs_of(n, 2)
+    let second = recs[1]
+    recs = recs_of(n, 3)
+    let third = recs[2]
+    recs = recs_of(n, 4)
+    let fourth = recs[3]
+    recs = recs_of(n, 5)
+    print("phases", first.n, second.n, third.n, fourth.n, len(recs))
+}
+
+# refuse Move28: the next level gets the list, but needs it only at its beginning
+struct Move28 { from_: int, to: int, gain: int }
+fn moves28(n: int) -> [Move28] { return [Move28(i, n, (i * 7919 + n) % 1009) for i in range(2000)] }
+fn search(depth: int, before: [Move28]) -> int {
+    if depth == 0 { return 0 }
+    let t = before[depth % 9].gain
+    let ms = moves28(depth + t % 2)
+    let b = ms[depth % 7]
+    let r = search(depth - 1, ms)
+    return (r + b.gain * b.from_ + t) % 1000003
+}
+
+# refuse Seq28: the same, by way of a function value
+struct Seq28 { from_: int, to: int, gain: int }
+fn seqs28(n: int) -> [Seq28] { return [Seq28(i, n, (i * 7919 + n) % 1009) for i in range(2000)] }
+fn seek(depth: int, next: fn(int, [Seq28]) -> int) -> int {
+    if depth == 0 { return 0 }
+    let ms = seqs28(depth)
+    let b = ms[depth % 7]
+    let r = next(depth - 1, ms)
+    return (r + b.gain * b.from_) % 1000003
+}
+fn seeking(n: int) {
+    let next = (depth: int, ms: [Seq28]) => depth
+    next = (depth: int, ms: [Seq28]) => seek(depth, next)
+    print("seek", seek(n, next), len(seqs28(1)))
+}
+
+# refuse Part: the field of a struct gets five lists one after the other
+struct Part { id: int, x: float, n: int }
+struct Parts { all_: [Part], n: int }
+fn parts_of(n: int, k: int) -> [Part] { return [Part(i, float(i), k) for i in range(n)] }
+fn fields(n: int) {
+    let b = Parts(parts_of(n, 1), 1)
+    let first = b.all_[0]
+    b.all_ = parts_of(n, 2)
+    let second = b.all_[1]
+    b.all_ = parts_of(n, 3)
+    let third = b.all_[2]
+    b.all_ = parts_of(n, 4)
+    let fourth = b.all_[3]
+    b.all_ = parts_of(n, 5)
+    print("fields", first.n, second.n, third.n, fourth.n, len(b.all_))
+}
+
+# refuse Kept30: the same struct on every level, but another function puts a new list into it
+struct Kept30 { a: int, b: int, c: int }
+struct Set30 { nodes: [Kept30], n: int }
+fn kept30(n: int) -> [Kept30] { return [Kept30(i, n, i * n % 1009) for i in range(2000)] }
+fn set30(g: Set30, d: int) { g.nodes = kept30(d) }
+fn rec30(g: Set30, d: int) -> int {
+    if d == 0 { return 1 }
+    let p = g.nodes[d % 7]
+    set30(g, d)
+    let r = rec30(g, d - 1)
+    return (r * 3 + p.a + p.b) % 1000003
+}
+
+# refuse Piece: eight boards, one after the other, and of each the best move, which a method gives back
+struct Piece { from_: int, to: int, gain: int }
+struct Board31 {
+    pieces: [Piece]
+    fn best(self) -> Piece {
+        let b = self.pieces[0]
+        for m in self.pieces { if m.gain > b.gain { b = m } }
+        return b
+    }
+}
+fn board31(n: int, k: int) -> Board31 { return Board31([Piece(i, n, (i * 7919 + n) % 1009) for i in range(k)]) }
+fn boards(k: int) {
+    let a = board31(1, k).best()
+    let b = board31(2, k).best()
+    let c = board31(3, k).best()
+    let d = board31(4, k).best()
+    let e = board31(5, k).best()
+    let f = board31(6, k).best()
+    let g = board31(7, k).best()
+    let h = board31(8, k).best()
+    print("boards", a.gain, b.gain, c.gain, d.gain, e.gain, f.gain, g.gain, h.gain)
+    print(a.from_, b.from_, c.from_, d.from_, e.from_, f.from_, g.from_, h.from_)
+}
+
+# refuse Entry33: eight tables, one after the other, and one entry of each
+struct Entry33 { at: int, n: int, size: int }
+fn table33(n: int, k: int) -> {int: [Entry33]} { return {0: [Entry33(i, n, i * n % 1009) for i in range(k)]} }
+fn seventh(m: {int: [Entry33]}) -> Entry33 { return m[0][7] }
+fn tables(k: int) {
+    let a = seventh(table33(1, k))
+    let b = seventh(table33(2, k))
+    let c = seventh(table33(3, k))
+    let d = seventh(table33(4, k))
+    let e = seventh(table33(5, k))
+    let f = seventh(table33(6, k))
+    let g = seventh(table33(7, k))
+    let h = seventh(table33(8, k))
+    print("tables", a.size, b.size, c.size, d.size, e.size, f.size, g.size, h.size)
+    print(a.n, b.n, c.n, d.n, e.n, f.n, g.n, h.n)
+}
+
+# flat [int]: a row gets a new list, and nobody needs what the old one held
+struct Rows34 { rows: [[int]] }
+fn long34(xs: [int], n: int) { for i in range(n) { xs.append(i) } }
+fn emptied(r: Rows34, n: int) -> int {
+    let t = 0
+    for i in range(len(r.rows)) {
+        long34(r.rows[i], n)
+        t += len(r.rows[i])
+        r.rows[i] = []
+    }
+    return t
+}
+# The new list lies where another one was before: the place was taken out, or the lists were cleared.
+fn again34(n: int) -> int {
+    let xs: [[int]] = []
+    let t = 0
+    for i in range(40) {
+        for j in range(20) {
+            xs.append([])
+            if j == i % 20 { long34(xs[j], n) }
+        }
+        t += len(xs[i % 20])
+        xs.clear()
+        for j in range(20) { xs.append([]) }
+        long34(xs[-1], n)
+        t += len(xs.pop())
+        xs.append([])
+        t += sum([len(x) for x in xs])
+        xs.clear()
+    }
+    return t
+}
+
+fn main() {
+    popped()
+    popped_front()
+    queued()
+    from_middle()
+    into_middle()
+    whole()
+    print("best", best(1500))
+    print("given", given(1500, given_moves(0)))
+    print("held", held(1500, board(0)))
+    print("picked", picked(1500))
+    print("alone", alone_b(1500))
+    print("needed", needed(1500, [Needed(i, 0, i * i) for i in range(2000)]))
+    # The makers of the lists are called here, too: LLVM would put them into the only function that calls them, whose frame then holds each list.
+    print("include", include(Parser(lex(1)), 1500), len(lex(2)))
+    print("played", played(1500), len(side(1).pawns), len(side(2).pawns))
+    print("walked", walked(1500), len(row(1)), len(row(2)))
+    print("mapped", mapped({"x": entries(1)}, 1500), len(entries(2)))
+    print("tried", tried(1500), len(retries(1)))
+    phases(300000)
+    print("search", search(1500, moves28(0)), len(moves28(1)))
+    seeking(1500)
+    fields(300000)
+    boards(250000)
+    tables(250000)
+    print("emptied", emptied(Rows34([[] for i in range(100)]), 100000), again34(200000))
+    print("kept", rec30(Set30(kept30(0), 1), 1500), len(kept30(1)))
+}

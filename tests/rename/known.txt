@@ -1,0 +1,1 @@
+struct:to_json,struct:parse_json,struct:call,struct:send,struct:serve,struct:__fetch,struct:chr,variant:to_json,variant:parse_json,variant:call,variant:send,variant:serve,variant:__fetch,variant:chr,variant:inf,variant:fetch,variant:fake_fetch,variant:parse_date,variant:Response,variant:Request,variant:Upload,variant:Date,variant:redirect,variant:cookie,variant:set_cookie

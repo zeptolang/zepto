@@ -1,0 +1,53 @@
+default_numbers.zepto:15:16: error: the global `pi` cannot be used in a default value
+        r: float = pi
+                   ^
+    help: in a default value the name means the built-in number, not the global `pi` (line 2): rename the global
+default_numbers.zepto:16:19: error: the global `inf` cannot be used in a default value
+        top: float? = inf
+                      ^
+    help: in a default value the name means the built-in number, not the global `inf` (line 3): rename the global
+default_numbers.zepto:18:37: error: the global `pi` cannot be used in a default value
+        fn grow(self, by: float = 2.0 * pi) -> float {
+                                        ^
+    help: in a default value the name means the built-in number, not the global `pi` (line 2): rename the global
+default_numbers.zepto:23:40: error: the global `pi` cannot be used in a default value
+    table Wheel { name: str, size: float = pi }
+                                           ^
+    help: in a default value the name means the built-in number, not the global `pi` (line 2): rename the global
+... and 1 more "the global `pi` cannot be used in a default value" (line 26)
+default_numbers.zepto:29:33: error: the global `inf` cannot be used in a default value
+        fn text(self, end: str = f"{inf}") -> str {
+                                    ^
+    help: in a default value the name means the built-in number, not the global `inf` (line 3): rename the global
+default_numbers.zepto:34:21: error: the global `pi` cannot be used in a default value
+    fn given(a: float = pi, b: [float] = [1.0, inf], c: fn() -> float = () => pi) -> float {
+                        ^
+    help: in a default value the name means the built-in number, not the global `pi` (line 2): rename the global
+default_numbers.zepto:34:44: error: the global `inf` cannot be used in a default value
+    fn given(a: float = pi, b: [float] = [1.0, inf], c: fn() -> float = () => pi) -> float {
+                                               ^
+    help: in a default value the name means the built-in number, not the global `inf` (line 3): rename the global
+default_numbers.zepto:34:75: error: the global `pi` cannot be used in a default value
+    fn given(a: float = pi, b: [float] = [1.0, inf], c: fn() -> float = () => pi) -> float {
+                                                                              ^
+    help: in a default value the name means the built-in number, not the global `pi` (line 2): rename the global
+default_numbers.zepto:38:19: error: the global `pi` cannot be used in a default value
+    fn count(n: int = pi) -> int {
+                      ^
+    help: in a default value the name means the built-in number, not the global `pi` (line 2): rename the global
+default_numbers.zepto:42:17: error: the global `abs` cannot be used in a default value
+    fn far(n: int = abs(-3), m: int = max(1, 2), by: fn(int) -> int = abs, s: str = str("a", "b"), r: float = sqrt(4.0)) -> int {
+                    ^
+    help: in a default value the name means the built-in function, not the global `abs` (line 4): rename the global
+default_numbers.zepto:42:67: error: the global `abs` cannot be used in a default value
+    fn far(n: int = abs(-3), m: int = max(1, 2), by: fn(int) -> int = abs, s: str = str("a", "b"), r: float = sqrt(4.0)) -> int {
+                                                                      ^
+    help: in a default value the name means the built-in function, not the global `abs` (line 4): rename the global
+default_numbers.zepto:42:81: error: the global `str` cannot be used in a default value
+    fn far(n: int = abs(-3), m: int = max(1, 2), by: fn(int) -> int = abs, s: str = str("a", "b"), r: float = sqrt(4.0)) -> int {
+                                                                                    ^
+    help: in a default value the name means the built-in function, not the global `str` (line 6): rename the global
+default_numbers.zepto:42:107: error: the global `sqrt` cannot be used in a default value
+    fn far(n: int = abs(-3), m: int = max(1, 2), by: fn(int) -> int = abs, s: str = str("a", "b"), r: float = sqrt(4.0)) -> int {
+                                                                                                              ^
+    help: in a default value the name means the built-in function, not the global `sqrt` (line 8): rename the global

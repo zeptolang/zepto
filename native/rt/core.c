@@ -1,6 +1,7 @@
 // Start-up, system calls, errors, output, and the helpers for int and float.
 #include "desc.h"
 #include "fetch.h"
+#include "files.h"
 #include "copy.h"
 #include "limit.h"
 #include "record.h"
@@ -350,17 +351,21 @@ static i64 int_text(i64 v, u64 *w) {
     return 2;
 }
 
+// The rest of a print with a text larger than the buffer. The array lies in the frame of the caller and stays there as it is: such a
+// text would be alive until the next print of the same line, so the array is emptied. All of it: a short text can be a slice of it.
+static __attribute__((noinline, cold)) void out_large(i64 *a, i64 n, u64 is_int, i64 from) {
+    for (i64 i = from; i < n; i++, is_int >>= 1) {
+        if (is_int & 1) rt_out_int(a[i]);
+        else rt_out_str((Str *)a[i]);
+    }
+    __builtin_memset(a, 0, (size_t)n * 8);
+}
+
 // print: all its parts, with what stands between and behind them, straight into the buffer. a[i] is a whole number if bit i
 // of ints is set, else a Str *.
-void rt_out_parts(const i64 *a, i64 n, i64 ints) {
+void rt_out_parts(i64 *a, i64 n, i64 ints) {
     u64 is_int = (u64)ints;
-    if (rt_out_hook) {
-        for (i64 i = 0; i < n; i++, is_int >>= 1) {
-            if (is_int & 1) rt_out_int(a[i]);
-            else rt_out_str((Str *)a[i]);
-        }
-        return;
-    }
+    if (rt_out_hook) return out_large(a, n, is_int, 0);
     rt_seen = true;
     i64 at = out_n;
     for (i64 i = 0; i < n; i++, is_int >>= 1) {
@@ -375,8 +380,8 @@ void rt_out_parts(const i64 *a, i64 n, i64 ints) {
             Str *s = (Str *)a[i];
             k = s->len;
             if (at + k > (i64)sizeof out_buf) {
-                out_n = at, rt_out_str(s), at = out_n;
-                continue;
+                out_n = at;
+                return out_large(a, n, is_int, i);
             }
             copy_bytes(out_buf + at, s->p, k);
         }
@@ -1179,6 +1184,10 @@ _Noreturn void rt_start(i64 argc, char **argv, char **envp, ProgInfo *info) {
     prog = *info;
     rt_os = info->os;
     rt_argc = argc, rt_argv = argv, rt_envp = envp;
+    // One of 0 to 2 that is closed would become the next file or connection of the program, and print would write there. Where there is no
+    // /dev/null, a folder takes the number: it can be neither read nor written.
+    for (i64 fd = 0; fd < 3; fd++)
+        if (sys_call(25, 92, fd, 1, 0, 0, 0, 0) < 0 && sys_open("/dev/null", 2, 0) < 0) sys_open("/", 0, 0); // fcntl F_GETFD; O_RDWR
     u64 size = STACK_SIZE;
     for (char **e = envp; e && *e; e++) {
         if (memcmp(*e, "ZEPTO_GC_STATS=1", 17) == 0) gc_stats = true;

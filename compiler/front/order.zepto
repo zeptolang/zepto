@@ -6,13 +6,24 @@ struct CallInfo {
     method: FnDecl? = none  # the method of the program that is called
     argv: [Expr] = []  # the arguments in the order of the parameters, with the default values used
     recv: Expr? = none  # the value a method of the program is called on
+    reads: Type? = none  # parse_json: the declared type that it gives, if a rule stands in it
 }
 
 fn pos_key(p: Pos) -> str {
     return f"{p.file}:{p.line}:{p.col}"
 }
 
-fn call_key(p: Pos, n: int) -> str {
+# call_key names a call for what the checker notes in calls. Its place is that of its callee, so the two calls of `f(x)(y)`
+# stand at one place: a callee that is no plain name or `x.name` is part of the key.
+fn call_key(p: Pos, callee: Expr, n: int) -> str {
+    return match callee {
+        Ident(_, _) | Field(_, _, _, _) => named_call_key(p, n)
+        _ => named_call_key(p, n) + "/" + expr_key(callee)
+    }
+}
+
+# named_call_key is call_key for a call `f(...)` or `x.name(...)`.
+fn named_call_key(p: Pos, n: int) -> str {
     return f"{p.file}:{p.line}:{p.col}/{n}"
 }
 
@@ -23,8 +34,9 @@ fn fn_key(f: FnDecl) -> str {
 struct Use { name: str, pos: Pos }
 
 # Refs is what code uses while it runs: globals (by their number in prog.lets) and functions.
-# strs: methods `str` that decide how a value is printed; value: it calls a function value.
-struct Refs { lets: {int: Use} = {}, fns: [FnDecl] = [], strs: [FnDecl] = [], value: bool = false }
+# strs: methods `str` that decide how a value is printed; value: it calls a function value, and values are the numbers of
+# parameters of those, -1 if not known.
+struct Refs { lets: {int: Use} = {}, fns: [FnDecl] = [], strs: [FnDecl] = [], value: bool = false, values: {int} = set() }
 
 # Scan lists the globals and functions a piece of code uses. A function that is only named and the body of
 # a function value run later or never, so they do not count, unless they are handed to a built-in function
@@ -54,6 +66,11 @@ struct Scan {
         }
     }
 
+    fn calls_value(self, t: Type?) {
+        self.r.value = true
+        self.r.values.add(if t != none and prune(t).k == KFn { len(prune(t).args) } else { -1 })
+    }
+
     fn expr(self, x: Expr?, runs: bool, now: bool) {
         if x == none { return }
         match x {
@@ -66,13 +83,12 @@ struct Scan {
             }
             Ident(p, _) => self.ident(p, runs, now)
             Call(p, callee, args, named) => {
-                let info = self.c.calls.get(call_key(p, len(args))) ?? CallInfo()
+                let info = self.c.calls.get(call_key(p, callee, len(args))) ?? CallInfo()
                 if runs and info.method != none { self.r.fns.append(info.method) }
                 let b = info.builtin
                 match callee {
                     Ident(fp, name) => {
-                        let s = self.c.ident_syms.get(pos_key(fp))
-                        if runs and (s == none or s.name != name) {
+                        if runs and self.c.is_lang(fp, name) {
                             if name in ["print", "eprint", "str"] {
                                 for a in args {
                                     self.printed(a)
@@ -84,7 +100,7 @@ struct Scan {
                     }
                     _ => {}
                 }
-                if runs and expr_key(x) in self.c.value_calls { self.r.value = true }
+                if runs and expr_key(x) in self.c.value_calls { self.calls_value(self.c.types_at.get(expr_key(callee))) }
                 let goes = match callee {  # a method of a list, map, set or str, or of a struct field that is a function
                     Field(_, _, _, _) => info.method == none
                     _ => false
@@ -100,7 +116,7 @@ struct Scan {
                             }
                             _ => false
                         }
-                        if not (b and given) { self.r.value = true }
+                        if not (b and given) { self.calls_value(at) }
                     }
                 }
                 match callee {

@@ -1,0 +1,12 @@
+# parse_json stands only in the default value of a part of an enum
+struct S { x: int(0..5), y: int = 7 }
+
+enum E {
+    Right(s: S = parse_json("{\"x\": 3}"))
+    Wrong(s: S = parse_json("{\"x\": 9}"))
+}
+
+fn main() {
+    print(Right())
+    print(Wrong())
+}

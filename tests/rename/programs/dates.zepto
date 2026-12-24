@@ -1,0 +1,52 @@
+# Dates, Json and the everyday functions, beside functions, structs and enums of the program's own.
+struct Trip { place: str, first_day: str, nights: int = 1, rates: [float] = [], notes: {str: int} = {}, back: str? = none }
+enum Season { Winter, Summer(heat: int), Other_time }
+
+let longest_trip = 40
+let seen_places: {str: int} = {}
+
+fn as_number(text: str) -> int { return parse_int(text) ?? -1 }
+fn as_text(amount: int) -> str { return f"<{amount}>" }
+fn how_many(items: [str]) -> int { return 7 }
+fn twice(amount: int) -> int { return amount * 2 }
+fn largest(left: int, right: int) -> int { return left * 100 + right }
+fn show_day(day_text: str) -> str {
+    let found = parse_date(day_text)
+    if found == none { return "no day" }
+    return f"{found.year}/{found.month}/{found.day} {found.str()}"
+}
+fn season_of(day_text: str) -> Season {
+    let found = parse_date(day_text)
+    if found == none { return Other_time }
+    return if found.month in [12, 1, 2] { Winter } elif found.month in [6, 7, 8] { Summer(found.month * 4) } else { Other_time }
+}
+fn describe(part: Season) -> str {
+    return match part {
+        Winter => "cold"
+        Summer(warm) if warm > 28 => f"hot {warm}"
+        Summer(warm) => f"warm {warm}"
+        Other_time => "between"
+    }
+}
+
+fn main() {
+    let planned: [Trip] = parse_json("[{\"place\": \"Oslo\", \"first_day\": \"2026-01-31\", \"nights\": 3, \"rates\": [1.5, 2]}, {\"place\": \"Rome\", \"first_day\": \"2026-07-05\", \"notes\": {\"cafe\": 2}, \"back\": \"2026-07-06\"}]")
+    planned.append(Trip("Bern", "2026-02-30", nights=longest_trip))
+    for index, trip in enumerate(planned) {
+        seen_places[trip.place] = index
+        print(index, trip.place, show_day(trip.first_day), describe(season_of(trip.first_day)), as_text(trip.nights))
+        print(to_json(trip), trip)
+        try { print(add_days(trip.first_day, trip.nights), weekday(trip.first_day), days_between("2026-01-01", trip.first_day)) } catch problem { print("problem:", problem) }
+    }
+    print(show_day("2026-13-01"), show_day("2024-02-29"), show_day("x"), as_number("12"), as_number("z"), how_many(["a"]), twice(4), largest(1, 2))
+    print(iso_time(1767225600), unix_time("2026-01-01T00:00:10Z"), seen_places)
+    let loose: Json = parse_json("{\"a\": [1, 2.5, null, true, \"s\", {}]}")
+    print(to_json(loose), loose)
+    match loose { JMap(inner) => { for name_of, piece in inner.items() { print(name_of, piece) } }
+        _ => print("other") }
+    let by_length = planned.copy()
+    by_length.sort(key=trip => (-trip.nights, trip.place))
+    print([trip.place for trip in by_length], max([trip.nights for trip in planned]), sum([len(trip.rates) for trip in planned]))
+    let kinds = [Winter, Summer(5), Other_time]
+    print(kinds, to_json(kinds), Summer(5) == Summer(5))
+}

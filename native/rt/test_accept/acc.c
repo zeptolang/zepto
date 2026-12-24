@@ -108,6 +108,16 @@ void acc_declare(void) {
     tables_init(&prog);
 }
 
+void acc_declare_tree(void) {
+    for (i64 i = 0; i < 4; i++) T[i] = rt_alloc(sizeof(TableDecl), SCAN);
+    enum { GOES = COL_INDEX | COL_CASCADE };
+    static const Col a[] = {{"n", "int", 0, 0}}, b[] = {{"a", "int", GOES, 1}, {"up", "int?", GOES, 2}};
+    static const Col c[] = {{"next", "int?", GOES, 3}, {"b", "int", GOES, 2}, {"a", "int?", GOES, 1}}, d[] = {{"c", "int?", COL_INDEX, 3}, {"b", "int?", COL_INDEX, 2}};
+    table(0, "A", 1, false, a, 1, 0, 0), table(1, "B", 2, false, b, 2, 0, 0), table(2, "C", 3, false, c, 3, 0, 0), table(3, "D", 4, false, d, 2, 0, 0);
+    prog = (ProgramDecl){.ntables = 4, .tables = T, .serves = 1};
+    tables_init(&prog);
+}
+
 TableDecl *acc_table(i64 i) { return T[i]; }
 
 Str *acc_dump(void) {

@@ -213,6 +213,7 @@ fn allocate(f: Func, pools: Pools) -> Alloc {
             # A call right before dead does not come back, so it destroys nothing that is used later.
             let returns = i + 1 >= len(b.ins) or b.ins[i + 1].op != "dead"
             if returns and is_call(b.ins[i].op) { calls.append(pos) }
+            if b.ins[i].sym == "rt_try_enter" and not f.noregs { fail(f"native: {f.name} has a try but is not marked with noregs") }
             pos += 1
         }
         last[b.id] = pos - 1

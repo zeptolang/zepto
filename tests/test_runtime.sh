@@ -24,7 +24,9 @@ set -e
 mkdir -p "$1/rt"
 cd "$1/rt"
 cp "$rt"/*.c "$rt"/*.h "$rt/../x86/image.ld" .
-sed 's/^CFLAGS="/&-DZEPTO_RUNTIME_TESTS /; s/ -Werror"$/"/' "$script" > build.sh # another compiler may warn of more
+# Another compiler may warn of more; and the copy of the script still finds release/rt_parts.py, which stays where it is.
+sed 's/^CFLAGS="/&-DZEPTO_RUNTIME_TESTS /; s/ -Werror"$/"/; s|"$here/../../release/|"$ZEPTO_RELEASE/|' "$script" > build.sh
+export ZEPTO_RELEASE="$rt/../../release"
 grep -q '^CFLAGS="-DZEPTO_RUNTIME_TESTS ' build.sh || { echo "test_runtime.sh: $script has no line CFLAGS=\"...\"" >&2; exit 1; }
 # ZEPTO_TEST_CUT, a disk that does not take back half a line either, is not in journal.c yet: it is added to the copy.
 if ! grep -q ZEPTO_TEST_CUT journal.c; then

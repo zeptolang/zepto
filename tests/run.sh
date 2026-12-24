@@ -76,6 +76,9 @@ for a in "$tmp/source" "$tmp/one.zepto -o $tmp/one.zepto" "$tmp/one.zepto -o $tm
     [ $code = 2 ] && grep -q "would replace a source file" "$tmp/args" || { echo "FAIL zepto build $a: exit $code"; bad=1; }
 done
 "$zepto" build "$tmp/one.zepto" && cmp -s "$tmp/source" "$tmp/one.zepto" && [ "$(cat "$tmp/one.new")" = mine ] || { echo "FAIL zepto build changed a file that is not its program"; bad=1; }
+# started with a closed stdin, as some services start their children, a program reads nothing
+printf 'fn main() { print(read_line() ?? "nothing") }\ntest "reads" { assert read_line() == none }\n' > "$tmp/reads.zepto"
+for a in run test; do "$zepto" $a "$tmp/reads.zepto" > "$tmp/got" 2>&1 <&- && grep -q "^nothing$\|, 0 failed" "$tmp/got" || { echo "FAIL zepto $a with a closed stdin"; cat "$tmp/got"; bad=1; }; done
 mark "programs, formatter, command lines"
 
 fi

@@ -430,6 +430,20 @@ def undone_names(): # with no room for an index the tables know which ids a colu
     got = both("undone_names", d, f, "names", {"ZEPTO_TEST_NO_INDEX": 1})
     if [a[0] for a in got] != [200, 200, 200, 418, 200, 418, 409, 200] or [r[0] for r in json.loads(got[-1][1])] != [1, 3, 4, 6, 7, 8, 9]: raise Different(f"undone_names: this is no test: {got}")
 
+def full_index(): # full tables: the index that a delete asks for leaves room for the deletes. It takes too much only with some numbers of rows
+    build("index", """table Row { k: int, up: Row.id?, by: Row.id?, at: Row.id?, s: str }
+route POST "/fill" (n: int) -> int { let m = len(Row); for i in range(n) { Row.add(k=m + i, s="x{i}") }; return len(Row) }
+route POST "/gone" (id: int) -> int { Row.get(id)!.delete(); return len(Row) }
+fn main() { serve(port=int(args()[0]), data=args()[1]) }
+"""); d = two("index"); slow = 0
+    for rows in range(230000, 290000, 2500):
+        s = Server("index", d[0], 0, ZEPTO_MEMORY="1G")
+        for n in [2500] if rows > 230000 else [10000] * 23: s.ask("POST", f"/fill?n={n}")
+        s.stop(); shutil.rmtree(d[1]); shutil.copytree(d[0], d[1]); s = Server("index", d[1], 1, ZEPTO_MEMORY="32M")
+        got = [s.ask("POST", f"/gone?id={i}") for i in range(3, 33, 3)]; s.stop(); slow += "goes through all rows" in s.said()
+        if [a for a in got if a[0] != 200]: raise Different(f"full_index: with {rows} rows a delete is refused: {got[:2]}\n    {s.said()}")
+    if not 0 < slow < 24: raise Different(f"full_index: this is no test: {slow} of 24 without an index")
+
 def anew(): # at which change is the file written anew, if lines are lost before, or the new file cannot take the place?
     def fill(s, k):
         def some(i): c = s.conn(); return [s.ask("POST", f"/set?n={n}", c=c)[0] for n in range(i, k, 16)]
@@ -491,7 +505,7 @@ def build(name, t): os.mkdir(f"{BOX}/{name}.src"); open(f"{BOX}/{name}.src/main.
 def main():
     text = open(HERE + "/same.zepto").read(); old = "\n".join(l for l in text.split("\n") if not l.startswith("migrate "))
     for name, t in (("new", text), ("old", old)): build(name, t)
-    lo, hi = map(int, SEEDS.split("-")); cases = [(f.__name__, f) for f in (first_search, migrated, far_apart, long_values, like_addresses, after_serve, second_folder, unwritable, half_stored, far_back, let_go, waits, full_at_once, full_long, full_beside, held_parts, undone_names, full_lines, refused, tried, moving, loops, full_fits, anew)] + [(f"full {a}", lambda a=a: full(*a)) for a in ((20, "log", 48), (3000, "log", 48), (10000, "wide", 48), (30, "key", 32))] + [(f"seed {s}", lambda s=s: play(s)) for s in range(lo, hi + 1)]
+    lo, hi = map(int, SEEDS.split("-")); cases = [(f.__name__, f) for f in (first_search, migrated, far_apart, long_values, like_addresses, after_serve, second_folder, unwritable, half_stored, far_back, let_go, waits, full_at_once, full_long, full_beside, held_parts, undone_names, full_lines, refused, tried, moving, loops, full_fits, full_index, anew)] + [(f"full {a}", lambda a=a: full(*a)) for a in ((20, "log", 48), (3000, "log", 48), (10000, "wide", 48), (30, "key", 32))] + [(f"seed {s}", lambda s=s: play(s)) for s in range(lo, hi + 1)]
     cases = [c for c in cases if ONLY in c[0] and BUT not in c[0]]; bad = []
     def one(c):
         if FIRST and bad: return

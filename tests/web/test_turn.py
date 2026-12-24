@@ -180,7 +180,7 @@ def outside(exe):
     busy = socket.socket(); busy.bind(("127.0.0.1", 0)); busy.listen(); port = str(busy.getsockname()[1])
     f = folder(); r = subprocess.run([exe, port, f, "add", "boom"], capture_output=True, text=True, timeout=30); check(r.returncode == 1 and "200" in r.stdout and len(rows(f + "/tables.jsonl")) == 1, "outside: an error ends the program", r.stdout, r.stderr)
     f = folder(); p = subprocess.Popen([exe, port, f, "add", "sleep"]); running.append(p); end = time.time() + 5
-    while time.time() < end and not (os.path.exists(f + "/tables.jsonl") and b'"who"' in open(f + "/tables.jsonl", "rb").read()): time.sleep(.02)
+    while time.time() < end and not (os.path.exists(f + "/tables.jsonl") and b'{"id"' in open(f + "/tables.jsonl", "rb").read()): time.sleep(.02) # opening it writes two lines without a row
     p.kill(); p.wait(); check(len(rows(f + "/tables.jsonl")) == 1, "outside: kill -9")
     if os.getuid() == 0: return # may open everything
     f, g = folder(), folder(); os.makedirs(g); os.chmod(g, 0o300)

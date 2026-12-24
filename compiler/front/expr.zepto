@@ -400,6 +400,9 @@ fn compare(c: Checker, p: Pos, xs: [Expr], ops: [str]) -> Type {
                 c.err(p, "", f"`in` does not work on {b.str()}")
                 continue
             }
+            if holds_partial(el, set()) and not comparable(el) {
+                c.err(p, "", f"values of type {el.str()} cannot be compared")
+            }
             if len(xs) == 2 {
                 c.conv(xs[i], a, el, "the left side of `in`")
             } elif not unify(a, el) {  # the comparison before it uses the same value as it is

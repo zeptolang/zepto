@@ -1,0 +1,50 @@
+# A partial value is read and applied. Nothing prints it or compares it, alone or inside another value.
+struct Changes { name: str, age: int }
+
+struct Holder { changes: partial Changes, n: int }
+
+enum Step { Change(what: partial Changes), Stop }
+
+table Person { name: str, age: int }
+
+route PATCH "/field" (id: int, patch: partial Changes = body) {
+    patch.apply(Person.get(id)!)
+}
+
+route PATCH "/print" (body: partial Changes) -> str {
+    print(body)
+    eprint([body])
+    print({1: (2, body)})
+    print(Step.Change(body))
+    print(Holder(body, 1))
+    let s = str(body)
+    return f"{body}"
+}
+
+route PATCH "/html" (body: partial Changes) -> Html {
+    return html"<p>{body}</p>"
+}
+
+route PATCH "/compare" (body: partial Changes) -> bool {
+    let all = [body]
+    print(all.index(body), all.count(body), body in all)
+    if Step.Change(body) != Step.Stop { return (1, body) == (1, body) }
+    return body == body
+}
+
+# What is left is in order.
+fn take(changes: partial Changes, p: Person) -> partial Changes {
+    changes.apply(p)
+    return changes
+}
+
+route PATCH "/good/{id}" (id: int, body: partial Changes) -> int {
+    let h = Holder(take(body, Person.get(id)!), 1)
+    let steps = [Step.Change(h.changes), Step.Stop]
+    print(len(steps), h.changes.has("name"), body.name, h == h)
+    return h.n
+}
+
+fn main() {
+    serve(port=8080, data="data")
+}

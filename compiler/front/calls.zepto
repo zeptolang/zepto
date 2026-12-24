@@ -454,7 +454,7 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
         for x in a {
             let t = c.check(x, none)
             c.may_be_void(x, t)
-            if t.k == KVoid or t.k == KFn {
+            if not printable(t) {
                 c.err(x.pos(), "", "this expression has no printable value")
             }
         }
@@ -789,7 +789,7 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
         if count(c, e, name, 1, 1, []) {
             let t = c.check(a[0], none)
             c.may_be_void(a[0], t)
-            if t.k == KVoid or t.k == KFn {
+            if not printable(t) {
                 c.err(e.pos, "", "this expression has no printable value")
             }
         }
@@ -1112,7 +1112,7 @@ fn fstr(c: Checker, parts: [FmtPart]) -> [Type] {
         let t = c.check(x, none)
         types.append(t)
         c.may_be_void(x, t)
-        if t.k == KVoid or t.k == KFn {
+        if not printable(t) {
             c.err(x.pos(), "", "this expression has no printable value")
             continue
         }

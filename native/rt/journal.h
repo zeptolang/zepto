@@ -163,7 +163,7 @@ Str *journal_read(Str *path, i64 limit, JournalReader f, void *with, i64 *whole)
 // data_open calls it when the stored rows may not be what the program declares: the schema differs, migrates have not
 // run, or the file has no header (Zepto 0.1) or one without the names of the migrates. Before that it has locked the
 // folder, read every line of the file once (none is damaged), and refused what no change of tables can help; the tables
-// are empty. schema_change fills them, runs the migrates, calls data_check, writes the file with journal_rewrite and
+// are empty. schema_change fills them, runs the migrates, calls data_check and data_fits, writes the file with journal_rewrite and
 // returns its length; or it ends the program with journal_refuse and leaves the file as it is. A failure of table_load
 // ("JSON: ...") that nobody catches becomes such a refusal by itself; any other failure is a runtime error as usual.
 typedef struct SchemaChange {
@@ -177,6 +177,7 @@ typedef struct SchemaChange {
 i64 schema_change(SchemaChange *c);
 
 void data_check(Str *path); // refuses data that breaks `unique`, a rule or a reference
+void data_fits(void);       // refuses data that leaves no room for requests
 
 // Writes the whole file from the tables and puts it in the place of the old one. keep, or 0, is called when the new file
 // is complete and before it gets the name: it copies the old file. Returns the length. Fails if it cannot be written.

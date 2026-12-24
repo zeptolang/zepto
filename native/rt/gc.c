@@ -246,6 +246,16 @@ static bool below(const u64 *limit, u64 over, u64 bytes) { // for the tables
 
 bool rt_room(u64 bytes) { return below(&rt_limit, !rt_in_route, bytes); }
 
+// The start may have an eighth more than the limit, the routes may not: a delete needs a page, and each connection some.
+bool rt_room_to_serve(void) {
+    for (bool tried = false; rt_held + rt_limit / 32 > rt_limit;) {
+        if (rt_limit_look()) continue;
+        if (tried) return false;
+        rt_gc(), release(), tried = true; // what reading the data has left
+    }
+    return true;
+}
+
 // Rows that went leave holes in pages that others still use. Those pages stay, so the tables can be over their limit for long,
 // but what fits into the holes takes nothing from the system and is let in. A few pages of another size are, too.
 bool rt_room_to_grow(void) {

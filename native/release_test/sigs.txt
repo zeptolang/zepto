@@ -78,6 +78,7 @@ csv_rows_	ptr	ptr	nounwind
 csv_text_	ptr	ptr	nounwind
 data_check	void	ptr	nounwind
 data_close	void		nounwind
+data_fits	void		nounwind
 data_in_doubt	i1		nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)
 data_losses	i64		nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)
 data_lost	i1	i64	nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)
@@ -487,6 +488,7 @@ rt_reserve	i1	i1	nofree norecurse nosync nounwind willreturn memory(readwrite, a
 rt_room	i1	i64	nounwind
 rt_room_to_answer	i1		nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)
 rt_room_to_grow	i1		nounwind
+rt_room_to_serve	i1		nounwind
 rt_run_tests	void	ptr	noreturn nounwind
 rt_runecount	i64	ptr	nofree nounwind memory(read)
 rt_same_bytes	i1	ptr,ptr,i64	nofree norecurse nosync nounwind memory(argmem: read)

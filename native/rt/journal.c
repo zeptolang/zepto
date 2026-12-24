@@ -744,6 +744,11 @@ static _Noreturn void refuse_large(void) {
                               journal.path, rt_limit_text(), so_far, advice));
 }
 
+// With no room for requests nobody could even delete a row. Asked before the file is written anew: it must not be changed then.
+void data_fits(void) {
+    if (!rt_room_to_serve()) refuse_large();
+}
+
 // A failure on the way out of data_open: a row that is not what its table holds is a reason to refuse.
 static void refuse_row(Str *msg) {
     if (rt_is_no_memory(msg)) refuse_large();
@@ -893,7 +898,7 @@ static i64 open_journal(Str *dir, Str *path) {
         e = journal_read(path, -1, load_line, &l, &whole);
         if (e) journal_refuse_damaged(path, dir, e);
         for (i64 i = 0; i < program->ntables; i++) table_doubles(program->tables[i], false);
-        data_check(path);
+        data_check(path), data_fits();
         journal_warn_edited(&c);
         journal.lines = l.lines, journal.migrated = s->migrated;
         if (mostly_history()) whole = journal_rewrite(path, s->migrated, 0);
@@ -941,7 +946,6 @@ void data_open(Str *dir) {
     i64 size = open_journal(dir, path);
     rt_fail_hook = 0, rt_fail_hook_frame = 0;
     if (store_held() > rt_limit / 16 * 11) rt_limit_look();
-    if (store_held() > rt_limit) refuse_large(); // no request would find any memory
     if (store_held() > rt_limit / 16 * 11) // of the 14 that they may have
         rt_err_str(rt_sprintf("%s: the tables hold %s now and may hold %s: %c can be added. The limit is %s.\n", path, rt_size_text(store_held()),
                               rt_size_text(rt_limit_grow), store_held() > rt_limit_grow ? "nothing" : "soon nothing", rt_limit_text()));

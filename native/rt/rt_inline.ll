@@ -484,6 +484,8 @@ define available_externally hidden void @data_close() #0 {
 7:                                                ; preds = %3, %0
   ret void
 }
+;;@data_fits
+declare hidden void @data_fits() nounwind
 ;;@data_in_doubt @journal
 define available_externally hidden i1 @data_in_doubt() nofree norecurse nosync  willreturn memory(read, argmem: none, inaccessiblemem: none) #0 {
   %1 = load i8, ptr getelementptr inbounds (i8, ptr @journal, i64 80), align 8
@@ -3342,6 +3344,8 @@ define available_externally hidden i1 @rt_room_to_answer() nofree norecurse nosy
 declare hidden i1 @rt_room_to_grow() nounwind
 ;;@rt_room_to_grow.seen
 @rt_room_to_grow.seen = external hidden global [8 x i8], align 8
+;;@rt_room_to_serve
+declare hidden i1 @rt_room_to_serve() nounwind
 ;;@rt_route_trace
 @rt_route_trace = external hidden global [8 x i8], align 8
 ;;@rt_run_tests

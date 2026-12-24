@@ -177,6 +177,7 @@ Str *rt_size_text(u64 bytes) { return rt_sprintf("%d bytes", (i64)bytes); }
 Str *rt_limit_text(void) { return S("none"); }
 bool rt_limit_look(void) { return false; }
 bool rt_limit_is_off(void) { return true; }
+bool rt_room_to_serve(void) { return true; }
 bool rt_is_no_memory(Str *msg) { return str_startswith(msg, S("out of memory")); }
 bool rt_reserve(bool on) { return on; }
 _Noreturn void rt_no_memory(void) { failc("out of memory"); }

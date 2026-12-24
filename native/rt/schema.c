@@ -981,6 +981,7 @@ i64 schema_change(SchemaChange *c) {
         keep = keep || f->plan->changed || (c->stored->version == 0 && f->rows > 0);
         f->at = (Places){0}; // the memory is needed for the new file
     }
+    data_fits();
     RanList ran = {0, rt_alloc((c->stored->migrated.n + c->npending + 1) * (i64)sizeof(Ran), SCAN)};
     for (i64 i = 0; i < c->stored->migrated.n; i++) ran.m[ran.n++] = c->stored->migrated.m[i];
     for (i64 i = 0; i < c->npending; i++) ran.m[ran.n++] = (Ran){c->pending[i]->name, c->pending[i]->hash};

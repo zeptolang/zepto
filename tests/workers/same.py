@@ -380,6 +380,14 @@ def loops(): # over more rows than come at once, while they are changed, deleted
     got = both("loops", two("loops"), run)
     if len([1 for a in got if a[0] == 200]) < len(got) * .8: raise Different(f"loops: this is no test: {[a for a in got if a[0] != 200][:3]}")
 
+def full_fits(): # as many rows as with one process, though each request leaves a copy of its own rows behind
+    fit = []
+    for w in (0, 1):
+        s = Server("new", two("fits")[w], w, ZEPTO_MEMORY="48M"); s.run(*FIVE); fit.append(0)
+        while s.run(*[o("log", s="x" * 3000)] * 100)[0] == 200: fit[-1] += 100
+        s.stop()
+    if fit[0] < 10000 or fit[1] < fit[0] * .97: raise Different(f"full_fits: without and with the switch so many rows fit: {fit}")
+
 def anew(): # at which change is the file written anew, if lines are lost before, or the new file cannot take the place?
     def fill(s, k):
         def some(i): c = s.conn(); return [s.ask("POST", f"/set?n={n}", c=c)[0] for n in range(i, k, 16)]
@@ -440,7 +448,7 @@ def main():
     text = open(HERE + "/same.zepto").read(); old = "\n".join(l for l in text.split("\n") if not l.startswith("migrate "))
     def build(name, t): os.mkdir(f"{BOX}/{name}.src"); open(f"{BOX}/{name}.src/main.zepto", "w").write(t); subprocess.run([ZC, "build", f"{BOX}/{name}.src", "-o", f"{BOX}/{name}", "--rt", RT, "--tls", TLS], check=True)
     for name, t in (("new", text), ("old", old)): build(name, t)
-    lo, hi = map(int, SEEDS.split("-")); cases = [(f.__name__, f) for f in (first_search, migrated, far_apart, long_values, like_addresses, after_serve, second_folder, unwritable, half_stored, far_back, let_go, waits, full_at_once, full_long, full_beside, full_lines, refused, tried, moving, loops, anew)] + [(f"full {a}", lambda a=a: full(*a)) for a in ((20, "log", 48), (3000, "log", 48), (10000, "wide", 48), (30, "key", 32))] + [(f"seed {s}", lambda s=s: play(s)) for s in range(lo, hi + 1)]
+    lo, hi = map(int, SEEDS.split("-")); cases = [(f.__name__, f) for f in (first_search, migrated, far_apart, long_values, like_addresses, after_serve, second_folder, unwritable, half_stored, far_back, let_go, waits, full_at_once, full_long, full_beside, full_lines, refused, tried, moving, loops, full_fits, anew)] + [(f"full {a}", lambda a=a: full(*a)) for a in ((20, "log", 48), (3000, "log", 48), (10000, "wide", 48), (30, "key", 32))] + [(f"seed {s}", lambda s=s: play(s)) for s in range(lo, hi + 1)]
     cases = [c for c in cases if ONLY in c[0] and BUT not in c[0]]; bad = []
     def one(c):
         if FIRST and bad: return

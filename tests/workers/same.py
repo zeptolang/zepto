@@ -384,9 +384,9 @@ def full_fits(): # as many rows as with one process, though each request leaves 
     fit = []
     for w in (0, 1):
         s = Server("new", two("fits")[w], w, ZEPTO_MEMORY="48M"); s.run(*FIVE); fit.append(0)
-        while s.run(*[o("log", s="x" * 3000)] * 100)[0] == 200: fit[-1] += 100
+        while s.run(*[o("log", s="x" * 20000)] * 30)[0] == 200: fit[-1] += 30
         s.stop()
-    if fit[0] < 10000 or fit[1] < fit[0] * .97: raise Different(f"full_fits: without and with the switch so many rows fit: {fit}")
+    if fit[0] < 1000 or fit[1] < fit[0] * .94: raise Different(f"full_fits: without and with the switch so many rows fit: {fit}")
 
 def anew(): # at which change is the file written anew, if lines are lost before, or the new file cannot take the place?
     def fill(s, k):

@@ -424,6 +424,26 @@ def held_parts(): # a method that only looks at a row waits: what the row had un
         return out
     return len(both("held_parts", two("parts"), f, "parts", ZEPTO_MEMORY="32M"))
 
+SLICES = """table T { k: int, s: str = "", n: int = 0 }
+fn some(n: int) -> int { let c = 0; let l = T[0:n]; for t in l { c += len(t.s) }; return c }
+route POST "/fill" () -> int { for i in range(1000) { T.add(k=i, s="x" * 900) }; return len(T) }
+route POST "/slices" (n: int, keep: int) -> int {
+    let c = some(n)
+    let out: [str] = []
+    for i in range(keep) { out.append("y" * 40 + str(i)) }
+    T.get(1)!.n += 1
+    return c + len(out)
+}
+fn main() { serve(port=int(args()[0]), data=args()[1]) }
+"""
+
+def full_slices(): # a request takes a quarter of the limit for copies of rows, and then as much for texts: the copies have to go back before it is refused
+    build("slices", SLICES); got = []
+    for fill in (48, 49):
+        s = Server("slices", f"{BOX}/slices-{fill}", 1, ZEPTO_MEMORY="64M"); got += [s.ask("POST", "/fill")[0] for _ in range(fill)]
+        got += [s.ask("POST", f"/slices?n={n}&keep=90000")[0] for n in (12000, 13000) for _ in range(8)]; s.stop()
+    if got.count(200) < len(got) - 1: raise Different(f"full_slices: {len(got) - got.count(200)} of {len(got)} requests are refused: {set(got)} {s.said()}")
+
 def undone_names(): # with no room for an index the tables know which ids a column names: a route that fails gives a row its reference back
     build("names", PARTS); d = two("names")
     def f(s): return [s.ask("POST", p) if "?" in p else s.ask("GET", p) for p in ("/fill?n=9&m=1", "/link?id=5&to=2&along=true", "/link?id=6&to=3&along=false", "/undone?id=5&other=2", "/gone?id=2", "/undone?id=6&other=3", "/gone?id=3", "/rows")]
@@ -505,7 +525,7 @@ def build(name, t): os.mkdir(f"{BOX}/{name}.src"); open(f"{BOX}/{name}.src/main.
 def main():
     text = open(HERE + "/same.zepto").read(); old = "\n".join(l for l in text.split("\n") if not l.startswith("migrate "))
     for name, t in (("new", text), ("old", old)): build(name, t)
-    lo, hi = map(int, SEEDS.split("-")); cases = [(f.__name__, f) for f in (first_search, migrated, far_apart, long_values, like_addresses, after_serve, second_folder, unwritable, half_stored, far_back, let_go, waits, full_at_once, full_long, full_beside, held_parts, undone_names, full_lines, refused, tried, moving, loops, full_fits, full_index, anew)] + [(f"full {a}", lambda a=a: full(*a)) for a in ((20, "log", 48), (3000, "log", 48), (10000, "wide", 48), (30, "key", 32))] + [(f"seed {s}", lambda s=s: play(s)) for s in range(lo, hi + 1)]
+    lo, hi = map(int, SEEDS.split("-")); cases = [(f.__name__, f) for f in (first_search, migrated, far_apart, long_values, like_addresses, after_serve, second_folder, unwritable, half_stored, far_back, let_go, waits, full_at_once, full_long, full_beside, held_parts, undone_names, full_lines, full_slices, refused, tried, moving, loops, full_fits, full_index, anew)] + [(f"full {a}", lambda a=a: full(*a)) for a in ((20, "log", 48), (3000, "log", 48), (10000, "wide", 48), (30, "key", 32))] + [(f"seed {s}", lambda s=s: play(s)) for s in range(lo, hi + 1)]
     cases = [c for c in cases if ONLY in c[0] and BUT not in c[0]]; bad = []
     def one(c):
         if FIRST and bad: return

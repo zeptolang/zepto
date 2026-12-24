@@ -709,6 +709,9 @@ static void until_ended(i64 fd) { // until the process on the other side has. No
     }
 }
 
+#ifdef ZEPTO_RUNTIME_TESTS
+extern i64 loops_most; // table.c
+#endif
 void workers_end(void) {
     i64 st, got, until = rt_now() + 1000000000;
     peer_gone(0); // the template ends now, and before that it ends the readers that are left
@@ -726,6 +729,7 @@ void workers_end(void) {
     for (i64 i = 0; i < workers_n; i++) sys_close(bells[i][0]), sys_close(bells[i][1]);
 #ifdef ZEPTO_RUNTIME_TESTS
     if (env_(S("ZEPTO_TEST_COUNTS"))) rt_err_str(rt_sprintf("main has stood still %d times for memory\n", stood));
+    if (env_(S("ZEPTO_TEST_COUNTS"))) rt_err_str(rt_sprintf("at most %d loops over a table at a time\n", loops_most));
     if (env_(S("ZEPTO_TEST_COUNTS"))) rt_err_str(rt_sprintf("the tables: %d KB, and %d KB from the system\n", (i64)shared_used() >> 10, (i64)shared_held() >> 10));
     if (env_(S("ZEPTO_TEST_COUNTS")))
         for (i64 i = 0; i < workers_n; i++) rt_err_str(rt_sprintf("process %d: answered %d, passed on %d, left %d, held %d KB at most\n", i, words[i].did[DID_ANSWER], words[i].did[DID_PASS], words[i].did[DID_LEAVE], (i64)(words[i].most >> 10)));

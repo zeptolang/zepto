@@ -121,6 +121,7 @@ enum { WORD, SHARED, OWN };
 // a loop can end in many ways.
 typedef struct Loop {
     u64 also; // ~address of another one over the same table, or 0
+    i64 *at;  // the word of the frame that holds this address
     List *ids;
     i64 next;  // the place in ids of the first row that has not come yet
     Row *gone; // the rows that were deleted before they came, at their places in ids; or 0

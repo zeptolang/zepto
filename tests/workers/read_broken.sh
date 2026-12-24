@@ -53,6 +53,9 @@ try "what comes together with the first message is not looked at" first_ones web
 try "no reader takes the place of a dead one" readers_killed workers.c 'if (!slots[i].pid && !stops && now >= slots[i].next' 'if (!slots[i].pid && !stops && !slots[i].born && now >= slots[i].next'
 try "main does not hear of the new reader" readers_killed workers.c '    send_some(main_fd, (const u8 *)&m, sizeof m, 0, 0, pair[0]); //' '    if (!s->quick) send_some(main_fd, (const u8 *)&m, sizeof m, 0, 0, pair[0]); //'
 try "a stop does not wait for readers" stop_slow web.c '(worker_me ? !peer_has_all(0) : workers_left())' '(worker_me && !peer_has_all(0))'
+try "a loop that was left stays on the list when its place in the frame comes again" left_early table.c 'if (l->at == at || (in_stack' 'if ((at && in_stack'
+try "a loop that was left stays on the list when its frame is gone" left_early table.c '(in_stack(l->at) && (const void *)l->at < here)' '(!here && in_stack(l->at))'
+try "the loop of a route that waits counts as one that was left" left_early table.c '(in_stack(l->at) && (const void *)l->at < here)' '(!in_stack(l->at) || (const void *)l->at < here)'
 try "a stop waits for a reader as long as it takes" stop_slow workers.c 'kill_it(slots[i].pid), jproc_ends(i, 0);' 'if (slots[i].pid) sys_call(260, 7, slots[i].pid, 0, 0, 0, 0, 0);'
 try "readers do not hear of a stop" stop_slow webwork.h '        else if (m.kind == MSG_STOP) stop_serving();
 ' ''

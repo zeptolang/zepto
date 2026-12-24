@@ -230,6 +230,63 @@ route POST "/visits/gone" (before: int) -> int {
     return n
 }
 
+// Loops that are left early, in every way there is: each goes over more rows than come at once, and a row goes after it.
+fn by_break(by: int) -> int {
+    let n = 0
+    for v in Visit.all(by=by) { n = v.id; break }
+    return n
+}
+fn by_return(by: int) -> int {
+    for v in Visit.all(by=by) { return v.id }
+    return 0
+}
+fn from_inside(by: int) -> int {
+    for v in Visit.all(by=by) { for w in Visit.all(by=by) { if w.id > v.id { return w.id } } }
+    return 0
+}
+fn fails(by: int) -> int {
+    for v in Visit.all(by=by) { fail(409, str(v.id)) }
+    return 0
+}
+fn by_fail(by: int) -> int {
+    try { return fails(by) } catch e { return int(e) }
+}
+fn next_of_outer(by: int) -> int {
+    let n = 0
+    for k in range(3) {
+        for v in Visit.all(by=by) { if v.id > k { n = v.id; break } }
+        if n > 0 { continue }
+        n += 1
+    }
+    return n
+}
+fn deep(by: int, down: int) -> int { return if down > 0 { deep(by, down - 1) } else { by_return(by) } }
+route POST "/left" (way: str, times: int, from: int) -> int {
+    let n = 0
+    for i in range(times) {
+        n = if way == "break" { by_break(1) } elif way == "return" { by_return(1) } elif way == "inside" { from_inside(1) } elif way == "fail" { by_fail(1) } elif way == "outer" { next_of_outer(1) } else { deep(1, 199 - i % 200) }
+        Visit.get(from + i)!.delete()
+    }
+    return n
+}
+route POST "/left/some" () -> int {
+    for v in Visit { v.by = if v.id <= 100 { 1 } else { 0 } }
+    return Visit.count(by=1)
+}
+route GET "/left/slow" () -> Events {
+    let n = 0
+    for v in Visit.all(by=1) {
+        n += 1
+        if n == 1 { send("begun"); sleep(0.5) }
+    }
+    send(f"rows {n}")
+}
+route POST "/left/failed" () -> int {
+    Visit.add(at=0)
+    for v in Visit.all(by=1) { fail(409, str(v.id)) }
+    return 0
+}
+
 route POST "/leave" (key: str) {
     Item.add(key=key)
     exit(3)

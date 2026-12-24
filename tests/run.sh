@@ -189,6 +189,7 @@ if part storage; then
 try 20 python3 web/test_compact.py "$tmp/store"
 try 20 python3 web/test_store.py "$tmp/store" 7 400
 try 20 python3 web/test_crash.py "$zepto"
+try 20 python3 web/test_turn.py "$zepto"
 try 20 python3 web/test_backup.py "$zepto"
 mark "storage, crashes, backup"
 "$zepto" build web/rows.zepto -o "$tmp/rows" || bad=1

@@ -896,9 +896,10 @@ def refused_changes(exe, test, w):
     check(n > 100, "rows", n); out = []; no = [0]; first = iter(range(2, n))
     for adds, work, long in (False, work_for(s, 90), 1.5 * ROUNDS ** .5), (True, work_for(s, 90), 1.5 * ROUNDS ** .5), (True, work_for(s, 6000), 5):
         for _ in range(30): s.ask("POST", f"/gone/{next(first)}", {}) # there would be room for some, if the readers did not hold so much
+        mine = [s.conn() for _ in range(2)]; [s.ask("POST", "/bump/1", {}, c) for c in mine] # main has these two now: a new one can come to a reader that begins a long route (design-2.md, Who accepts)
         end = time.time() + long; took = []
         def one(k):
-            c = s.conn()
+            c = mine[k] if k < 2 else s.conn()
             while time.time() < end:
                 t = time.time()
                 if k == 0: a = s.ask("POST", "/bump/1", {}, c); took.append(time.time() - t); assert a[0] == 200, a; time.sleep(.005)
@@ -907,7 +908,7 @@ def refused_changes(exe, test, w):
                 else: return
         a = at_once(w + 1, one); check(a == [None] * (w + 1), "clients", [x for x in a if x][:1]); out.append(sorted(took)[len(took) // 2])
     check(max(took) < 1.2, f"beside routes of 6 s a change took {max(took):.2f} s") # main asks more often than anybody hears it
-    s.stop(); check(no[0] > 50 and max(out[1:]) < 3 * out[0] + .05, f"a small change took {out[0] * 1000:.0f} ms, and {out[1] * 1000:.0f} ms beside {no[0]} that were refused"); return f"{out[0] * 1000:.0f} and {out[1] * 1000:.0f} ms"
+    s.stop(); check(no[0] > 50 and max(out[1:]) < 3 * out[0] + .05, f"small changes took {[round(x * 1000) for x in out]} ms, alone and twice beside others of which {no[0]} were refused"); return f"{out[0] * 1000:.0f} and {out[1] * 1000:.0f} ms"
 
 def stands_still(exe, test, w):
     """Full tables, readers in long routes that hold memory, and now and then a change that is refused: main waits long for them only about once in a second."""

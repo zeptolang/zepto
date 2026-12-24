@@ -4,7 +4,7 @@
 ZEPTO_FLAT=0, =all and =check, and with ZEPTO_ESCAPE=check, in both builds. flat_memory.zepto is like flat.zepto, and must do with little
 memory; flat_waits.zepto has routes, flat_frames.zepto short lists in frames; flat_long.zepto must not take more memory with the elements side by side.
 flat_maps.zepto has maps and sets that lie inside their structs.
-flat_full.zepto runs out of memory: what is in the lists then, and that as much fits as with elements that lie alone.
+flat_full.zepto and flat_queue.zepto run out of memory: what is in the lists then, and that as much fits as with elements that lie alone.
 usage: flatcases.py ZEPTO [--release]        ZEPTO: bin/zepto of a package. Exit status 1 if something is wrong.
        flatcases.py --say ZC PROGRAM              only what the compiler ZC decides (flatplant.py)"""
 import os, re, subprocess, sys, tempfile
@@ -19,7 +19,7 @@ def memory(name, mode):  # with `all 40` nothing is left to change, as with 0
     return {**os.environ, 'ZEPTO_MEMORY': PROGRAMS[name] if mode in ('1', 'all 0', 'check 0') or name == 'flat_full' else '1g'}
 
 
-def modes(name, some):  # check moves all elements again and again, and needs memory for that: flat_full has none left, and long lists
+def modes(name, some):  # check moves all elements again and again, and needs memory for that: flat_full has none left
     return [m for m in some if name != 'flat_full' or m[:5] != 'check']
 
 
@@ -78,6 +78,18 @@ def long_lists(zepto, release, tmp):
     return bad
 
 
+def queues(zepto, release, tmp):
+    bad = table('flat_queue', zepto, tmp)[0]
+    for which in ('two', 'three', 'four'):
+        got = []
+        for mode in ('0', '1', 'all 0'):
+            q = subprocess.run([zepto, 'build', *release, f'{root}/tests/native/flat_queue.zepto', '-o', tmp + '/queue'], capture_output=True, text=True, env=switches(mode))
+            if q.returncode: print('flat_queue: not built: ' + (q.stdout + q.stderr)[-300:]); return bad + 1
+            q = subprocess.run([tmp + '/queue', which], capture_output=True, text=True, timeout=120, env={**os.environ, 'ZEPTO_MEMORY': '32m'}); got.append((q.stdout, q.returncode))
+            if got[-1] != got[0] or q.returncode: print(f'flat_queue {which}, ZEPTO_FLAT={mode}: {q.stdout.split()} {q.stderr[-200:]}'); bad += 1
+    return bad
+
+
 def main():
     if sys.argv[1] == '--say':
         with tempfile.TemporaryDirectory() as tmp: sys.exit(table(sys.argv[3], os.path.abspath(sys.argv[2]), tmp)[0] > 0)
@@ -93,7 +105,7 @@ def main():
                 q = subprocess.run([tmp + '/p'], capture_output=True, timeout=120, env=memory(name, mode))
                 if first is None: first = q.stdout, q.returncode
                 elif (q.stdout, q.returncode) != first: print(f'{name}, ZEPTO_FLAT={mode}: another output {q.stderr[-200:]}'); bad += 1
-    with tempfile.TemporaryDirectory() as tmp: bad += long_lists(zepto, release, tmp)
+    with tempfile.TemporaryDirectory() as tmp: bad += long_lists(zepto, release, tmp) + queues(zepto, release, tmp)
     print('all right' if not bad else f'{bad} WRONG'); sys.exit(bad > 0)
 
 

@@ -1068,41 +1068,44 @@ fn esc_slots(s: EscFn, alive: [[int]]) {
     }
     let apart = (o: int, p: int) => clash[o][p // ESC_PER] >> p % ESC_PER * 2 & 3 == 0 and clash[p][o // ESC_PER] >> o % ESC_PER * 2 & 3 == 0
     own.sort(key=o => -s.freq[s.blk[s.at[o]]])
-    let base = s.f.frame_words
     let most = if s.deep { min(64, ESC_DEEP_MAX + len(s.ins) // 32) } else { ESC_FRAME_MAX }
+    # A function that can call itself has places for as many lists as if none had its elements side by side: only the end of a place gives
+    # back what a list holds before the function calls itself again. For the same reason both kinds of lists can share one.
+    let words = (kind: int) => ESC_WORDS[if s.deep and kind == ESC_WIDE { ESC_LIST } else { kind }]
     let used = 0
-    let spent = 0
-    let starts: [int] = []
+    let sizes: [int] = []
     let kinds: [int] = []
     let users: [[int]] = []
     for o in own {
         let kind = s.kinds[o]
+        let like = if kind == ESC_WIDE { ESC_LIST } else { kind }
         let got = -1
-        for j in range(len(starts)) {
-            if kinds[j] == kind and all([apart(o, p) for p in users[j]]) {
+        for j in range(len(sizes)) {
+            if kinds[j] == like and used + words(kind) - min(words(kind), sizes[j]) <= most and all([apart(o, p) for p in users[j]]) {
                 got = j
                 break
             }
         }
         if got < 0 {
-            # A function that can call itself has places for as many lists as if none had its elements side by side: only the end of
-            # a place gives back what a list holds before the function calls itself again.
-            let cost = ESC_WORDS[if s.deep and kind == ESC_WIDE { ESC_LIST } else { kind }]
-            if spent + cost > most {
+            if used + words(kind) > most {
                 esc_drop(s, o)
                 continue
             }
-            spent += cost
-            got = len(starts)
-            starts.append(base + used)
-            kinds.append(kind)
+            got = len(sizes)
+            sizes.append(0)
+            kinds.append(like)
             users.append([])
-            used += ESC_WORDS[kind]
         }
+        used += max(words(kind) - sizes[got], 0)
+        sizes[got] = max(sizes[got], words(kind))
         users[got].append(o)
-        s.slot[o] = starts[got]
     }
-    s.f.frame_words += used
+    let at = s.f.frame_words
+    for os in users {
+        for o in os { s.slot[o] = at }
+        at += max([ESC_WORDS[s.kinds[o]] for o in os])
+    }
+    s.f.frame_words = at
 }
 
 # Where the lists and maps in the frame are read for the last time: what they hold goes back there. Waiting for the end of the function would
@@ -1371,11 +1374,14 @@ fn esc_rewrite(s: EscFn, fns: [EscFn], check: bool) {
     let wide: [int] = []  # their words
     let lists: [int] = []  # the places for lists and maps: empty at first, and what they hold is given back when they are not needed any more
     for o in sites {
-        if s.kinds[o] >= ESC_LIST and s.place[o] == 1 and not (s.slot[o] in lists) {
+        if s.kinds[o] < ESC_LIST or s.place[o] != 1 { continue }
+        if not (s.slot[o] in lists) {
             lists.append(s.slot[o])
             drops.append(if s.kinds[o] == ESC_MAP { "map_drop" } else { "list_drop" })
-            wide.append(ESC_WORDS[s.kinds[o]])
+            wide.append(0)
         }
+        let p = lists.index(s.slot[o])
+        wide[p] = max(wide[p], ESC_WORDS[s.kinds[o]])
     }
     let ends = if len(lists) > 0 { esc_ends(s, lists) } else { EscEnds() }
     let give_back = (like: Ins, places: [int]) => {

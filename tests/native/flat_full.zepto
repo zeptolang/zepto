@@ -4,12 +4,12 @@
 # flat (int, str)
 # flat Last
 # flat Deep
-# flat Full
 # flat (int, bool)
+# flat Two
 
 struct Last { a: int, b: int }
 struct Deep { a: int, b: int, c: str }
-struct Full { a: int, b: int, c: str }
+struct Two { a: int, b: int, c: str }
 
 # fill puts all the memory there is into a list.
 fn fill(full: [[int]]) {
@@ -101,22 +101,18 @@ fn deep_popped(n: int) -> int {
     return t + (if n > 0 { deep_popped(n - 1) } else { 0 })
 }
 
-# A queue without any room left that is emptied from the front still knows its block.
-fn queue() {
-    let q: [Full] = []
-    for r in range(4) {
-        try { for i in range(698368) { q.append(Full(i, 2, "t")) } } catch e { print(e) }
-        print(len(q))
-        let t = 0
-        while len(q) > 0 { t += q.pop(0).a % 3 }
-        print(t)
-    }
-    q.append(Full(1, 2, "end"))
-    print(q, q.pop(0), len(q))
+# The same with a list whose elements lie alone: there is room for one of them in the frame, and they take turns.
+fn deep_two(n: int) -> int {
+    let few: [int] = []
+    for i in range(3) { few.append(i) }
+    let t = len(few)
+    let big: [Two] = []
+    for i in range(20000) { big.append(Two(i, i, "t")) }
+    for p in big { t += p.a % 3 }
+    return t + (if n > 0 { deep_two(n - 1) } else { 0 })
 }
 
 fn main() {
     print("lost", first([]), last([]), least([]))
-    print("deep", deep(200), deep_popped(200))
-    queue()
+    print("deep", deep(200), deep_popped(200), deep_two(200))
 }

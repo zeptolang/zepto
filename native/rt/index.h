@@ -128,7 +128,6 @@ typedef struct Table {
         const void *part; // the table there, as the view began
         bool touched;     // the view has changed it
         ById own;         // the rows of this worker
-        bool maps;        // a column holds a map or a set, or can: looking up in one writes into it
     } v;
 } Table;
 

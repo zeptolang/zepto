@@ -114,7 +114,6 @@ try "the row before of one that comes again while the file is read is lost" view
 try "the note that a row is gone is taken for a row" table.c 'if (!IS_GONE(r)) drop_values' 'drop_values'
 try "a tree is looked at after there was no memory for a node" view.c 'return s->ready(s, TREE_NODES);' 'return s != 0;'
 try "that the file of the folder before could not be written anew counts for this one" journal.c ', journal.tried = 0; // the' '; // the'
-try "a route that only reads writes into the maps of shared rows" table.c 'if (view_direct && !t->v.maps) return r;' 'if (view_direct) return r;'
 try "the text of an answer that waits stays in the shared row" web.c 'a->kind = lasting(a->kind), a->body = lasting(a->body);' 'a->kind = lasting(a->kind);'
 try "a part of a text in an answer that waits stays in the shared row" web.c '(ends(s) || ends(s->p))' 'ends(s)'
 try "the type of an answer that waits stays in the shared row" web.c 'a->kind = lasting(a->kind), a->body = lasting(a->body);' 'a->body = lasting(a->body);'

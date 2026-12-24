@@ -727,8 +727,26 @@ def by(s, method, path, c=None): # the answer, and which process gave it (ZEPTO_
 def work_for(s, ms): # so many times 100,000 steps take a route so long, here and now
     t = time.time(); s.ask("GET", "/heap/1?mb=0&work=100"); return int(100 * ms / 1000 / (time.time() - t)) + 1
 
+def service_inside(exe, test, w):
+    """A migrate that calls serve() itself: refused with the switch, before anything is changed. Without it the service inside runs."""
+    text = open(HERE + "/inner.zepto").read(); at, to = text.index("// from here"), text.index("// to here"); cpu = "arm64" if platform.machine() in ("arm64", "aarch64") else "amd64"; exes = []
+    for name, t in (("before", text[:at] + text[to:]), ("inside", text)):
+        exes.append(f"{BOX}/{name}"); open(exes[-1] + ".zepto", "w").write(t)
+        subprocess.run([ZC, "build", exes[-1] + ".zepto", "-o", exes[-1], "--target", f"{'linux' if LINUX else 'darwin'}/{cpu}", "--rt", RT_TEST, "--tls", os.path.dirname(RT) + "/tls_arm64.elf"], check=True)
+    d = folder("inside"); s = Server(exes[0], d, 0); a = [s.ask("POST", f"/items?key=k{i}", {}) for i in range(3)]; check([x[0] for x in a] == [200] * 3, "the rows", a); s.stop(); was = open(s.file, "rb").read()
+    for n in {w, 1} if w else ():
+        try: Server(exes[1], d, n, args=("1", d + "-in")).kill(); said = "it runs"
+        except RuntimeError as e: said = str(e)
+        check("serve() inside a migrate runs only in one process: start once without ZEPTO_WORKERS" in said and open(s.file, "rb").read() == was, f"{n}: a service inside a migrate", said)
+    port, inner = free_port(), free_port(); p = subprocess.Popen([exes[1], str(port), d, str(inner), d + "-in"], env={**os.environ, "ZEPTO_WORKERS": "0"}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); s.p = p; servers.append(s)
+    s.port = inner; end = time.time() + 8; got = None
+    while time.time() < end and not got:
+        try: got = s.ask("GET", "/keys")
+        except (OSError, http.client.HTTPException): time.sleep(.01)
+    p.send_signal(signal.SIGTERM); check(got == (200, "[]") and p.wait(20) == 0 and b'"after"' in open(s.file, "rb").read(), "one process: the service inside answers; one signal ends both, and what the migrate has done is stored", got, p.returncode)
+
 def rows_with_maps(exe, test, w):
-    """Rows with maps near the limit. A reader needs copies of its own, and there may be no room for them: what one process answers, several answer, too."""
+    """Rows with maps near the limit: what one process answers, several answer, too. (A reader looks into the shared maps themselves. It may not write there.)"""
     out = []
     for n in (MANY, 1) if w else (0,):
         s = Server(test, folder("maps"), n, ZEPTO_MEMORY="64M"); a = [s.ask("POST", f"/docs?name=d{i}&n=2000", {}) for i in range(40)] + [s.add(f"k{i}", text="t" * 1000000) for i in range(40)]; check(all_ok(a), "the rows", a[-1]); end = time.time() + 2 * ROUNDS ** .5; got = {True: [], False: []}
@@ -955,7 +973,7 @@ try:
     cpu = "arm64" if platform.machine() in ("arm64", "aarch64") else "amd64"; exes = []
     for rt, name in ((RT, "service"), (RT_TEST, "service-test")):
         exes.append(f"{BOX}/{name}"); subprocess.run([ZC, "build", HERE + "/service.zepto", "-o", exes[-1], "--target", f"{'linux' if LINUX else 'darwin'}/{cpu}", "--rt", rt, "--tls", os.path.dirname(RT) + "/tls_arm64.elf"], check=True)
-    for f in (order, failing, once, twice, big_lines, piles, bell, gone, full, closed, mixed, no_line, rewritten, stopped, journal_killed, server_killed, in_turn, full_pipe, few_files, clocks, tokens, settings, recording_stops, rows_with_maps, asks_again, large_bodies, together, short_once, main_is_free, refused_changes, stands_still, reader_writes, main_hears_nothing, days, logged, large_heads, stop_slow, stop_behind, template_first, first_ones, limited, starved, asked, main_gives, emptied, streams_hold, large_waits, serve_twice, slow_holds, held, main_killed, template_killed, readers_killed):
+    for f in (order, failing, once, twice, big_lines, piles, bell, gone, full, closed, mixed, no_line, rewritten, stopped, journal_killed, server_killed, in_turn, full_pipe, few_files, clocks, tokens, settings, recording_stops, service_inside, rows_with_maps, asks_again, large_bodies, together, short_once, main_is_free, refused_changes, stands_still, reader_writes, main_hears_nothing, days, logged, large_heads, stop_slow, stop_behind, template_first, first_ones, limited, starved, asked, main_gives, emptied, streams_hold, large_waits, serve_twice, slow_holds, held, main_killed, template_killed, readers_killed):
         if ONLY and f.__name__ != ONLY: continue
         for w in (MANY, 0):
             t = time.time(); n = len(bad)

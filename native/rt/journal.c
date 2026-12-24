@@ -1004,6 +1004,8 @@ void data_open(Str *dir) {
     make_dirs(dir, 0700);
     for (i64 i = 0; i < program->ntables; i++)
         if (table_size(program->tables[i]) > 0) failf("rows were added to `%s` before serve() opened the data", program->tables[i]->name);
+    if (tables_migrating && workers_wanted()) // the rows of the folder above are not shared yet, and those of this one would be
+        fail(S("serve() inside a migrate runs only in one process: start once without ZEPTO_WORKERS"));
     data_close(); // a serve() that failed after it had opened its folder: that one is over. (One that is refused above changes nothing.)
     tables_empty();
     journal.fd = -1; // until its file is open

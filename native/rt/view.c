@@ -505,33 +505,9 @@ bool view_take(Table *t, void (*done)(Table *t, Row r)) {
 
 bool view_has(Table *t, i64 id) { return part_of(t) && byid_get(&part_of(t)->rows, id); }
 
-typedef struct Inside { // the types that a type stands in
-    const Desc *d;
-    const struct Inside *up;
-} Inside;
-
-static bool has_map(const Desc *d, const Inside *up) {
-    if (d->kind == K_MAP || d->kind == K_SET) return true;
-    if (d->kind != K_LIST && d->kind != K_TUPLE && d->kind != K_OPT && d->kind != K_STRUCT && d->kind != K_ENUM) return false;
-    for (const Inside *i = up; i; i = i->up)
-        if (i->d == d) return false;
-    Inside in = {d, up};
-    for (i64 i = 0; i < d->n; i++) {
-        if (d->kind == K_ENUM) {
-            const Variant *v = (const Variant *)d->args[1 + i];
-            for (i64 k = 0; k < v->n; k++)
-                if (has_map(v->args[k], &in)) return true;
-        } else if (has_map(d->args[d->kind == K_STRUCT ? 2 + 2 * i : i], &in)) return true;
-    }
-    return false;
-}
-
 void view_tables(Table **all, i64 n) {
     tables = all, ntables = n;
-    for (i64 i = 0; i < n; i++) {
-        all[i]->v.no = i, all[i]->v.touched = true, all[i]->v.maps = false;
-        for (i64 c = 0; c < all[i]->d->ncols; c++) all[i]->v.maps = all[i]->v.maps || has_map(type_of(all[i], c), 0);
-    }
+    for (i64 i = 0; i < n; i++) all[i]->v.no = i, all[i]->v.touched = true;
     forget_all(); // of another folder
     rt_gc_dead = forget_dead;
 }

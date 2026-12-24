@@ -279,15 +279,14 @@ bool tables_migrating; // rules are not checked while migrates run (schema.c)
 bool tables_in_test;
 
 // With several workers the trees also show rows that lie in the shared memory (view.h): the program gets a row of this worker for
-// such a one, but to look at it that is not needed. There the first of two values that are compared must be the one in the row:
-// looking up in a map writes into it.
+// such a one, but to look at it that is not needed: searching changes nothing in a row (map.c).
 static inline Row shown(Table *t, i64 id) { return id > t->last ? 0 : ids_get(&t->rows, id); }
 
 static Rec *changes(void);
 
 static __attribute__((noinline)) Row own_of_view(Table *t, Row r) {
     if (!r || !is_shared(r)) return r;
-    if (view_direct && !t->v.maps) return r;
+    if (view_direct) return r;
     if (!(r = view_own(t, r))) rt_no_memory();
     return r;
 }

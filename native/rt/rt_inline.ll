@@ -2783,8 +2783,8 @@ declare hidden ptr @play_unbegun(i64) nounwind
 declare hidden i1 @play_unsynced(i64, i1 zeroext) nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 ;;@program
 @program = external hidden global [8 x i8], align 8
-;;@program.1135
-@program.1135 = external hidden global [8 x i8], align 8
+;;@program.1136
+@program.1136 = external hidden global [8 x i8], align 8
 ;;@pw_again
 define available_externally hidden void @pw_again(ptr writeonly %0) nofree norecurse nosync  willreturn memory(argmem: write) #0 {
   %2 = getelementptr inbounds i8, ptr %0, i64 8
@@ -3248,8 +3248,8 @@ define internal void @rt.changed() noreturn #0 {
 @rt.d428402e0676 = private unnamed_addr constant [14 x i8] c"out of memory\00", align 1
 ;;@rt.df370b759a4a
 @rt.df370b759a4a = private unnamed_addr constant [5 x i8] c"true\00", align 1
-;;@rt.drop.1370 @shared_base @shared_bytes @store_free
-define internal void @rt.drop.1370(ptr readnone %0, ptr %1) #0 {
+;;@rt.drop.1371 @shared_base @shared_bytes @store_free
+define internal void @rt.drop.1371(ptr readnone %0, ptr %1) #0 {
   %3 = load ptr, ptr @shared_base, align 8
   %4 = ptrtoint ptr %1 to i64
   %5 = ptrtoint ptr %3 to i64
@@ -3380,8 +3380,8 @@ define internal void @rt.path_fail(ptr %0, i64 %1) noreturn #0 {
   call void (ptr, ...) @failf(ptr nonnull @rt.6aef9f35e7ac, ptr %0, ptr %39) nobuiltin nomerge noreturn nounwind
   unreachable
 }
-;;@rt.ready.1371 @nspare @spare.1372 @store_alloc
-define internal i1 @rt.ready.1371(ptr readnone %0, i64 %1) #0 {
+;;@rt.ready.1372 @nspare @spare.1373 @store_alloc
+define internal i1 @rt.ready.1372(ptr readnone %0, i64 %1) #0 {
   %3 = load i64, ptr @nspare, align 8
   %4 = icmp slt i64 %3, %1
   br i1 %4, label %5, label %13
@@ -3389,7 +3389,7 @@ define internal i1 @rt.ready.1371(ptr readnone %0, i64 %1) #0 {
 5:                                                ; preds = %10, %2
   %6 = call ptr @store_alloc(i64 1088) nobuiltin nomerge nounwind
   %7 = load i64, ptr @nspare, align 8
-  %8 = getelementptr inbounds ptr, ptr @spare.1372, i64 %7
+  %8 = getelementptr inbounds ptr, ptr @spare.1373, i64 %7
   store ptr %6, ptr %8, align 8
   %9 = icmp ne ptr %6, null
   br i1 %9, label %10, label %13
@@ -3431,8 +3431,8 @@ define internal void @rt.rnum(ptr nonnull %0) nofree norecurse nosync  memory(re
 17:                                               ; preds = %11, %6, %1
   ret void
 }
-;;@rt.take.1369 @nspare @rt_gc_dead @spare.1372 @store_alloc @store_alloc_now
-define internal ptr @rt.take.1369(ptr readnone %0, i64 %1) #0 {
+;;@rt.take.1370 @nspare @rt_gc_dead @spare.1373 @store_alloc @store_alloc_now
+define internal ptr @rt.take.1370(ptr readnone %0, i64 %1) #0 {
   %3 = load ptr, ptr @rt_gc_dead, align 8
   %4 = icmp eq ptr %3, null
   br i1 %4, label %7, label %5
@@ -3454,7 +3454,7 @@ define internal ptr @rt.take.1369(ptr readnone %0, i64 %1) #0 {
   %13 = load i64, ptr @nspare, align 8
   %14 = add i64 %13, -1
   store i64 %14, ptr @nspare, align 8
-  %15 = getelementptr inbounds ptr, ptr @spare.1372, i64 %14
+  %15 = getelementptr inbounds ptr, ptr @spare.1373, i64 %14
   %16 = load ptr, ptr %15, align 8
   store ptr null, ptr %15, align 8
   br label %17
@@ -4422,16 +4422,16 @@ declare hidden void @sortList(ptr, ptr, i64) nounwind
 declare hidden i1 @sort_by_cols(ptr readonly, ptr readonly, ptr, i64) nounwind
 ;;@sorted
 declare hidden ptr @sorted(ptr readonly, ptr, i64) nounwind
-;;@space_here @rt.drop.1370 @rt.ready.1371 @rt.take.1369 @space_here.s
+;;@space_here @rt.drop.1371 @rt.ready.1372 @rt.take.1370 @space_here.s
 define available_externally hidden ptr @space_here() nofree norecurse nosync  willreturn memory(readwrite, argmem: none, inaccessiblemem: none) #0 {
   %1 = load ptr, ptr getelementptr inbounds (i8, ptr @space_here.s, i64 24), align 8
   %2 = icmp eq ptr %1, null
   br i1 %2, label %3, label %4
 
 3:                                                ; preds = %0
-  store ptr @rt.take.1369, ptr getelementptr inbounds (i8, ptr @space_here.s, i64 24), align 8
-  store ptr @rt.drop.1370, ptr getelementptr inbounds (i8, ptr @space_here.s, i64 32), align 8
-  store ptr @rt.ready.1371, ptr getelementptr inbounds (i8, ptr @space_here.s, i64 40), align 8
+  store ptr @rt.take.1370, ptr getelementptr inbounds (i8, ptr @space_here.s, i64 24), align 8
+  store ptr @rt.drop.1371, ptr getelementptr inbounds (i8, ptr @space_here.s, i64 32), align 8
+  store ptr @rt.ready.1372, ptr getelementptr inbounds (i8, ptr @space_here.s, i64 40), align 8
   br label %4
 
 4:                                                ; preds = %3, %0
@@ -4439,16 +4439,16 @@ define available_externally hidden ptr @space_here() nofree norecurse nosync  wi
 }
 ;;@space_here.s
 @space_here.s = external hidden global [48 x i8], align 8
-;;@space_view @rt.drop.1370 @rt.ready.1371 @rt.take.1369 @space_view.s
+;;@space_view @rt.drop.1371 @rt.ready.1372 @rt.take.1370 @space_view.s
 define available_externally hidden ptr @space_view() nofree norecurse nosync  willreturn memory(readwrite, argmem: none, inaccessiblemem: none) #0 {
   %1 = load ptr, ptr getelementptr inbounds (i8, ptr @space_view.s, i64 24), align 8
   %2 = icmp eq ptr %1, null
   br i1 %2, label %3, label %4
 
 3:                                                ; preds = %0
-  store ptr @rt.take.1369, ptr getelementptr inbounds (i8, ptr @space_view.s, i64 24), align 8
-  store ptr @rt.drop.1370, ptr getelementptr inbounds (i8, ptr @space_view.s, i64 32), align 8
-  store ptr @rt.ready.1371, ptr getelementptr inbounds (i8, ptr @space_view.s, i64 40), align 8
+  store ptr @rt.take.1370, ptr getelementptr inbounds (i8, ptr @space_view.s, i64 24), align 8
+  store ptr @rt.drop.1371, ptr getelementptr inbounds (i8, ptr @space_view.s, i64 32), align 8
+  store ptr @rt.ready.1372, ptr getelementptr inbounds (i8, ptr @space_view.s, i64 40), align 8
   br label %4
 
 4:                                                ; preds = %3, %0
@@ -4456,8 +4456,8 @@ define available_externally hidden ptr @space_view() nofree norecurse nosync  wi
 }
 ;;@space_view.s
 @space_view.s = external hidden global [48 x i8], align 8
-;;@spare.1372
-@spare.1372 = external hidden global [320 x i8], align 8
+;;@spare.1373
+@spare.1373 = external hidden global [320 x i8], align 8
 ;;@splitCheck @failf @rt.ce6245b502b3
 define available_externally hidden void @splitCheck(i64 %0, i64 %1) #0 {
   %3 = icmp eq i64 %0, %1
@@ -4508,8 +4508,8 @@ define available_externally hidden i1 @st_json(ptr readonly %0, ptr %1) #0 {
 }
 ;;@st_known
 declare hidden ptr @st_known(ptr readonly) nounwind
-;;@st_mapped.989
-@st_mapped.989 = external hidden global [8 x i8], align 8
+;;@st_mapped.990
+@st_mapped.990 = external hidden global [8 x i8], align 8
 ;;@st_named
 define available_externally hidden i1 @st_named(ptr readonly %0) nofree nosync  memory(read, inaccessiblemem: none) #0 {
   %2 = getelementptr inbounds i8, ptr %0, i64 16
@@ -4581,18 +4581,18 @@ declare hidden i1 @store_clone(ptr readonly, i64, ptr writeonly) nounwind
 declare hidden i1 @store_dying(ptr) nounwind
 ;;@store_free
 declare hidden void @store_free(ptr) nounwind
-;;@store_held @st_given @st_mapped.989 @store_shared
+;;@store_held @st_given @st_mapped.990 @store_shared
 define available_externally hidden i64 @store_held() nofree norecurse nosync  willreturn memory(read, argmem: none, inaccessiblemem: none) #0 {
-  %1 = load i64, ptr @st_mapped.989, align 8
+  %1 = load i64, ptr @st_mapped.990, align 8
   %2 = load i64, ptr @st_given, align 8
   %3 = sub i64 %1, %2
   %4 = load i64, ptr @store_shared, align 8
   %5 = add i64 %3, %4
   ret i64 %5
 }
-;;@store_holes @st_given @st_mapped.989 @st_used @store_shared_free
+;;@store_holes @st_given @st_mapped.990 @st_used @store_shared_free
 define available_externally hidden i64 @store_holes() nofree norecurse nosync  willreturn memory(read, argmem: none, inaccessiblemem: none) #0 {
-  %1 = load i64, ptr @st_mapped.989, align 8
+  %1 = load i64, ptr @st_mapped.990, align 8
   %2 = load i64, ptr @st_given, align 8
   %3 = load i64, ptr @st_used, align 8
   %4 = load i64, ptr @store_shared_free, align 8
@@ -5505,9 +5505,9 @@ declare hidden void @tables_reset() nounwind
 declare hidden void @tables_share(i64) nounwind
 ;;@tables_shared
 declare hidden void @tables_shared() nounwind
-;;@tables_start @program.1135 @tables_init @tables_start.none
+;;@tables_start @program.1136 @tables_init @tables_start.none
 define available_externally hidden void @tables_start() #0 {
-  %1 = load ptr, ptr @program.1135, align 8
+  %1 = load ptr, ptr @program.1136, align 8
   %2 = icmp eq ptr %1, null
   br i1 %2, label %3, label %4
 
@@ -5548,8 +5548,8 @@ declare hidden void @tls_wire(ptr writeonly) nounwind
 declare hidden ptr @today_() nounwind
 ;;@told
 @told = external hidden global [1 x i8], align 1
-;;@told.1354
-@told.1354 = external hidden global [8 x i8], align 8
+;;@told.1355
+@told.1355 = external hidden global [8 x i8], align 8
 ;;@two_sockets
 declare hidden i1 @two_sockets(ptr) nounwind
 ;;@tx
@@ -5694,7 +5694,7 @@ define available_externally hidden ptr @vids_after(ptr %0, i64 %1) #0 {
 }
 ;;@vids_room
 declare hidden i1 @vids_room(ptr, i64) nounwind
-;;@vids_set @byid_set @nspare @rt.drop.1370 @rt.ready.1371 @rt.take.1369 @space_view.s @spare.1372 @store_alloc @view_lame
+;;@vids_set @byid_set @nspare @rt.drop.1371 @rt.ready.1372 @rt.take.1370 @space_view.s @spare.1373 @store_alloc @view_lame
 define available_externally hidden void @vids_set(ptr %0, i64 %1, ptr %2) #0 {
   %4 = load i64, ptr @nspare, align 8
   %5 = icmp slt i64 %4, 40
@@ -5703,7 +5703,7 @@ define available_externally hidden void @vids_set(ptr %0, i64 %1, ptr %2) #0 {
 6:                                                ; preds = %11, %3
   %7 = call ptr @store_alloc(i64 1088) nobuiltin nomerge nounwind
   %8 = load i64, ptr @nspare, align 8
-  %9 = getelementptr inbounds ptr, ptr @spare.1372, i64 %8
+  %9 = getelementptr inbounds ptr, ptr @spare.1373, i64 %8
   store ptr %7, ptr %9, align 8
   %10 = icmp eq ptr %7, null
   br i1 %10, label %14, label %11
@@ -5724,9 +5724,9 @@ define available_externally hidden void @vids_set(ptr %0, i64 %1, ptr %2) #0 {
   br i1 %17, label %18, label %19
 
 18:                                               ; preds = %15
-  store ptr @rt.take.1369, ptr getelementptr inbounds (i8, ptr @space_view.s, i64 24), align 8
-  store ptr @rt.drop.1370, ptr getelementptr inbounds (i8, ptr @space_view.s, i64 32), align 8
-  store ptr @rt.ready.1371, ptr getelementptr inbounds (i8, ptr @space_view.s, i64 40), align 8
+  store ptr @rt.take.1370, ptr getelementptr inbounds (i8, ptr @space_view.s, i64 24), align 8
+  store ptr @rt.drop.1371, ptr getelementptr inbounds (i8, ptr @space_view.s, i64 32), align 8
+  store ptr @rt.ready.1372, ptr getelementptr inbounds (i8, ptr @space_view.s, i64 40), align 8
   br label %19
 
 19:                                               ; preds = %18, %15
@@ -5873,14 +5873,14 @@ define available_externally hidden i1 @view_room_for(ptr %0, i64 %1) #0 {
   %12 = phi i1 [ true, %2 ], [ true, %10 ], [ false, %6 ]
   ret i1 %12
 }
-;;@view_synced @told.1354 @versions_synced
+;;@view_synced @told.1355 @versions_synced
 define available_externally hidden void @view_synced(i64 %0) #0 {
-  %2 = load i64, ptr @told.1354, align 8
+  %2 = load i64, ptr @told.1355, align 8
   %3 = icmp eq i64 %0, %2
   br i1 %3, label %5, label %4
 
 4:                                                ; preds = %1
-  store i64 %0, ptr @told.1354, align 8
+  store i64 %0, ptr @told.1355, align 8
   call void @versions_synced(i64 1, i64 %0) nobuiltin nomerge nounwind
   br label %5
 
@@ -5897,7 +5897,7 @@ define available_externally hidden i64 @view_version() nofree norecurse nosync  
   %2 = load i64, ptr %1, align 8
   ret i64 %2
 }
-;;@vindex_cut @index_cut_in @nspare @rt.drop.1370 @rt.ready.1371 @rt.take.1369 @space_view.s @spare.1372 @store_alloc @view_lame
+;;@vindex_cut @index_cut_in @nspare @rt.drop.1371 @rt.ready.1372 @rt.take.1370 @space_view.s @spare.1373 @store_alloc @view_lame
 define available_externally hidden void @vindex_cut(ptr %0, i64 %1, ptr readonly %2) #0 {
   %4 = load i64, ptr @nspare, align 8
   %5 = icmp slt i64 %4, 40
@@ -5906,7 +5906,7 @@ define available_externally hidden void @vindex_cut(ptr %0, i64 %1, ptr readonly
 6:                                                ; preds = %11, %3
   %7 = call ptr @store_alloc(i64 1088) nobuiltin nomerge nounwind
   %8 = load i64, ptr @nspare, align 8
-  %9 = getelementptr inbounds ptr, ptr @spare.1372, i64 %8
+  %9 = getelementptr inbounds ptr, ptr @spare.1373, i64 %8
   store ptr %7, ptr %9, align 8
   %10 = icmp eq ptr %7, null
   br i1 %10, label %14, label %11
@@ -5927,9 +5927,9 @@ define available_externally hidden void @vindex_cut(ptr %0, i64 %1, ptr readonly
   br i1 %17, label %18, label %19
 
 18:                                               ; preds = %15
-  store ptr @rt.take.1369, ptr getelementptr inbounds (i8, ptr @space_view.s, i64 24), align 8
-  store ptr @rt.drop.1370, ptr getelementptr inbounds (i8, ptr @space_view.s, i64 32), align 8
-  store ptr @rt.ready.1371, ptr getelementptr inbounds (i8, ptr @space_view.s, i64 40), align 8
+  store ptr @rt.take.1370, ptr getelementptr inbounds (i8, ptr @space_view.s, i64 24), align 8
+  store ptr @rt.drop.1371, ptr getelementptr inbounds (i8, ptr @space_view.s, i64 32), align 8
+  store ptr @rt.ready.1372, ptr getelementptr inbounds (i8, ptr @space_view.s, i64 40), align 8
   br label %19
 
 19:                                               ; preds = %18, %15
@@ -5939,16 +5939,16 @@ define available_externally hidden void @vindex_cut(ptr %0, i64 %1, ptr readonly
 20:                                               ; preds = %19, %14
   ret void
 }
-;;@vindex_free @byval_free @rt.drop.1370 @rt.ready.1371 @rt.take.1369 @space_view.s @store_free
+;;@vindex_free @byval_free @rt.drop.1371 @rt.ready.1372 @rt.take.1370 @space_view.s @store_free
 define available_externally hidden void @vindex_free(ptr %0) #0 {
   %2 = load ptr, ptr getelementptr inbounds (i8, ptr @space_view.s, i64 24), align 8
   %3 = icmp eq ptr %2, null
   br i1 %3, label %4, label %5
 
 4:                                                ; preds = %1
-  store ptr @rt.take.1369, ptr getelementptr inbounds (i8, ptr @space_view.s, i64 24), align 8
-  store ptr @rt.drop.1370, ptr getelementptr inbounds (i8, ptr @space_view.s, i64 32), align 8
-  store ptr @rt.ready.1371, ptr getelementptr inbounds (i8, ptr @space_view.s, i64 40), align 8
+  store ptr @rt.take.1370, ptr getelementptr inbounds (i8, ptr @space_view.s, i64 24), align 8
+  store ptr @rt.drop.1371, ptr getelementptr inbounds (i8, ptr @space_view.s, i64 32), align 8
+  store ptr @rt.ready.1372, ptr getelementptr inbounds (i8, ptr @space_view.s, i64 40), align 8
   br label %5
 
 5:                                                ; preds = %4, %1

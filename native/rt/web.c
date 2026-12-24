@@ -4383,7 +4383,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             if (ms_now >= listen_again) listen_again = 0, listen_poll(true);
             else if (wait_ns > (listen_again - ms_now) * 1000000LL) wait_ns = (listen_again - ms_now) * 1000000LL;
         }
-        bool some = false, on_way = data_fd >= 0 && rt_data_rest(); // answers wait for the journal process, and it will wake this loop
+        bool some = false, on_way = rt_data_rest && rt_data_rest(); // answers wait for the journal process, and it will wake this loop
         for (i64 i = 0; conns_wait && i < nconns; i++) {
             Conn *c = conns[i];
             if (c->qhead || c->pending_work) some = true;

@@ -390,13 +390,13 @@ def loops(): # over more rows than come at once, while they are changed, deleted
     got = both("loops", two("loops"), run)
     if len([1 for a in got if a[0] == 200]) < len(got) * .8: raise Different(f"loops: this is no test: {[a for a in got if a[0] != 200][:3]}")
 
-def full_fits(): # as many rows as with one process, though each request leaves a copy of its own rows behind
-    fit = []
-    for w in (0, 1):
-        s = Server("new", two("fits")[w], w, ZEPTO_MEMORY="48M"); s.run(*FIVE); fit.append(0)
-        while s.run(*[o("log", s="x" * 20000)] * 30)[0] == 200: fit[-1] += 30
+def full_fits(): # as many rows as with one process, though each request leaves a copy of its own rows behind. Without the collection for a commit it is that many at times, but not on average
+    fit = [[], []]
+    for w in (0, 1, 1, 1, 1, 1):
+        s = Server("new", two("fits")[w], w, ZEPTO_MEMORY="48M"); s.run(*FIVE); fit[w].append(0)
+        while s.run(*[o("log", s="x" * 20000)] * 30)[0] == 200: fit[w][-1] += 30
         s.stop()
-    if fit[0] < 1000 or fit[1] < fit[0] * .94: raise Different(f"full_fits: without and with the switch so many rows fit: {fit}")
+    if fit[0][0] < 1000 or sum(fit[1]) / 5 < fit[0][0] * .98: raise Different(f"full_fits: without and with the switch so many rows fit: {fit}")
 
 PARTS = """struct Conf {
     xs: [int] = []

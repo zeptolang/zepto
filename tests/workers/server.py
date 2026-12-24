@@ -18,8 +18,8 @@ def check(ok, what, *more):
     if not ok: bad.append(what); print("FAILED:", what, *[str(m)[:600] for m in more], flush=True)
     return ok
 
-def alive(pid):
-    try: return open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0] != "Z" if LINUX else "Z" not in (subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout or "Z")
+def alive(pid): # Z: it has ended; X, for a moment behind it: somebody has just asked how
+    try: return open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0] not in "ZX" if LINUX else "Z" not in (subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout or "Z")
     except OSError: return False
 
 def command(pid):
@@ -515,7 +515,7 @@ def starved(exe, test, w):
 
 def asked(exe, test, w):
     """Readers that keep what their routes have left behind, until main asks for it: main asks before it refuses a row, or a route of its own."""
-    if not w: return ""
+    if w < 2: return "" # there are no readers
     out = []; slowest = []
     for i in range(3):
         s = Server(test, folder("asked"), MANY, ZEPTO_MEMORY="64M", ZEPTO_TEST_KEEP=1, ZEPTO_TEST_COUNTS=1); s.add("one"); cs = [s.conn() for _ in range(4 * MANY)]
@@ -542,7 +542,7 @@ def large_bodies(exe, test, w):
 
 def main_gives(exe, test, w):
     """What a route of main has left behind is there for the routes of readers: none of them has to be left to main."""
-    if not w: return ""
+    if w < 2: return "" # there are no readers
     s = Server(test, folder("gives"), MANY, ZEPTO_MEMORY="64M", ZEPTO_TEST_PASS=1, ZEPTO_TEST_COUNTS=1); s.add("one"); a = [s.add(f"k{k}", text="t" * 1000000) for k in range(36)]; check(all_ok(a), "the rows", a[-1]); a = []
     for i in range(10): a += [*[s.ask("POST", "/parts/1?n=60", {}) for _ in range(7)], s.ask("GET", "/heap/1?mb=6")]
     check(set(x[0] for x in a) == {200}, "the routes", [x for x in a if x[0] != 200][:1]); s.stop(); did = [(int(x), int(y)) for x, y in re.findall(r"answered (\d+), passed on \d+, left (\d+)", s.said())]
@@ -615,6 +615,23 @@ def serve_twice(exe, test, w):
         if w > 1: threading.Thread(target=lambda: at_once(1, lambda _: s.ask("GET", "/slow?millions=1000000")), daemon=True).start(); time.sleep(.2) # its reader does not see the second one
         p.send_signal(signal.SIGTERM)
     out, err = p.communicate(timeout=20); check((out, err, p.returncode) == ("between 3\nafter 3\n", "", 0), f"{w}: the end of both", out, err, p.returncode); s.kids = kids; s.gone()
+
+def port_taken(exe, test, w):
+    """serve() has failed because its port is taken, and the program goes on with call(): what was answered is in the file, however the program ends."""
+    cpu = "arm64" if platform.machine() in ("arm64", "aarch64") else "amd64"; prog = f"{BOX}/taken"
+    if not os.path.exists(prog): subprocess.run([ZC, "build", HERE + "/taken.zepto", "-o", prog, "--target", f"{'linux' if LINUX else 'darwin'}/{cpu}", "--rt", RT_TEST, "--tls", os.path.dirname(RT) + "/tls_arm64.elf"], check=True)
+    env = {k: v for k, v in os.environ.items() if k != "ZEPTO_WORKERS"} | ({"ZEPTO_WORKERS": str(w)} if w else {})
+    with socket.socket() as taken:
+        taken.bind(("127.0.0.1", 0)); taken.listen()
+        for how, code in (("fail", 1), ("end", 0), ("wait", -9)):
+            d = folder(f"taken-{how}"); p = subprocess.Popen([prog, str(taken.getsockname()[1]), d, how], env=env, stderr=subprocess.PIPE, text=True); said = []
+            for line in p.stderr:
+                said.append(line)
+                if line == "ready\n": break
+            if how == "wait": p.kill()
+            said += p.stderr.readlines(); p.wait(timeout=20) # to the end: then its other processes are gone, too
+            text = "".join(said); check("address already in use" in text and text.count("answer 201") == 3 and p.returncode == code, f"{w}: the port is taken, {how}", p.returncode, text)
+            got = open(d + "/tables.jsonl").read(); check(all(f'"k{k}"' in got for k in range(3)), f"{w}: rows are lost that call() has answered, {how}", got)
 
 def left_early(exe, test, w):
     """Loops over a table that are left early do not stay on its list, whichever way they are left: each row that goes has to look at all of them. (deep: so many of its 200 frames lie beside those of the runtime, up to 60.)"""
@@ -879,9 +896,10 @@ def refused_changes(exe, test, w):
     check(n > 100, "rows", n); out = []; no = [0]; first = iter(range(2, n))
     for adds, work, long in (False, work_for(s, 90), 1.5 * ROUNDS ** .5), (True, work_for(s, 90), 1.5 * ROUNDS ** .5), (True, work_for(s, 6000), 5):
         for _ in range(30): s.ask("POST", f"/gone/{next(first)}", {}) # there would be room for some, if the readers did not hold so much
+        mine = [s.conn() for _ in range(2)]; [s.ask("POST", "/bump/1", {}, c) for c in mine] # main has these two now: a new one can come to a reader that begins a long route (design-2.md, Who accepts)
         end = time.time() + long; took = []
         def one(k):
-            c = s.conn()
+            c = mine[k] if k < 2 else s.conn()
             while time.time() < end:
                 t = time.time()
                 if k == 0: a = s.ask("POST", "/bump/1", {}, c); took.append(time.time() - t); assert a[0] == 200, a; time.sleep(.005)
@@ -890,7 +908,7 @@ def refused_changes(exe, test, w):
                 else: return
         a = at_once(w + 1, one); check(a == [None] * (w + 1), "clients", [x for x in a if x][:1]); out.append(sorted(took)[len(took) // 2])
     check(max(took) < 1.2, f"beside routes of 6 s a change took {max(took):.2f} s") # main asks more often than anybody hears it
-    s.stop(); check(no[0] > 50 and max(out[1:]) < 3 * out[0] + .05, f"a small change took {out[0] * 1000:.0f} ms, and {out[1] * 1000:.0f} ms beside {no[0]} that were refused"); return f"{out[0] * 1000:.0f} and {out[1] * 1000:.0f} ms"
+    s.stop(); check(no[0] > 50 and max(out[1:]) < 3 * out[0] + .05, f"small changes took {[round(x * 1000) for x in out]} ms, alone and twice beside others of which {no[0]} were refused"); return f"{out[0] * 1000:.0f} and {out[1] * 1000:.0f} ms"
 
 def stands_still(exe, test, w):
     """Full tables, readers in long routes that hold memory, and now and then a change that is refused: main waits long for them only about once in a second."""
@@ -1024,7 +1042,7 @@ try:
     cpu = "arm64" if platform.machine() in ("arm64", "aarch64") else "amd64"; exes = []
     for rt, name in ((RT, "service"), (RT_TEST, "service-test")):
         exes.append(f"{BOX}/{name}"); subprocess.run([ZC, "build", HERE + "/service.zepto", "-o", exes[-1], "--target", f"{'linux' if LINUX else 'darwin'}/{cpu}", "--rt", rt, "--tls", os.path.dirname(RT) + "/tls_arm64.elf"], check=True)
-    for f in (order, failing, once, twice, big_lines, piles, bell, gone, full, closed, mixed, no_line, rewritten, stopped, journal_killed, server_killed, in_turn, full_pipe, few_files, clocks, tokens, settings, recording_stops, service_inside, rows_with_maps, asks_again, large_bodies, together, short_once, main_is_free, refused_changes, stands_still, reader_writes, main_hears_nothing, days, logged, large_heads, stop_slow, stop_behind, template_first, first_ones, limited, starved, asked, main_gives, emptied, streams_hold, large_waits, serve_twice, slow_holds, held, old_ones_go, left_early, main_killed, template_killed, readers_killed):
+    for f in (order, failing, once, twice, big_lines, piles, bell, gone, full, closed, mixed, no_line, rewritten, stopped, journal_killed, server_killed, in_turn, full_pipe, few_files, clocks, tokens, settings, recording_stops, service_inside, rows_with_maps, asks_again, large_bodies, together, short_once, main_is_free, refused_changes, stands_still, reader_writes, main_hears_nothing, days, logged, large_heads, stop_slow, stop_behind, template_first, first_ones, limited, starved, asked, main_gives, emptied, streams_hold, large_waits, serve_twice, port_taken, slow_holds, held, old_ones_go, left_early, main_killed, template_killed, readers_killed):
         if ONLY and f.__name__ != ONLY: continue
         for w in (MANY, 0):
             t = time.time(); n = len(bad)

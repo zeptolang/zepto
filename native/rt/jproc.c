@@ -64,6 +64,7 @@ static struct {
     } turn[TURNS];
     i64 last_no; // the last line that is on the disk
     i64 last_end;
+    bool loop; // the loop of the server runs: it passes lines on at the end of each turn (jproc_go)
 } P;
 
 // Without the process: the lines of this turn. They are the end of the file already for everybody but the disk, and go there in one write.
@@ -232,6 +233,7 @@ i64 rt_fork(void) {
 
 bool jproc_start(void) {
     P.pid = 0, P.file = 0; // it has no file until jproc_open: without that the server writes itself
+    P.loop = false;
     if (!workers_wanted()) return false;
     i64 m = rt_os == 0 ? sys_linux(222, 0, sizeof(Shared), 3, 0x21, -1, 0) : sys_darwin(197, 0, sizeof(Shared), 3, 0x1001, -1, 0);
     if (m < 0 && m > -4096) return false;
@@ -324,6 +326,7 @@ static void hear(bool sleeps) {
 void jproc_news(void) { hear(false); }
 
 bool jproc_rest(void) {
+    P.loop = true;
     if (!P.pid || !P.nturns) return false;
     lie_down(&J->server_asleep);
     if (!failed() && on_disk() < P.turn[P.first].end) return true;
@@ -380,7 +383,7 @@ static i64 state(void) { return P.dead_error || (P.pid && failed()) ? E_LOST : P
 i64 jproc_put(const u8 *p, i64 n) {
     i64 r = P.pid && !P.file ? E_GONE : state();
     if (r) return r;
-    if (n <= RING && reserve(P.at + n) == 0) {
+    if (P.loop && n <= RING && reserve(P.at + n) == 0) { // without a loop (call() after a serve() that failed) nobody would pass it on
         if (P.at + n - on_disk() > RING) {
             publish(); // the disk is slower than the server: wait for room in the ring
             wait_for(P.at + n - RING);

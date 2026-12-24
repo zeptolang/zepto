@@ -25,7 +25,7 @@
 ;;@J
 @J = external hidden global [8 x i8], align 8
 ;;@P
-@P = external hidden global [1144 x i8], align 8
+@P = external hidden global [1152 x i8], align 8
 ;;@add_days_
 declare hidden ptr @add_days_(ptr, i64) nounwind
 ;;@address

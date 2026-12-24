@@ -1,6 +1,7 @@
 """Random programs with maps, sets and lists in structs: given to constructors, methods and functions, kept, handed back, changed in loops, taken out
 of maps of structs, with keys of every kind and with sizes on both sides of every form a map has (0, 1, 4, 8, 16 entries, an index, removed ones).
-Another version of Zepto says what is right: OLD should have other maps than PACKAGE (0.2.8 has none inside of structs).
+Another version of Zepto says what is right: OLD should have other maps than PACKAGE and the same `x |= y`: for
+a state with `row-parts` one with it (0.2.8 makes a new set there), before that 0.2.8, which has no maps inside of structs.
 usage: map_fields.py PACKAGE OLD [--n 60] [--seed 1] [--modes plain,check,stress,release,releasestress] [--rt STRESS.elf] [--rs PACKAGE2] [--show SEED] [--jobs 2]
 STRESS.elf: the runtime of native/release_test/stress.py; PACKAGE2: a copy of PACKAGE that has it as its own (see frames.py)."""
 import argparse, collections, os, random, resource, shutil, subprocess, sys, tempfile

@@ -38,11 +38,14 @@
 # Of everything else two parts are named (Ins.part): word n of a struct that has a block of its own, for each n, the elements of
 # lists of numbers, and those of lists of addresses. No two of these overlap; what has no name may be any of them. It holds because
 #   - an address of a struct is always the first word of its block, so a word has one number. Where the struct lies in the block of a
-#     list (flat.zepto) it has no name; tuples, values of enums, boxes, rows of tables and the cells of closures never have one.
+#     list (flat.zepto) it has no name; tuples, values of enums, boxes and the cells of closures never have one. A row of a table is read by name (its address
+#     is the start of the row) and written without.
 #     A struct never lies in a frame, and the heads of lists inside a struct (embed.zepto) are read as heads.
 #   - the elements of a list lie in a block that holds nothing else, or in a place of a frame, which only lists use again (esc_slots) and
 #     which never holds a struct. The type of the elements stays the same as long as the list lives. Where a place holds first a list
-#     of numbers and then one of addresses, there may be no call between the two: a border stands there (ll_borders).
+#     of numbers and then one of addresses, the call that keeps them apart is list_drop of the first one (list_drop_full: a list
+#     made there always has room). ll_borders puts a border there as well, but LLVM may ignore it for a frame whose address nobody else has:
+#     do not take such a list_drop away because of it.
 #   - the runtime, inlined or not, has no names: it may touch everything.
 #   - a block gets a second life only after a real call: the collector, list_drop_full, next_run. LLVM moves nothing over these.
 # In check mode the program itself tests it: rt_check_part in release_test/check.c.

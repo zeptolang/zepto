@@ -5,6 +5,7 @@
 #include "json.h"
 #include "map.h"
 #include "rt.h"
+#include "simd.h"
 #include "strings.h"
 
 List *list_new(i64 len, i64 esz, int kind);
@@ -2125,19 +2126,39 @@ static inline void jbuf_float(Buf *b, f64 f) {
     jbuf_bytes(b, sf->p, sf->len);
 }
 
-// encoding/json's string, with SetEscapeHTML(false)
+// Whether the text is UTF-8.
+static bool utf8_all(const u8 *p, i64 n) {
+    v16 before = v_all(0), bad = before, f;
+    i64 i = 0;
+    for (; i + 16 <= n; i += 16) {
+        v16 v = v_load(p + i);
+        bad = v_or(bad, utf8_wrong(v, before, &f));
+        before = v;
+    }
+    u8 rest[16] = {0}; // the zeros show an unfinished character
+    copy_small(rest, p + i, n - i);
+    return !v_any(v_or(bad, utf8_wrong(v_load(rest), before, &f)));
+}
+
+// encoding/json's string, with SetEscapeHTML(false), from the first character that is not copied as it is. 16 bytes at a time are
+// written and then counted up to the first that needs a look.
 static __attribute__((noinline)) void jbuf_str_slow(Buf *b, const u8 *sp, i64 slen, i64 i, bool stored) {
     static const char hx[] = "0123456789abcdef";
-    i64 start = i;
-    for (; i < slen;) {
+    bool asked = false, wide = false; // wide: the rest is UTF-8, so beyond ASCII only what begins with E2 needs a look
+    while (i < slen) {
+        i64 left = slen - i;
+        u8 *dst = jbuf_reserve(b, 16 + 6);
+        v16 x = left >= 16 ? v_load(sp + i) : v_load_part(sp + i, left);
+        v16 look = v_or(v_ge(v_all(0x1F), x), v_or(v_eq(x, v_all('"')), v_eq(x, v_all('\\'))));
+        u64 m = v_mask(v_or(look, wide ? v_eq(x, v_all(0xE2)) : v_ge(x, v_all(0x80))));
+        if (left < 16) m &= v_first(left);
+        v_store(dst, x);
+        i64 k = m ? v_at(m) : left < 16 ? left : 16;
+        b->n += k, i += k, dst += k;
+        if (!m) continue;
         u8 c = sp[i];
         if (c < 0x80) {
-            if (c >= 0x20 && c != '"' && c != '\\') {
-                i++;
-                continue;
-            }
-            jbuf_bytes(b, sp + start, i - start);
-            u8 *dst = jbuf_reserve(b, 6);
+            i++;
             dst[0] = '\\';
             switch (c) {
             case '\\': case '"': dst[1] = c; b->n += 2; break;
@@ -2151,29 +2172,23 @@ static __attribute__((noinline)) void jbuf_str_slow(Buf *b, const u8 *sp, i64 sl
                 b->n += 6;
                 break;
             }
-            start = ++i;
             continue;
         }
-        i64 k = rune_width(sp + i, slen - i);
-        if (k == 1) { // not UTF-8: Go 1.27 writes U+FFFD in its place
-            if (stored) failStatus(400, S("a table keeps only text, and this str is not UTF-8: save bytes with `write_file`"));
-            jbuf_bytes(b, sp + start, i - start);
-            u8 *dst = jbuf_reserve(b, 3);
-            dst[0] = 0xEF, dst[1] = 0xBF, dst[2] = 0xBD;
-            b->n += 3;
-            start = ++i;
-            continue;
+        if (!asked && slen - i >= 32) {
+            asked = true, wide = utf8_all(sp + i, slen - i);
+            if (wide && c != 0xE2) continue;
         }
-        if (k == 3 && c == 0xE2 && sp[i + 1] == 0x80 && (sp[i + 2] == 0xA8 || sp[i + 2] == 0xA9)) { // U+2028, U+2029
-            jbuf_bytes(b, sp + start, i - start);
-            jbuf_bytes(b, (const u8 *)(sp[i + 2] == 0xA8 ? "\\u2028" : "\\u2029"), 6);
-            i += 3;
-            start = i;
-            continue;
-        }
-        i += k;
+        do {
+            k = rune_width(sp + i, slen - i);
+            if (k == 1) { // not UTF-8: Go 1.27 writes U+FFFD in its place
+                if (stored) failStatus(400, S("a table keeps only text, and this str is not UTF-8: save bytes with `write_file`"));
+                jbuf_bytes(b, (const u8 *)"\xEF\xBF\xBD", 3);
+            } else if (k == 3 && sp[i] == 0xE2 && sp[i + 1] == 0x80 && (sp[i + 2] == 0xA8 || sp[i + 2] == 0xA9)) // U+2028, U+2029
+                jbuf_bytes(b, (const u8 *)(sp[i + 2] == 0xA8 ? "\\u2028" : "\\u2029"), 6);
+            else jbuf_bytes(b, sp + i, k);
+            i += k;
+        } while (!wide && i < slen && sp[i] >= 0x80);
     }
-    jbuf_bytes(b, sp + start, slen - start);
     jbuf_byte(b, '"');
 }
 

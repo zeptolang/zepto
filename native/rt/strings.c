@@ -351,22 +351,6 @@ static __attribute__((noinline)) i64 count_chars(const u8 *p, i64 n) { // of any
     return c;
 }
 
-// What is wrong with the 16 bytes v that follow the 16 bytes b, if both are UTF-8: a byte that has to continue a
-// character does not, or continues none, or the lead before it forbids this one (as decode). An unfinished character at the end is
-// not seen. *follow are the bytes that continue one.
-static inline v16 utf8_wrong(v16 v, v16 b, v16 *follow) {
-    v16 p1 = v_prev(v, b, 1), p2 = v_prev(v, b, 2), p3 = v_prev(v, b, 3);
-    v16 f = v_eq(v_and(v, v_all(0xC0)), v_all(0x80));
-    v16 due = v_or(v_ge(p1, v_all(0xC2)), v_or(v_ge(p2, v_all(0xE0)), v_ge(p3, v_all(0xF0))));
-    v16 a0 = v_ge(v, v_all(0xA0)), n90 = v_ge(v, v_all(0x90));
-    v16 bad = v_xor(due, f);
-    bad = v_or(bad, v_or(v_not_and(a0, v_eq(p1, v_all(0xE0))), v_and(a0, v_eq(p1, v_all(0xED)))));
-    bad = v_or(bad, v_or(v_not_and(n90, v_eq(p1, v_all(0xF0))), v_and(n90, v_eq(p1, v_all(0xF4)))));
-    bad = v_or(bad, v_or(v_ge(v, v_all(0xF5)), v_eq(v_and(v, v_all(0xFE)), v_all(0xC0))));
-    *follow = f;
-    return bad;
-}
-
 // The bytes from the first one that is not ASCII, rounded down to 16; or n.
 static inline i64 ascii_len(const u8 *p, i64 n) {
     v16 high = v_all(0x80);

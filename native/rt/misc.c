@@ -5,6 +5,7 @@
 #include "password.h"
 #include "record.h"
 #include "rt.h"
+#include "simd.h"
 #include "strings.h"
 #include "sys.h"
 #include "wait.h"
@@ -343,6 +344,46 @@ static bool is_float(Str *c) {
     return true;
 }
 
+static u8 *csv_room(Buf *b, i64 n) { // the end of the text, with room for n bytes behind it
+    if (b->cap - b->n < n) {
+        i64 cap = b->cap ? b->cap * 2 : 256;
+        while (cap < b->n + n) cap *= 2;
+        u8 *q = rt_alloc((u64)cap, ATOMIC);
+        if (b->n) memcpy(q, b->p, (size_t)b->n);
+        if (b->cap) rt_free(b->p, (u64)b->cap);
+        b->p = q, b->cap = cap;
+    }
+    return b->p + b->n;
+}
+
+// Copies the cell to d and tells whether it needs quotes. 16 bytes at a time, so d has room for 15 more than there are.
+static bool csv_copy(u8 *d, const u8 *p, i64 n) {
+    v16 any = v_all(0);
+    u64 last = 0;
+    for (i64 i = 0; i < n; i += 16) {
+        v16 x = n - i >= 16 ? v_load(p + i) : v_load_part(p + i, n - i);
+        v16 y = v_or(v_or(v_eq(x, v_all(',')), v_eq(x, v_all('"'))), v_or(v_eq(x, v_all('\r')), v_eq(x, v_all('\n'))));
+        v_store(d + i, x);
+        if (n - i >= 16) any = v_or(any, y);
+        else last = v_mask(y) & v_first(n - i);
+    }
+    return last || v_any(any);
+}
+
+static void csv_quoted(Buf *b, const u8 *p, i64 n) {
+    *csv_room(b, 1) = '"', b->n++;
+    for (i64 i = 0; i < n;) {
+        i64 left = n - i, k = left < 16 ? left : 16;
+        u8 *d = csv_room(b, 16 + 1);
+        v16 x = left >= 16 ? v_load(p + i) : v_load_part(p + i, left);
+        u64 m = v_mask(v_eq(x, v_all('"'))) & v_first(k);
+        v_store(d, x);
+        if (m) k = v_at(m) + 1, d[k] = '"', b->n++; // twice
+        b->n += k, i += k;
+    }
+    *csv_room(b, 1) = '"', b->n++;
+}
+
 // csv_text_ puts ' before cells that a spreadsheet would take for a formula. Numbers stay.
 Str *csv_text_(List *rows) {
     Buf b = {0};
@@ -350,24 +391,15 @@ Str *csv_text_(List *rows) {
         List *row = ((List **)rows->data)[r];
         for (i64 i = 0; i < row->len; i++) {
             Str *c = ((Str **)row->data)[i];
-            if (i > 0) buf_c(&b, ",");
             if (c->len > 0 && (c->p[0] == '=' || c->p[0] == '+' || c->p[0] == '-' || c->p[0] == '@' || c->p[0] == '\t' || c->p[0] == '\r') && !is_float(c))
                 c = rt_cat(S("'"), c);
-            bool q = false;
-            for (i64 k = 0; k < c->len; k++)
-                if (c->p[k] == ',' || c->p[k] == '"' || c->p[k] == '\r' || c->p[k] == '\n') q = true;
-            if (!q) {
-                buf_str(&b, c);
-                continue;
-            }
-            buf_c(&b, "\"");
-            for (i64 k = 0; k < c->len; k++) {
-                if (c->p[k] == '"') buf_c(&b, "\"");
-                buf_add(&b, c->p + k, 1);
-            }
-            buf_c(&b, "\"");
+            u8 *d = csv_room(&b, c->len + 16);
+            if (i > 0) *d++ = ',', b.n++;
+            if (csv_copy(d, c->p, c->len)) csv_quoted(&b, c->p, c->len);
+            else b.n += c->len;
         }
-        buf_c(&b, "\r\n");
+        u8 *d = csv_room(&b, 2);
+        d[0] = '\r', d[1] = '\n', b.n += 2;
     }
     return buf_done(&b);
 }

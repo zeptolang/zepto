@@ -42,6 +42,7 @@ class Unit:
         r = u.r; l = u.lists(s); w = r.random(); n = u.num(s); f = [f for f in u.fns if f[1] == "elem" and not f[2]]
         if w < .35: return f"{l}[abs({n}) % len({l})]", l
         if w < .45: return f"{l}[-1]", l
+        if w < .55 and u.order: return f"{r.choice(['min', 'max'])}({l})", l
         if w < .6: return f"{r.choice(['min', 'max'])}({l}, key=p => {u.key('p')})", l
         if w < .75 and f: return f"{r.choice(f)[0]}({l}, abs({n}))", l
         if w < .85 and s["held"]: return r.choice(s["held"]), l
@@ -86,7 +87,9 @@ class Unit:
             return [f"let {l} = {e}"]
         if w < .72 and moves:
             l = u.lists(s); c = r.random(); u.kill(s); out = []
-            if c < .3: out = [f"{l}.append({u.new(n)})"]
+            if c < .06 and u.what != "list":  # a variable in it gets another value before it is put into the list
+                x = u.name("y"); v = ", ".join(["t"] + [r.choice(VAL[f]).format(n="(t)") for f in u.fs[1:]]); out = [f"let {x} = " + (f"S{u.k}({v})" if u.what == "struct" else f"({v})"), f"t += {r.choice(['1', '5', n])}", f"{l}.{r.choice(['append', 'append', 'insert'])}({x})".replace("insert(", "insert(0, ")]
+            elif c < .3: out = [f"{l}.append({u.new(n)})"]
             elif c < .4: out = [f"if len({l}) < 200 {{ for q in range({r.choice([3, 9, 70])}) {{ {l}.append({u.new(f'q + {n}')}) }} }}"]
             elif c < .48: out = [f"if len({l}) > 1 {{ {l}[{r.choice(['0', '1', '-1'])}] = {u.new(n)} }}"]
             elif c < .56: x = u.name("x"); out = [f"if len({l}) > 1 {{", f"    let {x} = {l}.pop({r.choice(['', '0', '0'])})", f"    t += {u.all(x)}", "}"]
@@ -96,7 +99,7 @@ class Unit:
             elif c < .8 and u.order: out = [f"{l}.sort()"]
             elif c < .84 and u.what == "tuple": out = [f"if len({l}) > 1 {{ {l}[0], {l}[-1] = {l}[-1], {l}[0] }}"]
             elif c < .88 and l in s["own"]: out = [f"{l} = " + r.choice(["[]", f"[{u.new(n)}, {u.new('t')}]"])]
-            elif c < .92 and u.order: x = u.name("x"); out = [f"heapify({l})", f"heappush({l}, {u.new(n)})", f"let {x} = heappop({l})", f"t += {u.all(x)}"]
+            elif c < .92 and u.order: x = u.name("x"); out = [f"heapify({l})", f"for q in range({r.choice([1, 4, 9])}) {{ heappush({l}, {u.new(f'q + {n}')}) }}", f"let {x} = heappop({l})", f"t += {u.all(x)}"]
             elif c < .935 and u.what == "tuple": out = [f"{l} += [{u.new(n)}, {u.new('t')}]"]
             elif c < .95: out = ["try {", f"    {l}.append({u.new(n)})", f"    {l}[{r.choice(['0', '99'])}] = {u.new(n)}", "    t += 1", "} catch e { t += len(str(e)) }"]
             else:
@@ -133,7 +136,7 @@ class Unit:
         body = u.block(s, 0, r.randrange(2, 7) if kind != "elem" else r.randrange(0, 3), moves)
         if rec: body.insert(r.randrange(len(body) + 1), f"t += {f}({r.choice(['xs', '[' + u.new('n') + ']'])}, n + {r.choice([1, 2, 3])})")
         if kind in ("use", "use2") and r.random() < .6:  # the last thing: an element of a list that nobody needs any more
-            l = f"[{u.new('n')}, {u.new('t')}, {u.new('n + 1')}]"; e = r.choice(["z[1]", "z[t % 3 * 0]", f"min(z, key=p => {u.key('p')})", f"max(z, key=p => {u.key('p')})", "z[-1]"]); c = r.random()
+            l = f"[{u.new('n')}, {u.new('t')}, {u.new('n + 1')}]"; e = r.choice(["z[1]", "z[t % 3 * 0]", f"min(z, key=p => {u.key('p')})", f"max(z, key=p => {u.key('p')})", "z[-1]"] + ["min(z)", "max(z)"] * 2 * u.order); c = r.random()
             body += [f"let z = {l}", f"let e = {e}"] + ([f'let gone = [f"g{{q}}" for q in range(30)]', "t += len(gone)"] if c < .4 and u.late else [f"let y2 = [{u.new('t + 5')}, {u.new('t + 6')}]", "t += len(y2)"] if c < .8 else []) + [f"t += {u.all('e')}", "print(e)"]
         last = {"use": "return t", "use2": "return t", "elem": "return " + r.choice(["xs[n % len(xs)]", f"min(xs, key=p => {u.key('p')})", "xs[-1]"]), "list": "return " + r.choice([s["ret"][0], "own" if "own" in s["lists"] else s["ret"][0], f"[{u.new('q')} for q in range(n % 5 + 1)]"])}[kind]
         u.fns.append((f, kind, moves or rec and moves)); return "\n".join(head + ["    " + x for x in body] + ["    " + last, "}"])

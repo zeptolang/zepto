@@ -35,9 +35,26 @@ def part(n, T, new, val, level):  # level 2: a pair, all operations; 1: a struct
     if level == 0: o((3, f"if len(xs) > 0 {{ xs[rnd(len(xs))].append({new}[0]) }}")); o((2, f"for p in xs {{ if len(p) > 2 {{ p.clear() }} }}")); o((2, "xs.append([])"))
     if order: o((3, "xs.sort()")); o((1, "xs.sort(reverse=true)")); o((3, "heapify(xs)\n    for q in range(rnd(30)) { heappush(xs, NEW) }\n    for q in range(rnd(30)) { if len(xs) > 0 { let p = heappop(xs)\n        h = (h * 3 + VAL) % 1000003 } }".replace("NEW", new))); o((2, "ys = xs[rnd(5):]")); o((2, "ys = xs[::-1]")); o((2, "ys = xs[1:rnd(50) + 1:rnd(3) + 1]")); o((2, "if len(xs) < 3000 { xs += ys }")); o((1, "if len(xs) < 3000 { xs += xs }")); o((1, "if len(xs) < 1000 { xs = xs * rnd(4) }")); o((2, "ys = xs.copy()")); o((1, "ys = sorted(xs)")); o((1, "ys = list(reversed(xs))")); o((1, "if len(xs) < 3000 { ys = xs + ys[:20] }")); o((2, "if len(xs) > 0 { let p = xs[rnd(len(xs))]\n        h += xs.index(p) + xs.count(p) }\n        if len(xs) > 0 { try { xs.remove(NEW) } catch _ { h += 1 } }".replace("NEW", new) if n not in ("T1", "T3", "T4") else "h += len(xs)")); o((2, "if len(xs) > 1 { xs[0] = xs[-1] }")); o((1, "h += (if xs == ys { 1 } else { 2 })")); o((1, "if len(xs) > 0 { h += (if min(xs) <= max(xs) { 1 } else { 2 }) }"))
     tot = sum(w for w, _ in ops); s = 0; body = []
+    if order: o((3, f"heapify(xs)\n        push{n}(xs, rnd(12))\n        h += drain{n}(xs, rnd(12))"))
+    o((3, f"put{n}(xs, rnd(7))")); tot += 3 + 3 * order  # short functions of their own: a text lies in the frame there, in the large one below there is no room
     if order: o((3, "let t = xs\n        xs = ys\n        ys = t")); tot += 3
     for w, x in ops: s += w; body.append(f"        {'if' if not body else '} elif'} r < {s} {{\n            " + x.replace("VAL", "(" + val + ")").replace("xs = []", "xs = ys\n        ys = []").replace("\n", "\n    "))
-    return f"""fn sum{n}(xs: [{T}]) -> int {{
+    short = f"""fn put{n}(xs: [{T}], k: int) {{
+    for q in range(k) {{ xs.insert(rnd(len(xs) + 1), {new}) }}
+    for q in range(k) {{ xs.append({new}) }}
+    for q in range(k) {{ if len(xs) > 0 {{ xs[rnd(len(xs))] = {new} }} }}
+}}
+""" + (f"""fn push{n}(xs: [{T}], k: int) {{
+    for q in range(k) {{ heappush(xs, {new}) }}
+}}
+fn drain{n}(xs: [{T}], k: int) -> int {{
+    let h = 0
+    for q in range(k) {{ if len(xs) > 0 {{ let p = heappop(xs)
+        h = (h * 3 + {val}) % 1000003 }} }}
+    return h
+}}
+""" if order else "")
+    return short + f"""fn sum{n}(xs: [{T}]) -> int {{
     let h = len(xs)
     for p in xs {{ h = (h * 31 + {val}) % 1000003 }}
     return h

@@ -104,8 +104,38 @@ fn once() {
     print(names)
 }
 
+# Functions that call themselves have little room in the frame. The list does not lose its place there to the map, nor to the map and a text,
+# so what it holds is gone before the next call: 200 lists of 640 KB would not fit.
+fn deep(n: int) -> int {
+    let by: {int: int} = {}
+    let rows = [i * 7 for i in range(80000)]
+    for r in rows { by[r % 60] = by.get(r % 60, 0) + 1 }
+    let t = len(by)
+    if n > 0 { t += deep(n - 1) }
+    return t
+}
+
+fn deep_text(n: int) -> int {
+    let t = n
+    for k in range(3, 6) { t = (t * k + n) % (1000 + k) }
+    t = (t * 7 + n) % 1009
+    t = (t * 11 + n) % 1013
+    t = (t * 13 + n) % 1019
+    t = (t * 17 + n) % 1021
+    t = (t * 19 + n) % 1031
+    let s = str(n) + ":"
+    let by: {int: int} = {}
+    let rows = [i * 7 for i in range(80000)]
+    for r in rows { by[r % 60] = by.get(r % 60, 0) + 1 }
+    t += len(by) + len(s)
+    if n > 0 { t += deep_text(n - 1) }
+    return t
+}
+
 fn main() {
     match args()[0] {
+        "deep" => { print(deep(200)) }
+        "deep_text" => { print(deep_text(200)) }
         "map" => { with_map() }
         "set" => { with_set() }
         "given" => { print(given(load_given())) }

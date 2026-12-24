@@ -1,11 +1,14 @@
-// `zc run` and `zc test` on macOS start the program that they have just made in
-// their own process, without a file. macOS looks at each new file before its first start, 140 to 260 ms; code that a program makes
-// in memory that it asked for with MAP_JIT, as Java, Node and browsers do, needs no file. The compiler alone has this function: it
-// takes the place of make_executable when zc is built with ZEPTO_STARTS=1 (compiler/ir/main.zepto).
+// `zc run` and `zc test` on macOS start the program that they have just made in their own process, without a file. macOS looks at each
+// new file before its first start, 140 to 260 ms; code that a program makes in memory, as Java, Node and browsers do, needs no
+// file. The compiler alone has this function: it takes the place of make_executable when zc is built with ZEPTO_STARTS=1
+// (compiler/ir/main.zepto).
 //
-// The image is the Mach-O file that `zc build` writes, only not signed (compiler/native/macho.zepto): the code goes into memory of MAP_JIT,
-// the writable segments into ordinary memory at their distance behind it, the addresses in the data are corrected as dyld does it, and
-// then the program starts as dyld would start it, on the stack that the system gave, with a runtime of its own.
+// The image is the Mach-O file that `zc build` writes, only not signed (compiler/native/macho.zepto): the code goes into memory that is
+// first written and then read and run, never both; the writable segments lie at their distance behind it, the addresses in the data are corrected as
+// dyld does it, and then the program starts as dyld would start it, on the stack that the system gave, with a runtime of its own.
+//
+// Not MAP_JIT: there a process made by fork (ZEPTO_WORKERS) sometimes could not run a page of the code (SIGBUS, permission fault), in 11 of 300
+// starts of a service with four processes; with mprotect in none of 400 (macOS 27.2, handoff/build-time.md).
 #include "rt.h"
 #include "sys.h"
 #include "start.h"
@@ -16,7 +19,7 @@ void make_executable(Str *path);
 extern char **rt_argv, **rt_envp;
 extern void *rt_system_stack; // core.c
 extern u8 *rt_stack_lo, *rt_stack_hi;
-extern u64 *rt_system_calls; // {dlopen, dlsym, pthread_jit_write_protect_np, sys_icache_invalidate}, bound by dyld ($sys in macho.zepto)
+extern u64 *rt_system_calls; // {dlopen, dlsym, sys_icache_invalidate}, bound by dyld ($sys in macho.zepto)
 void rt_call_on(void *stack_top, void (*f)(void));
 void flushOut(void);
 void rt_gc_leave(void); // gc.c
@@ -137,21 +140,16 @@ void start_or_make_executable(Str *s) {
         top = seg[n].at + seg[n].size;
         n++;
     }
-    i64 r = sys_darwin(197, 0, (i64)top, 7, 0x1802, -1, 0); // MAP_PRIVATE | MAP_ANON | MAP_JIT
+    i64 r = sys_darwin(197, 0, (i64)top, 3, 0x1002, -1, 0); // MAP_PRIVATE | MAP_ANON
     if (r < 0 && r > -4096) by_file(from, -r);
     u8 *m = (u8 *)r;
-    for (int i = 0; i < n; i++)
-        if (seg[i].prot == 3) { // MAP_FIXED: ordinary memory in the place of a part of it
-            r = sys_darwin(197, (i64)(m + seg[i].at), (i64)seg[i].size, 3, 0x1012, -1, 0);
-            if (r != (i64)(m + seg[i].at)) by_file(from, -r);
-        }
-    void (*protect)(int) = (void (*)(int))rt_system_calls[2];
-    void (*fresh)(void *, size_t) = (void (*)(void *, size_t))rt_system_calls[3];
-    protect(0);
+    void (*fresh)(void *, size_t) = (void (*)(void *, size_t))rt_system_calls[2];
     for (int i = 0; i < n; i++) memcpy(m + seg[i].at, f + seg[i].off, seg[i].bytes);
-    protect(1);
     for (int i = 0; i < n; i++)
-        if (seg[i].prot == 5) fresh(m + seg[i].at, seg[i].bytes);
+        if (seg[i].prot == 5) { // from here on read and run, never written again
+            if ((r = sys_darwin(74, (i64)(m + seg[i].at), (i64)seg[i].size, 5, 0, 0, 0)) < 0) by_file(from, -r); // mprotect
+            fresh(m + seg[i].at, seg[i].bytes);
+        }
     // Chained fixups, DYLD_CHAINED_PTR_64: chained_fixups in macho.zepto. The only names that a program imports are dlopen and dlsym.
     const u8 *all = f + fix, *image = all + get32(all + 4);
     for (u32 i = 0; i < get32(image); i++) {

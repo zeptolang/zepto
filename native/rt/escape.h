@@ -23,6 +23,8 @@ static inline bool in_stack(const void *p) { return (u64)p - (u64)rt_stack_lo < 
 // data of a list in the heap happens to lie there, clearing it does no harm: nobody reads it any more.)
 typedef struct ListPlace { List l; u64 words[PLACE_LIST]; } ListPlace; // of a list that does not leave its function: escape.c
 typedef struct FlatPlace { List l; u64 words[PLACE_FLAT]; } FlatPlace; // the same with the elements side by side: flat.c
+enum { PLACE_SPLIT = 8 };
+typedef struct SplitPlace { List l; Str *a[PLACE_SPLIT]; Str h[PLACE_SPLIT]; } SplitPlace; // the same with short pieces of a text: strings.c
 static inline bool in_place(const List *l) { return (u64)l->data - (u64)(l + 1) < (l->esz > 8 ? PLACE_FLAT : PLACE_LIST) * 8; }
 static inline void place_left(List *l) {
     if (l->kind != SCAN) return;

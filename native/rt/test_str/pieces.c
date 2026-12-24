@@ -28,6 +28,7 @@ static void *lasting(u64 size) {
     return p + 2;
 }
 bool rt_arena_on = true;
+#include "no_places.h"
 void *rt_alloc(u64 size, int kind) {
     if (!rt_arena_on) return lasting(size);
     if (nbl == cbl) bl = realloc(bl, (size_t)(cbl = cbl * 2 + 64) * sizeof(Block));

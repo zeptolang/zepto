@@ -4,6 +4,7 @@
 // A slice of a string shares its bytes: it is a new header pointing into the old ones.
 #include "rt.h"
 #include "strings.h"
+#include "escape.h"
 #include "copy.h"
 #include "simd.h"
 #include "unicase.h"
@@ -1599,6 +1600,113 @@ static LONG_JOB List *str_split_job(Str *s) {
 List *str_split(Str *s) {
     rt_long_job(s->len);
     return str_split_job(s);
+}
+
+// --- a split whose list does not leave its function ---
+// X_at(to, ...) is X(...) with the list and the heads of its pieces in the place `to` in the frame of that function, if there are at
+// most PLACE_SPLIT pieces: compiler/ir/escape.zepto calls it. Else the list lies in the heap, and to->l says that it holds nothing.
+// The pieces are slices: they keep all of s alive until the place is given back. s and sep may lie in a frame, their heads in `to`
+// itself, so they are read before it is written; bytes that lie in a frame could be written over while a piece is read, and move.
+_Static_assert(sizeof(SplitPlace) == 28 * 8 && PLACE_SPLIT == PLACE_LIST, "ESC_WORDS of compiler/ir/escape.zepto; in_place");
+
+// A piece that is kept is copied if it is short (text_own), else it keeps the bytes that it points to. The heap copies the pieces of up to
+// SPLIT_COPY bytes, so that they do not keep a large text of which s is a part: a split with a longer piece than text_own copies goes there.
+static inline bool split_keeps(const i64 *st, const i64 *en, i64 cnt) {
+    if (cnt == 0 || en[cnt - 1] - st[0] <= PLACE_TEXT || en[cnt - 1] - st[0] > SPLIT_COPY) return false;
+    i64 most = 0;
+    for (i64 i = 0; i < cnt; i++) most = en[i] - st[i] > most ? en[i] - st[i] : most;
+    return most > PLACE_TEXT;
+}
+
+// The pieces of p[0:n] that begin at st[i] and end at en[i].
+static inline void split_clear(SplitPlace *to) {
+#ifdef __clang__
+    __builtin_memset_inline(to->a, 0, sizeof to->a + sizeof to->h); // 6 pairs of stores instead of a call
+#else
+    memset(to->a, 0, sizeof to->a + sizeof to->h);
+#endif
+}
+static inline List *split_put(SplitPlace *to, const u8 *p, const i64 *st, const i64 *en, i64 cnt) {
+    split_clear(to); // the collector reads all of it
+    for (i64 i = 0; i < cnt; i++) {
+        i64 n = en[i] - st[i];
+        to->h[i].len = n, to->h[i].p = p + st[i];
+        to->a[i] = __builtin_expect(n > 1, 1) ? &to->h[i] : n ? one_byte(p[st[i]]) : empty();
+    }
+    List *l = &to->l;
+    l->len = cnt, l->cap = PLACE_SPLIT, l->data = to->a, l->esz = 8, l->kind = SCAN;
+    return l;
+}
+// The list in the heap. The place held a list before, or nobody knows what.
+static __attribute__((noinline)) List *split_far(SplitPlace *to, Str *s, Str *sep, i64 most) {
+    if (in_frame(s->p)) s = text_own(s); // the pieces point to its bytes
+    if (to) to->l.cap = 0;
+    rt_long_job(s->len);
+    List *l = sep ? gen_split(s, sep, most) : str_split_job(s);
+    if (l->len == 1 && ((Str **)l->data)[0] == s && in_frame(s)) { // one piece that is all of s is s itself
+        Str *h = rt_alloc(sizeof(Str), SCAN);
+        h->len = s->len, h->p = s->p, ((Str **)l->data)[0] = h;
+    }
+    if (to) split_clear(to); // only now: sep may lie there
+    return l;
+}
+static inline const u8 *split_bytes(Str *s) { return __builtin_expect(in_frame(s->p), 0) ? text_own(s)->p : s->p; }
+
+static List *split_sep(SplitPlace *to, Str *s, Str *sep, i64 most) { // most: so many pieces, or -1
+    i64 n = s->len, m = sep->len, k = 0;
+    if (m == 0) failc("empty separator (use list(s) for the characters)");
+    if (!to || most == 0) return split_far(to, s, sep, most);
+    const u8 *p = split_bytes(s);
+    i64 st[PLACE_SPLIT + 1], en[PLACE_SPLIT + 1];
+    st[0] = 0;
+    i64 last = most < 0 || most > PLACE_SPLIT ? PLACE_SPLIT : most - 1; // so many places of sep are looked for
+    if (m == 1) {
+        v16 want = v_all(sep->p[0]);
+        for (i64 at = 0; at < n && k < last; at += 16) {
+            i64 left = n - at;
+            u64 b = v_mask(v_eq(left >= 16 ? v_load(p + at) : v_load_part(p + at, left), want)) & V_ONES;
+            if (left < 16) b &= v_first(left);
+            for (; b && k < last; b &= b - 1) en[k] = at + v_at(b), st[k + 1] = en[k] + 1, k++;
+        }
+    } else {
+        while (k < last) {
+            i64 at = index_of(p + st[k], n - st[k], sep->p, m);
+            if (at < 0) break;
+            en[k] = st[k] + at, st[k + 1] = en[k] + m, k++;
+        }
+    }
+    if (k == PLACE_SPLIT) return split_far(to, s, sep, most);
+    en[k] = n;
+    if (split_keeps(st, en, k + 1)) return split_far(to, s, sep, most);
+    return split_put(to, p, st, en, k + 1);
+}
+List *str_split__at(SplitPlace *to, Str *s, Str *sep) { return split_sep(to, s, sep, -1); }
+List *str_split___at(SplitPlace *to, Str *s, Str *sep, i64 n) { return split_sep(to, s, sep, n < 0 ? -1 : (i64)((u64)n + 1)); }
+
+List *str_split_at(SplitPlace *to, Str *s) { // the loop of str_split_job
+    if (!to) return split_far(to, s, 0, 0);
+    const u8 *p = split_bytes(s);
+    i64 n = s->len, st[PLACE_SPLIT + 9], en[PLACE_SPLIT + 9], ks = 0, ke = 0;
+    u64 was = 1;
+    for (i64 at = 0; at < n; at += 16) {
+        u64 sp = spaces(p, n, at) & v_first(16);
+        u64 before = sp << V_BITS | (was ? v_first(1) : 0);
+        was = sp >> (V_BITS * 15);
+        for (u64 b = ~sp & before & V_ONES; b; b &= b - 1) st[ks++] = at + v_at(b);
+        for (u64 b = sp & ~before & V_ONES; b; b &= b - 1) en[ke++] = at + v_at(b);
+        if (ks > PLACE_SPLIT) return split_far(to, s, 0, 0);
+    }
+    if (ke < ks) en[ke] = n;
+    if (split_keeps(st, en, ks)) return split_far(to, s, 0, 0);
+    return split_put(to, p, st, en, ks);
+}
+
+void split_drop(SplitPlace *to) { // where nobody reads the list and its pieces any more, also if there was none: cap is 0 then
+    List *l = &to->l;
+    if (!l->cap) return;
+    if (!in_place(l)) rt_free(l->data, l->cap * 8); // it has grown
+    l->cap = 0, l->data = 0;
+    split_clear(to);
 }
 
 // A line ends with \n, \r\n or \r.

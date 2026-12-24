@@ -2957,6 +2957,12 @@ define available_externally hidden i1 @peer_waits(i64 %0) nofree norecurse nosyn
 declare hidden ptr @piece_slow(ptr, ptr, i64, i64) nounwind
 ;;@pl
 @pl = external hidden global [3712 x i8], align 8
+;;@places_empty @llvm.memset.p0.i64
+define available_externally hidden void @places_empty(ptr writeonly %0, i64 %1) nofree norecurse nosync  willreturn memory(argmem: write) #0 {
+  %3 = shl i64 %1, 3
+  call void @llvm.memset.p0.i64(ptr align 8 %0, i8 0, i64 %3, i1 false)
+  ret void
+}
 ;;@play_again
 declare hidden i1 @play_again() nounwind
 ;;@play_next
@@ -4744,6 +4750,8 @@ define available_externally hidden void @splitCheck(i64 %0, i64 %1) #0 {
 5:                                                ; preds = %2
   ret void
 }
+;;@split_drop
+declare hidden void @split_drop(ptr) nounwind
 ;;@st_allocated
 @st_allocated = external hidden global [8 x i8], align 8
 ;;@st_carries
@@ -5551,6 +5559,12 @@ declare hidden ptr @str_split(ptr) nounwind
 declare hidden ptr @str_split_(ptr, ptr readonly) nounwind
 ;;@str_split__
 declare hidden ptr @str_split__(ptr, ptr readonly, i64) nounwind
+;;@str_split___at
+declare hidden ptr @str_split___at(ptr, ptr, ptr readonly, i64) nounwind
+;;@str_split__at
+declare hidden ptr @str_split__at(ptr, ptr, ptr readonly) nounwind
+;;@str_split_at
+declare hidden ptr @str_split_at(ptr, ptr) nounwind
 ;;@str_split_part
 declare hidden ptr @str_split_part(ptr, ptr) nounwind
 ;;@str_split_part_

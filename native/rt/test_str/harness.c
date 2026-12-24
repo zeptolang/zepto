@@ -84,6 +84,7 @@ static void arena_reset(void) {
 // strings.c keeps the buffers of s += x (ATOMIC blocks) across cases, as the collector would:
 // ATOMIC blocks live outside the arena and are never freed.
 bool rt_arena_on = true;
+#include "no_places.h"
 void *rt_alloc(u64 size, int kind) {
     if (kind == ATOMIC || !rt_arena_on) {
         void *p = calloc(1, size ? size : 1);

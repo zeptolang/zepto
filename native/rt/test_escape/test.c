@@ -88,6 +88,58 @@ static Big *copy_big(Big *b) {
 }
 static bool same_big(Big *a, Big *b) { return a->n == b->n && a->neg == b->neg && !memcmp(a->d, b->d, (size_t)a->n * 8); }
 
+List *str_split_at(SplitPlace *to, Str *s), *str_split__at(SplitPlace *to, Str *s, Str *sep), *str_split___at(SplitPlace *to, Str *s, Str *sep, i64 n);
+void split_drop(SplitPlace *to), list_push(List *l, u64 w);
+
+// Splits: two places in turn; the text and the separator can be pieces that lie in the place that is filled, or lie in a frame with their bytes.
+typedef struct Splits { u64 before; SplitPlace p[2]; u64 after; } Splits;
+static void splits(Frame *f, Str **cur, Splits *z) {
+    int k = (int)below(3), i;
+    SplitPlace *to = k < 2 ? &z->p[k] : 0, *old = &z->p[below(2)];
+    Str *s = text(cur, &i), *sep = below(4) ? S(" ") : text(cur, &i);
+    if (old->l.cap && old->l.len && below(2)) s = ((Str **)old->l.data)[below(old->l.len)];
+    if (old->l.cap && old->l.len && below(8) == 0) sep = ((Str **)old->l.data)[below(old->l.len)];
+    if (below(4) == 0) { // many short pieces, around the size of the place
+        u8 b[64]; i64 n = below(24);
+        for (i64 q = 0; q < n; q++) b[q] = below(2) ? ' ' : below(5) ? 'x' : 0xc2;
+        s = str_new(b, n);
+        if (n <= PLACE_TEXT && below(2)) memcpy(f->t[0].bytes, b, (size_t)n), f->t[0].s.len = n, f->t[0].s.p = f->t[0].bytes, s = &f->t[0].s, cur[0] = 0;
+    }
+    if (sep->len == 0) sep = S("ab");
+    Str *cs = copy(s), *csep = copy(sep);
+    int how = (int)below(3);
+    i64 n = below(12) - 2;
+    List *want, *got;
+    if (how == 0) what = "str_split", want = str_split(cs), got = str_split_at(to, s);
+    else if (how == 1) what = "str_split_", want = str_split_(cs, csep), got = str_split__at(to, s, sep);
+    else what = "str_split__", want = str_split__(cs, csep, n), got = str_split___at(to, s, sep, n);
+    CHECK(got->len == want->len);
+    i64 longest = 0;
+    for (i64 q = 0; q < want->len; q++) longest = ((Str **)want->data)[q]->len > longest ? ((Str **)want->data)[q]->len : longest;
+    if (got == (List *)to && to) CHECK(want->len <= PLACE_SPLIT);
+    else if (to && want->len <= PLACE_SPLIT) CHECK(longest > PLACE_TEXT); // it would keep all of a larger text
+    if (to && got != &to->l) CHECK(to->l.cap == 0);
+    memset(f->t, 0xdd, sizeof f->t), memset(cur, 0, N * sizeof *cur); // the places of texts are filled anew while the pieces are read
+    if (below(8) == 0) rt_gc();
+    i64 more = below(4) ? 0 : below(12);
+    Str *extra = S("extra");
+    for (i64 q = 0; q < more; q++) list_push(got, (u64)extra), list_push(want, (u64)extra);
+    for (i64 q = 0; q < want->len; q++) {
+        Str *a = ((Str **)got->data)[q], *b = ((Str **)want->data)[q], *own = text_own(a);
+        CHECK(a->len == b->len && !memcmp(a->p, b->p, (size_t)b->len));
+        CHECK(!within(a->p, f, sizeof *f) && !within(a->p, z, sizeof *z));
+        CHECK(!within(a, f, sizeof *f)); // also not s itself, where it is the only piece
+        CHECK(got == (List *)to || !within(a, z, sizeof *z));
+        CHECK(!within(own, z, sizeof *z) && own->len == b->len && !memcmp(own->p, b->p, (size_t)b->len));
+    }
+    if (to && below(2)) {
+        split_drop(to);
+        CHECK(to->l.cap == 0);
+        for (i64 q = 0; q < PLACE_SPLIT; q++) CHECK(!to->a[q] && !to->h[q].p);
+    }
+    CHECK(z->before == 0x1234 && z->after == 0x5678);
+}
+
 static void texts(Frame *f, Str **cur) {
     int k = (int)below(N + 1), i, j;
     TextPlace *to = k < N ? &f->t[k] : 0;
@@ -217,12 +269,14 @@ static __attribute__((noinline)) int run(int argc, char **argv, void *top) {
     rnd_s = argc > 2 ? (u64)atoll(argv[2]) : 1;
     host_init(top);
     Frame f = {.before = 0x1111, .between = 0x2222, .after = 0x3333};
+    Splits z = {.before = 0x1234, .after = 0x5678};
     themselves(&f);
     lists();
     Str *ct[N] = {0};
     Big *cb[N] = {0};
     for (step = 0; step < ops; step++) {
-        if (below(2)) texts(&f, ct);
+        if (below(4) == 0) splits(&f, ct, &z);
+        else if (below(2)) texts(&f, ct);
         else bigs(&f, cb);
         CHECK(f.before == 0x1111 && f.between == 0x2222 && f.after == 0x3333);
     }

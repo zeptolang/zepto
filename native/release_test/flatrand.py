@@ -113,7 +113,7 @@ class Part:
 
     def bad(g, l):
         """Statements that the rule may have to refuse: something may move or be copied while an element is known by another name."""
-        r = g.r; k = r.randrange(29); p, q, i = g.name('p'), g.name('q'), g.name('i'); mix = lambda: ['    ' + x for _ in range(r.randrange(1, 3)) for x in g.safe(l, 1)]; some = f'if len({l}) > 0 {{'
+        r = g.r; k = r.randrange(33); p, q, i = g.name('p'), g.name('q'), g.name('i'); mix = lambda: ['    ' + x for _ in range(r.randrange(1, 3)) for x in g.safe(l, 1)]; some = f'if len({l}) > 0 {{'
         end = [f'    {g.change(p)}', f'    t += {g.use(p, True)}', '}']
         if k < 4: return [some, f'    let {p} = {g.element(l)}'] + mix() + end
         if k == 4: return [some, f'    let {p} = {l}.pop()'] + mix() + end
@@ -135,6 +135,11 @@ class Part:
         if k in (21, 22): g.want('grow'); return [some, f'    let {p} = {g.element(l)}', f'    grow{g.k}({l}, 9)'] + end
         if k in (23, 24):  # read before the next one is loaded
             return [some, f'    let {p} = {l}[0]', f'    for {i} in range({r.choice([3, 9])}) {{', f'        t = (t * 3 + {g.use(p)}) % 1000003', f'        {r.choice([f"{l}.append({g.new()})", f"{l}.insert(0, {g.new()})", f"{l}[0] = {g.new()}"])}', f'        {p} = {g.element(l)}', '    }'] + end
+        if k > 28:  # += lets the list grow, also one that lies in its struct
+            more = f'if len({l}) < 40 {{ {l} += {r.choice([l, l + "[:3]", f"[{g.new()}, {g.new()}]", f"[{g.new()} for {i} in range(9)]"])} }}'
+            if k == 29: return [more]
+            if k == 30: return [f'for {p} in {l} {{', '    ' + more, f'    t = (t + {g.use(p, True)}) % 1000003', '}']
+            return [some, f'    let {p} = {g.element(l)}', '    ' + more] + end
         if k > 25 and g.key:  # as a key, and then the list goes on
             if k == 26: keep = [f'let {q}: {{{g.t}}} = set()', f'for {p} in {l} {{ {q}.add({p}) }}']
             elif k == 27: keep = [f'let {q}: {{{g.t}: int}} = {{}}', f'for {p} in {l} {{ {q}[{p}] = {q}.get({p}, 0) + 1 }}']

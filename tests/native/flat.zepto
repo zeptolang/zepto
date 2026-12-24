@@ -1235,6 +1235,31 @@ fn a39() {
     print("a39", best[37].0, best[38].2, len(best))
 }
 
+# refuse (bool, str, bool): an element is held while += lets a list grow that lies in its struct
+struct H40 { xs: [(bool, str, bool)] = [] }
+struct Outer40 { h: H40, n: int }
+fn a40_twice(h: H40) {
+    let n = 0
+    for x in h.xs {
+        h.xs += h.xs
+        print("a40", x, len(h.xs))
+        n += 1
+        if n > 3 { break }
+    }
+}
+fn a40_more(o: Outer40) {
+    for x in o.h.xs {
+        o.h.xs += [(j % 2 == 0, str(j), o.n > 2) for j in range(9)]
+        print("a40", x, len(o.h.xs))
+        o.n += 1
+        if o.n > 5 { break }
+    }
+}
+fn a40() {
+    a40_twice(H40([(true, "u3", false), (false, "u1", true), (true, "u2", true)]))
+    a40_more(Outer40(H40([(true, "w3", false), (false, "w1", true)]), 1))
+}
+
 fn main() {
     a1()
     a2()
@@ -1333,5 +1358,6 @@ fn main() {
     a36()
     a38()
     a39()
+    a40()
     print("a37", a37([A37(1), A37(2)]))
 }

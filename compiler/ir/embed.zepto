@@ -175,6 +175,7 @@ fn load_field(g: NG, x: int, s: StructDecl, i: int) -> NVal {
     let r = g.opi("add", x, 0)  # settle knows where
     g.known.obj.append(r)
     g.embedded.uses.append(ListUse(field_key(s, i), g.f, last_ins(g)))
+    if g.flats.on { flat_mark(g, r, t) }  # `h.xs += ys` takes it from here, not from expr
     return NVal(r, t)
 }
 

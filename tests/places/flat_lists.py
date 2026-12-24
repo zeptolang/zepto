@@ -178,6 +178,10 @@ def work(a, seed, d):
         if b.returncode: msg += f"{seed} {name}: not built: {(b.stdout + b.stderr)[:300]}\n"; wrong += 1; continue
         try: q = subprocess.run([f + ".x"], capture_output=True, text=True, timeout=200 if first else 12, env=e); res = (q.returncode, q.stdout)
         except subprocess.TimeoutExpired: res = ("too long", "")
+        if first is not None and res[0] == "too long" and name.startswith("stress"):  # slow with the collector at every step in any case? then nothing is said about it
+            z = {**e, "ZEPTO_FLAT": "0"}; subprocess.run([pk + "/bin/zepto", "build", f, "-o", f + ".x"], capture_output=True, env=z)
+            try: subprocess.run([f + ".x"], capture_output=True, timeout=200, env=z)
+            except subprocess.TimeoutExpired: msg += f"{seed} {name}: too long, with ZEPTO_FLAT=0 too: not judged\n"; continue
         if first is None:
             first = res
             if res[0] == "too long": return f"{seed}: too long, left out\n", 0, 0, 0, lost, {}

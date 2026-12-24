@@ -116,6 +116,8 @@ def main():
                 b = run([zc, 'build', p, '-o', x], {'ZEPTO_RT': os.path.abspath(rt), 'ZEPTO_ESCAPE': mode}, 120)
                 if b[0]: what = 'refused: ' + b[2].decode()[:200].replace('\n', ' ') if first is None else 'DIFFERS: not built with the step'; break
                 got = run([x], {'STRESS': str(stress)}, 10 if first is None else 120)
+                for _ in range(3): # the emulator of x86-64 ends some starts in a thousand so, before any output: a fault of a program comes back
+                    if got == (-11, b'', b'') and os.environ.get('ZEPTO_TARGET', '').endswith('amd64'): got = run([x], {'STRESS': str(stress)}, 120)
                 if first is None: first = got
                 if got[0] == 'slow': what = 'slow'; continue
                 if got != first: what = f'DIFFERS with ZEPTO_ESCAPE={mode}' + (f' and STRESS={stress}' if stress else ''); break

@@ -231,6 +231,7 @@ i64 rt_fork(void) {
 
 bool jproc_start(void) {
     P.pid = 0, P.file = 0; // it has no file until jproc_open: without that the server writes itself
+    P.fd = -1, kept.n = kept.lost = 0; // and keeps nothing: the file of a folder before is closed
     if (!workers_wanted()) return false;
     i64 m = rt_os == 0 ? sys_linux(222, 0, sizeof(Shared), 3, 0x21, -1, 0) : sys_darwin(197, 0, sizeof(Shared), 3, 0x1001, -1, 0);
     if (m < 0 && m > -4096) return false;
@@ -426,7 +427,7 @@ i64 jproc_write(void) {
 
 i64 jproc_keep(const u8 *p, i64 n, i64 end) {
     if (kept.lost) return E_LOST;
-    if (rec_on) return E_GONE; // a recording has the result of each write
+    if (rec_on || P.fd < 0) return E_GONE; // a recording has the result of each write
     if (!kept.p) {
         i64 m = rt_os == 0 ? sys_linux(222, 0, KEPT, 3, 0x22, -1, 0) : sys_darwin(197, 0, KEPT, 3, 0x1002, -1, 0);
         if (m < 0 && m > -4096) return E_GONE;

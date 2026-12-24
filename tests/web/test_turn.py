@@ -138,6 +138,8 @@ def fails(exe, switch):
         p, x = many(60, 100 + r); b = together(s, p); os.unlink(flag); check(all(st in ((500, 503) if switch.endswith("WRITE") else (0, 500, 503)) for st, _ in b), f"{switch}: answers", {st for st, _ in b}); a += b; q += x
         check("cannot store the data" in s.said(), f"{switch}: nothing is said"); same(s, a, q, switch)
         check(int(s.ask("/rows", "GET")[1]) == sum(st == 200 for st, _ in a), f"{switch}: the tables are not what the file holds")
+    if switch.endswith("WRITE"): # it fails in the middle of a turn, because more comes than is kept
+        open(flag, "w").close(); b = together(s, [add(i, 200, 90000) for i in range(12)]); os.unlink(flag); check(all(st in (500, 503) for st, _ in b), "a turn of long lines", {st for st, _ in b}); same(s, a, q, "a turn of long lines")
     p, x = many(60, 9); a += together(s, p); q += x; check(all(st == 200 for st, _ in a[-60:]), f"{switch}: no change is taken afterwards", {st for st, _ in a[-60:]}); same(s, a, q, switch); s.end()
 
 def synced(exe):
@@ -155,8 +157,9 @@ def compact(exe):
     """The file is written anew in the middle of a turn: the lines that were kept then are in it already, and must not come behind it."""
     s = Service(exe, folder()); s.ask(add(1)); small = 0; size = 0
     for r in range(45):
-        a = together(s, [f"/set?n={r * 100 + i}" for i in range(97)]); check(all(st == 200 for st, _ in a), "compact: answers"); now = os.path.getsize(s.file)
+        a = together(s, [f"/set?n={r * 100 + i + 1}" for i in range(97)]); check(all(st == 200 for st, _ in a), "compact: answers"); now = os.path.getsize(s.file)
         small += now < size; size = now; got = rows(s.file); n = int(s.ask("/n", "GET")[1]); check(got[1]["n"] == n, "compact: the file holds another value than the table", got[1]["n"], n)
+        ns = re.findall(rb'"n": (\d+)', open(s.file, "rb").read()); check(len(set(ns)) == len(ns), "compact: a line is there twice", len(ns), len(set(ns)))
     check(small >= 2, "it was never written anew", small); s.end(); s = Service(exe, s.folder); check(int(s.ask("/n", "GET")[1]) == n, "compact: another value after a restart"); s.end()
 
 def exits(exe):

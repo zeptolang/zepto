@@ -107,6 +107,16 @@ Row ids_after(Ids *x, i64 id, bool first) {
     return 0;
 }
 
+void ids_all(Ids *x, const void **out) {
+    if (UNLIKELY(view_on)) return byid_all(&x->tree, out);
+    for (i64 i = 0; i < x->n; i++)
+        for (i64 k = 0; k < LEAVES; k++) {
+            Row *leaf = x->spans[i].leaves[k];
+            for (i64 m = 0; leaf && m < LEAF; m++)
+                if (leaf[m]) *out++ = leaf[m];
+        }
+}
+
 void ids_free(Ids *x) {
     if (UNLIKELY(view_on)) {
         byid_free(space_view(), &x->tree, 0, 0, 0), *x = (Ids){0};

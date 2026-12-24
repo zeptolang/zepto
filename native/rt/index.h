@@ -77,6 +77,7 @@ bool ids_place(Ids *x, i64 id);       // whether there is room already
 void ids_set(Ids *x, i64 id, Row r);  // r is 0 to take it out: the place stays, for undoing, until ids_trim
 void ids_trim(Ids *x, i64 id);
 Row ids_after(Ids *x, i64 id, bool first); // the row with the next higher id, or with the lowest
+void ids_all(Ids *x, const void **out); // every row, in the order of the ids
 void ids_free(Ids *x);
 
 // --- by value ---

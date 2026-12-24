@@ -1389,9 +1389,7 @@ static List *all_own(Table *t, List *l) {
 
 static List *listed(Table *t) { // all rows, shared ones as they are
     List *l = list_new(t->n, 8, SCAN);
-    if (view_on) return byid_all(&t->rows.tree, (const void **)l->data), l;
-    Row r = 0;
-    for (i64 i = 0; i < t->n; i++) ((u64 *)l->data)[i] = (u64)(r = ids_after(&t->rows, r ? (i64)r[0] : 0, !r));
+    ids_all(&t->rows, l->data);
     return l;
 }
 

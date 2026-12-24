@@ -233,6 +233,42 @@ fn methods_of_program(c: Checker) -> [FnDecl] {
     return out
 }
 
+# field_defaults are the default values of the fields of structs, tables and enum values. They run where a value is made.
+fn field_defaults(c: Checker) -> [Expr] {
+    let out: [Expr] = []
+    let add = (fs: [Param]) => {
+        for f in fs {
+            if f.def != none { out.append(f.def) }
+        }
+    }
+    for s in c.prog.structs {
+        add(s.fields)
+    }
+    for e in c.prog.enums {
+        for v in e.variants {
+            add(v.fields)
+        }
+    }
+    return out
+}
+
+# walk_code visits the code of a program, but for the default values of fields.
+fn walk_code(c: Checker, w: Walk) {
+    walk_program(c, w)
+    for ev in c.prog.everys {
+        w.expr(ev.x)
+        w.block(ev.body)
+    }
+    for m in methods_of_program(c) {
+        w.fn_decl(m)
+    }
+}
+
+# alters tells whether x op= y changes the list or set that x holds, which others may hold too, and gives x no other one.
+fn alters(t: Type, op: str) -> bool {
+    return t.k == KList and op in ["+", "*"] or t.k == KSet and op in ["|", "-", "&", "^"]
+}
+
 # changes_plainly reports whether code surely changes what the variable s refers to: it assigns to a part
 # of it, or calls a method or built-in function on it that changes it.
 fn changes_plainly(c: Checker, code: fn(Walk), s: Sym?) -> bool {
@@ -246,8 +282,7 @@ fn changes_plainly(c: Checker, code: fn(Walk), s: Sym?) -> bool {
                         Ident(p, _) => {
                             if same_sym(c.ident_syms.get(pos_key(p)), s) {
                                 let it = c.types_at.get(expr_key(t))
-                                let k = if it != none { prune(it).k } else { KErr }
-                                yes = yes or op == "+" and k == KList or op == "|" and k == KSet
+                                yes = yes or it != none and alters(prune(it), op)
                                 again = again or op == "="
                             }
                         }
@@ -282,7 +317,10 @@ fn changes_plainly(c: Checker, code: fn(Walk), s: Sym?) -> bool {
 }
 
 fn rows(c: Checker) {
-    if not any([s.table for s in c.prog.structs]) { return }
+    if not any([s.table for s in c.prog.structs]) {
+        copy_items(c, Rows(c, (m: FnDecl) => true, Names(c)))  # nobody can hold a part of a row
+        return
+    }
     let looks: {str: bool} = {}  # methods that surely only look at self, by fn_key
     let method_looks = (m: FnDecl) => false
     method_looks = (m: FnDecl) => {
@@ -300,6 +338,10 @@ fn rows(c: Checker) {
             c.looks[pos_key(pat.pos)] = looks_only(c, body, pat.sym, method_looks, set())
         }
     }
+    let names = Names(c)
+    names.find()
+    let changes = Rows(c, method_looks, names)
+    let refuse = true
     let seen: {str} = set()
     # a function gets a copy: if it plainly changes it and gives nothing back, the change would be lost
     let dropped: {str} = set()  # calls whose result is not used; of `f(x)(y)` both
@@ -332,6 +374,9 @@ fn rows(c: Checker) {
                     seen.add(k)
                     c.borrow(recv)
                     let ch = not method_looks(info.method!)
+                    let r = changes.exprs(info.argv)
+                    if not ch { r.refs.fns.append(info.method!) }  # it is held while the method looks at it too
+                    changes.hold(e, "", column_of(c, recv), changes.all(r), ch)
                     c.in_row_calls[k] = ch
                     if ch {
                         c.call_flags[k] = "IC" + c.call_flags.get(k, "").replace("I", "").replace("C", "")
@@ -345,7 +390,7 @@ fn rows(c: Checker) {
                     }
                     _ => {}
                 }
-                if f == none { return true }
+                if f == none or not refuse { return true }
                 for i, a in enumerate(info.argv) {
                     if i < len(f.params) and (call_key(p, callee, len(args)) in dropped or f.ret == none) and row_field(c, a) and clonable(c.types_at.get(expr_key(a))) {
                         let q = f.params[i]
@@ -367,14 +412,11 @@ fn rows(c: Checker) {
         }
         return true
     }, check_call)
-    walk_program(c, w)
-    for ev in c.prog.everys {
-        w.expr(ev.x)
-        w.block(ev.body)
-    }
-    for m in methods_of_program(c) {
-        w.fn_decl(m)
-    }
+    walk_code(c, w)
+    refuse = false  # nothing was ever refused in the default value of a field
+    w.exprs(field_defaults(c))
+    copy_held(c, changes)
+    copy_items(c, changes)
     lost_changes(c)  # lost.zepto
 }
 
@@ -431,120 +473,6 @@ fn copy_of_row(c: Checker, e: Expr) -> str {
     }
 }
 
-# rules_unchecked refuses a rule where it would be accepted and never checked. A rule is checked when a value
-# comes from outside into a field of a struct or a parameter of a route.
-fn rules_unchecked(c: Checker) {
-    let types = c.prog.types
-    let has_rule = (te: TypeExpr, depth: int) => false
-    has_rule = (te: TypeExpr, depth: int) => {
-        return match te {
-            RuleT(_, _, _, _, _, _, _) => true
-            GenT(_, _, args) => any([has_rule(a, depth) for a in args])
-            NameT(_, name) => {
-                let found = false
-                let result = false
-                for d in types {
-                    if not found and d.name == name and depth < 20 {
-                        found = true
-                        result = has_rule(d.te, depth + 1)
-                    }
-                }
-                result
-            }
-            _ => false
-        }
-    }
-    # A tuple with a rule is refused only in a type that is read from outside: the parameters of a route and
-    # what parse_json reads, with the structs that are reached from there.
-    let seen: [StructDecl] = []
-    let read = (te: TypeExpr, depth: int) => {}
-    let strct = (s: StructDecl) => {
-        if any([x == s for x in seen]) or s.table { return }
-        seen.append(s)
-        for f in s.fields {
-            if f.te != none { read(f.te!, 0) }
-        }
-    }
-    read = (te: TypeExpr, depth: int) => {
-        match te {
-            RuleT(_, base, _, _, _, _, _) => read(base, depth)
-            PartialT(_, of) => read(of, depth)
-            GenT(p, kind, args) => {
-                if kind == "tuple" and has_rule(te, 0) {
-                    c.err(p, "use a struct with a field for it", "a rule inside a tuple is never checked")
-                    return
-                }
-                for a in args {
-                    read(a, depth)
-                }
-            }
-            NameT(_, name) => {
-                for d in types {
-                    if d.name == name and depth < 20 {
-                        read(d.te, depth + 1)
-                        return
-                    }
-                }
-                for s in c.prog.structs {
-                    if s.name == name { strct(s) }
-                }
-            }
-            _ => {}
-        }
-    }
-    let of_type = (t: Type, depth: int) => {}  # the structs in the type of what parse_json gives
-    of_type = (x: Type, depth: int) => {
-        let t = prune(x)
-        if depth > 20 { return }
-        if t.k == KStruct { strct(t.sdecl!) }
-        for a in t.args {
-            of_type(a, depth + 1)
-        }
-    }
-    for r in c.prog.routes {
-        for q in r.params {
-            if q.te != none { read(q.te!, 0) }
-        }
-    }
-    let is_parse_json = (e: Expr) => match e {
-        Call(_, Ident(fp, "parse_json"), _, _) => c.is_lang(fp, "parse_json")
-        _ => false
-    }
-    let w = Walk((s: Stmt) => {
-        match s {
-            LetS(_, _, te, x) => {
-                if te != none and is_parse_json(x) {
-                    let tuple = match te {
-                        GenT(_, kind, _) => kind == "tuple"
-                        _ => false
-                    }
-                    if has_rule(te, 0) and not tuple {
-                        c.err(type_pos(te), "read it into a struct that has a field of this type", "`parse_json` does not check the rule of this type")
-                    } else {
-                        read(te, 0)
-                    }
-                }
-            }
-            _ => {}
-        }
-        return true
-    }, (e: Expr) => {
-        if is_parse_json(e) {
-            let t = c.types_at.get(expr_key(e))
-            if t != none { of_type(t, 0) }
-        }
-        return true
-    })
-    walk_program(c, w)
-    for ev in c.prog.everys {
-        w.expr(ev.x)
-        w.block(ev.body)
-    }
-    for m in methods_of_program(c) {
-        w.fn_decl(m)
-    }
-}
-
 # looks_only reports whether code surely only looks at what the variable s holds: it changes no part of it,
 # and every mention of it that could be changed is only looked at where it is (see the Go checker's looksOnly).
 # method tells the same about a method of the program; returned: what the code gives back, which counts as looked at.
@@ -555,6 +483,17 @@ fn looks_only(c: Checker, code: fn(Walk), s: Sym, method: fn(FnDecl) -> bool, re
     let called: {str} = set()  # x.name of x.name(...): whether x is only looked at depends on the method
     let mark = (e: Expr) => { fine.add(expr_key(e)) }
     let ty = (e: Expr) => c.types_at.get(expr_key(e))
+    let show = (e: Expr) => {  # print(e), str(e) and f"{e}" call its method `str`, if it has one
+        let m = shown_by(c, e)
+        if m == none or method(m) { mark(e) }
+    }
+    let show_parts = (ps: [FmtPart]) => {}
+    show_parts = (ps: [FmtPart]) => {
+        for q in ps {
+            if q.x != none { show(q.x) }
+            show_parts(q.spec)
+        }
+    }
     let loop = (source: Expr, pat: LetPat, body: fn(Walk)) => {  # the loop variable is another name for the elements
         if not same_sym(root_sym(c, source), s) { return }
         let st = ty(source)
@@ -586,7 +525,7 @@ fn looks_only(c: Checker, code: fn(Walk), s: Sym, method: fn(FnDecl) -> bool, re
             Lambda(_, _, _, body) => {
                 ok = ok and (not mentions(c, (v: Walk) => v.block(body), s) or local_fns(c, code).ends(expr_key(e)))
             }
-            FStr(_, _, parts) => mark_parts(fine, parts)
+            FStr(_, _, parts) => show_parts(parts)
             Compare(_, xs, _) => {
                 for x in xs {
                     mark(x)
@@ -625,7 +564,7 @@ fn looks_only(c: Checker, code: fn(Walk), s: Sym, method: fn(FnDecl) -> bool, re
                         let builtin = is_builtin(name) and c.is_lang(fp, name)
                         if builtin and plain and not name.startswith("heap") {
                             for a in args + [n.x for n in named] {
-                                mark(a)
+                                show(a)
                             }
                         }
                     }
@@ -763,13 +702,6 @@ fn mentions(c: Checker, code: fn(Walk), s: Sym) -> bool {
         return not found
     }))
     return found
-}
-
-fn mark_parts(fine: {str}, ps: [FmtPart]) {
-    for q in ps {
-        if q.x != none { fine.add(expr_key(q.x!)) }
-        mark_parts(fine, q.spec)
-    }
 }
 
 # all_patterns returns a pattern and all patterns inside it.

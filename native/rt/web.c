@@ -83,7 +83,8 @@ i64 (*rt_data_sync)(void);
 bool (*rt_data_lost)(i64 no);
 bool (*rt_data_in_doubt)(void);
 i64 (*rt_data_losses)(void);
-i64 (*rt_tables_changing)(void);
+i64 (*rt_tables_wait)(void);
+void (*rt_tables_go_on)(i64 held);
 
 // --- system calls ---
 
@@ -1242,6 +1243,7 @@ static Answer *attempt_once(Coro *co, Route *r, Req *q) {
             bool was = rt_arena_on;
             rt_arena_on = rt_in_route = false; // the route has ended: the copy is the server's
             got->wire.cap = wire_size(got->body);
+            if (conn_alive(co->conn, co->conn_gen)) got->wire.cap += co->conn->out.n + co->conn->queued; // what goes out before it
             got->wire.p = rt_alloc((u64)got->wire.cap, ATOMIC);
             rt_arena_on = was;
         }
@@ -1610,7 +1612,9 @@ static i64 web_wait(FdWait *w, i64 n, i64 ms) {
     co->until_ns = rt_now() + ms * 1000000LL;
     co->waiting = true;
     co->wake_now = false;
+    i64 held = rt_tables_wait ? rt_tables_wait() : 0;
     coro_yield(co);
+    if (rt_tables_go_on) rt_tables_go_on(held);
     co->waiting = false;
     for (i64 i = 0; i < nu; i++) wait_unreg(&co->slots[i]);
     co->wait_w = 0;
@@ -1754,19 +1758,14 @@ static bool stream_write_chunk(Coro *co, const u8 *p, i64 n) {
     return stream_flush(co);
 }
 
-static void stream_step(Coro *co, const char *what, Str *payload, i64 sleep_ns) {
-    rt_seen = true;
+static void one_step(Coro *co, Str *payload, i64 sleep_ns) {
     if (co->in_call) {
-        if (rt_tables_changing && rt_tables_changing() > 0)
-            failf("`%c` cannot run in the middle of a change to a row: compute the value first", what);
         if (rt_tx_commit) rt_tx_commit();
         co->stream_begun = true;
         if (++co->call_steps > 100) stream_end(co);
         if (payload) buf_str(&co->call_stream, payload);
         return;
     }
-    if (rt_tables_changing && rt_tables_changing() > 0)
-        failf("`%c` cannot run in the middle of a change to a row: compute the value first", what);
     if (data_gone(co)) { // before it stores or sends anything
         if (!co->stream_begun) co->stream_500 = true;
         if (rec_run && rec_on == REC_PLAY) play_step(0); // that it ended here is in the recording
@@ -1828,6 +1827,14 @@ static void stream_step(Coro *co, const char *what, Str *payload, i64 sleep_ns) 
     }
     if (data_gone(co)) stream_end(co);
     if (rec_run) rec_step(co->stream_begun << 1);
+}
+
+static void stream_step(Coro *co, const char *what, Str *payload, i64 sleep_ns) {
+    rt_seen = true;
+    i64 held = rt_tables_wait ? rt_tables_wait() : 0;
+    if (held < 0) failf("`%c` cannot run in the middle of a change to a row: compute the value first", what);
+    one_step(co, payload, sleep_ns);
+    if (rt_tables_go_on) rt_tables_go_on(held);
 }
 
 void send_(Str *data, Str *event) {
@@ -3978,6 +3985,14 @@ static void accept_all(void) {
     }
 }
 
+// macOS: takes a stop signal that waits for the program, 0 if there is none. A blocked signal goes on waiting after kqueue has told of it.
+static i64 sig_take(void) {
+    u32 mask = (1 << (2 - 1)) | (1 << (15 - 1)), waits = 0, sig = 0;
+    sc(0, 52, (i64)&waits, 0, 0, 0, 0, 0); // sigpending
+    if (waits & mask) sc(0, 330, (i64)&mask, (i64)&sig, 0, 0, 0, 0); // __sigwait
+    return sig;
+}
+
 static void sigs(void) {
     u64 mask = (1 << (2 - 1)) | (1 << (15 - 1)); // SIGINT, SIGTERM
     if (L) {
@@ -3991,6 +4006,8 @@ static void sigs(void) {
         i64 e[8];
         kev_u(e, 2, -6, 1, TAG_SIG), kev_u(e + 4, 15, -6, 1, TAG_SIG); // EVFILT_SIGNAL
         sc(0, 363, poll_fd, (i64)e, 2, 0, 0, 0);
+        i64 early = sig_take(); // it came after an earlier serve(): kqueue tells only of those that come from now on
+        if (early) sc(0, 37, sc(0, 20, 0, 0, 0, 0, 0, 0), early, 1, 0, 0, 0); // kill(getpid(), early)
     }
 }
 
@@ -4230,6 +4247,8 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
                 if (L) {
                     u8 info[128];
                     sys_read(sig_fd, info, sizeof info);
+                } else {
+                    while (sig_take()) {}
                 }
                 if (!shutting) {
                     shutting = true;
@@ -4483,6 +4502,7 @@ Answer *web_call(Str *method, Str *path, Str *body, Str *kind, Str *token_s, voi
         q->body = body ? body : S("");
     }
     q->no_query = !parse_query(q);
+    i64 held = rt_tables_wait ? rt_tables_wait() : 0;
     if (rt_tx_commit) rt_tx_commit();
     rt_last_call = rt_sprintf("%s %s (no answer yet)", method, path);
 
@@ -4516,6 +4536,7 @@ Answer *web_call(Str *method, Str *path, Str *body, Str *kind, Str *token_s, voi
         rt_gc_for(RT_PROGRAM);
         coro_cur = saved_coro;
     }
+    if (rt_tables_go_on) rt_tables_go_on(held);
     if (!a || a->status < 200 || a->status > 599) a = json_error(500, S("internal error"));
     if (!a->kind) a->kind = S("");
     if (!a->body) a->body = S("");

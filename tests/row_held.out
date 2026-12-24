@@ -1,0 +1,48 @@
+same pop in print ([1, 2, 3], 3, [1, 2]) 
+same pop in a list [[1, 2, 3], [3], [1, 2]] 
+same max of pops 3 [1] 
+same sum and pop 9 [1, 2] 
+same index of a change [51, 50, 1, 9] 
+same append of a pop [[50, 50, 1, 2], [3, 4]] 
+same part of an element Part(qty=21, tags=['a', 't']) 
+same append structs [1, 2, 10, 20] 
+same for [1, 2, 3] 
+same for, struct [1, 2] 
+same append in the loop [1, 2, 3, 10, 20, 30] 
+same clear in the loop [1, 2, 3] 
+same enumerate [1, 1002, 2003] 
+same zip [1001, 2002] 
+same items a1 b2  
+same keys ab 
+same items, lists k[1, 2]  
+same set [1, 2] 
+same list in a list [1, 2] 
+same reversed [3, 2, 1] 
+same comprehension [1, 2, 3] 
+same comprehension, if [1, 2, 3] 
+same two in one [1, 2, 10 
+same comprehension, struct [1, 2] 
+same kept 500 2 41 
+same index 50 
+same index of a list in a list 50 
+same field of an element 22 
+same slice [50, 50, 1, 2, 3] 
+same get 22 
+same index of 3 
+same count 2 
+same zip [(1, 0), (2, 1), (3, 2)] 
+same enumerate [(0, 1), (1, 2), (2, 3)] 
+same sum 6 
+same map [1, 2, 3] 
+same filter [1, 2, 3] 
+same sorted [3, 2, 1] 
+same function value [1, 2, 3] 
+same index after a method 50 
+same method 3 
+same method, far away 303 
+same method, the value changes the row 21 
+same what a method gives back ['a', 'late', 'later'] 
+same another column 2 
+same another column in a loop 3 
+same another column by another name 6 
+1 1

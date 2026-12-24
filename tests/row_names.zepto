@@ -1,0 +1,228 @@
+# The part of a row that a method works on may have other names: a variable, a parameter, an element of a list, a function in the
+# method. What is read out of the row is a copy as it was then, by whatever name the part changes meanwhile.
+
+struct Q { n: int }
+
+struct P {
+    t: [str] = []
+    subs: [Q] = []
+    m: {str: int} = {}
+    h: [int] = []
+
+    fn passed(self, b: Box) {
+        for x in b.ps[0].t {
+            add(self)
+            print("passed", x)
+        }
+    }
+
+    fn named(self, b: Box) {
+        let me = self
+        for x in b.ps[0].t {
+            me.t.append("y")
+            print("named", x)
+            if len(me.t) > 5 { break }
+        }
+    }
+
+    fn column(self, b: Box) {
+        for x in b.ps[0].t {
+            more(self.t)
+            print("column", x)
+            if len(self.t) > 5 { break }
+        }
+    }
+
+    fn element(self, b: Box) {
+        for s in self.subs {
+            for q in b.ps[0].subs {
+                s.n += 1
+                print("element", q.n)
+            }
+        }
+    }
+
+    fn heap(self, b: Box) {
+        for x in b.ps[0].h {
+            heappush(self.h, 0)
+            print("heap", x)
+            if len(self.h) > 5 { break }
+        }
+    }
+
+    fn items(self, b: Box) {
+        let m = self.m
+        for k, v in m.items() {
+            b.ps[0].m["b"] = 200
+            print("items", k, v)
+        }
+    }
+
+    fn index(self, b: Box) {
+        print("index", b.ps[0].t[first(self)])
+    }
+}
+
+fn first(p: P) -> int {
+    p.t.insert(0, "new")
+    return 0
+}
+
+fn add(p: P) {
+    if len(p.t) < 5 { p.t.append("x") }
+}
+
+fn more(t: [str]) {
+    t.append("z")
+}
+
+table Box { ps: [P] = [] }
+
+fn fresh() -> Box {
+    return Box.add(ps=[P(["a", "b"], [Q(1), Q(2)], {"a": 1, "b": 2}, [5, 6])])
+}
+
+fn second_names() {
+    let b = fresh()
+    b.ps[0].passed(b)
+    b = fresh()
+    b.ps[0].named(b)
+    b = fresh()
+    b.ps[0].column(b)
+    b = fresh()
+    b.ps[0].element(b)
+    b = fresh()
+    b.ps[0].heap(b)
+    b = fresh()
+    b.ps[0].items(b)
+    b = fresh()
+    b.ps[0].index(b)
+}
+
+# the part is a loop variable
+struct Sub {
+    m: {str: int} = {}
+    n: int = 0
+    t: [int] = [1, 2]
+
+    fn walk(self, b: Row) {
+        for k, v in self.m.items() {
+            b.ps[0].subs[0].m["b"] = 100
+            print("walk", k, v)
+        }
+    }
+
+    fn over(self, b: Row) {
+        for x in b.ps[0].subs[0].t {
+            self.t.append(7)
+            print("over", x)
+            if len(self.t) > 6 { break }
+        }
+    }
+}
+
+struct Whole {
+    n: int = 0
+    subs: [Sub] = []
+
+    fn all(self, b: Row) {
+        for s in self.subs {
+            s.walk(b)
+        }
+    }
+
+    fn all2(self, b: Row) {
+        for s in self.subs {
+            s.over(b)
+        }
+    }
+}
+
+table Row { ps: [Whole] = [] }
+
+fn loop_names() {
+    let b = Row.add(ps=[Whole(1, [Sub({"a": 1, "b": 2}, 3)])])
+    b.ps[0].all(b)
+    b.ps[0].all2(b)
+}
+
+# a function in the method changes self
+struct Inner {
+    tags: [str] = []
+    m: {str: int} = {}
+
+    fn w1(self, b: Shelf) {
+        fn push() {
+            self.tags.append("x")
+        }
+        for t in b.ps[0].tags {
+            push()
+            print("fn", t)
+            if len(self.tags) > 6 { break }
+        }
+    }
+
+    fn w2(self, b: Shelf) {
+        let push = () => { self.tags.append("x") }
+        for t in b.ps[0].tags {
+            push()
+            print("value", t)
+            if len(self.tags) > 6 { break }
+        }
+    }
+
+    fn w4(self, b: Shelf) {
+        fn put() {
+            self.m["b"] = 200
+        }
+        for k, v in b.ps[0].m.items() {
+            put()
+            print("items", k, v)
+        }
+    }
+
+    fn w5(self, b: Shelf) {
+        fn push() -> int {
+            self.tags.insert(0, "z")
+            return 1
+        }
+        print("index", b.ps[0].tags[push()])
+    }
+}
+
+table Shelf { ps: [Inner] = [] }
+
+fn inside() {
+    let b = Shelf.add(ps=[Inner(["a", "b"], {"a": 1, "b": 2})])
+    b.ps[0].w1(b)
+    b.ps[0].tags = ["a", "b"]
+    b.ps[0].w2(b)
+    b.ps[0].tags = ["a", "b"]
+    b.ps[0].w4(b)
+    b.ps[0].w5(b)
+}
+
+# a built-in function as a value changes the list that it is given
+struct Heap {
+    h: [int] = [5, 6, 7]
+
+    fn go(self, b: Heaps, f: fn([int], int)) -> [int] {
+        let out: [int] = []
+        for x in b.hs[0].h {
+            f(self.h, 0)
+            out.append(x)
+            if len(out) > 5 { break }
+        }
+        return out
+    }
+}
+
+table Heaps { hs: [Heap] = [] }
+
+fn main() {
+    second_names()
+    loop_names()
+    inside()
+    let b = Heaps.add(hs=[Heap()])
+    print("built-in", b.hs[0].go(b, heappush), b.hs[0].h)
+}

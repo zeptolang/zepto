@@ -234,7 +234,7 @@ fn check_args(c: Checker, e: CallX) {
 
 # call_value calls a function stored in a variable, a field or returned by a call.
 fn call_value(c: Checker, e: CallX) -> Type {
-    let t = c.check(e.callee, none)
+    let t = c.check_place(e.callee, none)
     let known = t.k != KVar
     if not known {  # g => g(1): the arguments say what g takes
         let ps: [Type] = []
@@ -271,7 +271,7 @@ fn call_value(c: Checker, e: CallX) -> Type {
 }
 
 # bind_args matches plain and named arguments with parameters and checks them.
-fn bind_args(c: Checker, e: CallX, ps: [Param], what: str, is_what: str = "") -> bool {
+fn bind_args(c: Checker, e: CallX, ps: [Param], what: str, is_what: str = "", row: bool = false) -> bool {
     let sig = (if is_what == "" { what } else { is_what + ". It" }) + " takes (" + ", ".join([q.name + ": " + q.t!.str() for q in ps]) + ")"
     if len(e.args) > len(ps) {
         check_args(c, e)
@@ -306,7 +306,7 @@ fn bind_args(c: Checker, e: CallX, ps: [Param], what: str, is_what: str = "") ->
             continue
         }
         let name = if q.name == "" { f"value {i + 1}" } else { f"`{q.name}`" }
-        c.check_to(x, q.t!, name)
+        c.check_to(x, if row { in_row(q.t!) } else { q.t! }, name)
     }
     if len(missing) > 0 {
         c.err(e.pos, sig, "missing argument(s): " + ", ".join(missing))
@@ -352,6 +352,16 @@ fn methods_of(t: Type) -> [FnDecl] {
     if u.k == KStruct { return u.sdecl!.methods }
     if u.k == KEnum { return u.edecl!.methods }
     return []
+}
+
+# shown_by gives the method `str` with which print(e), str(e) and f"{e}" show e, if its type has one. A list of such values is shown without it.
+fn shown_by(c: Checker, e: Expr) -> FnDecl? {
+    let t = c.types_at.get(expr_key(e))
+    if t == none { return none }
+    for m in methods_of(t) {
+        if m.name == "str" and m.has_self and len(m.params) == 0 { return m }
+    }
+    return none
 }
 
 fn user_method(c: Checker, e: CallX, m: FnDecl, recv: Expr?) -> Type {
@@ -454,7 +464,7 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
         for x in a {
             let t = c.check(x, none)
             c.may_be_void(x, t)
-            if t.k == KVoid or t.k == KFn {
+            if not printable(t) {
                 c.err(x.pos(), "", "this expression has no printable value")
             }
         }
@@ -488,6 +498,7 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
         let t = if any_json { c.types["Json"] } else { want! }
         let bad = jsonable(t, true, [])
         if bad != "" { return c.err(e.pos, "", bad) }
+        call_info(c, e).reads = if ruled(t) { t } else { none }
         return t
     }
     if name == "base64_encode" or name == "base64_decode" {
@@ -788,7 +799,7 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
         if count(c, e, name, 1, 1, []) {
             let t = c.check(a[0], none)
             c.may_be_void(a[0], t)
-            if t.k == KVoid or t.k == KFn {
+            if not printable(t) {
                 c.err(e.pos, "", "this expression has no printable value")
             }
         }
@@ -837,11 +848,12 @@ fn builtin(c: Checker, e: CallX, name: str, want: Type?) -> Type {
     if name in ["heappush", "heappop", "heapify"] {
         let n = if name == "heappush" { 2 } else { 1 }
         if not count(c, e, name, n, n, []) { return ty_err }
-        let t = c.check(a[0], none)
+        let t = c.check_place(a[0], none)
         let el = new_var()
         if not unify(t, list_of(el)) {
             return c.err(a[0].pos(), "", f"`{name}` works on a list, not on {t.str()}")
         }
+        if t.k == KList { el = t.args[0] }  # with the rules that were declared for it
         if row_field(c, a[0]) {  # the argument would be a copy, and the change lost
             c.err(a[0].pos(), f"take it out, change it and put it back: `let h = row.heap`, `{name}{if n == 1 { "(h)" } else { "(h, x)" }}`, `row.heap = h`", f"`{name}` changes its list, but a list of a row is changed through the row")
         }
@@ -885,11 +897,12 @@ fn number(c: Checker, e: CallX, name: str) -> Type {
 # --- methods ---
 
 fn method(c: Checker, e: CallX, x: Expr, name: str, np: Pos, want: Type?) -> Type {
-    let t = c.check(x, none)
+    let t = c.check_place(x, none)
     if t.k == KVar {
         check_args(c, e)
         return c.err(x.pos(), "give the variable a type when you declare it", "the type of this value is not known yet")
     }
+    if ruled(t) and row_field(c, x) { t = in_row(t) }
     for m in methods_of(t) {
         if m.name == name {
             if not m.has_self {
@@ -945,9 +958,9 @@ fn method(c: Checker, e: CallX, x: Expr, name: str, np: Pos, want: Type?) -> Typ
     } elif t.k == KList {
         r = list_method(c, e, t, name)
     } elif t.k == KMap {
-        r = map_method(c, e, t, name)
+        r = map_method(c, e, t, name, want)
     } elif t.k == KSet {
-        r = set_method(c, e, t, name)
+        r = set_method(c, e, t, name, want)
     }
     if r != none {
         if row_field(c, x) { c.in_row_calls[e.key] = name in changing }
@@ -998,6 +1011,8 @@ fn str_method(c: Checker, e: CallX, name: str) -> Type? {
     return res
 }
 
+# The rules of x are for what is put in, and for what is changed in what comes out (`x.get(k)!.append(...)`). An argument that
+# is only looked for, or taken out, may break them.
 fn list_method(c: Checker, e: CallX, t: Type, name: str) -> Type? {
     let el = t.args[0]
     let arity = {"append": (1, 1), "extend": (1, 1), "insert": (2, 2), "pop": (0, 1), "remove": (1, 1), "index": (1, 1), "count": (1, 1), "sort": (0, 0), "reverse": (0, 0), "copy": (0, 0), "clear": (0, 0)}
@@ -1022,8 +1037,8 @@ fn list_method(c: Checker, e: CallX, t: Type, name: str) -> Type? {
         if len(a) == 1 { c.check_to(a[0], ty_int, "the position") }
         return el
     } elif name == "remove" or name == "index" or name == "count" {
-        c.check_to(a[0], el, "the argument")
-        if not comparable(el) { c.err(e.pos, "", f"values of type {el.str()} cannot be compared") }
+        c.check_to(a[0], bare(el), "the argument")
+        if not comparable(el) or holds_partial(el, set()) { c.err(e.pos, "", f"values of type {el.str()} cannot be compared") }
         if name != "remove" { return ty_int }
     } elif name == "sort" {
         sort_args(c, e, el)
@@ -1033,7 +1048,7 @@ fn list_method(c: Checker, e: CallX, t: Type, name: str) -> Type? {
     return ty_void
 }
 
-fn map_method(c: Checker, e: CallX, t: Type, name: str) -> Type? {
+fn map_method(c: Checker, e: CallX, t: Type, name: str, want: Type?) -> Type? {
     let k = t.args[0]
     let v = t.args[1]
     let arity = {"keys": (0, 0), "values": (0, 0), "items": (0, 0), "get": (1, 2), "pop": (1, 2), "remove": (1, 1), "setdefault": (2, 2), "update": (1, 1), "copy": (0, 0), "clear": (0, 0)}
@@ -1041,13 +1056,14 @@ fn map_method(c: Checker, e: CallX, t: Type, name: str) -> Type? {
     if n == none { return none }
     if not count(c, e, name, n.0, n.1, []) { return ty_err }
     let a = e.args
-    if len(a) > 0 and name != "update" { c.check_to(a[0], k, "the key") }
+    let puts = name == "setdefault"
+    if len(a) > 0 and name != "update" { c.check_to(a[0], if puts { k } else { bare(k) }, "the key") }
     let two = len(a) > 1
     if len(a) > 1 {
         if name == "get" and is_none(a[1]) {  # m.get(k, none)
             two = false
         } else {
-            let d = c.check(a[1], if prune(v).k == KVar { none } else { v })
+            let d = c.check(a[1], if prune(v).k == KVar { none } elif puts { v } else { as_declared(bare(v), want) })
             if d.k == KErr and prune(v).k == KVar { return ty_err }
             c.may_be_void(a[1], d)
             c.conv(a[1], d, v, "the default")
@@ -1067,11 +1083,11 @@ fn map_method(c: Checker, e: CallX, t: Type, name: str) -> Type? {
     return ty_void
 }
 
-fn set_method(c: Checker, e: CallX, t: Type, name: str) -> Type? {
+fn set_method(c: Checker, e: CallX, t: Type, name: str, want: Type?) -> Type? {
     let el = t.args[0]
     let a = e.args
     if name in ["add", "remove", "discard"] {
-        if count(c, e, name, 1, 1, []) { c.check_to(a[0], el, "the element") }
+        if count(c, e, name, 1, 1, []) { c.check_to(a[0], if name == "add" { el } else { bare(el) }, "the element") }
         return ty_void
     }
     if name == "update" {
@@ -1084,7 +1100,7 @@ fn set_method(c: Checker, e: CallX, t: Type, name: str) -> Type? {
         return ty_void
     }
     if name in ["union", "intersection", "difference", "issubset", "issuperset"] {
-        if count(c, e, name, 1, 1, []) { c.check_to(a[0], t, "the argument") }
+        if count(c, e, name, 1, 1, []) { c.check_to(a[0], if name == "union" { as_declared(bare(t), want) } else { bare(t) }, "the argument") }
         if name.startswith("iss") { return ty_bool }
         return t
     }
@@ -1106,7 +1122,7 @@ fn fstr(c: Checker, parts: [FmtPart]) -> [Type] {
         let t = c.check(x, none)
         types.append(t)
         c.may_be_void(x, t)
-        if t.k == KVoid or t.k == KFn {
+        if not printable(t) {
             c.err(x.pos(), "", "this expression has no printable value")
             continue
         }

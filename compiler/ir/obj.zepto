@@ -120,6 +120,7 @@ fn closure(g: NG, params: [(str, Type)], body: Block, ret: Type, decl_params: [P
     let cell = g.cell
     let loops = g.loops
     let tries = g.tries
+    let holds = g.holds
     let r = g.ret
     let pos = g.pos
     let quiet = g.quiet
@@ -147,6 +148,7 @@ fn closure(g: NG, params: [(str, Type)], body: Block, ret: Type, decl_params: [P
     g.cell = cell
     g.loops = loops
     g.tries = tries
+    g.holds = holds
     g.ret = r
     g.pos = pos
     g.quiet = quiet
@@ -249,7 +251,11 @@ fn binds_in_alternatives(q: Pattern) -> bool {
 }
 
 fn gen_match(g: NG, t: Type, x: Expr, arms: [Arm]) -> NVal {
-    let v = if is_char(g, x) and only_literals(arms) { NVal(char_of(g, x), ty_int) } else { g.expr(x) }
+    let v = if is_char(g, x) and only_literals(arms) {
+        NVal(char_of(g, x), ty_int)
+    } else {
+        g.expr(x)
+    }
     if v.r in g.is_var {
         let r = g.reg(v.t)
         g.mov(r, v.r)
@@ -263,7 +269,9 @@ fn gen_match(g: NG, t: Type, x: Expr, arms: [Arm]) -> NVal {
     let vt = prune(v.t)
     let sure = -1
     if res != no_reg or vt.k == KEnum or vt.k == KOpt and prune(vt.elem()).k == KEnum {
-        for i, a in enumerate(arms) { if a.guard == none { sure = i } }
+        for i, a in enumerate(arms) {
+            if a.guard == none { sure = i }
+        }
     }
     for i, a in enumerate(arms) {
         let next = if i == sure { dn } else { g.new_block() }
@@ -327,7 +335,11 @@ fn ptest(g: NG, q: Pattern, v0: NVal, fail_b: int) {
         g.enter(ok)
     } elif q.kind == "lit" and prune(q.t!).k == KStr and prune(v.t).k == KInt {  # a character as a number
         let k = char_number(str_lit_val(g, q.lit!)!)
-        if k == none { g.jmp(fail_b) } else { g.brc(0, v.r, no_reg, k!, ok, fail_b) }
+        if k == none {
+            g.jmp(fail_b)
+        } else {
+            g.brc(0, v.r, no_reg, k!, ok, fail_b)
+        }
         g.enter(ok)
     } elif q.kind == "lit" and prune(q.t!).k == KStr and len(str_lit_val(g, q.lit!)!) <= 8 {
         is_literal(g, v.r, str_lit_val(g, q.lit!)!, false, ok, fail_b)
@@ -458,7 +470,7 @@ fn field_expr(g: NG, e: Expr, x: Expr, name: str, t: Type) -> NVal {
 
 # --- type descriptions of structs and enums ---
 
-fn desc_named(g: NG, t: Type, key: str) -> str {
+fn desc_named(g: NG, t: Type, key: str, stored: bool) -> str {
     let rel = (sym: str, off: int, to: str) => {
         g.m.data_rel.append(DataRel(g.m.data_sym[sym] + off, to, 0))
     }
@@ -473,13 +485,13 @@ fn desc_named(g: NG, t: Type, key: str) -> str {
         rel(sym, 16, g.str_data(sd.name))
         for i, f in enumerate(fs) {
             rel(sym, 24 + 16 * i, g.str_data(f.name))
-            rel(sym, 32 + 16 * i, desc_sym(g, f.t!))
+            rel(sym, 32 + 16 * i, desc_sym(g, f.t!, stored))
         }
         if g.json_parse {
             for i, f in enumerate(fs) {
                 if f.def != none { rel(sym, 24 + 16 * len(fs) + 8 * i, default_fn(g, sd, f)) }
-                if f.te != none and has_rule(g, f.te!) and not sd.table {
-                    rel(sym, 24 + 24 * len(fs) + 8 * i, check_fn(g, sd, f))
+                if not sd.table and holds_rule(f.t!, if stored { "old" } else { "all" }) {
+                    rel(sym, 24 + 24 * len(fs) + 8 * i, check_fn(g, sd, f, stored))
                 }
             }
         }
@@ -500,7 +512,7 @@ fn desc_named(g: NG, t: Type, key: str) -> str {
         let vsym = g.add_data(vb)
         rel(vsym, 8, g.str_data(v.name))
         for j, f in enumerate(v.fields) {
-            rel(vsym, 16 + 8 * j, desc_sym(g, f.t!))
+            rel(vsym, 16 + 8 * j, desc_sym(g, f.t!, stored))
             rel(vsym, 16 + 8 * (len(v.fields) + j), g.str_data(f.name))
         }
         if len(v.fields) == 0 { rel(vsym, 16, variant_sym(g, v)) }
@@ -518,22 +530,35 @@ fn default_fn(g: NG, s: StructDecl, f: Param) -> str {
         g.later.append(() => {
             g.captured = captured_in(g, (w: Walk) => w.expr(f.def!))
             g.start(name, [], ty_int)
+            # Its code may change rows while the stored ones are read, before any was checked: a row that is there passes.
+            let start = no_reg
+            let wrong = no_reg
+            if g.lenient >= 0 {
+                start = loadg(g, g.lenient)
+                wrong = loadg(g, g.lenient + 8)
+                storeg(g, g.lenient, g.konst(0))
+                storeg(g, g.lenient + 8, g.op("or", 0, wrong, start))
+            }
             let v = g.expr(f.def!)
             if v.r == no_reg {
                 g.rt("rt_unreachable", none, [])
                 g.dead()
                 return
             }
-            g.emit(Ins("ret", a=g.word(v)))
+            let x = g.word(v)
+            if g.lenient >= 0 {
+                storeg(g, g.lenient, start)
+                storeg(g, g.lenient + 8, wrong)
+            }
+            g.emit(Ins("ret", a=x))
         })
     }
     return name
 }
 
-# check_fn is a function of one word, the value of a struct field that parse_json has read, that returns
-# the message of the first rule of the field the value breaks, or 0.
-fn check_fn(g: NG, s: StructDecl, f: Param) -> str {
-    let name = "check." + s.name + "." + f.name
+# check_code makes a function of one word, once: the value that is checked. It returns the message of the first rule that the
+# value breaks, or 0.
+fn check_code(g: NG, name: str, body: fn(int, fn(int))) -> str {
     if g.made_syms.get("fn " + name, "") == "" {
         g.made_syms["fn " + name] = name
         g.later.append(() => {
@@ -544,30 +569,150 @@ fn check_fn(g: NG, s: StructDecl, f: Param) -> str {
             let x = f"x {g.nsyn}"
             g.start(name, [(x, ty_int)], ty_int)
             let ret = (m: int) => { g.emit(Ins("ret", a=m)) }
-            rules(g, f.te!, prune(f.t!), g.unword(g.vars[x], prune(f.t!)), ret)
+            body(g.vars[x], ret)
             ret(g.konst(0))
         })
     }
     return name
 }
 
-fn has_rule(g: NG, te: TypeExpr, inside: [str] = []) -> bool {
-    return match te {
-        RuleT(_, _, _, _, _, _, _) => true
-        GenT(_, _, args) => any([has_rule(g, a, inside) for a in args])
-        NameT(_, name) => {
-            let a = if name in inside { none } else { alias_of(g, name) }
-            a != none and has_rule(g, a!, inside + [name])
-        }
-        _ => false
+# check_fn checks a field that was read from JSON. stored: in a struct in a row, which is checked when the file is read.
+fn check_fn(g: NG, s: StructDecl, f: Param, stored: bool = false) -> str {
+    let t = prune(f.t!)
+    if not stored or not holds_rule(t, "new") {
+        return check_code(g, "check." + s.name + "." + f.name, (x: int, ret: fn(int)) => rules(g, t, g.unword(x, t), ret))
     }
+    return check_code(g, "rules.stored." + s.name + "." + f.name, (x: int, ret: fn(int)) => rules(g, t, g.unword(x, t), ret, "old"))
 }
 
-fn alias_of(g: NG, name: str) -> TypeExpr? {
-    for d in g.c.prog.types {
-        if d.name == name { return d.te }
+# Older versions never checked a rule in a set, in a tuple or in a part of an enum. These are the "new" rules here, and stored
+# rows may break them. Such rows stay as they are, and the service starts. As long as there is one, changes of rows are not
+# checked for these rules, as before: else nothing in such a row could be changed any more. New rows and all that comes from
+# outside are always checked.
+# So the descriptions of rows have only the old rules, whoever reads them (desc_sym, stored). The new ones are checked in the
+# function of the column, also those inside of structs (deep): only the checks of a whole row call it, for a new row, for a
+# change and at the start. Three words say what to do then: whether this is the start, whether a stored row breaks a new rule,
+# and what row_check has found out from them for this row.
+let row_strict = 0
+let row_note = 1
+let row_pass = 2
+
+fn rules_lenient(g: NG) {
+    let p = g.c.prog
+    if not any([s.table and new_rules(s) for s in p.structs]) and not any([m.old != none and new_rules(prune(m.old!.t!).sdecl!) for m in p.migrates]) {
+        return
     }
-    return none
+    g.lenient = g.m.bss
+    g.m.bss += 24
+}
+
+fn new_rules(s: StructDecl) -> bool {
+    return any([holds_rule(f.t!, "new", true) for f in s.fields])
+}
+
+fn loadg(g: NG, at: int) -> int {
+    let i = Ins("loadg", new_reg(g.f, 0), sym="bss", imm=at)
+    g.emit(i)
+    return i.dst
+}
+
+fn storeg(g: NG, at: int, r: int) {
+    g.emit(Ins("storeg", a=r, sym="bss", imm=at))
+}
+
+# rows_start stands before the start and at the end of each migrate: what is checked next are the stored rows.
+fn rows_start(g: NG) {
+    if g.lenient < 0 { return }
+    storeg(g, g.lenient, g.konst(1))
+    storeg(g, g.lenient + 8, g.konst(0))
+}
+
+# rows_run stands before a row is added or changed and before JSON is read: the start is over, or code of the program runs in it.
+fn rows_run(g: NG) {
+    if g.lenient >= 0 { storeg(g, g.lenient, g.konst(0)) }
+}
+
+# row_check stands as the check of the column `id`, the first one that is asked for a row.
+fn row_check(g: NG, s: StructDecl) -> str {
+    return check_code(g, "rules.row." + s.name, (id: int, ret: fn(int)) => {
+        let start = g.new_block()
+        let runs = g.new_block()
+        let some = g.new_block()
+        let all = g.new_block()
+        let there = g.new_block()
+        g.br(loadg(g, g.lenient), start, runs)
+        g.enter(start)
+        storeg(g, g.lenient + 16, g.konst(row_note))
+        ret(g.konst(0))
+        g.enter(runs)
+        storeg(g, g.lenient + 16, g.konst(row_strict))
+        g.br(loadg(g, g.lenient + 8), some, all)
+        g.enter(some)
+        g.br(g.rt("table_get", ty_int, [table_addr(g, s), id]), there, all)  # a new row is not there yet
+        g.enter(there)
+        storeg(g, g.lenient + 16, g.konst(row_pass))
+        ret(g.konst(0))
+        g.enter(all)
+    })
+}
+
+# column_check checks a column of a row.
+fn column_check(g: NG, s: StructDecl, f: Param) -> str {
+    let t = prune(f.t!)
+    return check_code(g, "check." + s.name + "." + f.name, (x: int, ret: fn(int)) => {
+        let v = g.unword(x, t)
+        rules(g, t, v, ret, "old")
+        if not holds_rule(t, "new", true) { return }
+        let look = g.new_block()
+        let pass = g.new_block()
+        let what = loadg(g, g.lenient + 16)
+        g.brc(0, what, no_reg, row_pass, pass, look)
+        g.enter(look)
+        rules(g, t, v, (m: int) => {
+            let note = g.new_block()
+            let refuse_it = g.new_block()
+            g.br(what, note, refuse_it)
+            g.enter(note)
+            storeg(g, g.lenient + 8, g.konst(1))
+            ret(g.konst(0))
+            g.enter(refuse_it)
+            ret(m)
+        }, "new", true)
+        g.jmp(pass)
+        g.enter(pass)
+    })
+}
+
+fn row_before(g: NG, s: StructDecl, row: int) {
+    rows_run(g)
+    g.rt("table_before", none, [table_addr(g, s), row])
+}
+
+# holds_rule tells whether a value of the type can break a rule. which: "all" rules, only the "new" ones, that is what stands
+# in a set, in a tuple or in a part of an enum, or only the "old" ones. The fields of a struct have checks of their own and do
+# not count; deep: their new rules do.
+fn holds_rule(x: Type, which: str = "all", deep: bool = false) -> bool {
+    let t = prune(x)
+    if t.rule == none and len(t.args) == 0 and t.k != KEnum and not (deep and t.k == KStruct) {
+        return false
+    }
+    let seen: {str} = set()
+    let look = (x: Type, which: str) => false
+    look = (x: Type, which: str) => {
+        let t = prune(x)
+        if t.rule != none { return which != "new" or look(t.under!, which) }
+        if t.k in [KList, KMap, KOpt] { return any([look(a, which) for a in t.args]) }
+        if which == "old" { return false }
+        if t.k == KSet or t.k == KTuple { return any([look(a, "all") for a in t.args]) }
+        if t.k != KEnum and not (deep and t.k == KStruct) or t.str() in seen { return false }
+        seen.add(t.str())
+        return if t.k == KEnum {
+            any([look(f.t!, "all") for v in t.edecl!.variants for f in v.fields])
+        } else {
+            any([look(f.t!, "new") for f in t.sdecl!.fields])
+        }
+    }
+    return look(t, which)
 }
 
 fn rule_int(s: str) -> int {
@@ -582,10 +727,10 @@ fn rule_float(s: str) -> float {
     return v!
 }
 
-# rules is gen.rules: fail_fn gets the message of a broken rule. inside: the names of types that te stands in; in
-# `type str = str(1..3)` the second `str` is the built-in one.
-fn rules(g: NG, te: TypeExpr, t0: Type, x: NVal, fail_fn: fn(int), inside: [str] = []) {
-    let t = prune(t0)
+# rules writes the checks of a value: fail_fn gets the message of a broken rule. which and deep: see holds_rule.
+fn rules(g: NG, x0: Type, x: NVal, fail_fn: fn(int), which: str = "all", deep: bool = false) {
+    let t = prune(x0)
+    if not holds_rule(t, which, deep) { return }
     let check = (m: int) => {
         let bad = g.new_block()
         let ok = g.new_block()
@@ -596,13 +741,10 @@ fn rules(g: NG, te: TypeExpr, t0: Type, x: NVal, fail_fn: fn(int), inside: [str]
         g.enter(ok)
     }
     let bound = (s: str, open: str) => g.konst(rule_int(if s == "" { open } else { s }))
-    match te {
-        NameT(_, name) => {
-            let a = if name in inside { none } else { alias_of(g, name) }
-            if a != none { rules(g, a!, t, x, fail_fn, inside + [name]) }
-        }
-        RuleT(_, base, lo_s, hi_s, pattern, format, values) => {
-            rules(g, base, t, x, fail_fn, inside)
+    match t.rule ?? NameT(Pos(0, 0), "") {
+        RuleT(_, _, lo_s, hi_s, pattern, format, values) => {
+            rules(g, t.under!, x, fail_fn, which, deep)
+            if which == "new" { return }
             if len(values) > 0 {
                 let l = g.new_list(ty_str, 0)
                 for v in values {
@@ -646,42 +788,103 @@ fn rules(g: NG, te: TypeExpr, t0: Type, x: NVal, fail_fn: fn(int), inside: [str]
                 let n = if t.k == KList { g.list_len(x.r) } else { g.map_len(x.r) }
                 check(g.rt("rule_size", ty_int, [n, bound(lo_s, "0"), bound(hi_s, "-1"), g.str("element")]))
             }
-        }
-        GenT(_, _, args) => {
-            if not has_rule(g, te, inside) { return }
-            if t.k == KOpt {
-                let some = g.new_block()
-                let dn = g.new_block()
-                g.br(x.r, some, dn)
-                g.enter(some)
-                rules(g, args[0], t.args[0], g.unbox(x.r, prune(t.args[0])), fail_fn)
-                g.jmp(dn)
-                g.enter(dn)
-            } elif t.k == KList {
-                let l = g.reg(t)
-                g.mov(l, x.r)
-                let i = new_reg(g.f, 0)
-                g.mov(i, g.konst(0))
-                let head = g.new_block()
-                let bd = g.new_block()
-                let after = g.new_block()
-                g.jmp(head)
-                g.enter(head)
-                g.brc(2, i, g.list_len(l), 0, bd, after)
-                g.enter(bd)
-                rules(g, args[0], t.args[0], g.elem_load(l, i, prune(t.args[0])), (m: int) => fail_fn(g.rt("at_index", ty_int, [i, m])))
-                g.emit(Ins("add", i, i, imm=1))
-                g.jmp(head)
-                g.enter(after)
-            } elif t.k == KMap {
-                map_loop(g, x.r, (m: int, j: int) => {
-                    rules(g, args[0], t.args[0], map_key(g, m, j, t), fail_fn)
-                    rules(g, args[1], t.args[1], map_val(g, m, j, t), fail_fn)
-                }, () => {})
-            }
+            return
         }
         _ => {}
     }
+    let at = (i: int) => (m: int) => fail_fn(g.rt("at_index", ty_int, [i, m]))
+    if t.k == KOpt {
+        let some = g.new_block()
+        let dn = g.new_block()
+        g.br(x.r, some, dn)
+        g.enter(some)
+        rules(g, t.args[0], g.unbox(x.r, prune(t.args[0])), fail_fn, which, deep)
+        g.jmp(dn)
+        g.enter(dn)
+    } elif t.k == KList {
+        let l = g.reg(t)
+        g.mov(l, x.r)
+        let i = new_reg(g.f, 0)
+        g.mov(i, g.konst(0))
+        let head = g.new_block()
+        let bd = g.new_block()
+        let after = g.new_block()
+        g.jmp(head)
+        g.enter(head)
+        g.brc(2, i, g.list_len(l), 0, bd, after)
+        g.enter(bd)
+        rules(g, t.args[0], g.elem_load(l, i, prune(t.args[0])), at(i), which, deep)
+        g.emit(Ins("add", i, i, imm=1))
+        g.jmp(head)
+        g.enter(after)
+    } elif t.k == KMap {
+        map_loop(g, x.r, (m: int, j: int) => {
+            rules(g, t.args[0], map_key(g, m, j, t), fail_fn, which, deep)
+            rules(g, t.args[1], map_val(g, m, j, t), fail_fn, which, deep)
+        }, () => {})
+    } elif t.k == KSet {
+        let i = new_reg(g.f, 0)
+        g.mov(i, g.konst(-1))
+        map_loop(g, x.r, (m: int, j: int) => {
+            g.emit(Ins("add", i, i, imm=1))
+            rules(g, t.args[0], map_key(g, m, j, t), at(i), "all", deep)
+        }, () => {})
+    } elif t.k == KTuple {
+        for i, a in enumerate(t.args) {
+            rules(g, a, g.load(x.r, 8 * i, prune(a)), (m: int) => at(g.konst(i))(m), "all", deep)
+        }
+    } elif t.k == KEnum {
+        check(g.call(enum_check(g, t.edecl!, deep), ty_int, [x.r]))
+    } elif t.k == KStruct {
+        check(g.call(struct_check(g, t.sdecl!), ty_int, [x.r]))
+    }
+}
+
+# enum_check checks the parts of an enum. The message names the part: `V.n must be from 1 to 3`, or `V[0] ...` if it has no
+# name.
+fn enum_check(g: NG, e: EnumDecl, deep: bool) -> str {
+    return check_code(g, (if deep { "rules.row_enum." } else { "rules.enum." }) + e.name, (x: int, ret: fn(int)) => {
+        let number = if numbered(g, e) { g.opi("and", x, 7) } else { g.load(x, 0, ty_int).r }
+        for k, v in enumerate(e.variants) {
+            if not any([holds_rule(f.t!, "all", deep) for f in v.fields]) { continue }
+            let yes = g.new_block()
+            let next = g.new_block()
+            g.brc(0, number, no_reg, k, yes, next)
+            g.enter(yes)
+            for i, f in enumerate(v.fields) {
+                let part = v.name + if f.name == "" { f"[{i}]" } else { "." + f.name }
+                rules(g, f.t!, load_payload(g, x, v, i), (m: int) => ret(part_message(g, part, m)), "all", deep)
+            }
+            g.jmp(next)
+            g.enter(next)
+        }
+    })
+}
+
+# struct_check checks the new rules in the fields of a struct in a row.
+fn struct_check(g: NG, s: StructDecl) -> str {
+    return check_code(g, "rules.row_struct." + s.name, (x: int, ret: fn(int)) => {
+        for i, f in enumerate(s.fields) {
+            if holds_rule(f.t!, "new", true) {
+                rules(g, f.t!, load_field(g, x, s, i), (m: int) => ret(part_message(g, f.name, m)), "new", true)
+            }
+        }
+    })
+}
+
+# part_message puts the name of the part before a message. A type may hold itself: the inner parts are then named up to 1000
+# bytes, or the message would be copied once more for every step.
+fn part_message(g: NG, name: str, m: int) -> int {
+    let r = new_reg(g.f, 0)
+    g.mov(r, m)
+    let short = g.new_block()
+    let done = g.new_block()
+    g.brc(2, g.load(m, 0, ty_int).r, no_reg, 1000, short, done)
+    g.enter(short)
+    g.mov(r, g.rt("strCat", ty_int, [g.str(name + " "), m]))
+    g.jmp(done)
+    g.enter(done)
+    return r
 }
 
 # --- maps and sets ---
@@ -763,15 +966,18 @@ fn map_loop(g: NG, m: int, bind: fn(int, int), body: fn()) {
     g.enter(bd)
     g.emit(Ins("add", i, j, imm=1))
     bind(hold, j)
-    g.loops.append(NLoop(after, head, len(g.tries)))
+    g.loops.append(NLoop(after, head, len(g.tries), len(g.holds)))
     body()
     g.loops.pop()
     g.jmp(head)
     g.enter(after)
 }
 
+# map_word is key j as the word that the functions of the runtime take.
+fn map_word(g: NG, m: int, j: int) -> int { return g.rt("map_key", ty_int, [m, j]) }
+
 fn map_key(g: NG, m: int, j: int, t: Type) -> NVal {
-    return g.unword(g.rt("map_key", ty_int, [m, j]), prune(t.args[0]))
+    return g.unword(map_word(g, m, j), prune(t.args[0]))
 }
 
 fn map_val(g: NG, m: int, j: int, t: Type) -> NVal {

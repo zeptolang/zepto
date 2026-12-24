@@ -285,13 +285,45 @@ def waiting(d):
         print(f"  5000 requests that wait: {len(cs)} connections, {got}; {s.most:.0f} MB at most", flush=True)
     s.watched(run); check(s.most < 64 * 1.125 + 24, "more than the limit of 64 MB", s.most); s.end(); resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
 
+def refs(d):
+    """Full tables: whatever makes no row larger goes on. A delete looks for the rows that refer to its row, and a change for others with the same values, and
+    there may be no room for the indexes of these columns. Then the same after a start with the least limit that the service accepts."""
+    s = Service(d, ZEPTO_MEMORY="64M"); s.ask("/owners", n=1000); n, step = 0, 5000
+    owners = [s.ask("/owner_comes", n=k)[1] for k in (500, 500, 1000)][:2] # the first thousand parts are the next ones of nobody
+    while step:
+        if (x := s.ask("/parts", n=step))[0] == 200: n = x[1]
+        else: step //= 10
+    check(n > 250000, "rows until 64 MB are full", n); last = n
+    def work(s, what):
+        nonlocal n, last
+        def ok(name, *q, most=2, **k):
+            t = time.time(); x = s.ask(*q, **k); took = time.time() - t; check(x[0] == 200, f"{what}: {name}", x, s.said()[-300:]); check(took < most or emulated, f"{what}: {name} took {took:.1f} s"); return x[1]
+        def gone(name, k, *q, **kw): nonlocal n; n -= k; x = ok(name, *q, **kw); check(x == n, f"{what}: {name}: rows", x, "not", n)
+        for i in range(100): gone("a row goes", 1, "/parts_go", **{"from": last - i}, n=1)
+        gone("a thousand rows go", 1000, "/parts_go", **{"from": last - 1100}, n=1000, most=20)
+        gone("an owner goes with 500 parts", 500, "/owner_goes", id=owners.pop(), most=1) # who refers to one of them is one question, not 500
+        for i in range(50): ok("a value of a unique group", "/renumber", id=last - 2000 - i, n=10 ** 9 + last + i)
+        x = s.ask("/renumber", id=last - 2100, n=last - 3101); check(x[0] == 409, f"{what}: a value that is taken in the group", x) # the part 1000 before it has the same owner
+        for i in range(60): ok("a change", "/mark", id=last - 3000 - i, mark=last)
+        check(sorted(ok("a search in a column that was never searched", "/marked", "GET", mark=last)) == list(range(last - 3059, last - 2999)), f"{what}: what the search finds")
+        gone("rows that a search has found go", 60, "/marked_go", mark=last)
+        s.ask("/cut", **{"from": last - 4000}); time.sleep(.5); left = s.ask("/cut", **{"from": 0})[1]; check(left < n, f"{what}: rows that an `every` deletes", left, n, s.said()[-300:]); n = s.ask("/parts_go", **{"from": last - 1101}, n=1)[1]
+        check(s.ask("/garbage", "GET", mb=20)[0] == 200, f"{what}: an ordinary request", s.said()[-300:]); last -= 20000
+    s.watched(lambda: work(s, "full")); check(s.most < 64 * 1.125 + 24, "more than the limit of 64 MB", s.most); s.end()
+    for mb in range(32, 65):
+        s = Service(d, ZEPTO_MEMORY=f"{mb}M")
+        if s.p.poll() is None: break
+        check("the data was not changed" in s.said(), f"a start with {mb} MB", s.said()); s.end()
+    print(f"  {n} rows at 64 MB; the least limit for them is {mb} MB", flush=True)
+    s.watched(lambda: work(s, f"after a start with {mb} MB")); check(s.most < mb * 1.125 + 24, f"more than the limit of {mb} MB", s.most); s.end()
+
 def settings(d):
     for v in ("12", "31M", "5x", "64MB", "-1", "1e9", "M", " 64M", "99999999999999999999G", "OFF"):
         s = Service(d, ZEPTO_MEMORY=v); check(s.p.poll() == 2 and f"ZEPTO_MEMORY={v} is not a size of at least 32M" in s.said(), f"ZEPTO_MEMORY={v}", s.p.poll(), s.said()); s.end()
     for v, text in (("32M", "ZEPTO_MEMORY=32M;"), ("33554432", "ZEPTO_MEMORY=33554432;"), ("1g", "ZEPTO_MEMORY=1g;"), ("off", "ZEPTO_MEMORY=off;"), ("", ": 75% of the ")):
         s = Service(d, ZEPTO_MEMORY=v, ZEPTO_GC_STATS="1"); check(s.ask("/garbage", "GET", mb=30)[0] == 200, f"ZEPTO_MEMORY={v}", s.said()); s.end(); check(text in s.said(), f"ZEPTO_MEMORY={v}: the statistics", s.said())
 
-for f in (settings, requests, garbage, answers, edges, waiting, long_rows, after, fill, holes, again):
+for f in (settings, requests, garbage, answers, edges, waiting, long_rows, after, fill, holes, refs, again):
     if a.only and f.__name__ not in a.only.split(","): continue
     d = tempfile.mkdtemp(dir=a.dir); t = time.time(); n = bad
     try: f(d)

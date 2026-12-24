@@ -1775,17 +1775,17 @@ fn mu_bad(c: Checker, te: TypeExpr) -> str {
                 NameT(_, "str") => true
                 _ => false
             }
-            let list = match base {
-                GenT(_, _, _) => true
-                _ => false
+            let kind = match base {
+                GenT(_, k, _) => k
+                _ => ""
             }
             if text {
                 if lo != "" and lo != "0" { return "\"\"" }
                 if hi != "" { return f"\"x\" * {int(hi) + 1}" }
                 return if pattern != "" { "\"?!\"" } else { "" }
             }
-            if list {
-                if lo != "" and lo != "0" { return "[]" }
+            if kind != "" {
+                if lo != "" and lo != "0" { return if kind == "list" { "[]" } else { "{}" } }
                 let one = mu_good(c, base)
                 return if hi != "" and one.startswith("[") and one != "[none]" {
                     f"{one} * {int(hi) + 1}"
@@ -1797,6 +1797,15 @@ fn mu_bad(c: Checker, te: TypeExpr) -> str {
             if n == none { return "" }
             return str(if lo != "" { n - 1 } else { n + 1 })
         }
+        GenT(_, "tuple", args) => {
+            let bad = [mu_bad(c, a) for a in args]
+            let at = [i for i, x in enumerate(bad) if x != ""]
+            if len(at) == 0 {
+                ""
+            } else {
+                "(" + ", ".join([if i == at[0] { bad[i] } else { mu_good(c, a) } for i, a in enumerate(args)]) + ")"
+            }
+        }
         GenT(_, kind, args) => if len(args) == 0 { "" } else {
             let x = mu_bad(c, args[-1])
             if x == "" {
@@ -1805,6 +1814,8 @@ fn mu_bad(c: Checker, te: TypeExpr) -> str {
                 "{" + mu_good(c, args[0]) + ": " + x + "}"
             } elif kind == "opt" {
                 x
+            } elif kind == "set" {
+                "{" + x + "}"
             } else {
                 "[" + x + "]"
             }
@@ -1847,6 +1858,7 @@ fn mu_good(c: Checker, te: TypeExpr, depth: int = 0) -> str {
             "map" => "{}"
             "list" => "[" + mu_good(c, args[0], depth) + "]"
             "set" => "set([" + mu_good(c, args[0], depth) + "])"
+            "tuple" => "(" + ", ".join([mu_good(c, a, depth) for a in args]) + ")"
             _ => "none"
         }
         NameT(_, name) => {

@@ -1,0 +1,50 @@
+values: nothing is refused
+    if -> 5000
+    match -> 5000
+    a variable without a type -> 5000
+    a sum -> 5000
+    a minus -> 5000
+    a list -> [1, 2, 3, 4, 5000]
+    a tuple -> (9, 'boss')
+    a map -> {'a': 2, 'b': 5000}5000
+    a comprehension -> ['member', 'boss']
+    a loop -> boss
+    a pattern -> boss
+    sum, max, abs -> 15000
+    sorted, a slice, copy, + -> [1, 2, 3, 4][1, 2, 3, 4][1, 2, 3, 4][1, 1, 2, 3, 4]
+    == -> false
+    ??, to a variable with a plain type -> boss
+    what is only looked for -> 0 none 5000 {'admin'} set()
+    a parameter with a plain type -> 5000
+    a function in a variable without a type -> 5000 5000 5000
+    a left side that loses something -> {'admin'}{'admin'}
+    a function value -> 5002
+declared places: all are refused
+    a variable -> REFUSED JSON: the value must be from 1 to 3
+    a variable, later -> REFUSED JSON: the value must be from 1 to 3
+    if -> REFUSED JSON: the value must be from 1 to 3
+    ?? -> REFUSED JSON: the value must be one of: admin, member
+    + -> REFUSED JSON: the value [0] must be one of: admin, member
+    a parameter -> REFUSED JSON: the value must be from 1 to 3
+    a field -> REFUSED JSON: the value must be from 1 to 3
+    a constructor -> REFUSED JSON: the value must be one of: admin, member
+    an element of a field -> REFUSED JSON: the value must be one of: admin, member
+    a value of a map in a field -> REFUSED JSON: the value must be from 1 to 3
+    a list in a map in a field -> REFUSED JSON: the value must be one of: admin, member
+    the same, from get -> REFUSED JSON: the value must be one of: admin, member
+    a key -> REFUSED JSON: the value must be one of: admin, member
+    setdefault -> REFUSED JSON: the value [0] must be one of: admin, member
+    add -> REFUSED JSON: the value must be one of: admin, member
+    |= -> REFUSED JSON: the value [0] must be one of: admin, member
+    a list in a tuple -> REFUSED JSON: the value must be from 1 to 3
+    its element -> REFUSED JSON: the value must be from 1 to 3
+    heappush -> REFUSED JSON: the value must be from 1 to 3
+    get with a default -> REFUSED JSON: the value must be one of: admin, member
+    pop with a default -> REFUSED JSON: the value must be one of: admin, member
+    union -> REFUSED JSON: the value [0] must be one of: admin, member
+    a list behind ?? -> REFUSED JSON: the value must be one of: admin, member
+    a parameter of a function value in a declared place -> REFUSED JSON: the value must be from 1 to 3
+    a function value with a declared result -> REFUSED JSON: the value must be from 1 to 3
+a type with the name of a built-in one
+    right -> Flags(on=[true])
+    wrong -> REFUSED JSON: .on must have 1 to 2 elements

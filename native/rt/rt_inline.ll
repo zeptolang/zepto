@@ -2442,8 +2442,8 @@ declare hidden ptr @play_unbegun(i64) nounwind
 declare hidden i1 @play_unsynced(i64, i1 zeroext) nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)
 ;;@program
 @program = external hidden global [8 x i8], align 8
-;;@program.1080
-@program.1080 = external hidden global [8 x i8], align 8
+;;@program.1085
+@program.1085 = external hidden global [8 x i8], align 8
 ;;@pw_again
 define available_externally hidden void @pw_again(ptr writeonly %0) nofree norecurse nosync  willreturn memory(argmem: write) #0 {
   %2 = getelementptr inbounds i8, ptr %0, i64 8
@@ -3767,6 +3767,8 @@ declare hidden ptr @schema_text(ptr readonly) nounwind
 @seed = external hidden global [16 x i8], align 16
 ;;@send_
 declare hidden void @send_(ptr readonly, ptr) nounwind
+;;@serving
+@serving = external hidden global [1 x i8], align 1
 ;;@setFrom @map_bits @rt_alloc @set_update
 define available_externally hidden ptr @setFrom(ptr readonly %0, ptr %1, i64 %2) #0 {
   %4 = call i64 @map_bits(ptr %1, i64 %2, i64 1) nobuiltin nomerge
@@ -3968,8 +3970,8 @@ define available_externally hidden i1 @st_json(ptr readonly %0, ptr %1) #0 {
 }
 ;;@st_known
 declare hidden ptr @st_known(ptr readonly) nounwind
-;;@st_mapped.936
-@st_mapped.936 = external hidden global [8 x i8], align 8
+;;@st_mapped.941
+@st_mapped.941 = external hidden global [8 x i8], align 8
 ;;@st_named
 define available_externally hidden i1 @st_named(ptr readonly %0) nofree nosync  memory(read, inaccessiblemem: none) #0 {
   %2 = getelementptr inbounds i8, ptr %0, i64 16
@@ -4032,16 +4034,16 @@ declare hidden ptr @store_block(ptr readonly, i64) nofree norecurse nosync nounw
 declare hidden i1 @store_clone(ptr readonly, i64, ptr writeonly) nounwind
 ;;@store_free
 declare hidden void @store_free(ptr) nounwind
-;;@store_held @st_given @st_mapped.936
+;;@store_held @st_given @st_mapped.941
 define available_externally hidden i64 @store_held() nofree norecurse nosync  willreturn memory(read, argmem: none, inaccessiblemem: none) #0 {
-  %1 = load i64, ptr @st_mapped.936, align 8
+  %1 = load i64, ptr @st_mapped.941, align 8
   %2 = load i64, ptr @st_given, align 8
   %3 = sub i64 %1, %2
   ret i64 %3
 }
-;;@store_holes @st_given @st_mapped.936 @st_used
+;;@store_holes @st_given @st_mapped.941 @st_used
 define available_externally hidden i64 @store_holes() nofree norecurse nosync  willreturn memory(read, argmem: none, inaccessiblemem: none) #0 {
-  %1 = load i64, ptr @st_mapped.936, align 8
+  %1 = load i64, ptr @st_mapped.941, align 8
   %2 = load i64, ptr @st_given, align 8
   %3 = load i64, ptr @st_used, align 8
   %4 = add i64 %2, %3
@@ -4837,19 +4839,25 @@ declare hidden i64 @sys_unlink(ptr) nounwind
 ;;@table_add
 declare hidden ptr @table_add(ptr readonly, ptr readonly) nounwind
 ;;@table_after
-declare hidden void @table_after(ptr readonly, ptr) nounwind
+declare hidden void @table_after(ptr readonly, ptr readnone) nounwind
 ;;@table_all
 declare hidden ptr @table_all(ptr readonly, i64, ptr readonly) nounwind
 ;;@table_before
 declare hidden void @table_before(ptr readonly, ptr) nounwind
+;;@table_before_held
+declare hidden i64 @table_before_held(ptr readonly, ptr) nounwind
 ;;@table_broken
 declare hidden i1 @table_broken(ptr readonly, ptr writeonly, ptr writeonly, ptr writeonly) nounwind
 ;;@table_collisions
-declare hidden i64 @table_collisions(ptr readonly, ptr writeonly) nounwind
+declare hidden i64 @table_collisions(ptr readonly, ptr writeonly, i1 zeroext) nounwind
 ;;@table_count
 declare hidden i64 @table_count(ptr readonly, i64, ptr readonly) nounwind
 ;;@table_delete
 declare hidden void @table_delete(ptr readonly, ptr) nounwind
+;;@table_doubles
+declare hidden void @table_doubles(ptr readonly, i1 zeroext) nounwind
+;;@table_doubles_done
+declare hidden void @table_doubles_done(ptr readonly) nounwind
 ;;@table_drop
 declare hidden void @table_drop(ptr readonly, i64) nounwind
 ;;@table_find
@@ -4858,6 +4866,8 @@ declare hidden ptr @table_find(ptr readonly, i64, ptr readonly) nounwind
 declare hidden ptr @table_get(ptr readonly, i64) nounwind
 ;;@table_give_up
 declare hidden void @table_give_up(i64) nounwind
+;;@table_hold
+declare hidden void @table_hold(ptr readonly, ptr) nounwind
 ;;@table_last
 define available_externally hidden i64 @table_last(ptr readonly %0) nofree norecurse nosync  willreturn memory(read, inaccessiblemem: none) #0 {
   %2 = load ptr, ptr %0, align 8
@@ -4865,10 +4875,14 @@ define available_externally hidden i64 @table_last(ptr readonly %0) nofree norec
   %4 = load i64, ptr %3, align 8
   ret i64 %4
 }
+;;@table_let_go
+declare hidden void @table_let_go(ptr readonly, ptr readnone) nounwind
 ;;@table_list
 declare hidden ptr @table_list(ptr readonly) nounwind
 ;;@table_load
 declare hidden void @table_load(ptr readonly, ptr) nounwind
+;;@table_may_double
+declare hidden void @table_may_double(ptr readonly, i64, i1 zeroext) nofree nosync nounwind memory(readwrite, inaccessiblemem: none)
 ;;@table_next
 declare hidden ptr @table_next(ptr readonly, ptr) nounwind
 ;;@table_read
@@ -4914,12 +4928,26 @@ define available_externally hidden i64 @table_size(ptr readonly %0) nofree norec
 }
 ;;@tables_changing @tx
 define available_externally hidden i64 @tables_changing() nofree norecurse nosync  willreturn memory(read, argmem: none, inaccessiblemem: none) #0 {
-  %1 = load i64, ptr getelementptr inbounds (i8, ptr @tx, i64 32), align 8
-  ret i64 %1
+  %1 = load i64, ptr getelementptr inbounds (i8, ptr @tx, i64 56), align 8
+  %2 = load i64, ptr getelementptr inbounds (i8, ptr @tx, i64 32), align 8
+  %3 = add i64 %2, %1
+  ret i64 %3
 }
 ;;@tables_empty @tx_commit
 define available_externally hidden void @tables_empty() #0 {
   %1 = call i64 @tx_commit() nobuiltin nomerge
+  ret void
+}
+;;@tables_go_on @tx
+define available_externally hidden void @tables_go_on(i64 %0) nofree norecurse nosync  willreturn memory(write, argmem: none, inaccessiblemem: none) #0 {
+  %2 = icmp sgt i64 %0, 0
+  br i1 %2, label %3, label %4
+
+3:                                                ; preds = %1
+  store i64 %0, ptr getelementptr inbounds (i8, ptr @tx, i64 56), align 8
+  br label %4
+
+4:                                                ; preds = %3, %1
   ret void
 }
 ;;@tables_init
@@ -4931,9 +4959,15 @@ define available_externally hidden void @tables_opened() nofree norecurse nosync
 }
 ;;@tables_reset
 declare hidden void @tables_reset() nounwind
-;;@tables_start @program.1080 @tables_init @tables_start.none
+;;@tables_serving @serving
+define available_externally hidden void @tables_serving(i1 zeroext %0) nofree norecurse nosync  willreturn memory(write, argmem: none, inaccessiblemem: none) #0 {
+  %2 = zext i1 %0 to i8
+  store i8 %2, ptr @serving, align 1
+  ret void
+}
+;;@tables_start @program.1085 @tables_init @tables_start.none
 define available_externally hidden void @tables_start() #0 {
-  %1 = load ptr, ptr @program.1080, align 8
+  %1 = load ptr, ptr @program.1085, align 8
   %2 = icmp eq ptr %1, null
   br i1 %2, label %3, label %4
 
@@ -4946,6 +4980,8 @@ define available_externally hidden void @tables_start() #0 {
 }
 ;;@tables_start.none
 @tables_start.none = external hidden global [72 x i8], align 8
+;;@tables_wait
+declare hidden i64 @tables_wait() nounwind
 ;;@text_own
 declare hidden ptr @text_own(ptr) nounwind
 ;;@text_ret
@@ -4959,7 +4995,7 @@ declare hidden ptr @today_() nounwind
 ;;@told
 @told = external hidden global [1 x i8], align 1
 ;;@tx
-@tx = external hidden global [56 x i8], align 8
+@tx = external hidden global [64 x i8], align 8
 ;;@tx_changed @tx
 define available_externally hidden i1 @tx_changed() nofree norecurse nosync  willreturn memory(read, argmem: none, inaccessiblemem: none) #0 {
   %1 = load ptr, ptr getelementptr inbounds (i8, ptr @tx, i64 8), align 8

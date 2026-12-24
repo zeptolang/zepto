@@ -1,5 +1,6 @@
-// While garbage runs, no line is alive: only the runtime itself still knows the text of stdin. The lines are read
-// some calls deeper, so that no register or place in the frame of main still holds one by accident.
+# While garbage runs, no line is alive: only the runtime itself still knows the text of stdin. The lines are read many
+# calls deeper than garbage is made (which calls itself only to stay out of main), so that no old place on the stack that
+# the collector looks at still holds one by accident.
 fn next(depth: int) -> int {
     if depth > 0 { return next(depth - 1) * 2 % 1000003 }
     let line = read_line()
@@ -20,9 +21,9 @@ fn garbage(n: int, depth: int) -> int {
 fn main() {
     let total = 0
     while true {
-        let n = next(30)
+        let n = next(60)
         if n == 0 { break }
-        total = (total * 31 + n + garbage(20, 10)) % 1000003
+        total = (total * 31 + n + garbage(20, 1)) % 1000003
     }
     print(total)
 }

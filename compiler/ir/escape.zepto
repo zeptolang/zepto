@@ -1296,7 +1296,9 @@ fn esc_frames(fns: [EscFn]) {
                 if g < 0 { continue }
                 for j, r in enumerate(s.ins[k].args) {
                     if not esc_takes(fns[g], j) { continue }
-                    let v = fns[g].may[j] | esc_framed(s, r) & (if fns[g].typed { fns[g].f.texts[j] } else { ESC_ANY })
+                    let fits = if fns[g].typed { fns[g].f.texts[j] } else { ESC_ANY }
+                    if fits & (ESC_LIST | ESC_MAP) != 0 { fits = fits | ESC_LIST }  # esc_framed calls a map a list, too
+                    let v = fns[g].may[j] | esc_framed(s, r) & fits
                     if v != fns[g].may[j] {
                         fns[g].may[j] = v
                         esc_masks(fns[g])

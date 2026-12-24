@@ -1,0 +1,93 @@
+# `unique` holds for every type that it accepts, in both forms, when a row is added and when it is changed.
+enum Kind { Plain, Sized(size: int), Tagged(tags: [str]) }
+
+table Coin { n: big unique, note: str = "" }
+table Maybe { n: big? unique }
+table Pair { p: (int, big) unique }
+table Gap { p: (int?, str?) unique }
+table Thing { k: Kind unique }
+table Doc { j: Json unique }
+table Both { n: big, k: Kind, unique(n, k) }
+
+fn main() {}
+
+fn said(f: fn()) -> str {
+    try {
+        f()
+    } catch e {
+        return e
+    }
+    return "yes"
+}
+
+test "big" {
+    let far = big(2) ** 200
+    for n in [big(0), big(5), big(-5), big(2) ** 63, big(2) ** 64, far, far + 1, -far] {
+        Coin.add(n=n)
+    }
+    for n in [big(0), -big(0), big(5), big(-5), big(2) ** 63, big(2) ** 64, big(2) ** 200, big(2) ** 200 + 1, -big(2) ** 200] {
+        print(n, said(() => { Coin.add(n=n) }))
+    }
+    let c = Coin.add(n=7)
+    print(said(() => {
+        c.n = 5
+    }), c.n, said(() => {
+        c.n = 8
+    }), said(() => {
+        c.note = "kept"
+    }), c.n, c.note)
+    print(said(() => { Coin.add(n=7) }), said(() => { c.n = 7 }))
+    c.delete()
+    print(said(() => { Coin.add(n=8) }), said(() => { Coin.add(n=8) }), len(Coin))
+}
+
+test "big in other types" {
+    print(said(() => {
+        Maybe.add(n=5)
+    }), said(() => {
+        Maybe.add(n=5)
+    }), said(() => {
+        Maybe.add(n=none)
+    }), said(() => {
+        Maybe.add(n=none)
+    }))
+    print(said(() => {
+        Pair.add(p=(1, big(5)))
+    }), said(() => {
+        Pair.add(p=(1, big(6)))
+    }), said(() => {
+        Pair.add(p=(1, big(5)))
+    }))
+}
+
+test "optional values in a tuple" {
+    let ps: [(int?, str?)] = [(1, "a"), (1, none), (none, "a"), (none, none), (0, "")]
+    for p in ps {
+        print(p, said(() => { Gap.add(p=p) }), said(() => { Gap.add(p=p) }))
+    }
+}
+
+test "enums with values" {
+    for k in [Plain, Sized(1), Sized(2), Tagged(["a"]), Tagged(["a", "b"])] {
+        print(k, said(() => { Thing.add(k=k) }), said(() => { Thing.add(k=k) }))
+    }
+    let made = () => JMap({"a": JList([JInt(1), JNull])})
+    print(said(() => {
+        Doc.add(j=made())
+    }), said(() => {
+        Doc.add(j=made())
+    }), said(() => {
+        Doc.add(j=JInt(1))
+    }))
+}
+
+test "two columns" {
+    print(said(() => {
+        Both.add(n=5, k=Sized(1))
+    }), said(() => {
+        Both.add(n=5, k=Sized(2))
+    }), said(() => {
+        Both.add(n=6, k=Sized(1))
+    }))
+    print(said(() => { Both.add(n=5, k=Sized(1)) }))
+}

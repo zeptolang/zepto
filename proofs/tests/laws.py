@@ -38,8 +38,9 @@ def places():
     # none). Two stores write a data pointer, into the head of a list that lies in a list: where it is taken out, behind the end of the list
     # then, and where a new empty list gets its place (`flat_store`), right before the call of list_new_at that writes the whole head. Nobody
     # reads the old head after either (flat_held).
-    # obj.zepto: with them `keys_of`, the elements of a new list
-    known = {"data.zepto": 8, "embed.zepto": 2, "escape.zepto": 2, "flat.zepto": 3, "gen.zepto": 5, "ncalls.zepto": 2, "obj.zepto": 4, "tables.zepto": 5, "test.zepto": 4, "texts.zepto": 1, "web.zepto": 6}
+    # obj.zepto: three for function values, and `keys_of`, the elements of a new list; `loadg` and `storeg` stand for three words in bss with
+    # small numbers (rules_lenient), no list is there
+    known = {"data.zepto": 8, "embed.zepto": 2, "escape.zepto": 2, "flat.zepto": 3, "gen.zepto": 5, "ncalls.zepto": 2, "obj.zepto": 5, "tables.zepto": 5, "test.zepto": 4, "texts.zepto": 1, "web.zepto": 6}
     for f in sorted(glob.glob(os.path.join(root, "compiler/ir/*.zepto"))):
         n, want = len(re.findall(r'Ins\("storeg?"|[.](?:elem_)?store\(', open(f).read())), known.get(os.path.basename(f), 0)
         if n != want: out.append(f"{f}: {n} places write memory, {want} were looked at: does one of them write a length or a data pointer of a list, a string or a map that a program holds?")

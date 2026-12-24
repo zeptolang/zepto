@@ -192,6 +192,8 @@ struct Checker {
     tuple_fields: {str: int} = {}  # t.0, t.1: the number of the element
     partial_fields: {str: bool} = {}  # fields of a partial value
     borrowed: {str: bool} = {}  # parts of a row that are only looked at in place, so need no copy
+    items_copied: {str: [Expr]} = {}  # loops over m.items() that may change m, by expr_key of m.items(): if m is one of these maps, or always if there is none
+    row_holds: {str} = set()  # calls, assignments and indexes that hold a row while the rest of them runs (held.zepto), by hold_key
     looks: {str: bool} = {}  # loop variables over the elements of a row's list that are only looked at, by place
     call_flags: {str: str} = {}  # calls: what the generator needs to know about them (see typed.zepto)
     html_urls: {str: [str]} = {}  # html"...": where addresses with values begin and end
@@ -208,11 +210,12 @@ struct Checker {
     value_calls: {str} = set()  # calls of a function value, by expr_key
     best_calls: {str} = set()  # min and max of several values that the checker made a list of (the type was not known yet)
     route_fns: {str: FnDecl} = {}  # routes, by place: the function of the body, as checked (for the generator)
+    open_matches: {str} = set()  # by place: a value that fits no arm goes past them (only a `match` on an enum has to cover all)
     migrate_fns: {str: FnDecl} = {}  # migrates, by place: the function of the body, as checked (for the generator)
     test_fns: {str: FnDecl} = {}  # tests, by place: the function of the body, as checked (for the generator)
     in_row_calls: {str: bool} = {}  # calls of methods on parts of a row, by expr_key: true if it may change the row
     alts: AltNames? = none  # the alternatives of a pattern that are being checked
-    fn_values: {str} = set()  # a variant or a built-in used as a function value, by expr_key
+    fn_values: {str: Type} = {}  # a variant or a built-in used as a function value, by expr_key, and the type that its place declares
     try_syms: {str: Sym} = {}  # the variable of a `catch`, by the place of the try
     uses_tables: bool = false
     callbacks: bool = false  # Go may call functions of the program
@@ -455,27 +458,27 @@ struct Checker {
             }
         }
         self.fn_ctx = FnCtx(ty_void)
-        let defaults = (ps: [Param]) => {
+        let defaults = (ps: [Param], row: bool) => {
             for q in ps {
                 let d = q.def
-                if d != none { self.default_value(d, q.t!) }
+                if d != none { self.default_value(d, if row { in_row(q.t!) } else { q.t! }) }
             }
         }
         for f in self.prog.fns {
-            defaults(f.params)
+            defaults(f.params, false)
         }
         for s in self.prog.structs {
-            defaults(s.fields)
+            defaults(s.fields, s.table)
             for m in s.methods {
-                defaults(m.params)
+                defaults(m.params, false)
             }
         }
         for e in self.prog.enums {
             for v in e.variants {
-                defaults(v.fields)
+                defaults(v.fields, false)
             }
             for m in e.methods {
-                defaults(m.params)
+                defaults(m.params, false)
             }
         }
     }
@@ -506,7 +509,10 @@ struct Checker {
     fn typ(self, te: TypeExpr?) -> Type {
         if te == none { return ty_err }
         return match te {
-            RuleT(p, base, lo, hi, pattern, format, values) => self.rule_type(p, base, lo, hi, pattern, format, values)
+            RuleT(p, base, lo, hi, pattern, format, values) => {
+                let t = self.rule_type(p, base, lo, hi, pattern, format, values)
+                if t.k in [KStr, KInt, KFloat, KBig, KList, KSet, KMap] { Type(t.k, t.args, rule=te, under=t) } else { t }
+            }
             PartialT(p, of) => {
                 let t = prune(self.typ(of))
                 if t.k != KStruct or t.sdecl!.table {
@@ -1284,7 +1290,7 @@ struct Checker {
         }
     }
 
-    # target checks the left side of an assignment and returns its type.
+    # target checks the left side of an assignment and returns its type, with the rules that were declared for it.
     fn target(self, e: Expr) -> Type {
         match e {
             Ident(p, name) => {
@@ -1305,7 +1311,7 @@ struct Checker {
                 }
             }
             Field(p, x, name, _) => {
-                let t = self.raw(e, none)
+                let t = self.raw_place(e, none)
                 let xt = self.last_field_owner
                 if xt != none and (table_of(xt) != none and name == "id" or prune(xt).k == KPartial) {
                     return self.err(p, "", f"`{name}` cannot be changed")
@@ -1313,15 +1319,16 @@ struct Checker {
                 if self.last_field_tuple {
                     return self.err(p, "build a new tuple", "tuples cannot be changed")
                 }
-                return t
+                return if ruled(t) and row_field(self, e) { in_row(t) } else { t }
             }
             Index(_, _, _) => {
                 self.target_key = expr_key(e)  # index() looks whether x can change: x must not be checked one more time, see note_conv
-                return self.check(e, none)
+                let t = self.check_place(e, none)
+                return if ruled(t) and row_field(self, e) { in_row(t) } else { t }
             }
             _ => return self.err(e.pos(), "", "this cannot be assigned to")
         }
-        return self.raw(e, none)
+        return self.raw_place(e, none)
     }
 
     fn assign(self, p: Pos, targets: [Expr], op: str, x: Expr) {
@@ -1329,7 +1336,7 @@ struct Checker {
             let l = targets[0]
             let t = self.target(l)
             if t.k == KOpt and self.non_none.get(self.path(l), false) { t = t.elem() }
-            let rt = binary(self, p, op, l, x, none, t)
+            let rt = bare(binary(self, p, op, l, x, none, t))
             self.assign_ts[pos_key(p)] = rt
             if t.k == KInt and rt.k == KFloat {
                 let help = if op == "/" {
@@ -1521,7 +1528,12 @@ struct Checker {
 
     # check infers the type of e. want is a hint; the caller still converts to it.
     fn check(self, e: Expr, want: Type?) -> Type {
-        let t = prune(self.raw(e, want))
+        return bare(self.check_place(e, want))
+    }
+
+    # check_place and raw_place are for what is changed: the type with the rules that were declared for it.
+    fn check_place(self, e: Expr, want: Type?) -> Type {
+        let t = self.raw_place(e, want)
         if t.k == KOpt {
             let p = self.path(e)
             if p != "" and self.non_none.get(p, false) {
@@ -1533,12 +1545,16 @@ struct Checker {
             }
         }
         let k = expr_key(e)
-        if k != "" { self.types_at[k] = t }
+        if k != "" { self.types_at[k] = bare(t) }
         return t
     }
 
     # raw is check without using what is known about none.
     fn raw(self, e: Expr, want: Type?) -> Type {
+        return bare(self.raw_place(e, want))
+    }
+
+    fn raw_place(self, e: Expr, want: Type?) -> Type {
         let w = want
         if w != none {
             w = prune(w)
@@ -1546,7 +1562,7 @@ struct Checker {
         }
         let t = prune(infer(self, e, w))
         let k = expr_key(e)
-        if k != "" { self.types_at[k] = t }
+        if k != "" { self.types_at[k] = bare(t) }
         return t
     }
 }

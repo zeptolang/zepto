@@ -171,8 +171,16 @@ static u64 hash_value(Desc *d, u64 v) {
     }
     case K_ENUM:
         return hash_word(*enum_block(v)); // the number of the variant
+    case K_BIG: { // equal numbers have equal limbs (rt.h)
+        Big *b = (Big *)v;
+        return b->n ? hash_long((const u8 *)b->d, 8 * b->n) ^ (u64)(b->neg != 0) : hash_word(0);
     }
-    return hash_word(v);
+    case K_OPT: { // in a tuple of a table (index.c looks into the others itself)
+        i64 k = d->args[0]->kind;
+        return v ? hash_value(d->args[0], k == K_INT || k == K_FLOAT || k == K_BOOL || k == K_OPT ? *(u64 *)v : v) : hash_word(0);
+    }
+    }
+    return hash_word(v); // lists, maps, sets and structs have no hash of their own: the compiler lets nobody look for one
 }
 
 u64 rt_hash(Desc *d, u64 v) {

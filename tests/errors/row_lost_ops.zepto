@@ -1,0 +1,52 @@
+# x op= y changes the list or set of x itself: on a copy of a part of a row the change would be lost, whatever op is.
+table R { xs: [int], ss: {int} = set() }
+
+fn t1(xs: [int]) {
+    xs *= 2
+}
+
+fn t2(xs: [int]) {
+    xs += [2]
+}
+
+fn s1(s: {int}) {
+    s -= {1}
+}
+
+fn s2(s: {int}) {
+    s &= {1}
+}
+
+fn s3(s: {int}) {
+    s ^= {1}
+}
+
+fn s4(s: {int}) {
+    s |= {1}
+}
+
+fn main() {
+    let r = R.add(xs=[1])
+    t1(r.xs)
+    t2(r.xs)
+    s1(r.ss)
+    s2(r.ss)
+    s3(r.ss)
+    s4(r.ss)
+    let a = r.xs
+    a *= 2
+    let b = r.xs
+    b += [2]
+    let c = r.ss
+    c -= {1}
+    let d = r.ss
+    d |= {1}
+    for p in R.all() {
+        let e = p.ss
+        e ^= {1}
+    }
+    for q in R.all() {
+        let e = q.ss
+        e |= {1}
+    }
+}

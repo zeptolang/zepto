@@ -1,0 +1,180 @@
+# A rule is checked wherever JSON is read, also inside a set, a tuple and a part of an enum, and also when parse_json gives
+# the type with the rule itself: in a variable, a result, an argument, a list, an `if`, a default value. For each place a
+# right text, where nothing is said, and a wrong one. Output: rules_inside.out
+type Role = str("admin" | "member")
+type Small = int(1..3)
+type Roles = {Role}(1..2)
+
+enum Kind {
+    Plain
+    Level(n: Small)
+    Pair(Small, str)
+    Many(xs: [Small], by: {str: Role})
+    Set(of: Roles)
+    Maybe(n: Small?)
+    Both(l: Kind, r: Kind)
+    Held(b: Box)
+}
+
+type Sort = Kind
+
+struct Box {
+    roles: Roles = {"nobody"}
+    at: (Small, str) = (0, "")
+    kind: Sort = Level(0)
+}
+
+struct Shelf {
+    boxes: [Box]
+    by: {str: Kind} = {}
+    sets: [{Small}] = []
+    next: Shelf?
+}
+
+let first: Role = parse_json("\"admin\"")
+let tests = 0
+
+fn show(e: str) {
+    print(f"{tests:>3} {e}")
+}
+
+fn try_it(right: bool, f: fn()) {
+    tests += 1
+    try {
+        f()
+        if not right { show("TAKEN") }
+    } catch e {
+        show(if right { "REFUSED " + e } else { e })
+    }
+}
+
+fn role(text: str) -> Role {
+    return parse_json(text)
+}
+
+fn roles(text: str) -> [Role]? {
+    return parse_json(text)
+}
+
+fn take(r: Role, k: Kind = Plain) {}
+
+fn given(k: Kind = parse_json("{\"Level\": {\"n\": 5}}")) {}
+
+fn boxes(text: str) {
+    let b: Box = parse_json(text)
+}
+
+fn kinds(text: str) {
+    let k: Kind = parse_json(text)
+}
+
+fn main() {
+    print(first)
+    for i, s in enumerate(["\"admin\"", "\"boss\""]) {
+        let right = i == 0
+        try_it(right, () => {
+            let r: Role = parse_json(s)
+        })
+        try_it(right, () => {
+            let r: str("admin" | "member") = parse_json(s)
+        })
+        try_it(right, () => { role(s) })
+        try_it(right, () => { roles(f"[\"member\", {s}]") })
+        try_it(right, () => { take(parse_json(s)) })
+        try_it(right, () => {
+            let xs: [Role] = ["admin", parse_json(s)]
+        })
+        try_it(right, () => {
+            let xs: [Role] = [parse_json(x) for x in [s]]
+        })
+        try_it(right, () => {
+            let xs: [Role] = []
+            xs.append(parse_json(s))
+        })
+        try_it(right, () => {
+            let m: {str: Role} = {}
+            m["a"] = parse_json(s)
+        })
+        try_it(right, () => {
+            let m: {Role: int} = parse_json(f"{{{s}: 1}}")
+        })
+        try_it(right, () => {
+            let r: Role = if s == "" { "member" } else { parse_json(s) }
+        })
+        try_it(right, () => {
+            let n: Role? = none
+            let r: Role = n ?? parse_json(s)
+        })
+        try_it(right, () => {
+            let f: fn(str) -> Role = parse_json
+            f(s)
+        })
+        try_it(right, () => {
+            let f = (t: str) => role(t)
+            f(s)
+        })
+        try_it(right, () => {
+            let r: Roles = parse_json(f"[\"member\", {s}]")
+        })
+        try_it(right, () => {
+            let r: (int, Role) = parse_json(f"[7, {s}]")
+        })
+        try_it(right, () => {
+            let r: {(Role, int)} = parse_json(f"[[{s}, 1]]")
+        })
+        try_it(right, () => {
+            let r: {str: [Roles]} = parse_json(f"{{\"a\": [[\"admin\"], [{s}]]}}")
+        })
+        try_it(right, () => { boxes(f"{{\"roles\": [\"member\", {s}]}}") })
+        try_it(right, () => { kinds(f"{{\"Set\": {{\"of\": [{s}]}}}}") })
+        try_it(right, () => { kinds(f"{{\"Many\": {{\"xs\": [], \"by\": {{\"a\": {s}}}}}}}") })
+        try_it(right, () => { kinds(f"{{\"Held\": {{\"b\": {{\"roles\": [{s}]}}}}}}") })
+    }
+    print()
+    for i, s in enumerate(["3", "4"]) {
+        let right = i == 0
+        try_it(right, () => { kinds(f"{{\"Level\": {{\"n\": {s}}}}}") })
+        try_it(right, () => { kinds(f"{{\"Pair\": [{s}, \"x\"]}}") })
+        try_it(right, () => { kinds(f"{{\"Many\": {{\"xs\": [1, 2, {s}], \"by\": {{}}}}}}") })
+        try_it(right, () => { kinds(f"{{\"Maybe\": {{\"n\": {s}}}}}") })
+        try_it(right, () => {
+            kinds(f"{{\"Both\": {{\"l\": \"Plain\", \"r\": {{\"Both\": {{\"l\": {{\"Level\": {{\"n\": {s}}}}}, \"r\": \"Plain\"}}}}}}}}")
+        })
+        try_it(right, () => {
+            let ks: [Kind?] = parse_json(f"[null, \"Plain\", {{\"Level\": {{\"n\": {s}}}}}]")
+        })
+        try_it(right, () => { boxes(f"{{\"at\": [{s}, \"x\"]}}") })
+        try_it(right, () => { boxes(f"{{\"kind\": {{\"Level\": {{\"n\": {s}}}}}}}") })
+        try_it(right, () => {
+            let x: Shelf = parse_json(f"{{\"boxes\": [{{}}, {{\"kind\": {{\"Level\": {{\"n\": {s}}}}}}}]}}")
+        })
+        try_it(right, () => {
+            let x: Shelf = parse_json(f"{{\"boxes\": [], \"next\": {{\"boxes\": [], \"by\": {{\"k\": {{\"Pair\": [{s}, \"\"]}}}}}}}}")
+        })
+        try_it(right, () => {
+            let x: Shelf = parse_json(f"{{\"boxes\": [], \"sets\": [[1], [1, {s}]]}}")
+        })
+        try_it(right, () => {
+            let x: [Shelf] = parse_json(f"[{{\"boxes\": [{{\"at\": [{s}, \"\"]}}]}}]")
+        })
+    }
+    print()
+    try_it(false, () => { given() })
+    try_it(false, () => {
+        let r: Roles = parse_json("[]")
+    })
+    try_it(true, () => {
+        let r: Roles = parse_json("[\"admin\", \"admin\", \"admin\"]")
+    })  # one element
+    try_it(true, () => {
+        let k: Kind = parse_json("{\"Maybe\": {\"n\": null}}")
+    })
+    try_it(true, () => {
+        let b: Box = parse_json("{}")
+    })  # what is missing takes its default, whatever the rule says
+    # a rule says nothing about what the program makes itself
+    let b = Box({"boss"}, (9, ""), Both(Level(9), Plain))
+    let r: Role = "boss"
+    let t: (Role, int) = ("boss", 9)
+    print(b.roles, b.at, b.kind, r, t)
+}

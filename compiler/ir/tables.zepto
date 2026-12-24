@@ -111,6 +111,48 @@ fn row_of(g: NG, e: Expr, later: [Expr], part: Expr) -> RowHeld? {
     return h
 }
 
+# NHold is a row that is held (native/rt/table.h: table_hold): the parts of it that the program has read stay the parts of the row,
+# whatever changes the row meanwhile. tries: so many were there when it began.
+struct NHold { table: StructDecl, row: int, tries: int }
+
+fn hold_row(g: NG, h: RowHeld) {
+    g.rt("table_hold", none, [table_addr(g, h.table), h.row])
+    g.holds.append(NHold(h.table, h.row, len(g.tries)))
+}
+
+fn let_go(g: NG) {
+    let h = g.holds.pop()
+    g.rt("table_let_go", none, [table_addr(g, h.table), h.row])
+}
+
+# hold_ends_in_change: the change for which the row was held begins; table_after ends it. The result is whether the parts are
+# still those of the row: if the route has waited meanwhile, the program looks for them again.
+fn hold_ends_in_change(g: NG) -> int {
+    let h = g.holds.pop()
+    rows_run(g)
+    return g.rt("table_before_held", ty_bool, [table_addr(g, h.table), h.row])
+}
+
+# column_in is the column at which x, a part of a row, starts: row.grid in row.grid[i].n.
+fn column_in(g: NG, x: Expr) -> Expr {
+    return match x {
+        Index(_, inner, _) | Unwrap(_, inner) => column_in(g, inner)
+        Field(_, inner, _, _) => if expr_table(g, inner) != none { x } else { column_in(g, inner) }
+        _ => fail("native: internal error: column_in")
+    }
+}
+
+# of_held_row works out an element of x, a part of a row, while the row is held: the index may change it.
+fn of_held_row(g: NG, x: Expr, value: fn() -> NVal) -> NVal {
+    let col = column_in(g, x)  # the indexes on the way to x may change it too
+    let held = row_of(g, col, [], col)!
+    hold_row(g, held)
+    let v = value()
+    row_done(g, held)
+    let_go(g)
+    return v
+}
+
 fn row_done(g: NG, h: RowHeld?) {
     if h == none { return }
     for k in h.keys {
@@ -267,9 +309,9 @@ fn own(g: NG, e: Expr, borrowed: bool, v: NVal) -> NVal {
     return v
 }
 
-# own_elem is own for an element that a loop takes out of a list or map of a row.
+# own_elem is own for an element that a loop takes out of a list or map of a row. If `of` is not borrowed it is a copy already.
 fn own_elem(g: NG, of: Expr, arg: int, v: NVal) -> NVal {
-    if row_field_info(g, of) != none {
+    if g.c.borrowed.get(expr_key(of), false) and row_field_info(g, of) != none {
         let et = prune(g.vty(of).args[arg])
         if copyable(et) {
             return g.unword(g.rt("value_copy", ty_int, [made_by_rt(g, et), g.word(v)]), v.t)
@@ -304,6 +346,7 @@ fn n_table_call(g: NG, fname: str, named: [NamedArg], argv: [Expr], s: StructDec
         for i, v in enumerate(a) {
             g.store(fr.dst, 8 * (i + 1), g.word(v))
         }
+        rows_run(g)
         return NVal(g.rt("table_add", t, [td, fr.dst]), t)
     }
     if fname == "get" { return NVal(g.rt("table_get", t, [td, a[0].r]), t) }
@@ -336,13 +379,40 @@ fn in_row_call(g: NG, e: Expr, t: Type) -> NVal {
             let info = g.c.calls.get(call_key(p, callee, len(args)))
             let argv = g.argv(e)
             let row_changes = g.c.in_row_calls[expr_key(e)]
-            let held = if row_changes { row_of(g, argv[0], argv[1:], argv[0]) } else { none }
+            let holds = hold_key(e, "") in g.c.row_holds  # the part is what it was before the arguments ran, also if they change the row
+            let waits = hold_key(e, "?") in g.c.row_holds
+            let held: RowHeld? = none
+            if holds and not row_changes {
+                let col = column_in(g, argv[0])  # the indexes on the way may change the row too
+                held = row_of(g, col, [], col)
+            } elif row_changes {
+                held = row_of(g, argv[0], if holds and not waits { [] } else { argv[1:] }, argv[0])
+            }
+            if holds { hold_row(g, held!) }
             let a = g.operands(argv)
-            if held != none and part_again(g, held) { a[0] = g.expr(argv[0]) }
-            row_done(g, held)
+            if held != none and not holds and part_again(g, held) { a[0] = g.expr(argv[0]) }
+            if not waits { row_done(g, held) }
             let is_method = info != none and info.method != none
-            if held != none {
-                g.rt("table_before", none, [table_addr(g, held.table), held.row])
+            if held != none and row_changes {
+                if holds {
+                    let same = hold_ends_in_change(g)
+                    if waits {
+                        let part = g.reg(a[0].t)
+                        g.mov(part, a[0].r)
+                        let again = g.new_block()
+                        let go = g.new_block()
+                        g.br(same, go, again)
+                        g.enter(again)
+                        part_again(g, held)
+                        g.mov(part, g.expr(argv[0]).r)
+                        g.jmp(go)
+                        g.enter(go)
+                        a[0] = NVal(part, a[0].t)
+                        row_done(g, held)
+                    }
+                } else {
+                    row_before(g, held.table, held.row)
+                }
                 if is_method or callee_name(callee) not in ["append", "extend", "setdefault"] {
                     note_move(g, held.row, held.table, held.col, argv[0], g.vty(argv[0]))
                 }
@@ -363,13 +433,13 @@ fn in_row_call(g: NG, e: Expr, t: Type) -> NVal {
                 if need_copy {
                     res = g.unword(g.rt("value_copy", ty_int, [made_by_rt(g, t), g.word(res)]), t)
                 }
-                if row_changes and res.r in g.is_var {
+                if held != none and res.r in g.is_var {
                     let tmp = g.reg(t)
                     g.mov(tmp, res.r)
                     res = NVal(tmp, res.t)
                 }
             }
-            if held != none { g.rt("table_after", none, [table_addr(g, held.table), held.row]) }
+            if row_changes and held != none { g.rt("table_after", none, [table_addr(g, held.table), held.row]) } elif holds { let_go(g) }
             return res
         }
         _ => fail("native: internal error: in_row_call")
@@ -448,7 +518,8 @@ fn schema_cols_data(g: NG, s: StructDecl, fs: [Param], is_table: bool) -> str {
             if indexable(f.t!) { flags |= 4 }
             if f.cascade { flags |= 8 }
             if f.ref != "" { rel(off + 40, g.table_syms[f.ref]) }
-            if f.te != none and has_rule(g, f.te!) { rel(off + 48, check_fn(g, s, f)) }
+            if holds_rule(f.t!, "all", g.lenient >= 0) { rel(off + 48, column_check(g, s, f)) }
+            if i == 0 and new_rules(s) { rel(off + 48, row_check(g, s)) }
         }
         put_word(g.m.data, off + 32, 8, flags)
     }
@@ -601,47 +672,25 @@ fn tables_data(g: NG) -> str {
     let mig_decls: [str] = []
     for i, m in enumerate(p.migrates) {
         let fn_name = f"migrate_{i}"
-        g.function(fn_name, g.c.migrate_fns[pos_key(m.pos)])
-        let sets: [str] = []
-        let sw = Walk((st: Stmt) => {
-            match st {
-                AssignS(_, targets, _, _) => {
-                    for t in targets {
-                        match t {
-                            Field(_, fx, fname, _) => {
-                                let col = ""
-                                if m.row != none {
-                                    match fx {
-                                        Ident(ip, iname) => {
-                                            let isym = g.sym_at(ip, iname)
-                                            if isym != none and same_sym(isym, m.row!.sym) {
-                                                col = fname
-                                            }
-                                        }
-                                        _ => {}
-                                    }
-                                } else {
-                                    let ftb = expr_table(g, fx)
-                                    if ftb != none { col = ftb!.name + "." + fname }
-                                }
-                                if col != "" and col not in sets { sets.append(col) }
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                _ => {}
-            }
-            return true
-        }, (e: Expr) => true)
-        sw.block(m.body)
+        let mf = g.c.migrate_fns[pos_key(m.pos)]
+        if g.lenient < 0 {
+            g.function(fn_name, mf)
+        } else {  # the stored rows are checked when the last one is through
+            g.function(fn_name + ".body", mf)
+            let ps = [(f"m {k}", prune(q.t!)) for k, q in enumerate(mf.params)]
+            g.start(fn_name, ps, ty_void)
+            g.call(fn_name + ".body", ty_void, [g.vars[id] for id, _ in ps])
+            rows_start(g)
+            g.finish()
+        }
+        let sets = migrate_fills(g, m)
         let names, changes = migrate_touches(g, m)
         let old_desc_sym = ""
         let old_cols_sym = ""
         let n_old_cols = 0
         if m.old != none {
             let os = prune(m.old!.t!).sdecl!
-            old_desc_sym = desc_sym(g, m.old!.t!)
+            old_desc_sym = desc_sym(g, m.old!.t!, true)
             old_cols_sym = schema_cols_data(g, os, os.fields, false)
             n_old_cols = len(os.fields)
         }

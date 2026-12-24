@@ -16,7 +16,7 @@ READ = {"S": {"field": "t += xs[k].a", "text": 'if xs[k].s[i % 3] == "b" { t += 
               "both": "if i < len(xs[k]) and i < len(xs[k + 1]) { t += xs[k][i].u * xs[k + 1][i].u }"}}
 CALL = {"none": "", "text": 't += len(f"{i} and {t}")', "other": "ws.append(i)", "map": "t += mk#(i)", "maps": "t += mk2#(i, m)", "append": "xs.append(NEW)", "extend": "xs += ys", "grow": "grow#(xs, i)", "grown": "t += len(grown#(xs, i))", "grow_g": "gx#.append(NEW)",
         "set": "xs[j] = NEW", "put": "put#(xs, j, i)", "pop": "if len(xs) > n + 3 { xs.pop() }", "popf": "if len(xs) > n + 3 { xs.pop(0) }", "swap": "xs[j], xs[k] = xs[k], xs[j]", "rev": "xs.reverse()", "sort": "xs.sort(key=q => -KEY)", "copy": "t += len(xs[:3])", "insert": "xs.insert(0, NEW)",
-        "recur": "if n > 6 and i == 3 { t += loop#(xs, ys, 0, 4) }", "clear": "if i == n - 1 { xs.clear() }", "mapc": "if len(m) > 2 { m.clear() }",
+        "recur": "if n > 6 and i == 3 { t += loop#(xs, ys, 0, 4) }", "clear": "if i == n - 1 { xs.clear() }", "mapc": "if len(m) > 2 { m.clear() }", "mapf": "m[i] = 1; m[i + 50] = 2; clear#(m)", "popall": "if len(xs) > 0 { xs.pop() }", "popfn": "shrink#(xs)",
         "addset": "xs.append(NEW); xs[k] = NEW", "growset": "grow#(xs, i); put#(xs, k, i)", "extset": "xs += ys; xs[k] = NEW", "popset": "xs.pop(0); xs.append(NEW); xs[k] = NEW"}
 MORE = {"S": {"field": "xs[j].a += i", "fieldf": "set#(xs[j], i)", "str": 'xs[k].s += "b"', "strf": "str#(xs[k])", "small": "xs[k].b = (xs[k].b + 1) % 4", "less": 'xs[k].s = "b"', "addfield": 'xs.append(NEW); xs[k].a += 1; xs[k].s = f"b{i}"', "adda": "xs.append(NEW); xs[k].a += 1", "growfield": 'grow#(xs, i); set#(xs[k], i); str#(xs[k])'}, "T": {},
         "L": {"row": "xs[j].append(U#(i))", "rowk": "xs[k].append(U#(i))", "rowf": "row#(xs[k], i)", "rowx": "xs[k] += [U#(i)]", "rownew": "xs[k] = [U#(i)]", "rowcat": "xs[k] = xs[k] + [U#(1)]", "rowpop": "if len(xs[k]) > 1 { xs[k].pop() }", "elem": "xs[k][0].u += 1", "elem2": "xs[j][0] = U#(i)", "cut": "xs[k] = xs[k][:1]", "addrow": "xs.append(NEW); xs[k].append(U#(i))", "addcut": "xs.append(NEW); xs[k] = xs[k][:1]", "growrow": "grow#(xs, i); row#(xs[k], i)", "rowclear": "xs[k].clear()", "addboth": "xs.append([U#(i)]); xs[k].append(U#(i)); xs[k][1] = U#(i * 3)"}}
@@ -30,7 +30,7 @@ def cell(n, kd, rd, ch, lp):
     if lp == "while": body.append("i += 1")
     if "continue" in call: return None
     o = [f"struct U# {{ u: int }}", "struct S# { a: int, s: str, b: int }" if kd == "S" else "", f"let gx#: [{T}] = []",
-         f"fn grow#(xs: [{T}], i: int) {{ xs.append({new('i')}) }}", f"fn grown#(xs: [{T}], i: int) -> [{T}] {{ xs.append({new('i')})\n    return xs }}", f"fn put#(xs: [{T}], j: int, i: int) {{ xs[j] = {new('i')} }}",
+         f"fn grow#(xs: [{T}], i: int) {{ xs.append({new('i')}) }}", f"fn grown#(xs: [{T}], i: int) -> [{T}] {{ xs.append({new('i')})\n    return xs }}", "fn clear#(m: {int: int}) { if len(m) > 9 { m.clear() } }", f"fn shrink#(xs: [{T}]) {{ if len(xs) > 0 {{ xs.pop() }} }}", f"fn put#(xs: [{T}], j: int, i: int) {{ xs[j] = {new('i')} }}",
          "fn mk#(i: int) -> int { let m: {int: int} = {}\n    m[i] = i\n    m[i + 1] = 2\n    return len(m) + m[i] }", "fn mk2#(i: int, m: {int: int}) -> int { m[i] = i\n    return len(m) }"]
     if kd == "S": o += ["fn set#(x: S#, i: int) { x.a = i }", 'fn str#(x: S#) { x.s += "b" }']
     if kd == "L": o += ["fn row#(x: [U#], i: int) { x.append(U#(i)) }"]

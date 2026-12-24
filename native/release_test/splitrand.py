@@ -45,7 +45,11 @@ class G:
         r = g.r; i = r.randrange(9); k = r.randrange(27); x = f'{p}[{i}]'
         if k < 9: return [f'if len({p}) > {i} {{'] + ['    ' + y for _ in range(r.choice([1, 1, 1, 2, 3])) for y in g.use(x) if not y.startswith('let t') or g.texts.pop()] + ['}']
         if k < 12: return [f'if len({p}) > 0 {{'] + ['    ' + y for y in g.use(f'{p}[-1]') if not y.startswith('let t') or g.texts.pop()] + ['}']
-        if k < 15: y = g.new('e'); g.texts.append(y); b = g.use(y) + (g.use(y) if r.random() < .4 else []); b = [z for z in b if not z.startswith('let t')]; g.texts = [t for t in g.texts if t != y and not (t[0] == 't' and any(t in z for z in ()))]; return [f'for {y} in {p} {{'] + ['    ' + z for z in b or ['sum += 1']] + ['}']
+        if k < 15:
+            y = g.new('e'); had = len(g.texts); b = []
+            for _ in range(r.choice([1, 1, 2])):
+                g.texts.append(y); b += [z for z in g.use(y) if not z.startswith('let t')]; del g.texts[had:]
+            return [f'for {y} in {p} {{'] + ['    ' + z for z in b or ['sum += 1']] + ['}']
         if k == 15: return [f'{p}.append({g.value(g.text())})']
         if k == 16: return [f'if len({p}) > {i} {{ {x} = {g.value(g.text())} }}']
         if k == 17: return [f'note(",".join({p}))']

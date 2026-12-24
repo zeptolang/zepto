@@ -1639,7 +1639,11 @@ static inline List *split_put(SplitPlace *to, const u8 *p, const i64 *st, const 
 }
 // The list in the heap. The place held a list before, or nobody knows what.
 static __attribute__((noinline)) List *split_far(SplitPlace *to, Str *s, Str *sep, i64 most) {
-    s = text_own(s); // a list in the heap can keep s itself
+    if (in_frame(s->p)) s = text_own(s);
+    else if (in_frame(s)) { // the pieces point to the bytes, but one that is all of s is s itself: a head for it
+        Str *h = rt_alloc(sizeof(Str), SCAN);
+        h->len = s->len, h->p = s->p, s = h;
+    }
     if (to) to->l.cap = 0;
     rt_long_job(s->len);
     List *l = sep ? gen_split(s, sep, most) : str_split_job(s);

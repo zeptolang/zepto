@@ -16,6 +16,7 @@
 #include "acc.h"
 #include "desc.h"
 #include "files.h"
+#include "map.h"
 Str *rule_range_int(i64 x, i64 haslo, i64 lo, i64 hashi, i64 hi);
 void *map_new(Desc *kd, i64 kkind, i64 vkind);
 void map_set(void *m, u64 k, u64 v);
@@ -103,6 +104,7 @@ static i64 allocs, alloc_fails_at = -1;
 static bool alloc_fails_always, write_returns_zero;
 static void **request;
 static i64 nrequest, caprequest;
+u64 rt_gives(u64 size) { return size; }
 void *rt_alloc(u64 size, int kind) {
     (void)kind;
     if (alloc_fails_always) failc("out of memory");
@@ -732,7 +734,7 @@ static u64 *reg_box(Desc *d_int) {
 }
 static void reg_change(u64 *b, i64 by) { // of a Box: n, xs, lists: {int: [int]} and nums: {int: int}, both with entries removed
     b[0] += (u64)by, list_push((List *)b[1], (u64)by);
-    for (i64 i = 0; (i = map_next((void *)b[2], i, *(i64 *)b[2])) >= 0; i++) list_push((List *)map_val((void *)b[2], i), (u64)by);
+    for (i64 i = 0; (i = map_next((void *)b[2], i, map_len((void *)b[2]))) >= 0; i++) list_push((List *)map_val((void *)b[2], i), (u64)by);
     map_pop((void *)b[2], (u64)by), map_pop((void *)b[3], (u64)by + 1), map_set((void *)b[3], (u64)by + 100, 1);
 }
 static u64 reg_inside(Row r, i64 i) { // parts of the row, down to a list behind entries that were removed
@@ -1231,9 +1233,9 @@ static void regress_all(void) {
             List *orig = list_new(0, 8, ATOMIC); list_push(orig, 5);
             map_set(m, nan_bits, (u64)orig);
             void *mc = (void *)value_copy(d_mfi, (u64)m);
-            if (*(i64 *)mc != 1) { printf("FOUND: regress NaN map value_copy count=%lld\n", (long long)*(i64 *)mc); bad++; return; }
+            if (map_len(mc) != 1) { printf("FOUND: regress NaN map value_copy count=%lld\n", (long long)map_len(mc)); bad++; return; }
             list_push(orig, 99);
-            i64 j = map_next(mc, 0, *(i64 *)mc);
+            i64 j = map_next(mc, 0, map_len(mc));
             if (j < 0 || ((List *)map_val(mc, j))->len != 1) { printf("FOUND: regress NaN map value_copy aliased list\n"); bad++; return; }
         }
     }

@@ -6,6 +6,7 @@
 #include "desc.h"
 #include "fetch.h"
 #include "limit.h"
+#include "map.h"
 #include "password.h"
 #include "record.h"
 #include "rt.h"
@@ -2357,7 +2358,7 @@ static void respond_flags(Conn *c, bool head, bool http10, bool keep10, Answer *
     if (a->kind && a->kind->len) SET(S("Content-Type"), a->kind, false);
     SET(S("X-Content-Type-Options"), S("nosniff"), false);
     if (a->headers) {
-        i64 n = *(i64 *)a->headers;
+        i64 n = map_len(a->headers);
         for (i64 i = 0, j; (j = map_next(a->headers, i, n)) >= 0; i = j + 1) {
             Str *k = (Str *)map_key(a->headers, j), *v = (Str *)map_val(a->headers, j);
             if (eqfold(k, "Set-Cookie")) {
@@ -4489,7 +4490,7 @@ Answer *web_call(Str *method, Str *path, Str *body, Str *kind, Str *token_s, voi
     if (kind && kind->len > 0) call_set_header(q, &hcap, S("Content-Type"), kind);
     if (token_s && token_s->len > 0) call_set_header(q, &hcap, S("Authorization"), rt_cat(S("Bearer "), token_s));
     if (headers) {
-        i64 n = *(i64 *)headers;
+        i64 n = map_len(headers);
         for (i64 i = 0, j; (j = map_next(headers, i, n)) >= 0; i = j + 1)
             call_set_header(q, &hcap, (Str *)map_key(headers, j), (Str *)map_val(headers, j));
     }
@@ -4542,7 +4543,7 @@ Answer *web_call(Str *method, Str *path, Str *body, Str *kind, Str *token_s, voi
     if (a->status == 204 || a->status == 304 || strEq(q->method, S("HEAD"))) a->body = S("");
     void *sent = map_new(sd, SCAN, SCAN);
     if (a->headers) {
-        i64 n = *(i64 *)a->headers;
+        i64 n = map_len(a->headers);
         for (i64 i = 0, j; (j = map_next(a->headers, i, n)) >= 0; i = j + 1)
             map_set(sent, (u64)canonical((Str *)map_key(a->headers, j)), map_val(a->headers, j));
     }

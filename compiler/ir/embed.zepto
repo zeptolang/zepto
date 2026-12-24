@@ -1,8 +1,9 @@
-# Lists that lie with their header inside the struct that holds them.
+# Lists, maps and sets that lie with their header inside the struct that holds them.
 #
 # A list is a header (length, room, address of the elements) and a block with the elements. In `struct Client { ts: [int] = [] }`
 # the header of `ts` lies behind the fields of the struct if that is right for the whole program: `c.ts` is then an address
 # inside the struct, without a load. The word of the field holds this address too, so for the runtime nothing is different.
+# The same for a map or a set, whose header has as many words (map.h). What is said of lists here and in owned.zepto holds for them too.
 #
 # The constructor copies the header, so nobody else may have the list that it is given: two names for one list see each
 # other's changes. find_embedded leaves out what the program says about a field in its text; lower then takes the others for
@@ -13,7 +14,9 @@
 # runtime takes them away before it reads such a block (desc.h: enum_block), and makes none (made_by_rt).
 
 let max_words = 12  # of a struct with its headers: larger ones are slower to go through, and 16 gains nothing more
-let header_words = 4  # rt.h: struct List
+let header_words = 4  # rt.h: struct List; map.h: struct Map
+
+fn has_header(t: Type) -> bool { return prune(t).k in [KList, KMap, KSet] }
 
 struct Embedded {
     at: {str: int} = {}  # "Struct.field": where the header lies in the struct, in bytes
@@ -54,7 +57,7 @@ fn structs_in(t0: Type, seen: {str}) {
 fn find_embedded(g: NG) -> Embedded {
     let p = g.c.prog
     let out = Embedded()
-    let cand = {field_key(s, i) for s in p.structs if s.pos.line > 0 and not s.table for i, f in enumerate(s.fields) if prune(f.t!).k == KList}
+    let cand = {field_key(s, i) for s in p.structs if s.pos.line > 0 and not s.table for i, f in enumerate(s.fields) if has_header(f.t!)}
     if len(cand) == 0 and all([e.builtin for e in p.enums]) { return out }
     let by_rt = out.by_rt
     let copied: {str} = set()  # structs that are copied word by word, or whose fields `apply` sets: their lists lie outside
@@ -76,7 +79,8 @@ fn find_embedded(g: NG) -> Embedded {
                     match t {
                         Field(_, x, name, _) => {
                             let st = g.vty(x)
-                            if st.k == KStruct and op != "+" { cand.discard(st.sdecl!.name + "." + name) }  # += makes the list longer
+                            let grows = op == "+" or op == "|" and g.vty(t).k == KSet  # += makes the list longer
+                            if st.k == KStruct and not grows { cand.discard(st.sdecl!.name + "." + name) }
                         }
                         _ => {}
                     }
@@ -160,7 +164,7 @@ fn last_ins(g: NG) -> Ins { return g.made[g.b].ins[-1] }
 
 # lies_inside says whether the list of field i lies in the struct, as far as is known before settle.
 fn lies_inside(g: NG, s: StructDecl, i: int) -> bool {
-    return prune(s.fields[i].t!).k == KList and s.name in g.embedded.words and field_key(s, i) in g.embedded.at
+    return has_header(s.fields[i].t!) and s.name in g.embedded.words and field_key(s, i) in g.embedded.at
 }
 
 # load_field is field i of the struct at x.
@@ -173,10 +177,11 @@ fn load_field(g: NG, x: int, s: StructDecl, i: int) -> NVal {
     return NVal(r, t)
 }
 
-# list_items are the elements of a list that is written out in a constructor: it is made in its place.
+# list_items are the elements of a list that is written out in a constructor, or the keys and values of a map: it is made in its place.
 fn list_items(g: NG, e: Expr) -> [Expr]? {
     return match e {
-        ListLit(_, xs) if g.bare(e) and len(xs) <= 16 => xs
+        ListLit(_, xs) | SetLit(_, xs) if g.bare(e) and len(xs) <= 16 => xs
+        MapLit(_, keys, vals) if g.bare(e) and len(keys) <= 16 => [x for i in range(len(keys)) for x in [keys[i], vals[i]]]
         _ => none
     }
 }
@@ -204,8 +209,16 @@ fn make_struct(g: NG, t: Type, argv: [Expr]) -> NVal {
         let l = g.opi("add", p, 0)
         let at = last_ins(g)
         let call = at
-        if items[i] != none {
-            let et = prune(s.fields[i].t!).elem()
+        let ft = prune(s.fields[i].t!)
+        if items[i] != none and ft.k != KList {
+            let bits = g.konst(map_bits(ft))
+            g.rt("map_empty_in", none, [l, g.desc(ft.args[0]), bits])
+            call = last_ins(g)
+            let count = len(items[i]!)
+            fill_map(g, l, ft, v[n:n + count])
+            n += count
+        } elif items[i] != none {
+            let et = ft.elem()
             let count = len(items[i]!)
             let len_ = g.konst(count)
             let esz = g.konst(elem_size(et))
@@ -214,7 +227,7 @@ fn make_struct(g: NG, t: Type, argv: [Expr]) -> NVal {
             if count > 0 { store_items(g, l, et, v[n:n + count]) }
             n += count
         } else {
-            g.rt("list_put", none, [l, v[n].r])
+            g.rt(if ft.k == KList { "list_put" } else { "map_put" }, none, [l, v[n].r])
             call = last_ins(g)
             n += 1
         }

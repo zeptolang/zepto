@@ -1359,6 +1359,11 @@ struct NG {
         return self.hdr(l, list_len_off)
     }
 
+    # map_len is the number of entries: the lower half of the first word (native/rt/map.h).
+    fn map_len(self, m: int) -> int {
+        return self.opi("and", self.load(m, 0, ty_int).r, 0xffffffff)
+    }
+
     fn elem_load(self, l: int, idx: int, et: Type) -> NVal {
         let dst = self.reg(et)  # Go allocates the result before the data pointer
         let i = Ins("load", dst, self.hdr(l, list_data_off), idx, size=elem_size(et))

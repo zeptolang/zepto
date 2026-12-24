@@ -204,6 +204,8 @@ try 20 python3 memory/serves.py "$tmp/serves"
 try 5 python3 memory/pops.py "$zepto"
 try 5 python3 memory/grows.py "$zepto"
 try 5 python3 memory/sorts.py "$zepto"
+try 5 python3 memory/outlives.py "$zepto"
+if command -v clang > /dev/null; then try 5 python3 memory/outlives.py "$zepto" --release; fi
 mark "a disk that fails, the switches of the tests, own data"
 
 fi

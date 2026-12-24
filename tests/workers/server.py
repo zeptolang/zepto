@@ -18,8 +18,8 @@ def check(ok, what, *more):
     if not ok: bad.append(what); print("FAILED:", what, *[str(m)[:600] for m in more], flush=True)
     return ok
 
-def alive(pid):
-    try: return open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0] != "Z" if LINUX else "Z" not in (subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout or "Z")
+def alive(pid): # Z: it has ended; X, for a moment behind it: somebody has just asked how
+    try: return open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0] not in "ZX" if LINUX else "Z" not in (subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout or "Z")
     except OSError: return False
 
 def command(pid):

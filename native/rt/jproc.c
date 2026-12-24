@@ -351,7 +351,7 @@ static i64 reserve(i64 end) {
     if (end > kept.limit) return -27; // EFBIG
 #ifdef ZEPTO_RUNTIME_TESTS
     static i64 calls;
-    Str *every = env_(S("ZEPTO_TEST_NO_ROOM")); // each so-manieth line finds none
+    Str *every = test_switch(S("ZEPTO_TEST_NO_ROOM")); // each so-manieth line finds none
     if (every && ++calls % strToInt(every) == 0) return -E_CANNOT;
 #endif
     if (!P.chunk) return -E_CANNOT;

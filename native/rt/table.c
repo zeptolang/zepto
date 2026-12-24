@@ -6,6 +6,7 @@
 #include "index.h"
 #include "journal.h"
 #include "limit.h"
+#include "record.h"
 #include "store.h"
 #include "strings.h"
 #include "view.h"
@@ -366,7 +367,7 @@ static void named_free(Table *t, i64 col) {
 Str *env_(Str *name); // or 0
 static bool no_indexes(void) { // while the service runs there is room for none
     static i64 on;
-    if (!on) on = env_(S("ZEPTO_TEST_NO_INDEX")) ? 1 : -1;
+    if (!on) on = test_switch(S("ZEPTO_TEST_NO_INDEX")) ? 1 : -1;
     return on > 0 && serving;
 }
 #endif

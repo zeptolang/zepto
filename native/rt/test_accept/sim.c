@@ -205,6 +205,8 @@ bool checked_same(Desc *d, u64 v, u64 clone) {
 void (*rt_gc_more)(void);
 // Only with several processes (jproc.c, view.c), and here is one: nobody comes here.
 void (*rt_gc_dead)(void);
+Str *(*rt_full_because)(void);
+i64 worker_me;
 void store_keep(void *p) { (void)p; abort(); }
 bool store_dying(void *p) { (void)p; abort(); }
 i64 net_send(i64 fd, const u8 *p, i64 n) { (void)fd, (void)p, (void)n; abort(); }

@@ -45,7 +45,7 @@ static _Noreturn void web_not_here(bool room) {
 static bool always(void) { // in tests: every request that a reader may answer goes to one, also if others could not answer such a one
 #ifdef ZEPTO_RUNTIME_TESTS
     static i64 on;
-    if (!on) on = env_(S("ZEPTO_TEST_PASS")) ? 1 : -1;
+    if (!on) on = test_switch(S("ZEPTO_TEST_PASS")) ? 1 : -1;
     return on > 0;
 #else
     return false;

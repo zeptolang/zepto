@@ -84,6 +84,8 @@ class Gen:
 
     def index(s, c, L):
         i = s.r.choice(c["ivs"]) if c["ivs"] else "0"; x = s.r.random()
+        if c["lens"] and s.r.random() < 0.3:  # lengths of two times
+            m = s.r.choice(c["lens"]); K = s.pick(L, L, s.L(c)); return s.pick(f"{i} + len({K}) - {m}", f"{i} + {m} - len({K})", f"len({K}) - {m}", f"{m} - len({K})", f"{m} - 1 - {i}", f"len({K}) - 1 - {m}", f"{m}", f"{m} + {i} - len({K}) + 1")
         if x < 0.45: return i
         if x < 0.53: return f"{i} + {s.pick(1, 1, 2, 'n')}"
         if x < 0.6: return f"{i} - {s.pick(1, 1, 2)}"
@@ -126,6 +128,7 @@ class Gen:
         if x < 0.44: L = s.L(c); return [f"{L}.append({s.pick('t % 7', s.r.choice(c['ivs'] or ['n']), 'n')})"]
         if x < 0.47: L = s.L(c); return [f"{L}.extend({s.pick('[1, t % 5]', f'{s.L(c)}[:2]')})"]
         if x < 0.61: return [s.call(r.choice((c["ivs"] or ["n"]) + ["n", "t % 6"]))]
+        if x < 0.65: m = s.name("m"); L = s.L(c); c["lens"].append(m); return [f"let {m} = len({L})", s.pick(f"{L}.append(t % 7)", f"if {s.cond(c)} {{ {L}.append(3) }}", s.call("n")), f"t += {s.elem({**c, 'lists': [L, L, s.L(c)], 'lens': [m]})}"]
         if x < 0.68: m = s.name("m"); L = s.L(c); q = f"let {m} = len({L})"; c["lens"].append(m); return [q]
         if x < 0.7: m = s.name("e"); L = s.pick("g[0]", "p.rows[0]", "p.xs", "gl", "g[-1]"); c["lists"].append(m); return [f"let {m} = {L}"]
         if x < 0.73: return [s.pick("p.n += 1", "gn += 1", "gn = t % 5", "p.q.k = n", 'gs += "k"', 'p.s += "v"', 'p.names.append(f"{t}")')]
@@ -226,12 +229,13 @@ def main():
     a = argparse.ArgumentParser(); a.add_argument("package", nargs="?"); a.add_argument("--n", type=int, default=20); a.add_argument("--seed", type=int, default=1); a.add_argument("--jobs", type=int, default=2)
     a.add_argument("--fns", type=int, default=40); a.add_argument("--own", action="store_true"); a.add_argument("--show", type=int); a.add_argument("--old"); a = a.parse_args()
     if a.show is not None: print(Gen(a.show, a.fns).program()); return
-    a.package = os.path.abspath(a.package); a.old = a.old and os.path.abspath(a.old); bad = same = lines = c = of = 0
+    a.package = os.path.abspath(a.package); a.old = a.old and os.path.abspath(a.old); bad = same = slow = lines = c = of = 0
     with concurrent.futures.ThreadPoolExecutor(a.jobs) as ex:
         for seed, what, n, x, y in ex.map(lambda s: one(s, a), range(a.seed, a.seed + a.n)):
             lines += n; c += x; of += y
             if what == "same": same += 1
+            elif what.startswith("SLOW new LOOPS=0"): slow += 1  # the program itself: helpers that call each other and make the lists longer
             else: bad += 1; print(f"seed {seed}: {what}", flush=True)
-    print(f"seeds {a.seed}..{a.seed + a.n - 1}: same {same}, other {bad}, {lines} lines, {c} of {of} functions with a fast copy"); sys.exit(bad > 0)
+    print(f"seeds {a.seed}..{a.seed + a.n - 1}: same {same}, other {bad}, too long {slow}, {lines} lines, {c} of {of} functions with a fast copy"); sys.exit(bad > 0)
 
 if __name__ == "__main__": main()

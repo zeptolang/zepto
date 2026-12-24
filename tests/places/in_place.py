@@ -1,6 +1,6 @@
 """`x op= y` on lists and sets that several names hold (variables, globals, fields, elements, function values), against Python, which changes them in place too.
 Loops over indexes of one name while another one makes the list shorter are there for the checks that the compiler leaves out.
-usage: in_place.py PACKAGE [--n 40] [--seed 1] [--release] [--rt RT.elf] [--show SEED]     one program holds 25 functions"""
+usage: in_place.py PACKAGE [--n 40] [--seed 1] [--release] [--rt RT.elf] [--fields] [--show SEED]     one program holds 25 functions"""
 import argparse, contextlib, io, os, random, shutil, subprocess, sys, tempfile
 Z = '''struct P {
     xs: [int] = []
@@ -69,7 +69,7 @@ def clear_g(k):
 LISTS = ["a", "b", "ga", "p.xs", "q.xs", "ll[0]", "ll[-1]", "ml['k']"]; SETS = ["s", "t", "gs", "p.s", "q.s", "ls[0]", "ms['k']"]
 def z(x): return x.replace("'", '"')
 class Gen:
-    def __init__(self, r): self.r = r; self.n = 0
+    def __init__(self, r, own=False): self.r = r; self.n = 0; self.own = own
     def int(self, sc, d=1):
         r = self.r; k = r.randrange(10 if d else 3)
         if k < 2: return str(r.randrange(5))
@@ -86,9 +86,9 @@ class Gen:
         """lines (Zepto, Python) """
         r = self.r; k = r.choice(["op"] * 6 + ["sop"] * 5 + ["name"] * 4 + ["change"] * 2 + ["call"] * 2 + ["show"] * 2 + (["for", "for", "while", "each", "if", "try"] if d else [])); ind = lambda b: [("    " + x, "    " + y) for x, y in b]; one = lambda x: [(z(x), x)]
         if k == "op":
-            x = r.choice(LISTS); o = r.choice(["*=", "*=", "+="]); y = self.int(sc) if o == "*=" else self.list(sc); c = f"if len({x}) < 40"; return [(f"{z(c)} {{ {z(x)} {o} {z(y)} }}", f"{c}: {x} {o} {y}")] if o == "+=" else [(f"{z(x)} {o} cap({z(y)}, {z(x)})", f"{x} {o} cap({y}, {x})"), ("low()", "low()")]
-        if k == "sop": return one(f"{r.choice(SETS)} {r.choice(['-=', '&=', '^=', '|='])} {self.set(sc)}")
-        if k == "name": x, y = (r.sample(LISTS, 2) if r.random() < .5 else r.sample(SETS, 2)); return one(f"{x} = {y}")
+            x = r.choice(LISTS); o = "+=" if self.own and "." in x else r.choice(["*=", "*=", "+="]); y = self.int(sc) if o == "*=" else self.list(sc); c = f"if len({x}) < 40"; return [(f"{z(c)} {{ {z(x)} {o} {z(y)} }}", f"{c}: {x} {o} {y}")] if o == "+=" else [(f"{z(x)} {o} cap({z(y)}, {z(x)})", f"{x} {o} cap({y}, {x})"), ("low()", "low()")]
+        if k == "sop": x = r.choice(SETS); return one(f"{x} {'|=' if self.own and '.' in x else r.choice(['-=', '&=', '^=', '|='])} {self.set(sc)}")
+        if k == "name": x, y = (r.sample(LISTS, 2) if r.random() < .5 else r.sample(SETS, 2)); x, y = (y, x) if self.own and "." in x else (x, y); return self.stmt(sc, 0) if self.own and "." in x else one(f"{x} = {y}")
         if k == "change": return one(r.choice([f"{r.choice(LISTS)}.append({self.int(sc)})", f"{r.choice(LISTS)}.pop()", f"{r.choice(SETS)}.add({self.int(sc)})", f"{r.choice(SETS)}.discard({self.int(sc)})", f"{r.choice(LISTS)}[0] = {self.int(sc)}"]))
         if k == "call": return one(r.choice([f"both({r.choice(SETS)}, {r.choice(SETS)})", f"rep({r.choice(LISTS)}, {r.randrange(3)})", f"{r.choice('pq')}.less({r.choice(SETS)})", f"f({r.randrange(3)})"]))
         if k == "show": x, y = r.choice(LISTS), r.choice(SETS); return [(f'print(f"{{{x}}} {{sorted({y})}}")'.replace("['k']", "[\"k\"]"), f'print({x}, sorted({y}))')]
@@ -101,7 +101,9 @@ class Gen:
         return [("try {", "try:")] + ind(self.stmt(sc, d - 1, loop) + self.stmt(sc, d - 1, loop)) + [('} catch _ { print("caught") }', "except (Fail, IndexError, KeyError): print('caught')")]
     def fn(self, i):
         r = self.r; head = [("reset()", "reset()"), ("let a = [4, 5]", "a = [4, 5]"), ("let b = a", "b = a"), ("let s = {4, 5}", "s = {4, 5}"), ("let t = s", "t = s"), ("let p = P(a, s)", "p = P(a, s)"), ("let q = P([6], {6})", "q = P([6], {6})"), ("let ll = [b, ga]", "ll = [b, ga]"), ("let ls = [t, gs]", "ls = [t, gs]"), ('let ml = {"k": q.xs}', "ml = {'k': q.xs}"), ('let ms = {"k": q.s}', "ms = {'k': q.s}")]
+        if self.own: head[1:7] = [("let p = P([4, 5], {4, 5})", "p = P([4, 5], {4, 5})"), ("let a = p.xs", "a = p.xs"), ("let b = a", "b = a"), ("let s = p.s", "s = p.s"), ("let t = s", "t = s"), ("let q = P([6], {6})", "q = P([6], {6})")]
         x, y = r.choice(LISTS), r.choice(SETS); o = r.choice(["*= cap(k, X)", "+= [k]"]); w = r.choice(["-=", "^=", "&=", "|="])
+        if self.own: o = "+= [k]" if "." in x else o; w = "|=" if "." in y else w
         o = o.replace("X", x); fz = [("let f = (k: int) => {", "def f(k):\n        nonlocal a, b, s, t\n        global ga, gs"), ("    low()", "    low()"), (f"    if len({z(x)}) < 40 {{ {z(x)} {z(o)} }}", f"    if len({x}) < 40: {x} {o}"), (f"    {z(y)} {w} {{k, 5}}", f"    {y} {w} {{k, 5}}"), (f"    return len({z(x)})", f"    return len({x})"), ("}", "")]
         b = []
         for _ in range(r.randrange(4, 9)): b += self.stmt([], 2)
@@ -110,7 +112,10 @@ class Gen:
         return f"fn go{i}() {{\n" + "\n".join("    " + x for x, _ in b) + "\n}", f"def go{i}():\n{g}" + "\n".join("    " + y for _, y in b if y.strip())
     def program(self, n=25):
         fs = [self.fn(i) for i in range(n)]
-        return Z + "\n".join(a for a, _ in fs) + "\nfn main() {\n" + "".join(f'    print("== {i}")\n    try {{ go{i}() }} catch _ {{ print("failed") }}\n' for i in range(n)) + "}\n", P + "\n".join(b for _, b in fs), n
+        zs, ps = Z, P
+        if self.own:
+            for a, b in (("self.xs *= cap(k, self.xs)", "self.xs += range(cap(k, self.xs))"), ("self.s -= o", "self.s |= o")): assert a in zs and a in ps; zs = zs.replace(a, b); ps = ps.replace(a, b)
+        return zs + "\n".join(a for a, _ in fs) + "\nfn main() {\n" + "".join(f'    print("== {i}")\n    try {{ go{i}() }} catch _ {{ print("failed") }}\n' for i in range(n)) + "}\n", ps + "\n".join(b for _, b in fs), n
 def expected(p, n):
     g = {}; exec(compile(p, "model", "exec"), g); out = []
     for i in range(n):
@@ -122,11 +127,11 @@ def expected(p, n):
         out.append(s.getvalue())
     return out
 if __name__ == "__main__":
-    o = argparse.ArgumentParser(); o.add_argument("package"); o.add_argument("--n", type=int, default=40); o.add_argument("--seed", type=int, default=1); o.add_argument("--release", action="store_true"); o.add_argument("--rt"); o.add_argument("--show", type=int); a = o.parse_args()
-    if a.show is not None: print(Gen(random.Random(a.show)).program()[0]); sys.exit()
+    o = argparse.ArgumentParser(); o.add_argument("package"); o.add_argument("--n", type=int, default=40); o.add_argument("--seed", type=int, default=1); o.add_argument("--release", action="store_true"); o.add_argument("--rt"); o.add_argument("--fields", action="store_true", help="the lists and sets of a struct lie in it (embed.zepto)"); o.add_argument("--show", type=int); a = o.parse_args()
+    if a.show is not None: print(Gen(random.Random(a.show), a.fields).program()[0]); sys.exit()
     good = bad = failed = 0; env = dict(os.environ, ZEPTO_RT=os.path.abspath(a.rt)) if a.rt else None
     for seed in range(a.seed, a.seed + a.n):
-        t, p, n = Gen(random.Random(seed)).program(); d = tempfile.mkdtemp(); f = d + "/p.zepto"; open(f, "w").write(t); b = subprocess.run([a.package + "/bin/zepto", "build", *["--release"] * a.release, f, "-o", d + "/p"], capture_output=True, text=True, env=env)
+        t, p, n = Gen(random.Random(seed), a.fields).program(); d = tempfile.mkdtemp(); f = d + "/p.zepto"; open(f, "w").write(t); b = subprocess.run([a.package + "/bin/zepto", "build", *["--release"] * a.release, f, "-o", d + "/p"], capture_output=True, text=True, env=env)
         if b.returncode: print(f"seed {seed} refused {f}: {(b.stdout + b.stderr)[:400]}"); bad += 1; continue
         q = subprocess.run([d + "/p"], capture_output=True, text=True, timeout=300); got = ["== " + x for x in q.stdout.split("== ")[1:]]; want = expected(p, n); wrong = [i for i in range(n) if i >= len(got) or got[i] != want[i]]; good += n - len(wrong); bad += len(wrong); failed += sum("failed" in x or "caught" in x for x in want)
         for i in wrong[:3]:

@@ -140,7 +140,12 @@ void start_or_make_executable(Str *s) {
         top = seg[n].at + seg[n].size;
         n++;
     }
-    i64 r = sys_darwin(197, 0, (i64)top, 3, 0x1002, -1, 0); // MAP_PRIVATE | MAP_ANON
+    // A sandbox that forbids code made while running (dynamic-code-generation) refuses MAP_JIT but not mprotect: ask with a page of MAP_JIT and
+    // obey the answer.
+    i64 r = sys_darwin(197, 0, 0x4000, 7, 0x1802, -1, 0); // MAP_PRIVATE | MAP_ANON | MAP_JIT
+    if (r < 0 && r > -4096) by_file(from, -r);
+    sys_darwin(73, r, 0x4000, 0, 0, 0, 0); // munmap
+    r = sys_darwin(197, 0, (i64)top, 3, 0x1002, -1, 0); // MAP_PRIVATE | MAP_ANON
     if (r < 0 && r > -4096) by_file(from, -r);
     u8 *m = (u8 *)r;
     void (*fresh)(void *, size_t) = (void (*)(void *, size_t))rt_system_calls[2];

@@ -20,6 +20,8 @@ Linux/x86_64/*)
 */aarch64*linux*) arch=arm64 script=$rt/build.sh ;;
 *) echo "test_runtime.sh: no GCC for ARM64 Linux here" >&2; exit 3 ;;
 esac
+# A recording holds what a program asks for, and would hold a switch, too: the runtime asks for its own with test_switch (record.h).
+if grep -n 'env_(S("ZEPTO_TEST_' "$rt"/*.c "$rt"/*.h | grep -v '/test_rt\.c:'; then echo "test_runtime.sh: these switches need test_switch, not env_" >&2; exit 1; fi
 set -e
 mkdir -p "$1/rt"
 cd "$1/rt"

@@ -219,7 +219,7 @@ Str *today_(void) {
     wall(&s, &ns);
     i64 from = floordiv(s, 86400) * 86400, len = 86400;
 #ifdef ZEPTO_RUNTIME_TESTS
-    if (env_(S("ZEPTO_TEST_DAY"))) from = s, len = 1, s = s % 1000000 * 86400; // each second is another day
+    if (test_switch(S("ZEPTO_TEST_DAY"))) from = s, len = 1, s = s % 1000000 * 86400; // each second is another day
 #endif
     clock_told(from * 1000, (from + len) * 1000 - 1);
     if (rec_run) rec_time(&s, &ns);

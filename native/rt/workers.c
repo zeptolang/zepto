@@ -252,7 +252,7 @@ void memory_turn(bool rests) {
     if (!worker_me) return;
 #ifdef ZEPTO_RUNTIME_TESTS
     static i64 keeps;
-    if (!keeps) keeps = env_(S("ZEPTO_TEST_KEEP")) ? 1 : -1;
+    if (!keeps) keeps = test_switch(S("ZEPTO_TEST_KEEP")) ? 1 : -1;
     if (keeps > 0) return; // a reader gives back only what main asks for
 #endif
     if (rests ? rt_made() == made : rt_held <= rt_limit_grow || rt_since_gc() < rt_limit / 256) return;
@@ -728,10 +728,10 @@ void workers_end(void) {
     }
     for (i64 i = 0; i < workers_n; i++) sys_close(bells[i][0]), sys_close(bells[i][1]);
 #ifdef ZEPTO_RUNTIME_TESTS
-    if (env_(S("ZEPTO_TEST_COUNTS"))) rt_err_str(rt_sprintf("main has stood still %d times for memory\n", stood));
-    if (env_(S("ZEPTO_TEST_COUNTS"))) rt_err_str(rt_sprintf("at most %d loops over a table at a time\n", loops_most));
-    if (env_(S("ZEPTO_TEST_COUNTS"))) rt_err_str(rt_sprintf("the tables: %d KB, and %d KB from the system\n", (i64)shared_used() >> 10, (i64)shared_held() >> 10));
-    if (env_(S("ZEPTO_TEST_COUNTS")))
+    if (test_switch(S("ZEPTO_TEST_COUNTS"))) rt_err_str(rt_sprintf("main has stood still %d times for memory\n", stood));
+    if (test_switch(S("ZEPTO_TEST_COUNTS"))) rt_err_str(rt_sprintf("at most %d loops over a table at a time\n", loops_most));
+    if (test_switch(S("ZEPTO_TEST_COUNTS"))) rt_err_str(rt_sprintf("the tables: %d KB, and %d KB from the system\n", (i64)shared_used() >> 10, (i64)shared_held() >> 10));
+    if (test_switch(S("ZEPTO_TEST_COUNTS")))
         for (i64 i = 0; i < workers_n; i++) rt_err_str(rt_sprintf("process %d: answered %d, passed on %d, left %d, held %d KB at most\n", i, words[i].did[DID_ANSWER], words[i].did[DID_PASS], words[i].did[DID_LEAVE], (i64)(words[i].most >> 10)));
 #endif
     sys_munmap(words, sizeof(Words) * (u64)workers_n);

@@ -1,0 +1,7 @@
+# An own Response and redirect, which answers with the built-in one. 0.2.7 took the own type for it; a type of the program is never the built-in one, so this is refused.
+struct Response { body: str, status: int = 200, headers: {str: str} = {} }
+
+fn main() {
+    let r = redirect("/x")
+    print(r.status, r.headers, Response("a"))
+}

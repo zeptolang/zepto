@@ -1,0 +1,19 @@
+# The program has functions and types with names that the language's own code uses: each side keeps its own.
+struct Request { amount: int(1..9), note: str }
+
+fn int(x: str) -> int {
+    return 7
+}
+
+fn len(xs: [str]) -> int {
+    return -1
+}
+
+fn is_big(q: Request) -> bool {
+    return q.amount > 5
+}
+
+fn main() {
+    print(parse_date("2026-02-03"), parse_date("2026-02-30"), int("5"), len(["a"]))
+    print(Request(3, "a"), is_big(Request(6, "b")))
+}

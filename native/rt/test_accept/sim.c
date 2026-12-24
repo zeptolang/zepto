@@ -1,7 +1,8 @@
 // table.c, journal.c and json.c on a simulated Linux, with sanitizers (run.sh). Memory is malloc, so every block has red zones;
 // the memory of a request is really freed after its answer. The files live in shared memory and know what an fsync has
 // made durable, so a child can be killed at any system call, the power can fail, and another child opens what is left.
-//   sim script FILE [arena]            runs the transactions, one JSON line each: status, answer, all rows
+//   sim script FILE [arena]            runs the transactions, one JSON line each: status, answer, all rows; [none]: there is never
+//                                      room for an index, so all rows are looked through; [some]: there is at times
 //   sim crash FILE STEP [arena]        crashes and failures at every STEP-th system call
 //   sim alloc FILE [arena]             every allocation of every transaction fails once
 //   sim damage DATA                    every bit of a data file turned, and every cut: opened, refused, never a crash
@@ -15,6 +16,7 @@
 #include "acc.h"
 #include "desc.h"
 #include "files.h"
+#include "map.h"
 Str *rule_range_int(i64 x, i64 haslo, i64 lo, i64 hashi, i64 hi);
 void *map_new(Desc *kd, i64 kkind, i64 vkind);
 void map_set(void *m, u64 k, u64 v);
@@ -25,7 +27,8 @@ _Noreturn void sim_exit(i64 code);
 
 // --- what table.c sets for web.c, record.c and test_rt.c, which are not here ---
 void (*rt_data_open)(Str *dir), (*rt_data_close)(void), (*rt_tx_undo)(void), (*rt_tables_reset)(void), (*rt_journal_compact)(void);
-i64 (*rt_tx_commit)(void), (*rt_data_sync)(void), (*rt_data_losses)(void), (*rt_tables_changing)(void);
+i64 (*rt_tx_commit)(void), (*rt_data_sync)(void), (*rt_data_losses)(void), (*rt_tables_wait)(void);
+void (*rt_tables_go_on)(i64);
 bool (*rt_tx_changed)(void), (*rt_data_lost)(i64 no), (*rt_data_in_doubt)(void);
 
 // --- the parts of core.c and gc.c ---
@@ -101,6 +104,7 @@ static i64 allocs, alloc_fails_at = -1;
 static bool alloc_fails_always, write_returns_zero;
 static void **request;
 static i64 nrequest, caprequest;
+u64 rt_gives(u64 size) { return size; }
 void *rt_alloc(u64 size, int kind) {
     (void)kind;
     if (alloc_fails_always) failc("out of memory");
@@ -124,6 +128,7 @@ void rt_free_block(void *p, u64 size) {
     free(p);
 #endif
 }
+#include "no_gc.h" // from ../test_map
 
 bool rt_plenty(u64 bytes) { (void)bytes; return true; } // for the sort of list.c
 
@@ -163,11 +168,20 @@ bool rt_room_to_grow(void) {
     if (p) store_free(p);
     return p != 0;
 }
+static enum { ALWAYS, NEVER, AT_TIMES } index_room;
+bool rt_in_route = true;
+bool rt_room(u64 bytes) { // table.c asks this for each index that it makes, for a part of the limit; and for a Named, which is small
+    static u32 turn = 1;
+    if (index_room == NEVER) return bytes && bytes < 1 << 20;
+    if (index_room == AT_TIMES) turn = turn * 1664525 + 1013904223;
+    return index_room == ALWAYS || (index_room == AT_TIMES && turn >> 28 != 0);
+}
 u64 store_held(void) { return 0; }
 Str *rt_size_text(u64 bytes) { return rt_sprintf("%d bytes", (i64)bytes); }
 Str *rt_limit_text(void) { return S("none"); }
 bool rt_limit_look(void) { return false; }
 bool rt_limit_is_off(void) { return true; }
+bool rt_room_to_serve(void) { return true; }
 bool rt_is_no_memory(Str *msg) { return str_startswith(msg, S("out of memory")); }
 bool rt_reserve(bool on) { return on; }
 _Noreturn void rt_no_memory(void) { failc("out of memory"); }
@@ -617,7 +631,7 @@ static void alloc_all(void) {
     acc_declare();
     data_open(S("d"));
     D->current = D->confirmed = add_state(acc_dump());
-    i64 tried = 0;
+    i64 tried = 0, through = 0;
     for (i64 i = 0; i < nlines; i++) {
         D->nstates = D->ntext = 0;
         Str *before = acc_dump();
@@ -631,14 +645,18 @@ static void alloc_all(void) {
             Str *now = acc_dump();
             Str *ix = acc_check_indexes();
             if (ix) { printf("FOUND: transaction %lld, allocation %lld fails: %s\n   %s\n", (long long)i, (long long)at, cpath(ix), lines[i]), bad++; return; }
-            if (hit) tried++;
-            if (a.status == 200 || !hit) break; // it went through (the failure was caught where the file is written anew)
+            if (!hit) break;
+            tried++;
+            if (a.status == 200) { // it went through: an index was not made, or the file was not written anew. The same again, for the allocations after this one
+                D->nstates = D->ntext = 0, before = now, through++;
+                continue;
+            }
             if (!strEq(before, now)) { printf("FOUND: transaction %lld, allocation %lld fails: something stays\n   %s\n%s\n%s\n", (long long)i, (long long)at, lines[i], cpath(before), cpath(now)), bad++; return; }
         }
         data_sync();
         power_off(1, &(u64){1}); // no history of writes
     }
-    printf("%lld transactions, %lld allocations that failed\n", (long long)nlines, (long long)tried);
+    printf("%lld transactions, %lld allocations that failed, %lld of them did no harm\n", (long long)nlines, (long long)tried, (long long)through);
 }
 
 static void open_only(void) { acc_declare(); data_open(S("d")); Str *s = acc_dump(); memcpy(D->opened, s->p, s->len), D->opened[s->len] = 0; }
@@ -718,7 +736,7 @@ static u64 *reg_box(Desc *d_int) {
 }
 static void reg_change(u64 *b, i64 by) { // of a Box: n, xs, lists: {int: [int]} and nums: {int: int}, both with entries removed
     b[0] += (u64)by, list_push((List *)b[1], (u64)by);
-    for (i64 i = 0; (i = map_next((void *)b[2], i, *(i64 *)b[2])) >= 0; i++) list_push((List *)map_val((void *)b[2], i), (u64)by);
+    for (i64 i = 0; (i = map_next((void *)b[2], i, map_len((void *)b[2]))) >= 0; i++) list_push((List *)map_val((void *)b[2], i), (u64)by);
     map_pop((void *)b[2], (u64)by), map_pop((void *)b[3], (u64)by + 1), map_set((void *)b[3], (u64)by + 100, 1);
 }
 static u64 reg_inside(Row r, i64 i) { // parts of the row, down to a list behind entries that were removed
@@ -844,6 +862,120 @@ static void reg_take_backs(void) {
             if (!hit) break;
         }
     if (tried < 300) printf("FOUND: regress take back: only %lld allocations\n", (long long)tried), bad++;
+}
+
+// 8. A value that holds a NaN is found by nobody, not even by itself, with an index and without one.
+static void reg_nan_search(void) {
+    Desc *d_int = reg_desc(K_INT, 0, 0), *d_flt = reg_desc(K_FLOAT, 0, 0), *d_enum = reg_desc(K_ENUM, 1, 2);
+    Variant *some = rt_alloc(sizeof(Variant) + 8, SCAN);
+    some->name = S("Some"), some->n = 1, some->args[0] = d_flt;
+    d_enum->args[0] = (Desc *)S("Maybe"), d_enum->args[1] = (Desc *)some;
+    TableDecl *td = rt_alloc(sizeof(TableDecl), SCAN);
+    static const char *const names[] = {"id", "n", "e"}, *const types[] = {"int", "int", "Maybe"};
+    td->name = S("M"), td->at = S("t:1"), td->ncols = 3, td->cols = rt_alloc(3 * sizeof(ColumnDecl), SCAN);
+    for (i64 i = 0; i < 3; i++) td->cols[i] = (ColumnDecl){.name = str_c(names[i]), .type = str_c(types[i]), .at = td->at, .flags = COL_INDEX};
+    td->row = fields("M", 3, names, (Desc *[]){d_int, d_int, d_enum});
+    ProgramDecl p = {.ntables = 1, .tables = &td};
+    for (int k = 0; k < 2; k++) {
+        index_room = k ? NEVER : ALWAYS;
+        tables_init(&p);
+        Row r[2];
+        for (i64 i = 0; i < 2; i++) {
+            u64 *e = rt_alloc(16, SCAN);
+            e[0] = 0, e[1] = float_bits(i ? 1.5 : __builtin_nan(""));
+            r[i] = table_add(td, (u64[]){0, 1, (u64)e});
+        }
+        for (i64 turn = 0; turn < 4; turn++) { // before the third turn the index of n is made as well
+            i64 i = turn & 1;
+            u64 conds[] = {2, r[i][2], 1, 1, 2, r[i][2]}; // e; e and n; n and e
+            if (turn == 2 && table_count(td, 1, conds + 2) != 2) printf("FOUND: regress NaN search: n\n"), bad++;
+            i64 got[] = {table_count(td, 1, conds), table_count(td, 2, conds), table_count(td, 2, conds + 2), table_all(td, 1, conds)->len, table_all(td, 2, conds + 2)->len, table_find(td, 1, conds) == r[i]};
+            for (int c = 0; c < 6; c++)
+                if (got[c] != i) printf("FOUND: regress NaN search %s an index, row %lld, question %d: %lld\n", k ? "without" : "with", (long long)i, c, (long long)got[c]), bad++;
+        }
+        tx_undo(), request_over();
+    }
+    // 9. A script or a migrate that finds no room for an index gets an error, and the next search does not have to pay for it.
+    tables_serving(false), tables_init(&p);
+    for (int k = 0; k < 2; k++) {
+        u64 *e = rt_alloc(16, SCAN);
+        e[0] = 0, e[1] = float_bits(1.5);
+        if (k == 0) table_add(td, (u64[]){0, 1, (u64)e});
+        i64 got = -1;
+        allocs = 0, alloc_fails_at = k ? -1 : 1;
+        TryFrame f;
+        if (!rt_try_enter(&f)) got = table_count(td, 1, (u64[]){1, 1}), rt_try_leave(&f);
+        if (got != (k ? 1 : -1)) printf("FOUND: regress a search before the service runs, %s: %lld\n", k ? "with room" : "without room", (long long)got), bad++;
+    }
+    // 10. Rows with equal values from before keep them (COL_DOUBLES): their other columns can change, but nobody gets such a value.
+    td->ncols = 2, td->row = fields("M", 2, names, (Desc *[]){d_int, d_int});
+    for (int k = 0; k < 2; k++) {
+        tx_undo(), request_over(), td->cols[1].flags = COL_INDEX, tables_init(&p), index_room = k ? NEVER : ALWAYS, tables_serving(true);
+        Row r[3];
+        for (i64 i = 0; i < 3; i++) r[i] = table_add(td, (u64[]){0, 1 + i / 2});
+        td->cols[1].flags |= COL_UNIQUE | COL_DOUBLES;
+        for (int c = 0; c < 4; c++) { // the pair stays; its value is set again; the other one takes it; a new row has it
+            bool ok = false;
+            TryFrame f;
+            if (!rt_try_enter(&f)) {
+                if (c == 3) table_add(td, (u64[]){0, 1});
+                else table_before(td, r[c]), r[c][1] = 1, table_after(td, r[c]);
+                ok = true, rt_try_leave(&f);
+            }
+            if (ok != (c < 2) || r[2][1] != 2) printf("FOUND: regress equal values from before, %s an index, change %d: %s\n", k ? "without" : "with", c, ok ? "made" : "refused"), bad++;
+        }
+    }
+    index_room = ALWAYS, tx_undo(), request_over();
+}
+
+// 11. A delete with all that goes with it: without indexes the same rows go, they are written to the file in the same order, and the
+// same row keeps it from going.
+static u64 reg_ref(u32 *turn, i64 n, bool opt) { // one of the rows 1 to n, or often none
+    u32 x = *turn = *turn * 1664525 + 1013904223;
+    if (!opt) return 1 + (x >> 8) % (u64)n;
+    if (n == 0 || x >> 30) return 0;
+    u64 *box = rt_alloc(8, ATOMIC);
+    *box = 1 + (x >> 8) % (u64)n;
+    return (u64)box;
+}
+static void reg_trees(void) {
+    i64 kept = 0;
+    static u8 first[CAP], now[CAP];
+    for (u32 seed = 1; seed <= 300; seed++) {
+        i64 len = 0, was = 0;
+        for (int k = 0; k < 3; k++) {
+            data_close(), reset_disk(), tables_reset(), memset(fds, 0, sizeof fds); // the folder stays open for its lock
+            acc_declare_tree(), data_open(S("d"));
+            index_room = k == 0 ? ALWAYS : k == 1 ? NEVER : AT_TIMES;
+            u32 turn = seed;
+            for (i64 i = 0; i < 4; i++) table_add(acc_table(0), (u64[]){0, (u64)i});
+            for (i64 i = 0; i < 25; i++) table_add(acc_table(1), (u64[]){0, reg_ref(&turn, 4, false), reg_ref(&turn, i, true)});
+            for (i64 i = 0; i < 50; i++) table_add(acc_table(2), (u64[]){0, reg_ref(&turn, i, true), reg_ref(&turn, 25, false), reg_ref(&turn, 4, true)});
+            for (i64 i = 0; i < 6; i++) table_add(acc_table(3), (u64[]){0, reg_ref(&turn, 50, true), reg_ref(&turn, 25, true)});
+            tx_commit(), data_sync(), request_over();
+            len = 0;
+            for (i64 i = 0; i < 12; i++) {
+                TableDecl *td = acc_table(i % 3);
+                Row r = table_get(td, (i64)reg_ref(&turn, i % 3 == 0 ? 4 : 25 * (i % 3), false));
+                if (!r) continue;
+                TryFrame f;
+                Str *e = rt_try_enter(&f);
+                if (!e) table_delete(td, r), rt_try_leave(&f);
+                else tx_undo(), memcpy(now + len, e->p, e->len), len += e->len, kept++;
+                tx_commit(), data_sync(), request_over();
+            }
+            File *f = &D->f[D->now.file[lookup("d/tables.jsonl")]];
+            memcpy(now + len, f->data, f->len), len += f->len;
+            if (k == 0) memcpy(first, now, len), was = len;
+            else if (len != was || memcmp(first, now, len)) {
+                i64 at = 0;
+                while (at < len && at < was && first[at] == now[at]) at++;
+                printf("FOUND: regress trees, seed %u, indexes %s: another file or answer\n  with     %.60s\n  without  %.60s\n", seed, k == 1 ? "never" : "at times", first + at, now + at), bad++;
+            }
+        }
+    }
+    if (kept < 300 || kept > 6000) printf("FOUND: regress trees: %lld deletes were refused\n", (long long)kept), bad++;
+    index_room = ALWAYS, data_close(), reset_disk(), tables_reset();
 }
 
 static void regress_all(void) {
@@ -1157,14 +1289,16 @@ static void regress_all(void) {
             List *orig = list_new(0, 8, ATOMIC); list_push(orig, 5);
             map_set(m, nan_bits, (u64)orig);
             void *mc = (void *)value_copy(d_mfi, (u64)m);
-            if (*(i64 *)mc != 1) { printf("FOUND: regress NaN map value_copy count=%lld\n", (long long)*(i64 *)mc); bad++; return; }
+            if (map_len(mc) != 1) { printf("FOUND: regress NaN map value_copy count=%lld\n", (long long)map_len(mc)); bad++; return; }
             list_push(orig, 99);
-            i64 j = map_next(mc, 0, *(i64 *)mc);
+            i64 j = map_next(mc, 0, map_len(mc));
             if (j < 0 || ((List *)map_val(mc, j))->len != 1) { printf("FOUND: regress NaN map value_copy aliased list\n"); bad++; return; }
         }
     }
     reg_take_backs();
-    if (!bad) printf("regress: all 7 checks ok\n");
+    reg_nan_search();
+    reg_trees();
+    if (!bad) printf("regress: all 11 checks ok\n");
 }
 
 int main(int argc, char **argv) {
@@ -1172,10 +1306,16 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "regress")) { regress_all(); printf(bad ? "SIM FAILED: %lld\n" : "SIM OK\n", (long long)bad); return bad != 0; }
     if (!strcmp(argv[1], "damage")) { damage_all(argv[2]); printf(bad ? "SIM FAILED: %lld\n" : "SIM OK\n", (long long)bad); return bad != 0; }
     read_script(argv[2]);
-    for (int i = 3; i < argc; i++) if (!strcmp(argv[i], "arena")) acc_arena = true;
+    for (int i = 3; i < argc; i++) {
+        if (!strcmp(argv[i], "arena")) acc_arena = true;
+        if (!strcmp(argv[i], "none")) index_room = NEVER;
+        if (!strcmp(argv[i], "some")) index_room = AT_TIMES;
+    }
     if (!strcmp(argv[1], "script")) {
         acc_declare();
         data_open(S("d"));
+        u64 sum = 14695981039346656037u;
+        i64 len = 0;
         for (i64 i = 0; i < nlines; i++) {
             Answer a;
             acc_route(str_c(lines[i]), &a);
@@ -1184,10 +1324,14 @@ int main(int argc, char **argv) {
             printf("%lld %.*s\n%.*s\n", (long long)a.status, (int)a.text->len, a.text->p, (int)d->len, d->p);
             if (ix) printf("FOUND: %.*s\n", (int)ix->len, ix->p);
             data_sync();
+            File *f = &D->f[D->now.file[lookup("d/tables.jsonl")]]; // what this line has added to the file, or all of it if it was written anew
+            for (i64 k = f->len >= len ? len : 0; k < f->len; k++) sum = (sum ^ f->data[k]) * 1099511628211u;
+            len = f->len;
             D->nbytes = 0;
             for (i64 k = 0; k < NFILES; k++) D->f[k].npend = 0;
         }
         blocks_left("after the script");
+        fprintf(stderr, "sim: written %016llx\n", (unsigned long long)sum);
         fprintf(stderr, "sim: store_same said yes %lld times, no %lld times\n", (long long)sames, (long long)changes);
         fflush(stdout);
         return 0;

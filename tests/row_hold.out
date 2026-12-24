@@ -1,0 +1,15 @@
+a 6
+a3 8
+a5 [1, 2, 2]
+a2 3
+a4 11
+bump 5 Part(n=100, t=[])
+bump 10 Part100[]
+total 19 Part100[]
+joined [5, 6, 7, 1] Part100[]
+copyt [5, 6, 7] Part100[]
+handed 4 Part100[]
+Part9[5, 6, 7] 1
+Part9[5, 6, 7] 1 Part100[]
+Part9[5, 6, 7] 1 Part100[]
+Account(id=1, a=Sum(n=9, t=[1]))

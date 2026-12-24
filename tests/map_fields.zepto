@@ -1,0 +1,121 @@
+# Maps and sets that are fields: they lie in the struct (compiler/ir/embed.zepto), and others move there, also from a frame.
+struct Node {
+    name: str
+    kids: {str: Node} = {}
+    seen: {int} = set()
+    at: {(int, int): str} = {}
+}
+
+struct Two { a: {int: int}, b: {int: int} }
+
+struct Counter { n: {str: int} = {}, last: {str: int}? = none }
+
+enum Shape { Dot, Many(points: {(int, int): int}, tags: {str}) }
+
+fn filled(n: int) -> {int: int} {
+    let m: {int: int} = {}
+    for i in range(n) {
+        m[i * 3] = i
+    }
+    return m
+}
+
+# A map of every size goes from a frame into a struct, and both keep working.
+fn moves(n: int) -> Two {
+    let m: {int: int} = {}
+    for i in range(n) {
+        m[i] = i * i
+    }
+    return Two(m, filled(n))
+}
+
+fn chain(depth: int) -> Node {
+    let top = Node("0")
+    let x = top
+    for i in range(1, depth) {
+        let next = Node(str(i))
+        x.kids[f"k{i}"] = next
+        x.seen.add(i)
+        x.at[(i, -i)] = f"at {i}"
+        x = next
+    }
+    return top
+}
+
+fn total(x: Node) -> int {
+    return 1 + sum(x.seen) + sum([total(k) for k in x.kids.values()]) + sum([len(s) for s in x.at.values()])
+}
+
+# The same map in two places: a change is seen in both.
+fn shared() {
+    let m = {"a": 1}
+    let c = Counter(m)
+    let d = Counter(m)
+    c.n["b"] = 2
+    m["c"] = 3
+    d.n.pop("a")
+    print(m, c.n, d.n, c.n == d.n)
+    c.n = {}
+    c.n["new"] = 9
+    print(m, c.n, d.n)
+    d.last = c.n
+    c.n["more"] = 10
+    print(d.last, d)
+}
+
+# A map that a loop runs over, in a struct, while others are made and thrown away.
+fn loops() {
+    let c = Counter()
+    for i in range(40) {
+        c.n[f"key {i}"] = i
+        let sum = 0
+        for k, v in c.n.items() {
+            sum += v + len(k)
+        }
+        if i in [0, 1, 3, 4, 7, 8, 15, 16, 39] { print(i, sum, len(c.n)) }
+        if i % 3 == 0 { c.n.pop(f"key {i / 2}", 0) }
+    }
+    try {
+        for k in c.n {
+            c.n[k + "x"] = 1
+        }
+    } catch e {
+        print(e)
+    }
+    try {
+        print(c.n["none"])
+    } catch e {
+        print(e)
+    }
+    c.n.clear()
+    print(c, len(c.n))
+}
+
+fn shape(s: Shape) -> str {
+    return match s {
+        Dot => "dot"
+        Many(points, tags) => f"{len(points)} {sum(points.values())} {sorted(list(tags))}"
+    }
+}
+
+fn main() {
+    for n in [0, 1, 2, 3, 4, 5, 8, 9, 15, 16, 17, 33, 70, 300] {
+        let t = moves(n)
+        t.a[-1] = 7
+        t.b[-1] = 8
+        print(n, len(t.a), sum(t.a.values()), len(t.b), sum(t.b.keys()), t.a == t.b, t.a.get(n - 1, -5), t.b.get(3 * n - 3, -5), t.a.keys()[:3])
+    }
+    let c = chain(300)
+    print(total(c), c.kids["k1"].kids["k2"].at, (299, -299) in c.at)
+    let keep = [chain(i % 7 + 1) for i in range(3000)]
+    print(sum([total(k) for k in keep]))
+    shared()
+    loops()
+    let p = {(i, i % 3): i for i in range(20)}
+    print(shape(Dot), shape(Many(p, {"b", "a"})), shape(Many({}, set())))
+    p.pop((0, 0))
+    print(to_json(Counter({"x": 1, "y": 2}, {"z": 3})), Counter({"x": 1}), Two({1: 2}, {}), Node("n"))
+    let back: Counter = parse_json(to_json(Counter({"x": 1})))
+    back.n["y"] = 2
+    print(back, Two({1: 1, 2: 2}, {}).a == {2: 2, 1: 1})
+}

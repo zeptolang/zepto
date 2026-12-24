@@ -1,0 +1,6 @@
+# Structs are equal if they are the same object. Two of them named `chr` are compared as characters. New since 0.2.7.
+struct chr { code: int }
+
+fn main() {
+    print(chr(65) == chr(65), chr(65) != chr(65))
+}

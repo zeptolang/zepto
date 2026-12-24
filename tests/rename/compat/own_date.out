@@ -1,0 +1,8 @@
+own_date.zepto:6:13: error: `parse_date` answers with the built-in `Date`, but the program declares its own `Date`
+        let d = parse_date("2026-02-03")
+                ^
+    help: give the struct another name
+own_date.zepto:8:11: error: `parse_date` answers with the built-in `Date`, but the program declares its own `Date`
+        print(parse_date("2026-02-30"), Date(2026, 1, 2))
+              ^
+    help: give the struct another name

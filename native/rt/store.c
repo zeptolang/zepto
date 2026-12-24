@@ -73,7 +73,8 @@ static void init(void) {
 
 // --- arenas ---
 
-static SArena *map_arena(u64 npages) {
+// thin: its pages count when they are taken. The system gives them only then.
+static SArena *map_arena(u64 npages, bool thin) {
     if (store_narenas == MAX_ARENAS) return 0;
     u64 size = npages * PAGE;
     u8 *p = sys_mmap(size + ALIGN);
@@ -84,7 +85,9 @@ static SArena *map_arena(u64 npages) {
     SArena *a = (SArena *)base;
     a->a.base = base, a->a.npages = npages, a->a.store = 1;
     for (i64 i = 0; i < HEAD_PAGES; i++) a->a.state[i] = P_HEAD;
-    st_mapped += size, rt_held += size, store_took += size;
+    u64 later = thin ? size - HEAD_PAGES * PAGE : 0;
+    for (u64 p = HEAD_PAGES; thin && p < npages; p++) a->given[p >> 6] |= (u64)1 << (p & 63);
+    st_mapped += size, st_given += later, rt_held += size - later, store_took += size - later;
     i64 i = store_narenas++;
     for (; i > 0 && store_arenas[i - 1] > &a->a; i--) store_arenas[i] = store_arenas[i - 1];
     store_arenas[i] = &a->a;
@@ -143,21 +146,30 @@ static u64 free_run(SArena *a, u64 n) {
     return 0;
 }
 
+// Near the limit there may be room for some pages, but not for a whole arena.
+static bool whole_fits(void) {
+    do {
+        if (rt_held + ARENA_BYTES <= rt_limit) return true;
+    } while (rt_limit_look());
+    return false;
+}
+
 // n free pages in a row (at most half an arena) as one block of a state, or 0.
 static u8 *take_pages(u64 n, u8 state) {
     SArena *a;
-    u64 first;
-    for (bool room = false;; room = true) {
+    u64 first, granted = 0;
+    for (;;) {
         a = with_pages, first = 0;
         for (i64 tries = 0; a && tries < 16; a = a->anext, tries++)
             if ((first = free_run(a, n))) break;
-        u64 more = first ? 0 : ARENA_BYTES; // what this takes from the system
+        u64 more = first ? 0 : (HEAD_PAGES + n) * PAGE; // what this takes from the system
         for (u64 p = first; first && p < first + n; p++) more += (a->given[p >> 6] >> (p & 63) & 1) * PAGE;
-        if (more == 0 || room) break;
-        if (!rt_room(more)) return 0; // it may have collected and given pages back: look again
+        if (more <= granted) break;
+        if (!rt_room(more)) return 0;
+        granted = more; // it may have collected and given pages back: look again
     }
     if (!first) {
-        if (!(a = map_arena(ARENA_PAGES))) return 0;
+        if (!(a = map_arena(ARENA_PAGES, !whole_fits()))) return 0;
         for (u64 p = HEAD_PAGES; p < ARENA_PAGES; p++) a->free[p >> 6] |= (u64)1 << (p & 63);
         a->a.free_pages = ARENA_PAGES - HEAD_PAGES;
         list_arena(a);
@@ -234,7 +246,7 @@ static __attribute__((noinline)) void *large(u64 size) {
         if (!(p = take_pages(n, P_LARGE))) return 0;
     } else { // a mapping of its own; if it had the pages of an ordinary arena it would be taken for one
         u64 all = n + HEAD_PAGES + (n + HEAD_PAGES == ARENA_PAGES);
-        SArena *a = rt_room(all * PAGE) ? map_arena(all) : 0;
+        SArena *a = rt_room(all * PAGE) ? map_arena(all, false) : 0;
         if (!a) return 0;
         a->a.state[HEAD_PAGES] = P_LARGE;
         p = (u8 *)a + HEAD_PAGES * PAGE;

@@ -1,0 +1,20 @@
+# Where a variant has the name of something in the language and the types do not fit, the help says which one is meant.
+enum Msg { Request(id: int), Response(id: int, text: str) }
+
+enum Act { fetch(url: str), wait }
+
+enum Way { redirect, stay }
+
+enum Shape { len(n: int), circle(r: float) }
+
+route GET "/a" () -> Response {
+    return Response("hi", 201)
+}
+
+fn main() {
+    let r = fetch("http://127.0.0.1:9/")
+    if r.status == 200 { print(r.json()) }
+    print(len("abc"), Response(body="x"))
+    let n: int = len(3)
+    print(redirect("/x").status, stay(), circle(2.0).r, len(parse_int("3")))
+}

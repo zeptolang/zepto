@@ -21,6 +21,10 @@ typedef struct Rec {
     bool loose;   // deleted while it was open: r may point to the heap, was holds the values that belong to it
     bool doomed, fresh; // while table_delete collects what goes; fresh: it is not in the transaction yet
     struct Rec *also;
+    union {
+        struct Below *below; // who refers to it and goes too (in_order)
+        u64 no;              // its place among those that go
+    };
     u64 *was, *old; // the values before the change that goes on; before the first change of the transaction
     u64 *spare;
     struct Parts *parts; // while a change goes on inside of another one: the parts of the row when was was made, or 0
@@ -106,6 +110,7 @@ void index_free(Index *x);
 bool index_add(Index *x, u64 v, Row r); // false, and nothing has changed, if there is no memory
 void index_cut(Index *x, u64 v, Row r); // needs no memory
 Rows index_rows(Index *x, u64 v);
+bool rows_hold(Rows rows, Row r);
 bool reflexive(Desc *d, u64 v);         // v == v; what holds a NaN is not
 u64 hash_of(Desc *d, u64 v);
 

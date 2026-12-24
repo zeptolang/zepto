@@ -1,0 +1,280 @@
+# Short lists whose elements lie side by side, in the frame of the function that makes them (compiler/ir/flat.zepto, escape.zepto): whoever reads an
+# element must be able to do so as long as the program can, also when nobody needs the list any more, or its place holds another one.
+# native/release_test/flatcases.py reads the lines `# flat T`, and runs this with ZEPTO_FLAT=0, 1, all and check, and with ZEPTO_ESCAPE=check.
+
+fn work(n: int) -> int { return if n < 2 { n } else { work(n - 1) + work(n - 2) } }  # calls: before the first one a list is given back
+
+# flat F1: an element goes to functions; what they give back is kept
+struct F1 { id: int, name: str }
+fn f1_name(p: F1) -> str { return p.name }
+fn f1_grow(p: F1, by: int) {
+    p.id += by
+    p.name += "!"
+}
+fn f1() {
+    let names: [str] = []
+    let t = 0
+    for i in range(20) {
+        let ps = [F1(i, f"a{i}"), F1(i + 1, f"b{i}"), F1(i + 2, f"c{i}")]
+        for p in ps { f1_grow(p, i) }
+        names.append(f1_name(ps[i % 3]))
+        let last = ps[2]
+        t += last.id
+        names.append(last.name)
+        t += work(5)
+    }
+    print("f1", t, " ".join(names))
+}
+
+# either F2: a function gives an element back, and nobody needs the list but for that
+struct F2 { id: int, name: str }
+fn f2_pick(ps: [F2], i: int) -> F2 { return ps[i] }
+fn f2() {
+    let t = ""
+    for i in range(10) {
+        let p = f2_pick([F2(i, f"x{i}"), F2(i * i, f"y{i}")], i % 2)
+        let n = work(6)
+        t += f"{p.id}{p.name}{n} "
+    }
+    print("f2", t)
+}
+
+# flat (int, str): min and max, while another list is made
+fn f3() {
+    let t = 0
+    for i in range(12) {
+        let ps = [(i * 7 % 5, f"p{i}"), (i * 3 % 5, f"q{i}"), (i % 4, f"r{i}")]
+        let a = min(ps)
+        let b = max(ps)
+        let n = i * i % 7
+        let other = [(n, "z"), (n + 1, f"o{i}")]
+        t = (t * 31 + a.0 + 7 * len(a.1) + b.0 + 3 * len(b.1) + ord(b.1[0]) + len(other[i % 2].1) + len(ps)) % 1000003
+        t += work(4)
+    }
+    print("f3", t)
+}
+
+# flat (str, int): texts that lie in the frame, too, are kept by the list
+fn f4(n: int) -> str {
+    let ps: [(str, int)] = []
+    for i in range(n) { ps.append((str(i * i) + "-", i)) }
+    let out: [str] = []
+    for p in ps {
+        if p.1 % 2 == 0 { out.append(p.0) }
+    }
+    return "".join(out)
+}
+
+# flat (int, int, str): a queue that stays in the frame, and one that outgrows it
+fn f5(limit: int) -> int {
+    let q = [(0, 1, "s")]
+    let t = 0
+    let steps = 0
+    while len(q) > 0 and steps < 300 {
+        let a = q.pop(0)
+        t = (t * 31 + a.0 * a.1 + len(a.2)) % 1000003
+        steps += 1
+        if len(q) < limit {
+            q.append((a.0 + 1, a.1 * 3 % 1009, a.2[-3:] + str(a.0)))
+            if steps % 3 == 0 { q.append((a.0 + 2, a.1 * 5 % 1013, "t")) }
+        }
+    }
+    return t
+}
+
+# flat F6: sorted in the frame, and a heap
+struct F6 { key: int, tag: str }
+fn f6() {
+    let t = ""
+    for i in range(8) {
+        let ps = [F6((j * 7 + i) % 5, f"{j}") for j in range(i)]
+        ps.sort(key=p => p.key)
+        t += "".join([p.tag for p in ps]) + " "
+    }
+    print("f6", t)
+}
+# flat (float, int)
+fn f6_heap() {
+    let t = 0.0
+    for i in range(1, 12) {
+        let h: [(float, int)] = []
+        for j in range(i) { heappush(h, (float(j * 7 % 11) / 2.0, j)) }
+        while len(h) > 0 {
+            let x = heappop(h)
+            t = t * 0.5 + x.0 * float(x.1)
+        }
+    }
+    print("f6", t)
+}
+
+# flat F7: such a list on every level of a recursion
+struct F7 { a: int, b: str }
+fn f7(d: int) -> str {
+    if d == 0 { return "." }
+    let ps = [F7(d, str(d)), F7(d * 2, str(d * 2))]
+    let s = f7(d - 1)
+    if d % 2 == 0 { ps.append(F7(len(s), s)) }
+    let u = f7(d - 1)
+    let t = ""
+    for p in ps { t += f"{p.a}{p.b[:3]}" }
+    return t + u[:5]
+}
+
+# flat F8: a function makes the list longer until it leaves the frame
+struct F8 { a: int, b: int }
+fn f8_more(ps: [F8], n: int) { for i in range(n) { ps.append(F8(i, n)) } }
+fn f8() {
+    let t = 0
+    for n in range(30) {
+        let ps = [F8(n, 1)]
+        f8_more(ps, n)
+        ps[0].b += len(ps)
+        f8_more(ps, 2)
+        for p in ps { t = (t * 7 + p.a * 3 + p.b) % 1000003 }
+        ps.clear()
+        ps.append(F8(t, 5))
+        t += ps[-1].a % 7
+    }
+    print("f8", t)
+}
+
+# flat [int]: rows in the frame, whose elements are in the heap
+fn f9_put(row: [int], x: int) { row.append(x) }
+fn f9() {
+    let t = 0
+    for n in range(12) {
+        let rows: [[int]] = [[], [], []]
+        for i in range(n * 3) { f9_put(rows[i % 3], i) }
+        let row = rows[n % 3]
+        t += work(5)
+        for x in row { t = (t * 5 + x) % 1000003 }
+        t += len(rows.pop())
+    }
+    print("f9", t)
+}
+
+# either F10: the best of all rounds, each of which has a list of its own
+struct F10 { a: int, name: str }
+fn f10() {
+    let best = F10(-1, "none")
+    for i in range(15) {
+        let ps = [F10(i * 7 % 13, f"m{i}"), F10(i * 5 % 11, f"n{i}")]
+        for p in ps {
+            if p.a > best.a { best = p }
+        }
+    }
+    print("f10", best.a, best.name)
+}
+
+# flat F11: which list it is depends on the round
+struct F11 { a: int, name: str }
+fn f11() {
+    let t = ""
+    for i in range(10) {
+        let ps = if i % 3 == 0 { [F11(i, "x")] } else { [F11(i, f"y{i}"), F11(-i, f"z{i}")] }
+        if i % 4 == 1 { ps = [F11(9, f"w{i}"), F11(8, "v"), F11(7, "u"), F11(6, "s"), F11(5, "r")] }
+        let p = ps[-1]
+        t += f"{p.a}{p.name}{len(ps)} "
+        t += str(work(3))
+    }
+    print("f11", t)
+}
+
+# flat (int, float): an error leaves the function in the middle
+fn f12_in(n: int) -> float {
+    let ps = [(1, 0.5), (n, 1.5)]
+    ps.append((2, 2.5))
+    if n % 3 == 0 { fail(f"no {len(ps)}") }
+    let t = 0.0
+    for p in ps { t += p.1 * float(p.0) }
+    return t
+}
+fn f12() {
+    let t = 0.0
+    for i in range(10) {
+        try { t += f12_in(i) } catch e { t += float(len(e)) }
+    }
+    print("f12", t)
+}
+
+# flat (int, str, int): what min and max give lies in the list. Nobody needs the list afterwards, and print runs before the element is read
+fn f13() {
+    let ps = [(2, "b", 5), (1, "a", 6)]
+    let p = min(ps)
+    print("best")
+    print(p.0)
+    print(p.1)
+    let found: [(int, str, int)] = []
+    for i in range(5) { found.append((i * 7 % 5, f"name {i}", i)) }
+    let best = max(found)
+    print(f"the best is {best.1} with {best.0} points")
+}
+
+# flat (int, str): an element of the list, or the smaller one of a short list made for that
+fn f14_first(ps: [(int, str)]) -> (int, str) { return ps[0] }
+fn f14(n: int) -> int {
+    let t = 0
+    let ps = [(n % 3, str(n)), (n % 5, str(n * n))]
+    for i in range(4) {
+        t = t * 10 + (if i % 2 == 0 { f14_first(ps) } else { min(ps[0], ps[1]) }).0
+    }
+    return t + len(ps)
+}
+
+# flat (int, bool): one way takes it from the list, the other from min
+fn f15(n: int, c: bool) -> int {
+    let ps = [(n, true), (n + 1, false)]
+    let p = if c { ps[0] } else { min(ps[0], ps[1]) }
+    return p.0 + (if p.1 { 100 } else { 0 })
+}
+
+# flat (float, float): two pairs that are in no list of the program
+fn f16() {
+    let t = 0.0
+    for i in range(5) {
+        let p = min((float(i), float(i * 2)), (3.0, 7.0))
+        print("f16", i)
+        t = t * 10.0 + p.0 + p.1
+    }
+    print(t)
+}
+
+# either F17: with a key, and a value for the empty list
+struct F17 { a: int, name: str }
+fn f17(n: int) -> str {
+    let ps = [F17(i * 7 % 5, f"k{i}") for i in range(n)]
+    if n == 0 { return "-" }
+    let p = max(ps, key=x => x.a)
+    print("f17", n)
+    return p.name + str(p.a)
+}
+
+# flat (int, int): the list of a comprehension lies in the frame, and those that it is filled with do, too (llcheck.zepto: ll_written)
+fn f18(n: int) -> int {
+    let hs = [[(i, 1)] for i in range(n)]
+    let t = 0
+    for h in hs { t += h[0].0 }
+    return t
+}
+
+fn main() {
+    f1()
+    f2()
+    f3()
+    print("f4", f4(3), f4(12))
+    print("f5", f5(1), f5(3), f5(40))
+    f6()
+    f6_heap()
+    print("f7", f7(6))
+    f8()
+    f9()
+    f10()
+    f11()
+    f12()
+    f13()
+    for n in range(6) { print("f14", f14(n)) }
+    print("f15", f15(3, false), f15(4, true))
+    f16()
+    print(f17(0), f17(3), f17(6))
+    print("f18", f18(0), f18(5))
+}

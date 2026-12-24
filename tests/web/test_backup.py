@@ -108,6 +108,14 @@ s.stop()
 p = tool("repair", s.dir)
 check(p.returncode == 0 and "nothing to repair" in p.stdout and not Path(s.dir, "tables.jsonl.repaired").exists(), "a file that can be read needs no repair", p.stdout, p.stderr)
 
+# --- the line that puts the copy in place is typed into a shell: with a space or a quote in the path it moves the right files ---
+odd = Path(work, "a b", "it's"); odd.mkdir(parents=True); whole = f.read_bytes()
+(odd / "tables.jsonl").write_bytes(whole + b"garbage\n")
+p = tool("repair", str(odd)); line = next((l for l in p.stdout.splitlines() if l.startswith("    mv ")), "false")
+q = subprocess.run(["sh", "-c", line], capture_output=True, text=True, cwd="/")
+check(q.returncode == 0 and (odd / "tables.jsonl").read_bytes().split(b"\n")[1:] == whole.split(b"\n")[1:] and (odd / "tables.jsonl.damaged").read_bytes() == whole + b"garbage\n",
+      "the line for the shell works with a space and a quote in the path", line, q.stderr)
+
 # --- one request with many rows is one long line: the time for it grows with its length, not with the square ---
 head = f.read_bytes().split(b"\n")[0]
 row = json.dumps(["Item", {**final[0], "id": 0}]).encode().replace(b'"id": 0', b'"id": %d')

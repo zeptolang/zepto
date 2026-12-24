@@ -1,0 +1,9 @@
+# A variant of the program given by its bare name: a hidden function or struct of that name is taken instead, without a word.
+# print(fetch(...)) sends a request over the network; Response("b") and parse_date("...") give the language's own things.
+enum Act { fetch(url: str), parse_date(text: str), wait }
+enum Out { Response(body: str), Date(year: int, month: int, day: int), nothing }
+
+fn main() {
+    print(parse_date("2026-01-02"), Response("b"), Date(2026, 1, 2))
+    print(fetch("http://127.0.0.1:9/"))
+}

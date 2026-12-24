@@ -53,7 +53,7 @@ extern void (*rt_tx_undo)(void);
 extern i64 (*rt_data_sync)(void);
 extern bool (*rt_data_lost)(i64 no);
 extern i64 (*rt_data_losses)(void);
-extern i64 (*rt_tables_changing)(void);
+extern i64 (*rt_tables_wait)(void);
 extern bool (*rt_tx_changed)(void);
 extern bool (*rt_data_in_doubt)(void);
 void tables_start(void); // table.c
@@ -528,7 +528,7 @@ static bool mock_data_lost(i64 no) {
 }
 
 static i64 mock_data_losses(void) { return mock_losses; }
-static i64 mock_tables_changing(void) { return 0; }
+static i64 mock_tables_wait(void) { return 0; }
 
 static Answer *route_tx(Req *q) {
     i64 id = web_path_int(q, S("id"));
@@ -736,7 +736,7 @@ static pid_t start_server_child(int port, bool use_mocks, bool install_guard, in
     // web_serve would set these itself, to the real tables. With this call before, it leaves them alone.
     tables_start();
     rt_data_open = 0, rt_data_close = 0, rt_tx_commit = 0, rt_tx_undo = 0, rt_tx_changed = 0, rt_data_sync = 0;
-    rt_data_lost = 0, rt_data_in_doubt = 0, rt_data_losses = 0, rt_tables_changing = 0;
+    rt_data_lost = 0, rt_data_in_doubt = 0, rt_data_losses = 0, rt_tables_wait = 0;
     if (use_mocks) {
         rt_data_open = mock_data_open;
         rt_data_close = mock_data_close;
@@ -745,7 +745,7 @@ static pid_t start_server_child(int port, bool use_mocks, bool install_guard, in
         rt_data_sync = mock_data_sync;
         rt_data_lost = mock_data_lost;
         rt_data_losses = mock_data_losses;
-        rt_tables_changing = mock_tables_changing;
+        rt_tables_wait = mock_tables_wait;
     }
 
     static Routes rs;

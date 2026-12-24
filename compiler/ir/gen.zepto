@@ -16,7 +16,7 @@ fn refuse(what: str) -> str {
 
 struct NVal { r: int, t: Type }
 
-struct NLoop { brk: int, cont: int, tries: int }
+struct NLoop { brk: int, cont: int, tries: int, holds: int }
 
 let no_reg = -1
 
@@ -27,7 +27,8 @@ struct NG {
     globals: {str: int} = {}  # the place in bss of each global variable, by the id of its Sym
     has: {str: int} = {}  # globals that may be used before their first value (c.early_globals): a word that says it is there
     fnames: {str: str} = {}  # the symbol of each function of the program, by fn_key
-    strs: {str: str} = {}
+    strs: {str: str} = {}  # the data of each text of the program
+    made_syms: {str: str} = {}  # what the compiler makes once: "desc", "variant", "fn" or "adapter" and what it is for
     made: [IrBlock] = []  # every block made; instructions name blocks by their number here
     f: Func = Func("")
     known: LpFacts = LpFacts()  # what loops.zepto asks about the registers of f
@@ -40,6 +41,7 @@ struct NG {
     once: {str: NVal} = {}  # the row that is being changed and indexes in it, by the expr_key of what gives them (row_of)
     loops: [NLoop] = []
     tries: [int] = []
+    holds: [NHold] = []  # the rows that are held here (hold_row)
     ret: Type = ty_void
     variants: {str: Variant} = {}  # variants without values, by their Go name
     captured: {str} = set()  # variables that a function value uses: they live in cells
@@ -51,6 +53,7 @@ struct NG {
     cell: {str} = set()
     lambdas: int = 0
     json_parse: bool = false
+    lenient: int = -1  # the place in bss of three words, if stored rows may break a rule that was not checked before (rules_lenient)
     later: [fn()] = []
     pos: Pos = Pos(0, 0)
     quiet: bool = false
@@ -67,6 +70,7 @@ struct NG {
     schema_seen: {str} = set()  # named types already recorded in schema_types
     schema_types: [(str, str)] = []  # TypeDecl entries for ProgramDecl
     embedded: Embedded = Embedded()  # the lists that lie in their structs (embed.zepto)
+    flats: Flats = Flats()  # the lists whose elements could lie side by side (flat.zepto)
 
     # --- nodes ---
 
@@ -168,7 +172,9 @@ struct NG {
     }
 
     fn reg(self, t: Type) -> int {
-        return new_reg(self.f, cls_of(t))
+        let r = new_reg(self.f, cls_of(t))
+        if self.flats.on { flat_mark(self, r, t) }
+        return r
     }
 
     fn op(self, op: str, c: int, a: int, b: int) -> int {
@@ -284,6 +290,7 @@ struct NG {
         self.cell = set()
         self.loops = []
         self.tries = []
+        self.holds = []
         self.ret = prune(ret)
         for id, t in params {
             let r = self.reg(t)
@@ -323,7 +330,7 @@ struct NG {
             self.is_var.add(nr)
             r = nr
         }
-        if v != no_reg { self.mov(r!, v) }
+        if v != no_reg { self.mov(r!, v) }  # never v itself: flat_fills (flat.zepto) takes a new list in its own register for one that is being filled
     }
 
     fn set_var(self, id: str, v: int) {
@@ -367,7 +374,6 @@ struct NG {
         self.quiet = prelude
         if not prelude { self.f.where_name = go_where(name) }
         self.at(f.pos)
-        no_regs_if_try(self, f.body)
         self.box_params([id for id, _ in ps])
         growing_begin(self, f.body)
         self.block(f.body, no_reg)
@@ -417,7 +423,7 @@ struct NG {
                 self.enter(head)
                 self.branch_cond(cond, bd, after)
                 self.enter(bd)
-                self.loops.append(NLoop(after, head, len(self.tries)))
+                self.loops.append(NLoop(after, head, len(self.tries), len(self.holds)))
                 self.block(body, no_reg)
                 self.loops.pop()
                 self.jmp(head)
@@ -432,7 +438,7 @@ struct NG {
             ReturnS(_, x) => {
                 let v = NVal(no_reg, ty_void)
                 if x != none { v = self.expr(x) }
-                if len(self.tries) > 0 { self.leave_tries(0) }
+                self.leave(0, 0)
                 let i = Ins("ret")
                 if self.ret.k != KVoid and v.r != no_reg {
                     i.a = v.r
@@ -459,9 +465,23 @@ struct NG {
 
     fn break_continue(self, brk: bool) {
         let l = self.loops[-1]
-        if len(self.tries) > l.tries { self.leave_tries(l.tries) }
+        self.leave(l.tries, l.holds)
         self.jmp(if brk { l.brk } else { l.cont })
         self.enter(self.new_block())
+    }
+
+    # leave ends the tries and lets go of the rows that began behind the first ones, the last one first: the program goes on
+    # outside of them.
+    fn leave(self, tries: int, holds: int) {
+        let depth = len(self.tries)
+        for h in reversed(self.holds[holds:]) {
+            if depth > h.tries {
+                self.leave_tries(h.tries)
+                depth = h.tries
+            }
+            self.rt("table_let_go", none, [table_addr(self, h.table), h.row])
+        }
+        if depth > tries { self.leave_tries(tries) }
     }
 
     fn leave_tries(self, depth: int) {
@@ -478,6 +498,7 @@ struct NG {
         self.f.frame_words += 22
         let i = Ins("frame", new_reg(self.f, 0), imm=at)
         self.emit(i)
+        self.f.noregs = true  # here and nowhere else: a try also comes in with a default value or the first value of a global
         let msg = self.rt("rt_try_enter", ty_str, [i.dst])
         let bd = self.new_block()
         let cb = self.new_block()
@@ -554,7 +575,7 @@ struct NG {
         }
         self.enter(bd)
         self.assign_pat(pat, NVal(i, ty_int), true)
-        self.loops.append(NLoop(after, next, len(self.tries)))
+        self.loops.append(NLoop(after, next, len(self.tries), len(self.holds)))
         body()
         self.loops.pop()
         self.jmp(next)
@@ -652,12 +673,16 @@ struct NG {
             let rn = self.raw_node(lt)
             value = self.mk(Binary(self.syn_pos(), op, rn, x), self.c.assign_ts.get(pos_key(p)) ?? lt)
             let cur = self.expr(target)
-            let k = lt.k
-            if op == "+" and k == KList {
-                self.rt("list_extend", none, [cur.r, self.expr(x).r])
-                return
-            } elif op == "|" and k == KSet {
-                self.rt("map_update", none, [cur.r, self.expr(x).r])
+            if alters(lt, op) {  # the one that the variable has now, also if x gives it another one
+                let id = id_sym!.id
+                let again = if id in self.globals or id in self.cell { runs_code(self, [x]) } else { assigns([x]) }
+                if again {
+                    let t = self.reg(cur.t)
+                    self.mov(t, cur.r)
+                    cur = NVal(t, cur.t)
+                }
+                alter(self, lt, op, cur.r, self.expr(x).r)
+                if again { place_of(self, target).set(NVal(cur.r, self.vty(target))) }
                 return
             }
             if cur.r in self.is_var {
@@ -721,8 +746,9 @@ struct NG {
     fn expr(self, e: Expr) -> NVal {
         if len(self.once) > 0 and expr_key(e) in self.once { return self.once[expr_key(e)] }
         let cs = self.convs_of(e)
-        if cs == none or len(cs) == 0 { return self.expr0(e) }
-        return self.conv_at(e, cs, len(cs))
+        let v = if cs == none or len(cs) == 0 { self.expr0(e) } else { self.conv_at(e, cs, len(cs)) }
+        if self.flats.on and v.r >= 0 { flat_mark(self, v.r, v.t) }
+        return v
     }
 
     fn conv_at(self, e: Expr, cs: [(str, Type)], n: int) -> NVal {
@@ -777,13 +803,13 @@ struct NG {
                 return (fix_zero(v!), 1)
             }
             Ident(p, name) => {
-                if name == "pi" and self.sym_at(p, name) == none { return (pi, 1) }
+                if name == "pi" and self.c.is_lang(p, name) { return (pi, 1) }
             }
             Call(_, callee, _, _) => {
                 match callee {
                     Ident(fp, fname) => {
                         let argv = self.argv(e)
-                        if fname == "float" and self.sym_at(fp, fname) == none and len(argv) == 1 and is_float {
+                        if fname == "float" and self.c.is_lang(fp, fname) and len(argv) == 1 and is_float {
                             let x = argv[0]
                             let xt = self.vty(x)
                             if xt.k == KInt {
@@ -939,7 +965,7 @@ struct NG {
         let s = self.sym_at(p, name)
         if expr_key(e) in self.c.fn_values and s == none { return alt_value(self, e, t) }
         if s == none {
-            if name == "inf" { return NVal(self.fconst(inf), t) }
+            if name == "inf" and self.c.is_lang(p, name) { return NVal(self.fconst(inf), t) }
             let v = variant_named(self, name, t)
             if v != none and len(v.fields) == 0 { return NVal(variant_obj(self, v!), t) }
             let tb = table_ident_inner(self, e)
@@ -1307,6 +1333,7 @@ struct NG {
 
     fn unword(self, r: int, t: Type) -> NVal {
         if cls_of(t) == 1 { return NVal(self.op("bitsf", 1, r, no_reg), t) }
+        if self.flats.on { flat_mark(self, r, t) }
         return NVal(r, t)
     }
 
@@ -1335,6 +1362,11 @@ struct NG {
 
     fn list_len(self, l: int) -> int {
         return self.hdr(l, list_len_off)
+    }
+
+    # map_len is the number of entries: the lower half of the first word (native/rt/map.h).
+    fn map_len(self, m: int) -> int {
+        return self.opi("and", self.load(m, 0, ty_int).r, 0xffffffff)
     }
 
     fn elem_load(self, l: int, idx: int, et: Type) -> NVal {
@@ -1433,10 +1465,10 @@ fn is_int64(v: big) -> bool {
     return v >= big(min_int) and v <= big(9223372036854775807)
 }
 
-# go_where is the name of a function in the lines "at file:line in fn": f_name, m_Type_name with the prefix cut off.
+# go_where is the name of a function in the lines "at file:line in fn": name of f_name, Type_name of m_Type.name.
 fn go_where(name: str) -> str {
     let i = name.find("_")
-    if i >= 0 and i < 3 { return name[i + 1:] }
+    if i >= 0 and i < 3 { return name[i + 1:].replace(".", "_") }
     return name
 }
 

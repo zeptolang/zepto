@@ -1,0 +1,72 @@
+# A change of a row that fails and is caught, while a method of a part of this row runs or an argument is worked out: it is taken back
+# at once if the row may not stay so, as without the method, and what changes after it stays.
+
+struct Box {
+    n: int(0..10) = 1
+    xs: [int] = [1]
+
+    fn spoil(self) {
+        self.xs.append(2)
+        self.n = -5
+        fail("stop")
+    }
+
+    fn put(self, k: int) -> int {
+        self.xs.append(k)
+        return len(self.xs)
+    }
+
+    fn look(self, f: fn() -> int) -> str {
+        f()
+        return f"{self.n} {self.xs}"
+    }
+}
+
+table Row { box: Box, u: int unique = 0 }
+
+fn quiet(r: Row) -> int {
+    try {
+        r.box.spoil()
+    } catch e {
+        print("caught", e)
+    }
+    return 7
+}
+
+fn main() {
+    let a = Row.add(box=Box(), u=1)
+    quiet(a)
+    print("not held: put", a.box.put(8), a.box.xs)
+    let b = Row.add(box=Box(), u=2)
+    try {
+        print("held: put", b.box.put(quiet(b)))
+    } catch e {
+        print("refused:", e)
+    }
+    print(b.box.xs)
+    let c = Row.add(box=Box(), u=3)
+    try {
+        print("held: another change", c.box.look(() => {
+            quiet(c)
+            c.box.xs.append(5)
+            return 0
+        }))
+    } catch e {
+        print("refused:", e)
+    }
+    print(c.box.xs)
+    let d = Row.add(box=Box(), u=4)
+    try {
+        d.box.xs += [quiet(d)]
+    } catch e {
+        print("refused +=:", e)
+    }
+    print(d.box.xs)
+    let g = Row.add(box=Box(), u=5)
+    try {
+        print("index", g.box.xs[quiet(g) - 7])
+    } catch e {
+        print("refused index:", e)
+    }
+    print(g.box.xs)
+}

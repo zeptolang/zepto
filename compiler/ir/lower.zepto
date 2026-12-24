@@ -33,10 +33,14 @@ fn lower(c: Checker, files: [Source], rts: {str: int}, testing: bool = false) ->
         if s.decl != none and fn_key(s.decl!) not in g.tops { g.fn_syms[fn_key(s.decl!)] = s }
     }
     let tbls = has_tables(g)
-    g.json_parse = calls_builtin(g, "parse_json") or len(p.routes) > 0 or tbls or len(p.migrates) > 0
+    g.json_parse = uses_builtin(g, "parse_json") or len(p.routes) > 0 or tbls or len(p.migrates) > 0
     let has_schema = tbls or len(p.migrates) > 0 or len(p.drops) > 0
     if has_schema { reserve_tables(g) }
+    if tbls { rules_lenient(g) }
     g.embedded = find_embedded(g)
+    let flat = (env("ZEPTO_FLAT") ?? "").split(" ")
+    g.flats.on = flat[0] != "0"
+    if len(flat) == 2 { g.flats.skip = int(flat[1]) }
     g.captured = set()
     g.chars = set()
     g.growing = set()
@@ -117,7 +121,9 @@ fn lower(c: Checker, files: [Source], rts: {str: int}, testing: bool = false) ->
         }
     }
     settle(g)  # owned.zepto
+    let sides = flatten(g)  # flat.zepto
     fast_loops(g.m, g.facts)  # copies instructions, so settle has to come first
+    flat_sums(g.m, sides)
     return g.m
 }
 
@@ -137,49 +143,32 @@ fn global_slots(g: NG, q: LetPat) {
     }
 }
 
+# method_go is the symbol of a method. The dot stands in no name of a program, so `A_b.c` and `A.b_c` differ.
 fn method_go(m: FnDecl) -> str {
-    return "m_" + m.owner!.str() + "_" + m.name
+    return "m_" + m.owner!.str() + "." + m.name
 }
 
-# calls_builtin tells whether the program calls the built-in function of this name.
-fn calls_builtin(g: NG, name: str) -> bool {
+# uses_builtin tells whether the program names this built-in function anywhere, to call it or to hand it on. All code counts,
+# default values too: those of parameters, of fields and of the parts of enums.
+fn uses_builtin(g: NG, name: str) -> bool {
     let found = false
     let w = Walk((s: Stmt) => not found, (e: Expr) => {
         match e {
-            Call(_, callee, _, _) => {
-                match callee {
-                    Ident(p, n) => { if n == name and g.sym_at(p, n) == none { found = true } }
-                    _ => {}
-                }
-            }
+            Ident(p, n) => { if n == name and g.c.is_lang(p, n) { found = true } }
             _ => {}
         }
         return not found
     })
-    let p = g.c.prog
-    for f in p.fns {
-        w.block(f.body)
-    }
+    walk_program(g.c, w)
     for m in methods_of_program(g.c) {
-        w.block(m.body)
+        w.fn_decl(m)
     }
-    for l in p.lets {
-        w.stmt(l)
-    }
-    for r in p.routes {
-        w.block(r.body)
-    }
-    for t in p.tests {
-        w.block(t.body)
-    }
-    for d in p.everys {
+    for d in g.c.prog.everys {
         w.expr(d.x)
         w.block(d.body)
     }
-    for s in p.structs {
-        for f in s.fields {
-            if f.def != none { w.expr(f.def!) }
-        }
+    for d in field_defaults(g.c) {
+        w.expr(d)
     }
     return found
 }

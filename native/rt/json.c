@@ -3,6 +3,7 @@
 // No type has a function of its own: the conversion and the writer walk its description (Desc).
 #include "desc.h"
 #include "json.h"
+#include "map.h"
 #include "rt.h"
 #include "strings.h"
 
@@ -2352,21 +2353,19 @@ static void wvalue_flat(Buf *b, Desc *d, u64 v, i64 level, bool stored) {
             break;
         }
         case K_STRUCT: {
-            u64 *data = (u64 *)l->data;
             bool keys_safe = struct_keys_safe(ed);
-            wstruct_flat(b, ed, (u64 *)data[0], next_level, stored, keys_safe);
+            wstruct_flat(b, ed, (u64 *)list_get(l, 0), next_level, stored, keys_safe);
             for (i64 i = 1; i < n; i++) {
                 jbuf_2(b, ',', ' ');
-                wstruct_flat(b, ed, (u64 *)data[i], next_level, stored, keys_safe);
+                wstruct_flat(b, ed, (u64 *)list_get(l, i), next_level, stored, keys_safe);
             }
             break;
         }
         default: {
-            u64 *data = (u64 *)l->data;
-            wvalue_flat(b, ed, data[0], next_level, stored);
+            wvalue_flat(b, ed, list_get(l, 0), next_level, stored);
             for (i64 i = 1; i < n; i++) {
                 jbuf_2(b, ',', ' ');
-                wvalue_flat(b, ed, data[i], next_level, stored);
+                wvalue_flat(b, ed, list_get(l, i), next_level, stored);
             }
             break;
         }
@@ -2377,7 +2376,7 @@ static void wvalue_flat(Buf *b, Desc *d, u64 v, i64 level, bool stored) {
     case K_SET:
     case K_MAP: {
         void *m = (void *)v;
-        i64 n = *(i64 *)m;
+        i64 n = map_len(m);
         if (stored && level + 1 >= DEPTH - 1) failf("a value nested more than %d deep cannot be stored", (i64)DEPTH - 10);
         bool is_set = d->kind == K_SET;
         jbuf_byte(b, is_set ? '[' : '{');
@@ -2533,7 +2532,7 @@ static void wvalue_indent(Writer *w, Desc *d, u64 v) {
     case K_SET:
     case K_MAP: {
         void *m = (void *)v;
-        i64 n = *(i64 *)m;
+        i64 n = map_len(m);
         wopen(w, d->kind == K_SET ? '[' : '{');
         for (i64 i = 0, j; (j = map_next(m, i, n)) >= 0; i = j + 1) {
             u64 k = map_key(m, j);

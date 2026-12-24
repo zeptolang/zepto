@@ -1,0 +1,4 @@
+S(x=3, y=7)
+runtime error: JSON: .x must be from 0 to 5
+    at json_only_as_value.zepto:5 in main
+    at json_only_as_value.zepto:7 in main

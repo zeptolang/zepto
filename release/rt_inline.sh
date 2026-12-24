@@ -31,4 +31,10 @@ module arm64 aarch64-linux-gnu -ffixed-x18 -mno-outline-atomics & one=$!
 module amd64 x86_64-linux-gnu & two=$!
 wait $one; wait $two
 python3 release/rt_inline.py "$t/arm64" "$t/amd64" "$t/out.ll" $WHY
+names() { sed -n 's/^;;@\([^ ]*\).*/\1/p' "$1" | sort; }
+if [ -f "$out" ]; then # a function that is no longer there makes programs slower, and no test sees that
+    names "$out" > "$t/was"; names "$t/out.ll" > "$t/now"
+    lost=$(comm -23 "$t/was" "$t/now" | tr '\n' ' ')
+    [ -z "$lost" ] || echo "NO LONGER IN $out: $lost"
+fi
 cp "$t/out.ll" "$out"

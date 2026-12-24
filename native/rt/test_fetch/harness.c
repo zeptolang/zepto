@@ -71,6 +71,8 @@ static Arena *cur, *freed;
 static u64 allocated;
 bool rt_arena_on;
 bool rt_seen; // core.c
+i64 (*rt_tables_wait)(void); // web.c: here are no tables
+void (*rt_tables_go_on)(i64 held);
 
 static Arena *arena_take(void) {
     Arena *a = freed;
@@ -96,7 +98,9 @@ static void arena_give(Arena *a) {
 }
 
 void rt_free_block(void *p, u64 size) { memset(p, 0xDB, size); } // nobody may still read it
+#include "../test_map/no_gc.h"
 bool rt_plenty(u64 bytes) { (void)bytes; return true; } // for the sort of list.c
+u64 rt_gives(u64 size) { return size; }
 void *rt_alloc(u64 size, int kind) {
     (void)kind;
     allocated += size;
@@ -190,7 +194,7 @@ static int by_text(const void *a, const void *b) { return (int)strCmp(*(Str **)a
 static void answer_out(Response *r) {
     printf("OK %lld ", (long long)r->status);
     hex_out(r->type), putchar(' '), hex_out(r->body);
-    i64 n = *(i64 *)r->headers, k = 0;
+    i64 n = map_len(r->headers), k = 0;
     Str **keys = malloc((size_t)(n + 1) * sizeof *keys);
     for (i64 i = map_next(r->headers, 0, n); i >= 0; i = map_next(r->headers, i + 1, n)) keys[k++] = (Str *)map_key(r->headers, i);
     qsort(keys, (size_t)n, sizeof *keys, by_text);

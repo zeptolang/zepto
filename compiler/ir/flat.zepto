@@ -1,0 +1,1524 @@
+# Lists whose elements lie side by side: a step on the module, after settle (owned.zepto) and before fast_loops (loops.zepto).
+#
+# A list of pairs, structs or lists is a block of addresses, and each element a block of its own. flatten finds the element types T for which
+# nobody in the whole program can notice if the elements lie in the block of the list itself, and changes the instructions for these.
+# The size of an element stands in the head of each list, so the functions of the runtime that go along a description (print, ==,
+# to_json, sort, `in`) need not be told: for them an element is the address of its words, as before.
+#
+# The generator notes only which registers hold a [T] (flat_mark). Here the registers joined by `mov` are a class (OwnFn of owned.zepto),
+# and a class can be one of three things for T. flat_visit goes through all places where each class is used; what it does not know is a "no":
+#   LIST   a [T]. Every way to make one must be known, and every function of the runtime that gets one (flat_rules_text).
+#   DATA   the address of its elements. Only for loading one element, and for storing one.
+#   ELEM   the address of an element. It may be read, written through, compared, given to a function of the program and returned; it may not
+#          be kept anywhere. After an instruction that may move or overwrite elements of a [T] nobody may read it (flat_held): `append`, `sort`,
+#          `xs[i] = v`, a function that does so somewhere below, a function value.
+#          Nor may it be needed longer than the list, if that can add up (flat_kept).
+# What `pop` and `heappop` take out is a value of its own again: its words lie in registers if nothing but reading them happens to it, or in
+# a block that is made there (flat_apart).
+# What is put into a list is copied. A pair never changes, so nobody can tell. A struct or a list must be OWNED: new, and not read afterwards.
+#
+# ZEPTO_FLAT=0 switches the step off; =all does not ask whether it pays; =say prints the decision for every type; =check moves all elements
+# to a new place after every instruction that may do so, and fills the old one with garbage. "say N", "all N" and "check N" leave out the
+# first N types. (Tests: tests/native/flat*.zepto, native/release_test/flatcases.py, flatplant.py, flatrand.py.)
+
+let flat_most = 4  # words of an element
+
+# What a function of the runtime does with a [T]. First the result: N a new list that has the form of the first argument, G something that was
+# there before, E the address of an element, P an element that is taken out, = its first argument, - nothing of that kind. Then the arguments:
+# l a list that is read, m a list whose elements move or change, c a value that is put into it, x a value that is only read, k one that is
+# kept (a map keeps the address of a pair that is a new key), . a number, a map or a description. * before the name: it copies elements to a second place, so only for pairs.
+let flat_rules_text = """
+list_more -l.. | list_cut -l. | list_push -mc | list_pop Pm | list_popFront Pm | list_popAt Pm. | list_insert -m.c | list_clear -m | list_reverse -m
+listRemove -mx. | listHas -lx. | listFind -lx. | listIndex -lx. | listCount -lx. | list_put -xx | list_new_at -x...
+sortList -m.. | sortByKeys -ml.. | bestByKeys -l.. | best El.. | bestOr El..k | heappush -mc. | heappop Pm. | heapify -m.
+*list_copy Nl | *listConcat Nll | *listRepeat Nl. | *listSlice Nl...... | *reversed Nl | *sorted Nl.. | *list_extend -ml
+rt_show -.x | rt_eq -.xx | rt_cmp -.xx | json_write -.x. | copyWords -x.. | rt_none_check =x
+map_at G.x | map_getOr G.xk | map_setdefault G.kk | map_pop G.x | map_popOr G.xk | map_val G.. | map_set -.kk | map_has -.x | map_find -.x
+set_add -.k | set_discard -.x | set_remove -.x
+"""
+
+# More functions that run no code of the program, wait for nothing and change no list that they do not get.
+let flat_quiet_text = """
+rt_box showFloat showBool rt_show_optstr rt_unreachable fail failStatus badIndex overflow rt_none rt_bad_index rangeCount listAtCheck splitCheck strBack
+idiv imod ipow ishl ishr fdiv ffloorDiv fmod fpow fsqrt iabs iGCD iLCM iQuo iRem iDivMod bigDivMod wrap64 isqrt floatToInt roundInt roundTo mathResult
+rt_out_str rt_out_parts rt_out_line rt_out rt_try_leave print_ eprint_ now_ms_ grow_new grow_clear grow_set grow_add grow_parts grow_word grow_char grow_int grow_text grow_len
+"""
+
+let FLAT_LIST = 0
+let FLAT_DATA = 1
+let FLAT_ELEM = 2
+
+struct FlatType {
+    name: str
+    words: int
+    kind: int  # of the block of the elements: 1 if it holds no addresses
+    pair: bool
+    list: bool
+    ints: bool  # a pair of two ints
+    addrs: [bool]  # which words are addresses
+    why: str = ""  # why its elements stay blocks of their own
+    where_: str = ""
+}
+
+# The types that the generator has met as elements, and their numbers.
+struct Flats {
+    on: bool = false
+    skip: int = 0  # for tests, of programs with many types: how many are left out first
+    ids: {str: int} = {}
+    types: [FlatType] = []
+}
+
+# Instruction n of a function, which changes: what is "new", "for", "at" (a list is made), "load", "store", "put" (append), or "call".
+struct FlatSite { tid: int, what: str, n: int, moves: bool = false }
+
+struct FlatFn {
+    sites: [FlatSite] = []
+    elems: [int] = []  # the classes
+    moves: int = 0  # the types whose elements it may move, one bit each
+    pops: {int: int} = {}  # the instructions that take an element out and give it to somebody: the type
+    apart: {int} = set()  # flat_apart
+}
+
+struct FlatWork {
+    g: NG
+    o: Owning
+    fl: Flats
+    check: bool
+    rules: {str: str} = {}
+    pairs_only: {str} = set()
+    roles: {int: int} = {}  # by function, class and role: the type
+    todo: [int] = []
+    fns: {int: FlatFn} = {}
+    stores: [(int, int, int, str)] = []  # an ELEM stored through a register: that must be DATA of its type
+    sources: [(int, int, int, int)] = []  # a value that is put into a list: function, register, type, instruction
+    copies: [(int, int, int)] = []  # calls that copy elements from list to list: type, function, instruction
+    live: int = 0  # the types that may still lie side by side, one bit each
+    fills: {int: bool} = {}  # flat_fills, by function and class of the data
+    group: [int] = []  # flat_groups
+    alone: [bool] = []  # by function: does nobody else belong to its group?
+    stored: {int: int} = {}  # how often the program stores into each global variable; flat_globals
+    same: {int: bool} = {}  # flat_same, by function and class
+    inside: {int: int} = {}  # flat_inside
+    puts: {(int, int): int} = {}  # flat_stores, by function and class, and the place in the struct
+    made: {int: bool} = {}  # flat_fills, by function and register of the list
+    asked: {int} = set()  # and the classes that it has gone through
+    gives: {int} = set()  # functions that give an element back
+    work: int = 0  # places and blocks that flat_later looked at
+}
+
+# --- while the instructions are made ---
+
+fn flat_key(t: Type) -> str { return if t.k == KStruct { t.sdecl!.name } else { t.str() } }
+
+# flat_type is the number of the element type t, -1 if such elements never lie side by side.
+fn flat_type(g: NG, t: Type) -> int {
+    let key = flat_key(t)
+    let fl = g.flats
+    let n = fl.ids.get(key)
+    if n != none { return n }
+    let words = if t.k == KList { header_words } elif t.k == KTuple { len(t.args) } else { len(t.sdecl!.fields) }
+    if fl.skip > 0 {
+        fl.skip -= 1
+        fl.ids[key] = -1
+        return -1
+    }
+    let own = t.k != KStruct or t.sdecl!.pos.line > 0 and not t.sdecl!.table
+    if not own or words < 2 or words > flat_most or len(fl.types) == 60 {
+        fl.ids[key] = -1
+        return -1
+    }
+    let addrs = if t.k == KList { [i * 8 == OWN_DATA for i in range(words)] } elif t.k == KTuple { [not scalar(a) for a in t.args] } else { [not scalar(f.t!) for f in t.sdecl!.fields] }
+    let ints = t.k == KTuple and words == 2 and all([prune(a).k == KInt for a in t.args])
+    fl.ids[key] = len(fl.types)
+    fl.types.append(FlatType(key, words, kind_of(true not in addrs), t.k == KTuple, t.k == KList, ints, addrs))
+    return len(fl.types) - 1
+}
+
+# flat_mark notes that register r holds a value of type t, if that is a list whose elements could lie side by side.
+fn flat_mark(g: NG, r: int, t: Type) {
+    let p = prune(t)
+    if p.k == KOpt { p = prune(p.args[0]) }
+    if p.k != KList { return }
+    let et = prune(p.args[0])
+    if et.k != KStruct and et.k != KTuple and et.k != KList { return }
+    let n = flat_type(g, et)
+    if n >= 0 { g.known.lists.append(r << 8 | n) }
+}
+
+# flat_not: the runtime makes values of type t itself, with all that is in them.
+fn flat_not(g: NG, t: Type) {
+    if g.flats.on { flat_not_in(g, t, set()) }
+}
+
+fn flat_not_in(g: NG, t0: Type, seen: {str}) {
+    let t = prune(t0)
+    if t.k == KList {
+        let et = prune(t.args[0])
+        if et.k == KStruct or et.k == KTuple or et.k == KList {
+            let n = flat_type(g, et)
+            if n >= 0 { flat_no(g.flats, n, "the runtime makes values of this type", "") }
+        }
+    }
+    for a in t.args { flat_not_in(g, a, seen) }
+    if t.k == KStruct and t.sdecl!.name not in seen {
+        seen.add(t.sdecl!.name)
+        for f in t.sdecl!.fields { flat_not_in(g, f.t!, seen) }
+    } elif t.k == KEnum and "enum " + t.edecl!.name not in seen {
+        seen.add("enum " + t.edecl!.name)
+        for v in t.edecl!.variants {
+            for f in v.fields { flat_not_in(g, f.t!, seen) }
+        }
+    }
+}
+
+fn flat_no(fl: Flats, tid: int, why: str, where_: str) {
+    let t = fl.types[tid]
+    if t.why != "" { return }
+    t.why = why
+    t.where_ = where_
+}
+
+# --- the proof ---
+
+fn flat_fn(z: FlatWork, k: int) -> FlatFn {
+    let f = z.fns.get(k)
+    if f != none { return f }
+    let n = FlatFn()
+    z.fns[k] = n
+    return n
+}
+
+fn flat_refuse(z: FlatWork, tid: int, why: str, k: int, n: int) {
+    if z.live >> tid & 1 == 0 { return }
+    z.live = z.live & ~(1 << tid)
+    let i = own_fn(z.o, k).ins[n]
+    flat_no(z.fl, tid, why, f"{z.o.m.funcs[k].name}, line {i.line}")
+}
+
+# flat_give says what class of function k register r is in.
+fn flat_give(z: FlatWork, k: int, r: int, role: int, tid: int, n: int) {
+    let c = own_root(own_fn(z.o, k), r)
+    let key = (k << 32 | c) << 2 | role
+    let old = z.roles.get(key)
+    if old != none and old != tid {
+        flat_refuse(z, tid, "a register for two kinds of lists", k, n)
+        flat_refuse(z, old, "a register for two kinds of lists", k, n)
+        return
+    }
+    if old != none { return }
+    if role == FLAT_ELEM { flat_fn(z, k).elems.append(c) }
+    z.roles[key] = tid
+    z.todo.append(key)
+}
+
+fn flat_role(z: FlatWork, k: int, r: int, role: int) -> int {
+    return z.roles.get((k << 32 | own_root(own_fn(z.o, k), r)) << 2 | role) ?? -1
+}
+
+# flat_const is the instruction that writes the constant in register r, which has no other use than instruction n.
+fn flat_const(s: OwnFn, r: int, n: int) -> Ins? {
+    let c = own_root(s, r)
+    let made: Ins? = none
+    let p = s.head[c]
+    while p >= 0 {
+        let i = s.ins[s.at[p]]
+        if s.slot[p] == OWN_DEF {
+            if i.op != "const" or made != none { return none }
+            made = i
+        } elif s.at[p] != n {
+            return none
+        }
+        p = s.next[p]
+    }
+    return made
+}
+
+fn flat_made(z: FlatWork, k: int, n: int, tid: int, what: str) {
+    let s = own_fn(z.o, k)
+    let args = s.ins[n].args
+    if what == "for" and own_root(s, args[3]) == own_root(s, args[0]) { args = args[:3] }  # room for all at once
+    for r in args[(if what == "at" { 2 } else { 1 }):] {
+        if flat_const(s, r, n) == none {
+            flat_refuse(z, tid, "internal: a list of an unknown size of elements", k, n)
+            return
+        }
+    }
+    flat_fn(z, k).sites.append(FlatSite(tid, what, n))
+}
+
+fn flat_visit(z: FlatWork, key: int) {
+    let role = key & 3
+    let k = key >> 34
+    let c = key >> 2 & 0xffffffff
+    let tid = z.roles[key]
+    if z.live >> tid & 1 == 0 { return }
+    let s = own_fn(z.o, k)
+    let p = s.head[c]
+    while p >= 0 {
+        let n = s.at[p]
+        let i = s.ins[n]
+        let slot = s.slot[p]
+        p = s.next[p]
+        if i.op == "mov" or (i.op == "br" or i.op == "set") and slot != OWN_DEF { continue }
+        let why = if role == FLAT_LIST {
+            flat_list(z, k, tid, i, n, slot)
+        } elif role == FLAT_DATA {
+            flat_data(z, k, tid, i, n, slot)
+        } else {
+            flat_elem(z, k, c, tid, i, n, slot)
+        }
+        if why != "" {
+            flat_refuse(z, tid, why, k, n)
+            return
+        }
+    }
+}
+
+# flat_code is the function that the function value in register r is, if it was written right here, as in ps.sort(key=p => p.x); else -1.
+fn flat_code(z: FlatWork, s: OwnFn, r: int) -> int {
+    let code = -1
+    let made = false
+    let p = s.head[own_root(s, r)]
+    while p >= 0 {
+        let i = s.ins[s.at[p]]
+        if s.slot[p] == OWN_DEF {
+            if i.op == "mov" { p = s.next[p]; continue }
+            if made or i.op != "call" or i.sym != "rt_alloc" { return -1 }
+            made = true
+        } elif s.slot[p] == OWN_A and i.op == "store" and i.imm == 0 and i.b == -1 {
+            if code != -1 { return -1 }
+            let q = s.head[own_root(s, i.c)]
+            while q >= 0 {
+                if s.slot[q] == OWN_DEF {
+                    let a = s.ins[s.at[q]]
+                    if code != -1 or a.op != "addr" { return -1 }
+                    code = z.o.known.get(a.sym) ?? -1
+                }
+                q = s.next[q]
+            }
+        }
+        p = s.next[p]
+    }
+    return if made { code } else { -1 }
+}
+
+# flat_list: a [T] stands at `slot` of instruction i. The result says what is wrong with that.
+fn flat_list(z: FlatWork, k: int, tid: int, i: Ins, n: int, slot: int) -> str {
+    let f = flat_fn(z, k)
+    if slot == OWN_DEF {
+        if i.op in ["const", "load", "loadg", "callr", "add"] or i.op == "call" and i.sym in z.o.known { return "" }
+        if i.op != "call" { return f"a list out of `{i.op}`" }
+        if i.sym == "list_new" or i.sym == "list_for" {
+            flat_made(z, k, n, tid, if i.sym == "list_new" { "new" } else { "for" })
+            return ""
+        }
+        return if (z.rules.get(i.sym) ?? "-")[0] == "-" { f"{i.sym} makes such a list" } else { "" }
+    }
+    if slot == OWN_A {
+        if i.op == "load" and i.b == -1 and i.size == 8 {
+            if i.imm == 0 { return "" }
+            if i.imm == OWN_DATA {
+                flat_give(z, k, i.dst, FLAT_DATA, tid, n)
+                return ""
+            }
+        }
+        if i.op == "ret" {
+            for x in z.o.calls.get(k) ?? [] {
+                let to = own_fn(z.o, x.0).ins[x.1].dst
+                if to != -1 { flat_give(z, x.0, to, FLAT_LIST, tid, x.1) }
+            }
+            return ""
+        }
+        return if i.op == "storeg" { "" } else { f"`{i.op}` of a list" }
+    }
+    if slot == OWN_C { return if i.op == "store" { "" } else { f"`{i.op}` of a list" } }
+    if slot == OWN_B { return f"`{i.op}` of a list" }
+    if i.op == "callr" { return "" }
+    let j = slot - OWN_ARG
+    let to = z.o.known.get(i.sym)
+    if to != none {
+        flat_give(z, to, z.o.m.funcs[to].params[j], FLAT_LIST, tid, 0)
+        return ""
+    }
+    if i.sym == "list_new_at" and j == 0 {
+        flat_made(z, k, n, tid, "at")
+        return ""
+    }
+    let rule = z.rules.get(i.sym) ?? ""
+    let sign = if j + 1 < len(rule) { rule[j + 1] } else { "." }
+    if sign == "." { return f"{i.sym} gets such a list" }
+    if sign == "m" or sign == "l" {
+        if i.sym in z.pairs_only and not z.fl.types[tid].pair { return f"{i.sym} copies elements" }
+        if i.sym in z.pairs_only { z.copies.append((tid, k, n)) }
+        if sign == "m" { f.sites.append(FlatSite(tid, if i.sym == "list_push" { "put" } else { "call" }, n, true)) }
+        if sign == "m" and "c" in rule { z.sources.append((k, i.args[rule.find("c") - 1], tid, n)) }
+        if rule[0] == "E" {  # min and max; escape.zepto must know that the result lies in the list
+            f.sites.append(FlatSite(tid, "call", n))
+            flat_give(z, k, i.dst, FLAT_ELEM, tid, n)
+        }
+        if rule[0] == "P" and i.dst != -1 { f.pops[n] = tid }
+    }
+    return ""
+}
+
+# flat_data: the address of the elements of a [T] stands at `slot` of instruction i.
+fn flat_data(z: FlatWork, k: int, tid: int, i: Ins, n: int, slot: int) -> str {
+    if slot == OWN_DEF {
+        return if i.op == "load" and i.b == -1 and i.imm == OWN_DATA and flat_role(z, k, i.a, FLAT_LIST) == tid { "" } else { "a register for data and something else" }
+    }
+    if slot != OWN_A or i.op != "load" and i.op != "store" or i.size != 8 or i.imm % 8 != 0 or i.b != -1 and i.imm != 0 { return f"`{i.op}` of the elements" }
+    let f = flat_fn(z, k)
+    if i.op == "load" {
+        f.sites.append(FlatSite(tid, "load", n))
+        flat_give(z, k, i.dst, FLAT_ELEM, tid, n)
+        return ""
+    }
+    let data = k << 32 | own_root(own_fn(z.o, k), i.a)
+    if data not in z.fills { z.fills[data] = flat_fills(z, k, i.a) }
+    f.sites.append(FlatSite(tid, "store", n, not z.fills[data]))
+    z.sources.append((k, i.c, tid, n))
+    return ""
+}
+
+# flat_fills: r is the address of the elements of a list that is being made: nobody else has it yet. The generator gives a list that is
+# written out, or a comprehension, a register of its own, which only it uses to fill the list.
+fn flat_fills(z: FlatWork, k: int, r: int) -> bool {
+    let s = own_fn(z.o, k)
+    let l = flat_from(s, r)
+    if l == -1 { return false }
+    let x = k << 32 | own_root(s, l)
+    if x not in z.asked {  # for all registers of the class at once
+        z.asked.add(x)
+        let p = s.head[own_root(s, l)]
+        while p >= 0 {
+            let i = s.ins[s.at[p]]
+            if s.slot[p] == OWN_DEF {
+                let at = k << 32 | i.dst
+                if i.op == "call" and (i.sym == "list_new" or i.sym == "list_for") { z.made[at] = z.made.get(at) ?? true } elif i.op != "add" { z.made[at] = false }
+            } elif i.op == "call" and i.sym == "list_new_at" and s.slot[p] == OWN_ARG {
+                z.made[k << 32 | i.args[0]] = z.made.get(k << 32 | i.args[0]) ?? true
+            }
+            p = s.next[p]
+        }
+    }
+    return z.made.get(k << 32 | l) ?? false
+}
+
+# flat_from is the register of the list whose data register r holds, -1 if there may be several.
+fn flat_from(s: OwnFn, r: int) -> int {
+    let l = -1
+    let p = s.head[own_root(s, r)]
+    while p >= 0 {
+        if s.slot[p] == OWN_DEF {
+            if l != -1 or s.ins[s.at[p]].op != "load" { return -1 }
+            l = s.ins[s.at[p]].a
+        }
+        p = s.next[p]
+    }
+    return l
+}
+
+# flat_elem: the address of an element of a [T] stands at `slot` of instruction i.
+fn flat_elem(z: FlatWork, k: int, c: int, tid: int, i: Ins, n: int, slot: int) -> str {
+    if slot == OWN_DEF { return "" }
+    if slot == OWN_A {
+        if i.op == "load" or i.op == "store" { return if i.b == -1 { "" } else { "an index into an element" } }
+        if i.op == "ret" {
+            if z.o.m.funcs[k].name in z.o.valued { return "a function value gives an element back" }
+            z.gives.add(k)
+            for x in z.o.calls.get(k) ?? [] {
+                let to = own_fn(z.o, x.0).ins[x.1].dst
+                if to != -1 { flat_give(z, x.0, to, FLAT_ELEM, tid, x.1) }
+            }
+            return ""
+        }
+        return if i.op == "storeg" { "a global variable keeps an element" } else { f"`{i.op}` of an element" }
+    }
+    if slot == OWN_C and i.op == "store" {
+        z.stores.append((k, n, tid, "an element is kept in a field, a list, a map or a function value"))
+        return ""
+    }
+    if slot < OWN_ARG { return f"`{i.op}` of an element" }
+    let j = slot - OWN_ARG
+    let to = if i.op == "callr" { flat_code(z, own_fn(z.o, k), i.args[0]) } else { z.o.known.get(i.sym) ?? -1 }
+    if to >= 0 {
+        flat_give(z, to, z.o.m.funcs[to].params[j], FLAT_ELEM, tid, 0)
+        return ""
+    }
+    if i.op == "callr" { return "a function value gets an element" }
+    if i.sym == "list_put" { return if j == 0 { "" } else { "the head of an element is copied" } }
+    let rule = z.rules.get(i.sym) ?? ""
+    let sign = if j + 1 < len(rule) { rule[j + 1] } else { "" }
+    if sign == "x" or sign == "l" or sign == "m" {
+        if rule[0] == "=" { flat_give(z, k, i.dst, FLAT_ELEM, tid, n) }
+        return ""
+    }
+    if sign == "c" and flat_role(z, k, i.args[0], FLAT_LIST) == tid { return "" }
+    if rule == "" and z.fl.types[tid].list {  # an element that is a list, and what is done with lists
+        let r = z.o.rules.get(i.sym) ?? ""
+        if j + 1 < len(r) and r[j + 1] == "." { return "" }
+    }
+    return f"{i.sym} keeps an element"
+}
+
+# flat_moves finds the types whose elements each function may move, with all that it calls.
+fn flat_moves(z: FlatWork) -> int {
+    let o = z.o
+    let todo: [int] = []
+    for k, f in z.fns.items() {
+        for x in f.sites {
+            if x.moves { f.moves |= 1 << x.tid }
+        }
+        if f.moves != 0 { todo.append(k) }
+    }
+    let any_ = 0  # what a function value may move
+    while len(todo) > 0 {
+        let k = todo.pop()
+        let bits = z.fns[k].moves
+        let callers = [x.0 for x in o.calls.get(k) ?? []]
+        if o.m.funcs[k].name in o.valued and any_ | bits != any_ {
+            any_ |= bits
+            callers.extend(list(o.wild))
+        }
+        for q in callers {
+            let f = flat_fn(z, q)
+            let new = f.moves | bits | (if q in o.wild { any_ } else { 0 })
+            if new != f.moves {
+                f.moves = new
+                todo.append(q)
+            }
+        }
+    }
+    return any_
+}
+
+# The places of a class stand in the order of the instructions, the last one first (own_place). flat_reg is the register at place p.
+fn flat_reg(s: OwnFn, p: int) -> int {
+    let i = s.ins[s.at[p]]
+    return match s.slot[p] {
+        0 => i.dst
+        1 => i.a
+        2 => i.b
+        3 => i.c
+        _ => i.args[s.slot[p] - OWN_ARG]
+    }
+}
+
+# flat_span: the first and the last place of class c, if all lie in one block, and each register is written there before it is read.
+# Most elements are like that. Else none.
+fn flat_span(s: OwnFn, c: int) -> (int, int)? {
+    let p = s.head[c]
+    let last = s.at[p]
+    let start = if last < s.ends[0] { 0 } else { s.ends[own_block(s, last) - 1] }
+    let first = last
+    let regs: [int] = []
+    let read: [int] = []  # of each of these: the instruction, if its first place so far reads it, else -1
+    while p >= 0 {
+        first = s.at[p]
+        if first < start { return none }
+        let r = flat_reg(s, p)
+        let j = 0
+        while j < len(regs) and regs[j] != r { j += 1 }
+        if j == len(regs) {
+            regs.append(r)
+            read.append(-1)
+        }
+        if s.slot[p] != OWN_DEF { read[j] = first } elif read[j] != first { read[j] = -1 }
+        p = s.next[p]
+    }
+    for n in read { if n != -1 { return none } }
+    return (first, last)
+}
+
+# After which of the instructions that were asked about is a class read, and which of them read it? asks[lo + j]: after[j], here[j]; no other one.
+struct FlatLate {
+    lo: int
+    after: [bool]
+    here: [bool]
+
+    # Is the class needed at asks[q], or after it?
+    fn needs(self, q: int) -> bool {
+        let j = q - self.lo
+        return j >= 0 and j < len(self.after) and (self.after[j] or self.here[j])
+    }
+
+    # Is it needed after it?
+    fn behind(self, q: int) -> bool { return q >= self.lo and q - self.lo < len(self.after) and self.after[q - self.lo] }
+}
+
+# flat_later: after which of the instructions `asks`, in order, is a register of class c read, but for one that the instruction writes?
+# none if nobody knows: too many registers, or too much work.
+fn flat_later(z: FlatWork, s: OwnFn, c: int, asks: [int]) -> FlatLate? {
+    let regs: [int] = []
+    let at: [int] = []  # the places, one for each instruction, the last one first
+    let reads: [int] = []  # one bit for each register
+    let writes: [int] = []
+    let p = s.head[c]
+    let e = len(s.enters) - 1  # a `catch` can come after any of these a second time
+    while p >= 0 or e >= 0 {
+        let n = if p >= 0 { s.at[p] } else { -1 }
+        if e >= 0 and s.enters[e] > n {
+            n = s.enters[e]
+            e -= 1
+        }
+        if len(at) == 0 or at[-1] != n {
+            at.append(n)
+            reads.append(0)
+            writes.append(0)
+        }
+        if p < 0 or s.at[p] != n { continue }
+        let r = flat_reg(s, p)
+        let j = 0
+        while j < len(regs) and regs[j] != r { j += 1 }
+        if j == len(regs) {
+            if j == 62 { return none }
+            regs.append(r)
+        }
+        if s.slot[p] == OWN_DEF { writes[-1] |= 1 << j } else { reads[-1] |= 1 << j }
+        p = s.next[p]
+    }
+    # Only the blocks from the first place to the last one count, with the loops around them: no way out of these comes back.
+    let head = own_block(s, at[-1])
+    let tail = own_block(s, at[0])
+    let first = s.from_[head]
+    let blocks = s.to[tail] + 1 - first
+    let begin = if not flat_loops(s, head) { at[-1] } elif first == 0 { 0 } else { s.ends[first - 1] }
+    let lo = flat_after(asks, begin - 1)
+    let hi = flat_after(asks, if flat_loops(s, tail) { s.ends[first + blocks - 1] - 1 } else { at[0] })
+    z.work += blocks + len(at) + hi - lo
+    if z.work > OWN_WORK { return none }
+    let live = [0] * blocks  # what is read after the start of a block, before it is written
+    let kill = [0] * blocks
+    let b = blocks - 1
+    for j, n in enumerate(at) {
+        while b > 0 and n < s.ends[first + b - 1] { b -= 1 }
+        live[b] = live[b] & ~writes[j] | reads[j]
+        kill[b] |= writes[j]
+    }
+    let gen = if blocks == 1 { live } else { live.copy() }
+    let again = true
+    while again {
+        again = false
+        for k in range(blocks - 1, -1, -1) {
+            let x = gen[k] | flat_out(s, live, first, k) & ~kill[k]
+            if x != live[k] {
+                live[k] = x
+                again = true
+            }
+        }
+    }
+    if live[0] != 0 { lo = 0 }  # before the first place: a parameter
+    let after = [live[0] != 0] * (hi - lo)
+    let here = [false] * (hi - lo)
+    let j = hi - 1
+    let q = 0
+    for k in range(blocks - 1, -1, -1) {
+        let from_ = if first + k == 0 { 0 } else { s.ends[first + k - 1] }
+        if (j < lo or asks[j] < from_) and (q == len(at) or at[q] < from_) { continue }
+        let x = flat_out(s, live, first, k)
+        while true {
+            let ask = if j >= lo { asks[j] } else { -1 }
+            let place = if q < len(at) { at[q] } else { -1 }
+            if max(ask, place) < from_ { break }
+            if ask >= place {
+                after[j - lo] = (if ask == place { x & ~writes[q] } else { x }) != 0
+                here[j - lo] = ask == place and reads[q] != 0
+                j -= 1
+            } else {
+                x = x & ~writes[q] | reads[q]
+                q += 1
+            }
+        }
+    }
+    return FlatLate(lo, after, here)
+}
+
+# flat_out is what is read after block first + k.
+fn flat_out(s: OwnFn, live: [int], first: int, k: int) -> int {
+    let i = s.ins[s.ends[first + k] - 1]
+    let out = 0
+    if i.t >= first and i.t - first < len(live) { out = live[i.t - first] }
+    if i.e >= first and i.e - first < len(live) { out |= live[i.e - first] }
+    return out
+}
+
+# flat_after is the place of the first number in l, which is in order, that is more than x.
+fn flat_after(l: [int], x: int) -> int {
+    let lo = 0
+    let hi = len(l)
+    while lo < hi {
+        let mid = (lo + hi) // 2
+        if l[mid] <= x { lo = mid + 1 } else { hi = mid }
+    }
+    return lo
+}
+
+# flat_between: does one of the numbers in l, which is in order, lie between a and b?
+fn flat_between(l: [int], a: int, b: int) -> bool {
+    let k = flat_after(l, a)
+    return k < len(l) and l[k] < b
+}
+
+# flat_held refuses the types of which function k reads an element after its list may have changed.
+fn flat_held(z: FlatWork, k: int, any_: int) {
+    let f = z.fns[k]
+    let s = own_fn(z.o, k)
+    let types = 0
+    for c in f.elems { types |= 1 << z.roles[(k << 32 | c) << 2 | FLAT_ELEM] }
+    types = types & z.live
+    if types == 0 { return }
+    let at: {int: int} = {}  # by instruction: what it moves
+    for x in f.sites {
+        if x.moves { at[x.n] = (at.get(x.n) ?? 0) | 1 << x.tid }
+    }
+    for n, i in enumerate(s.ins) {
+        if i.op == "callr" {
+            at[n] = any_
+        } elif i.op == "call" and n not in at {
+            let to = z.o.known.get(i.sym)
+            let bits = if to != none {
+                let q = z.fns.get(to)
+                if q != none { q.moves } else { 0 }
+            } elif i.sym in z.o.quiet {
+                0
+            } else {
+                any_
+            }
+            if bits != 0 { at[n] = bits }
+        }
+    }
+    let taken: {int: [int]} = {}  # by type: the instructions after which its elements are no longer what they were, and each `try`
+    for c in f.elems {
+        let tid = z.roles[(k << 32 | c) << 2 | FLAT_ELEM]
+        if types >> tid & 1 == 0 or s.head[c] < 0 { continue }  # < 0: a parameter that is never used
+        if tid not in taken { taken[tid] = sorted([n for n, bits in at.items() if bits >> tid & 1 == 1] + s.enters) }
+        let takes = taken[tid]
+        let span = flat_span(s, c)
+        if span != none and not flat_between(takes, span.0, span.1) { continue }
+        let late = flat_later(z, s, c, takes)
+        if late == none {
+            flat_refuse(z, tid, "a function too large to say when its elements are read", k, s.at[s.head[c]])
+        } elif true in late.after {
+            flat_refuse(z, tid, "an element is read after its list may have changed", k, takes[late.lo + late.after.index(true)])
+        }
+    }
+}
+
+# An element that lies in a block of its own can be all that is left of its list. Side by side it keeps the block of the whole list. That
+# is no matter as long as somebody else needs the list anyway. flat_kept refuses the types of which function k holds an element while
+# something else runs, if the list may be dead by then:
+# - if the call can come back to k (as other requests do while one waits), there may be many such lists at a time. Then the list itself must be
+#   needed after the call, by a register that never holds another one (to give it to the call is not enough: that may need it only at its
+#   beginning), or it must be the same list every time (flat_same). A field, a map or a row may get a new list meanwhile.
+# - any other call, `ret`, and what may take much memory: that is one list for each variable, so only if the list was made in k, and what it
+#   was made for, the list or a struct with it, is not needed any more, or its variable or its field gets another one in k.
+fn flat_kept(z: FlatWork, k: int) {
+    let s = own_fn(z.o, k)
+    let calls: [int] = []
+    let b = 0
+    let back = z.group[k] == z.group[-1]  # can a function value come back to k?
+    for n, i in enumerate(s.ins) {
+        while n == s.ends[b] { b += 1 }
+        if i.op == "ret" and i.a != -1 or i.op == "callr" { calls.append(n) }
+        if i.op == "call" and (i.sym in z.o.known or back and i.sym not in z.o.quiet or i.sym in flat_makes or i.sym in flat_takes and flat_loops(s, b)) { calls.append(n) }
+    }
+    if len(calls) == 0 { return }
+    let many = [flat_many(z, s.ins[n], k) for n in calls]
+    let needs: {int: FlatNeed} = {}
+    let ways: {int: (bool, [int], bool)} = {}
+    for c in z.fns[k].elems {
+        let tid = z.roles[(k << 32 | c) << 2 | FLAT_ELEM]
+        if z.live >> tid & 1 == 0 or s.head[c] < 0 { continue }
+        let span = flat_span(s, c)
+        if span != none and not flat_between(calls, span.0, span.1 + 1) { continue }
+        let lists = flat_lists(z, k, c, tid)
+        if lists != none and len(lists) == 0 { continue }  # no element at all
+        let late = flat_later(z, s, c, calls)
+        if late == none {
+            flat_refuse(z, tid, "a function too large to say when its elements are read", k, s.at[s.head[c]])
+            continue
+        }
+        let holders, again = flat_holders(z, k, c, tid, ways)
+        for x in lists ?? [] { flat_need(z, s, x, calls, needs) }
+        for x in holders { flat_need(z, s, x, calls, needs) }
+        for j, after in enumerate(late.after) {
+            let q = late.lo + j
+            let bad = false
+            if after and many[q] {
+                bad = lists == none
+                for x in lists ?? [] {
+                    let l = needs[x]
+                    if not (l.one and l.late != none and l.late.behind(q)) and not flat_same(z, k, x) { bad = true }
+                }
+            } elif again and after {
+                bad = true
+            } elif len(holders) > 0 and (after or late.here[j]) {
+                for x in holders {
+                    let l = needs[x]
+                    if not l.place or not l.at(q) { bad = true }
+                }
+            }
+            if bad {
+                flat_refuse(z, tid, "an element is needed longer than its list", k, calls[q])
+                break
+            }
+        }
+    }
+}
+
+# Where is a class with a list, or with a struct that holds one, needed?
+struct FlatNeed {
+    late: FlatLate?
+    place: bool  # it gets its list or struct at one place,
+    one: bool  # which is in no loop: it holds the same one all the time
+
+    fn at(self, q: int) -> bool { return self.late != none and self.late.needs(q) }  # at calls[q], or after it
+}
+
+fn flat_need(z: FlatWork, s: OwnFn, x: int, calls: [int], needs: {int: FlatNeed}) {
+    if x in needs { return }
+    let count = len([r for r in s.f.params if own_root(s, r) == x])
+    let loop = false
+    let p = s.head[x]
+    while p >= 0 {
+        if s.slot[p] == OWN_DEF and s.ins[s.at[p]].op != "mov" {
+            count += 1
+            loop = loop or flat_loops(s, own_block(s, s.at[p]))
+        }
+        p = s.next[p]
+    }
+    needs[x] = FlatNeed(flat_later(z, s, x, calls), count == 1, count == 1 and not loop)
+}
+
+# What can take much memory anywhere, and what does if it stands in a loop.
+let flat_makes = {"list_for", "listRepeat", "listConcat", "listSlice", "list_copy", "reversed", "sorted"}
+let flat_takes = {"rt_alloc", "list_new", "list_push", "list_insert", "list_extend", "map_empty", "map_empty_in", "map_set", "map_setdefault", "set_add", "strCat", "rt_cat", "strCatN", "strConcatN", "strSlice", "str_join", "grow_new"}
+
+fn flat_loops(s: OwnFn, b: int) -> bool {
+    let i = s.ins[s.ends[b] - 1]
+    return s.from_[b] != s.to[b] or i.t == b or i.e == b
+}
+
+# flat_lists: the classes of the lists that the elements in class c come from; none if somebody else found one of them.
+fn flat_lists(z: FlatWork, k: int, c: int, tid: int) -> [int]? {
+    let s = own_fn(z.o, k)
+    let given = {own_root(s, r) for r in s.f.params}
+    let out: [int] = []
+    let todo = [c]
+    let seen: {int} = set()
+    while len(todo) > 0 {
+        let x = todo.pop()
+        if x in seen { continue }
+        seen.add(x)
+        if x in given { return none }
+        let p = s.head[x]
+        while p >= 0 {
+            let i = s.ins[s.at[p]]
+            let slot = s.slot[p]
+            p = s.next[p]
+            if slot != OWN_DEF or i.op == "mov" { continue }
+            if i.op == "load" and flat_role(z, k, i.a, FLAT_DATA) == tid {
+                let q = s.head[own_root(s, i.a)]
+                while q >= 0 {
+                    if s.slot[q] == OWN_DEF and s.ins[s.at[q]].op == "load" { out.append(own_root(s, s.ins[s.at[q]].a)) }
+                    q = s.next[q]
+                }
+            } elif i.op == "call" and i.sym in z.o.known {
+                if z.o.known[i.sym] in z.gives { return none }
+            } elif i.op == "call" {
+                let rule = (z.rules.get(i.sym) ?? "-")[0]
+                if rule == "E" { out.append(own_root(s, i.args[0])) } elif rule == "=" { todo.append(own_root(s, i.args[0])) }
+            }
+        }
+    }
+    return out
+}
+
+# flat_many: can what instruction i calls come to call function k? A request that waits while others run is such a case, too: whatever waits is
+# not in o.quiet and counts as a call of any function value, and that is what routes are.
+fn flat_many(z: FlatWork, i: Ins, k: int) -> bool {
+    if i.op == "ret" { return false }
+    if i.op == "call" and i.sym in z.o.known { return z.group[z.o.known[i.sym]] == z.group[k] }
+    return (i.op == "callr" or i.sym not in z.o.quiet) and z.group[k] == z.group[-1]
+}
+
+# flat_groups: functions that can come to call each other have the same number in z.group. The last place stands for any function value:
+# whoever calls one, or a function of the runtime that may do so, comes to all functions that are used as values. (Tarjan's algorithm, on the
+# calls the other way round, with a stack of its own.)
+fn flat_groups(z: FlatWork) {
+    let o = z.o
+    let n = len(o.m.funcs) + 1
+    let next = [[x.0 for x in o.calls.get(k) ?? []] for k in range(n - 1)]
+    for k, f in enumerate(o.m.funcs) {
+        if f.name in o.valued { next[k].append(n - 1) }
+    }
+    next.append(list(o.wild))
+    z.group = [-1] * n
+    z.alone = [false] * n
+    let order = [-1] * n
+    let low = [0] * n
+    let done = [0] * n  # how many of `next`
+    let count = 0
+    let open: [int] = []
+    for start in range(n) {
+        if order[start] >= 0 { continue }
+        let path = [start]
+        while len(path) > 0 {
+            let k = path[-1]
+            if order[k] < 0 {
+                order[k] = count
+                low[k] = count
+                count += 1
+                open.append(k)
+            }
+            if done[k] < len(next[k]) {
+                let to = next[k][done[k]]
+                done[k] += 1
+                if order[to] < 0 { path.append(to) } elif z.group[to] < 0 { low[k] = min(low[k], order[to]) }
+                continue
+            }
+            path.pop()
+            if len(path) > 0 { low[path[-1]] = min(low[path[-1]], low[k]) }
+            if low[k] != order[k] { continue }
+            z.alone[k] = open[-1] == k
+            while true {
+                let x = open.pop()
+                z.group[x] = k
+                if x == k { break }
+            }
+        }
+    }
+}
+
+# flat_same: is the list in class x of function k the same one, however often k is called while it runs? Yes, if it is
+# in a global variable that gets it once, or if k gets it, or a struct in which it lies, as a parameter, hands that on whenever it calls
+# itself, and nobody else comes back to k.
+fn flat_same(z: FlatWork, k: int, x: int) -> bool {
+    let known = z.same.get(k << 32 | x)
+    if known != none { return known }
+    let s = own_fn(z.o, k)
+    let from_ = [j for j, r in enumerate(s.f.params) if own_root(s, r) == x]
+    let defs: [Ins] = []
+    let p = s.head[x]
+    while p >= 0 {
+        if s.slot[p] == OWN_DEF and s.ins[s.at[p]].op != "mov" { defs.append(s.ins[s.at[p]]) }
+        p = s.next[p]
+    }
+    let out = false
+    if len(from_) == 1 and len(defs) == 0 {
+        out = z.alone[k] and all([own_root(s, i.args[from_[0]]) == x for i in s.ins if i.op == "call" and i.sym == s.f.name])
+    } elif len(from_) == 0 and len(defs) == 1 {
+        let i = defs[0]
+        if i.op == "add" and i.b == -1 { out = flat_same(z, k, own_root(s, i.a)) } elif i.op == "loadg" and i.sym == "bss" {
+            flat_globals(z)
+            out = z.stored.get(i.imm) == 1
+        }
+    }
+    z.same[k << 32 | x] = out
+    return out
+}
+
+# flat_globals counts the stores into global variables; two for one outside of what runs once at the start.
+fn flat_globals(z: FlatWork) {
+    if len(z.stored) > 0 { return }
+    z.stored[-1] = 0
+    for f in z.o.m.funcs {
+        let once = f.name == z.o.m.init_fn
+        for b in f.blocks {
+            for i in b.ins {
+                if i.op == "storeg" { z.stored[i.imm] = (z.stored.get(i.imm) ?? 0) + (if once and i.sym == "bss" { 1 } else { 2 }) }
+            }
+        }
+    }
+}
+
+# flat_holders: what was made in function k and holds the list that the elements in class c lie in: the list, or a struct with it, by way of
+# xs[i] or a.b.xs[i]. Not among them is what was given to the function, global variables, and what a call gives that gets no such list.
+# And does the field of a struct on this way get another list in k? `ways` keeps flat_way for all but c.
+fn flat_holders(z: FlatWork, k: int, c: int, tid: int, ways: {int: (bool, [int], bool)}) -> ([int], bool) {
+    let out: [int] = []
+    let again = false
+    let todo = [c]
+    let seen: {int} = set()
+    while len(todo) > 0 {
+        let x = todo.pop()
+        if x in seen { continue }
+        seen.add(x)
+        if x != c and x not in ways { ways[x] = flat_way(z, k, x, tid, false) }
+        let made, next, other = if x == c { flat_way(z, k, c, tid, true) } else { ways[x] }
+        if made { out.append(x) }
+        again = again or other
+        todo.extend(next)
+    }
+    return (out, again)
+}
+
+# flat_way: is something that class x holds made in this function, and where does the rest of it come from, one step back?
+fn flat_way(z: FlatWork, k: int, x: int, tid: int, element: bool) -> (bool, [int], bool) {
+    let s = own_fn(z.o, k)
+    let made = false
+    let again = false
+    let from_: [int] = []
+    let p = s.head[x]
+    while p >= 0 {
+        let i = s.ins[s.at[p]]
+        let slot = s.slot[p]
+        p = s.next[p]
+        if slot != OWN_DEF or i.op == "mov" { continue }
+        if (i.op == "load" or i.op == "add") and i.a != -1 {
+            from_.append(own_root(s, i.a))
+            if i.op == "load" and i.b == -1 and not again { again = flat_stores(z, k, own_root(s, i.a), i.imm) > 1 }
+        } elif i.op == "call" and (z.rules.get(i.sym) ?? "-")[0] in "=EG" {
+            from_.append(own_root(s, i.args[0]))
+        } elif i.op == "callr" or i.op == "call" and not element {
+            made = true
+        } elif i.op == "call" {
+            if len(z.inside) == 0 { flat_inside(z) }
+            for r in i.args {
+                if (z.inside.get(k << 32 | own_root(s, r)) ?? 0) >> tid & 1 == 1 { from_.append(own_root(s, r)) }
+            }
+        }
+    }
+    return (made, from_, again)
+}
+
+# flat_inside: what leads to a list, by way of fields, elements and values of maps, also in the functions that get it: by function and class one bit for each type.
+fn flat_inside(z: FlatWork) {
+    let todo: [(int, int)] = []
+    for x, tid in z.roles.items() {
+        if x & 3 == FLAT_LIST { todo.append((x >> 2, 1 << tid)) }
+    }
+    while len(todo) > 0 {
+        let x, bits = todo.pop()
+        let new = (z.inside.get(x) ?? 0) | bits
+        if new == z.inside.get(x) { continue }
+        z.inside[x] = new
+        let k = x >> 32
+        let s = own_fn(z.o, k)
+        let p = s.head[x & 0xffffffff]
+        while p >= 0 {
+            let i = s.ins[s.at[p]]
+            if s.slot[p] == OWN_DEF {
+                let from_ = if (i.op == "load" or i.op == "add") and i.a != -1 { [i.a] } elif i.op == "call" and i.sym not in z.o.known { i.args } else { [] }
+                for r in from_ { todo.append((k << 32 | own_root(s, r), new)) }  # out of a map, too
+            }
+            p = s.next[p]
+        }
+        for j, r in enumerate(s.f.params) {
+            if own_root(s, r) != x & 0xffffffff { continue }
+            for c in z.o.calls.get(k) ?? [] {
+                let q = own_fn(z.o, c.0)
+                todo.append((c.0 << 32 | own_root(q, q.ins[c.1].args[j]), new))
+            }
+        }
+    }
+}
+
+# flat_stores: how many instructions of function k store into the word at imm of the structs in class x?
+fn flat_stores(z: FlatWork, k: int, x: int, imm: int) -> int {
+    let s = own_fn(z.o, k)
+    let known = z.puts.get((k << 32 | x, imm))
+    if known != none { return known }
+    let out = 0
+    let p = s.head[x]
+    while p >= 0 {
+        let i = s.ins[s.at[p]]
+        if s.slot[p] == OWN_A and i.op == "store" and i.b == -1 and i.imm == imm { out += 1 }
+        p = s.next[p]
+    }
+    z.puts[(k << 32 | x, imm)] = out
+    return out
+}
+
+# flat_apart: is class c only for what was taken out of lists of type t, number tid, and does nothing happen to that but that its words are read,
+# or copied into another list?
+fn flat_apart(z: FlatWork, k: int, c: int, t: FlatType, tid: int) -> bool {
+    let s = own_fn(z.o, k)
+    if c in [own_root(s, r) for r in s.f.params] { return false }
+    let p = s.head[c]
+    while p >= 0 {
+        let n = s.at[p]
+        let i = s.ins[n]
+        let slot = s.slot[p]
+        p = s.next[p]
+        if i.op == "mov" { continue }
+        if slot == OWN_DEF {
+            if z.fns[k].pops.get(n) != tid { return false }
+        } elif slot == OWN_A {
+            if i.op != "load" or i.b != -1 or i.size != 8 or i.imm % 8 != 0 or i.imm // 8 >= t.words { return false }
+        } else {
+            let rule = if i.op == "call" { z.rules.get(i.sym) ?? "" } else { "" }
+            let j = slot - OWN_ARG + 1
+            if t.list or slot < OWN_ARG or j >= len(rule) or rule[j] != "c" or flat_role(z, k, i.args[0], FLAT_LIST) != tid { return false }
+        }
+    }
+    return true
+}
+
+# flatten decides, and changes the instructions.
+fn flatten(g: NG) -> {int} {
+    let fl = g.flats
+    let mode = (env("ZEPTO_FLAT") ?? "").split(" ")[0]
+    let changed: {int} = set()
+    if not fl.on or len(fl.types) == 0 { return changed }
+    let p = g.c.prog
+    for s in p.structs {
+        if s.table { flat_not(g, s.t!) }
+        let n = fl.ids.get(s.name) ?? -1
+        if n >= 0 and (g.embedded.words.get(s.name) ?? 0) > len(s.fields) { flat_no(fl, n, "lists lie in this struct", "") }
+    }
+    for r in p.routes {
+        for q in r.params { flat_not(g, q.t!) }
+    }
+    for m in p.migrates {
+        for q in [m.row, m.old] {
+            if q != none { flat_not(g, q.t!) }
+        }
+    }
+    let z = FlatWork(g, own_start(g.m), fl, mode == "check")
+    for n, t in enumerate(fl.types) {
+        if t.why == "" { z.live |= 1 << n }
+    }
+    if z.live != 0 {
+        flat_prove(z)
+        if z.live != 0 and mode != "check" and mode != "all" { flat_pays(z) }
+        for k in z.fns.keys() {
+            if any([z.live >> x.tid & 1 == 1 for x in z.fns[k].sites]) {
+                flat_change(z, k)
+                changed.add(k)
+            }
+        }
+        for x, tid in z.roles.items() {  # for escape.zepto
+            if x & 3 != FLAT_ELEM or z.live >> tid & 1 == 0 or z.fl.types[tid].list { continue }
+            let f = g.m.funcs[x >> 34]
+            if len(f.texts) != len(f.params) { continue }
+            for j, r in enumerate(f.params) {
+                if own_root(own_fn(z.o, x >> 34), r) == x >> 2 & 0xffffffff { f.texts[j] = ESC_SIDE }
+            }
+        }
+    }
+    if mode == "say" {
+        for n, t in enumerate(fl.types) {
+            let where_ = if t.where_ != "" { f" ({t.where_})" } else { "" }
+            eprint(if t.why == "" { f"flat {t.name}" } else { f"not flat {t.name}: {t.why}{where_}" })
+        }
+    }
+    return changed
+}
+
+fn flat_prove(z: FlatWork) {
+    let o = z.o
+    let g = z.g
+    for l in flat_rules_text.split("\n") {
+        for r in l.split(" | ") {
+            let p = r.split(" ")
+            if len(p) != 2 { continue }
+            let name = p[0].removeprefix("*")
+            z.rules[name] = p[1]
+            o.quiet.add(name)
+            if name != p[0] { z.pairs_only.add(name) }
+        }
+    }
+    for l in esc_rules_text.split("\n") {
+        for r in l.split(" | ") {
+            let p = r.split(" ")
+            if len(p) == 2 { o.quiet.add(p[0]) }
+        }
+    }
+    for name in o.rules.keys() { o.quiet.add(name) }
+    for name in flat_quiet_text.replace("\n", " ").split(" ") { o.quiet.add(name) }
+    own_calls(o)
+    for k, f in enumerate(o.m.funcs) {
+        let known = g.facts.get(f.name)
+        if known == none { continue }
+        for x in known.lists {
+            if z.live >> (x & 255) & 1 == 1 { flat_give(z, k, x >> 8, FLAT_LIST, x & 255, 0) }
+        }
+    }
+    while len(z.todo) > 0 { flat_visit(z, z.todo.pop()) }
+    for x in z.stores {
+        if flat_role(z, x.0, own_fn(o, x.0).ins[x.1].a, FLAT_DATA) != x.2 { flat_refuse(z, x.2, x.3, x.0, x.1) }
+    }
+    if z.live == 0 { return }
+    let any_ = flat_moves(z)
+    flat_groups(z)
+    for k in list(z.fns.keys()) {
+        let f = z.fns[k]
+        if len(f.elems) == 0 { continue }
+        flat_held(z, k, any_)
+        flat_kept(z, k)
+    }
+    for k, f in z.fns.items() {
+        let known: {int} = set()
+        for n, tid in f.pops.items() {
+            let t = z.fl.types[tid]
+            let c = own_root(own_fn(o, k), own_fn(o, k).ins[n].dst)
+            if c in known { continue }
+            known.add(c)
+            if flat_apart(z, k, c, t, tid) { f.apart.add(c) } elif t.list { flat_refuse(z, tid, "more is done with a list that was taken out than reading it", k, n) }
+        }
+    }
+    let asked: [(int, int, int, int)] = []
+    for x in z.sources {
+        let t = z.fl.types[x.2]
+        if z.live >> x.2 & 1 == 0 or t.pair { continue }
+        asked.append((own_number(o, OWN_OWNED | (if t.list { 0 } else { OWN_BLOCK }), x.0, own_root(own_fn(o, x.0), x.1)), x.2, x.0, x.3))
+    }
+    own_solve(o)
+    for x in asked {
+        if not o.facts[x.0].holds or o.facts[x.0].again { flat_refuse(z, x.1, "what is put into the list is not new, or is read afterwards", x.2, x.3) }
+    }
+}
+
+# flat_pays: is every pair or struct that is put into such a list made where it is put, or an element of one before? What a function
+# gives back is a block already: it would be copied, and lie around until the next collection. And nothing is put into the middle of
+# a list or taken out of it: that moves all elements behind it, two to four times as many words. So flat_insert, flat_popAt and flat_delete
+# (and their branches in flat_call) run only with ZEPTO_FLAT=all and check, which do not ask here.
+fn flat_pays(z: FlatWork) {
+    for k, f in z.fns.items() {
+        for x in f.sites {
+            if x.what == "call" and own_fn(z.o, k).ins[x.n].sym in ["list_insert", "list_popAt", "listRemove"] {
+                flat_refuse(z, x.tid, "does not pay: elements in the middle of a list come and go", k, x.n)
+            }
+        }
+    }
+    for x in z.copies {
+        if z.live >> x.0 & 1 == 1 { flat_refuse(z, x.0, "does not pay: elements are copied from list to list", x.1, x.2) }
+    }
+    for x in z.sources {
+        let t = z.fl.types[x.2]
+        if z.live >> x.2 & 1 == 0 { continue }
+        let s = own_fn(z.o, x.0)
+        if t.list {
+            if flat_empty(s, x.1, x.3) < 0 { flat_refuse(z, x.2, "does not pay: a list that is put into the list is a block already, with its elements", x.0, x.3) }
+            continue
+        }
+        if flat_role(z, x.0, x.1, FLAT_ELEM) == x.2 {
+            if t.words > 2 { flat_refuse(z, x.2, "does not pay: elements are copied from list to list", x.0, x.3) }
+            continue
+        }
+        if own_root(s, x.1) in z.fns[x.0].apart or flat_parts(s, x.1, t.words, x.3) != none { continue }
+        flat_refuse(z, x.2, "does not pay: what is put into the list is a block already", x.0, x.3)
+    }
+}
+
+# --- the change ---
+
+# flat_parts: is register v a new block, of which nobody knows but instruction n, which puts it into a list? Then these are the instructions
+# that fill its words, in the order of the words; the one that makes it is the last.
+fn flat_parts(s: OwnFn, v: int, words: int, n: int) -> [int]? {
+    let made = -1
+    let fills = [-1] * words
+    let used = 0
+    let movs: [int] = []  # `let p = P(1, 2)`, and then ps.append(p)
+    let p = s.head[own_root(s, v)]
+    while p >= 0 {
+        let q = s.at[p]
+        let i = s.ins[q]
+        let slot = s.slot[p]
+        p = s.next[p]
+        if i.op == "mov" {
+            if q not in movs { movs.append(q) }
+        } elif slot == OWN_DEF {
+            if made != -1 or i.op != "call" or i.sym != "rt_alloc" { return none }
+            made = q
+        } elif q == n {
+            used += 1
+        } elif i.op == "store" and slot == OWN_A and i.b == -1 and i.size == 8 and i.imm % 8 == 0 and i.imm // 8 < words and fills[i.imm // 8] == -1 {
+            fills[i.imm // 8] = q
+        } else {
+            return none
+        }
+    }
+    if made == -1 or used != 1 or -1 in fills or made > n or own_block(s, made) != own_block(s, n) { return none }
+    if any([q < made or q > n for q in fills + movs]) { return none }
+    for q in fills {  # the words are read at n
+        let r = s.ins[q].c
+        if r == v or flat_between(flat_writes(s, r), q, n) { return none }
+    }
+    return fills + movs + [made]
+}
+
+fn flat_writes(s: OwnFn, r: int) -> [int] {
+    if len(s.writes) == 0 {
+        for n, i in enumerate(s.ins) {
+            if i.dst != -1 { s.writes.setdefault(i.dst, []).append(n) }
+        }
+    }
+    return s.writes.get(r) ?? []
+}
+
+# flat_empty: is register v a new empty list, of which nobody knows but instruction n? Then this is the instruction that makes it.
+fn flat_empty(s: OwnFn, v: int, n: int) -> int {
+    let made = -1
+    let p = s.head[own_root(s, v)]
+    while p >= 0 {
+        let q = s.at[p]
+        let i = s.ins[q]
+        if i.op == "mov" { return -1 }
+        if s.slot[p] == OWN_DEF {
+            if made != -1 or i.op != "call" or i.sym != "list_new" and i.sym != "flat_new" { return -1 }
+            made = q
+        } elif q != n {
+            return -1
+        }
+        p = s.next[p]
+    }
+    if made == -1 or made > n or own_block(s, made) != own_block(s, n) { return -1 }
+    let count = flat_const(s, s.ins[made].args[0], made)
+    return if count != none and count.imm == 0 { made } else { -1 }
+}
+
+struct FlatChange {
+    z: FlatWork
+    s: OwnFn
+    f: Func
+    edits: {int: [Ins]} = {}  # what stands there instead of an instruction
+    apart: {int: [int]} = {}  # by class of flat_apart: which words are read, as number of the word * 2 + class of the register that gets it
+    words: {(int, int): int} = {}  # by register and one of these: the register that holds the word instead
+}
+
+# flat_word: two variables of a class may hold two elements at the same time, so each register has words of its own.
+fn flat_word(c: FlatChange, r: int, code: int) -> int {
+    let w = c.words.get((r, code))
+    if w != none { return w }
+    let new = new_reg(c.f, code % 2)
+    c.words[(r, code)] = new
+    return new
+}
+
+# What stands instead of instruction n.
+struct FlatEdit {
+    c: FlatChange
+    n: int
+    t: FlatType
+    out: [Ins] = []
+
+    fn put(self, i: Ins) -> int {
+        let at = self.c.s.ins[self.n]
+        i.line = at.line
+        i.file = at.file
+        self.out.append(i)
+        return i.dst
+    }
+
+    fn call(self, sym: str, args: [int], dst: int = -1) {
+        self.put(Ins("call", dst, sym=sym, args=args))
+    }
+
+    fn reg(self) -> int { return new_reg(self.c.f, 0) }
+
+    fn number(self, x: int) -> int { return self.put(Ins("const", self.reg(), imm=x)) }
+
+    fn size(self) -> int { return self.number(8 * self.t.words) }
+
+    # A word of the head of a list is read and wiped as such (`hdr`): LLVM believes that these lie apart from all other memory.
+    fn load(self, a: int, j: int, dst: int) -> int { return self.put(Ins("load", dst, a, imm=8 * j, size=8, hdr=self.t.list)) }
+
+    fn fill(self, a: int, words: [int]) {
+        for j, r in enumerate(words) { self.put(Ins("store", a=a, imm=8 * j, c=r, size=8)) }
+    }
+
+    # Registers with the words of the block v. If this instruction was the only one that knew the block, it is not made.
+    fn words(self, v: int) -> [int] {
+        let c = self.c
+        if own_root(c.s, v) in c.apart { return [flat_word(c, v, 2 * j) for j in range(self.t.words)] }
+        let parts = flat_parts(c.s, v, self.t.words, self.n)
+        if parts == none { return [self.load(v, j, self.reg()) for j in range(self.t.words)] }
+        for q in parts { c.edits[q] = [] }
+        return [c.s.ins[q].c for q in parts[:self.t.words]]
+    }
+}
+
+fn flat_change(z: FlatWork, k: int) {
+    let s = own_fn(z.o, k)
+    let c = FlatChange(z, s, z.o.m.funcs[k])
+    let sites = [x for x in z.fns[k].sites if z.live >> x.tid & 1 == 1]
+    # First how the lists are made: the sizes are constants, which change where they are.
+    for x in sites {
+        if x.what != "new" and x.what != "for" and x.what != "at" { continue }
+        let i = s.ins[x.n]
+        let t = z.fl.types[x.tid]
+        let first = if x.what == "at" { 2 } else { 1 }
+        flat_const(s, i.args[first], x.n)!.imm = 8 * t.words
+        flat_const(s, i.args[first + 1], x.n)!.imm = t.kind
+        if x.what == "for" and own_root(s, i.args[3]) != own_root(s, i.args[0]) {
+            let room = flat_const(s, i.args[3], x.n)!
+            room.imm = max(room.imm // t.words, 1)
+        }
+        if x.what != "at" { i.sym = if x.what == "new" { "flat_new" } else { "flat_for" } }
+    }
+    for n, tid in z.fns[k].pops.items() {
+        let x = own_root(s, s.ins[n].dst)
+        if z.live >> tid & 1 == 1 and x in z.fns[k].apart and x not in c.apart { flat_take(c, x, z.fl.types[tid]) }
+    }
+    for x in sites {
+        let i = s.ins[x.n]
+        let t = z.fl.types[x.tid]
+        let e = FlatEdit(c, x.n, t)
+        if x.what == "load" {
+            if z.check { flat_check(e, "flat_is", flat_from(s, i.a)) }
+            e.put(Ins("lea", i.dst, i.a, i.b, imm=i.imm * t.words, size=8 * t.words))
+        } elif x.what == "store" {
+            flat_store(e, x, i)
+            if z.check and x.moves { flat_check(e, "flat_spoil", flat_from(s, i.a)) }
+        } elif x.what == "put" or x.what == "call" {
+            if x.what == "put" { flat_store(e, x, i) } else { flat_call(e, x, i) }
+            if z.check and x.moves { flat_check(e, "flat_spoil", i.args[0]) }
+        } else {
+            continue
+        }
+        c.edits[x.n] = e.out
+    }
+    let n = 0
+    for b in c.f.blocks {
+        let count = len(b.ins)
+        if any([q in c.edits for q in range(n, n + count)]) {
+            let ins: [Ins] = []
+            for i in b.ins {
+                let new = c.edits.get(n)
+                if new != none { ins.extend(new) } else { ins.append(i) }
+                n += 1
+            }
+            b.ins = ins
+        } else {
+            n += count
+        }
+    }
+}
+
+fn flat_check(e: FlatEdit, sym: str, l: int) {
+    if l != -1 and own_root(e.c.s, l) not in e.c.apart { e.call(sym, [l, e.size()]) }
+}
+
+# flat_take gives the words of what was taken out, class x, registers: those that are read somewhere.
+fn flat_take(c: FlatChange, x: int, t: FlatType) {
+    let s = c.s
+    let read: {int} = set()
+    let p = s.head[x]
+    while p >= 0 {
+        let i = s.ins[s.at[p]]
+        if i.op == "load" and s.slot[p] == OWN_A {
+            read.add(i.imm // 8 * 2 + c.f.cls[i.dst])
+        } elif i.op != "mov" and s.slot[p] != OWN_DEF {
+            for j in range(t.words) { read.add(2 * j) }
+        }
+        p = s.next[p]
+    }
+    let codes = sorted(read)
+    c.apart[x] = codes
+    p = s.head[x]
+    while p >= 0 {
+        let n = s.at[p]
+        let i = s.ins[n]
+        let e = FlatEdit(c, n, t)
+        if i.op == "mov" {
+            for w in codes { e.put(Ins("mov", flat_word(c, i.dst, w), flat_word(c, i.a, w))) }
+            c.edits[n] = e.out
+        } elif i.op == "load" and s.slot[p] == OWN_A {
+            e.put(Ins("mov", i.dst, flat_word(c, i.a, i.imm // 8 * 2 + c.f.cls[i.dst])))
+            c.edits[n] = e.out
+        }
+        p = s.next[p]
+    }
+}
+
+# flat_store writes an element at its place: xs[i] = v, or behind the last one.
+fn flat_store(e: FlatEdit, x: FlatSite, i: Ins) {
+    let v = if x.what == "put" { i.args[1] } else { i.c }
+    let empty = if e.t.list { flat_empty(e.c.s, v, x.n) } else { -1 }
+    let words = if e.t.list { [] } else { e.words(v) }
+    let to = e.reg()
+    if x.what == "put" {
+        if e.c.z.check { flat_check(e, "flat_spoil", i.args[0]) }  # as after it: what the list leaves when it grows is not filled with garbage
+        e.call("flat_room", [i.args[0], e.size()], to)
+    } else {
+        e.put(Ins("lea", to, i.a, i.b, imm=i.imm * e.t.words, size=8 * e.t.words))
+    }
+    if not e.t.list {
+        e.fill(to, words)
+    } elif empty >= 0 {  # its head is made in its place, where the address of the elements of another list may still stand
+        e.c.edits[empty] = []
+        e.put(Ins("store", a=to, imm=16, c=e.number(0), size=8, hdr=true))
+        e.call("list_new_at", [to] + e.c.s.ins[empty].args)
+    } else {
+        e.call("list_put", [to, v])
+    }
+}
+
+# flat_call changes a call of the runtime that gets a list and something of it.
+fn flat_call(e: FlatEdit, x: FlatSite, i: Ins) {
+    let list = i.args[0]
+    if i.sym in ["list_pop", "list_popFront", "list_popAt", "heappop"] {
+        let from_ = e.reg()
+        let apart = if i.dst != -1 { e.c.apart.get(own_root(e.c.s, i.dst)) } else { none }
+        let block = if i.dst != -1 and apart == none { e.reg() } else { -1 }
+        if block != -1 { e.call("rt_alloc", [e.size(), e.number(e.t.kind)], block) }  # first: if there is no memory, the element stays in the list
+        if i.sym == "list_pop" {
+            e.call("flat_pop", [list, e.size()], from_)
+        } elif i.sym == "list_popFront" {
+            e.call("flat_popFront", [list, e.size()], from_)
+        } elif i.sym == "list_popAt" {
+            e.call("flat_popAt", [list, i.args[1]], from_)
+        } elif e.t.ints {
+            e.call("flat_heappop2", [list], from_)
+        } else {
+            e.call("flat_heappop", [list, i.args[1]], from_)
+        }
+        if apart != none {
+            for w in apart { e.load(from_, w // 2, flat_word(e.c, i.dst, w)) }
+        } elif block != -1 {
+            e.fill(block, [e.load(from_, j, e.reg()) for j in range(e.t.words)])
+            e.put(Ins("mov", i.dst, block))
+        }
+        if true in e.t.addrs {  # the list must not keep alive what they point to
+            let zero = e.number(0)
+            for j, a in enumerate(e.t.addrs) { if a { e.put(Ins("store", a=from_, imm=8 * j, c=zero, size=8, hdr=e.t.list)) } }
+        }
+    } elif i.sym == "heappush" or i.sym == "list_insert" {
+        let words = if i.sym == "heappush" and e.t.ints { e.words(i.args[1]) } else { flat_four(e, i.args[if i.sym == "heappush" { 1 } else { 2 }]) }
+        if e.c.z.check { flat_check(e, "flat_spoil", list) }
+        if i.sym == "list_insert" {
+            e.call("flat_insert", [list, i.args[1]] + words)
+        } elif e.t.ints {
+            e.call("flat_heappush2", [list] + words)
+        } else {
+            e.call("flat_heappush", [list, i.args[2]] + words)
+        }
+    } else {
+        if i.sym == "best" or i.sym == "bestOr" { i.sym = "flat_" + i.sym }
+        e.out.append(i)
+    }
+}
+
+# flat_four: the words of an element as arguments, and zeros up to flat_most. The runtime takes all of them as whole numbers, a float as its bits.
+fn flat_four(e: FlatEdit, v: int) -> [int] {
+    let words = [if e.c.f.cls[r] == 1 { e.put(Ins("fbits", e.reg(), r)) } else { r } for r in e.words(v)]
+    while len(words) < flat_most { words.append(e.number(0)) }
+    return words
+}
+
+# flat_sums writes `lea`, the address of an element, as what the code generators know. After fast_loops, which wants to see it.
+fn flat_sums(m: Module, changed: {int}) {
+    for k in changed {
+        let f = m.funcs[k]
+        for b in f.blocks {
+            if not any([i.op == "lea" for i in b.ins]) { continue }
+            let ins: [Ins] = []
+            for i in b.ins {
+                if i.op == "lea" {
+                    i.op = "add"
+                    if i.b != -1 {
+                        let two = i.size == 16 or i.size == 32
+                        let far = Ins(if two { "shl" } else { "mul" }, new_reg(f, 0), i.b, imm=if i.size == 16 { 4 } elif two { 5 } else { i.size }, line=i.line, file=i.file)
+                        ins.append(far)
+                        i.b = far.dst
+                    }
+                    i.size = 0
+                }
+                ins.append(i)
+            }
+            b.ins = ins
+        }
+    }
+}

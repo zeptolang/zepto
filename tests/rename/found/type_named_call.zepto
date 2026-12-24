@@ -1,0 +1,7 @@
+# "native: internal error" for a struct or variant named call, send, serve; a crash (exit 139) or an internal error for parse_json.
+struct call { word: str }
+enum Way { send(to: str), serve(n: int), parse_json(n: int), other }
+
+fn main() {
+    print(call("x"), send("a"), serve(3), parse_json(4))
+}

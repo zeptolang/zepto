@@ -16,6 +16,33 @@ fn indexable(x: Type) -> bool {
     return hashable(t)
 }
 
+# has_equals tells whether equal values of a type can be found among those of other rows, for `unique`. Structs are only
+# equal to themselves; lists, sets and maps are not looked for.
+fn has_equals(x: Type) -> bool {
+    let t = prune(x)
+    return match t.k {
+        KInt | KFloat | KBool | KStr | KBig | KVar | KErr => true
+        KOpt | KTuple => all([has_equals(a) for a in t.args])
+        KEnum => not holds_struct(t, [])
+        _ => false
+    }
+}
+
+fn holds_struct(x: Type, seen: [Type]) -> bool {
+    let t = prune(x)
+    if t.k == KStruct { return true }
+    if t.k != KEnum { return any([holds_struct(a, seen) for a in t.args]) }
+    let decl = t.edecl!.t!
+    if any([s == decl for s in seen]) { return false }
+    seen.append(decl)
+    return any([holds_struct(f.t!, seen) for v in t.edecl!.variants for f in v.fields])
+}
+
+fn no_unique(c: Checker, p: Pos, x: Type) {
+    if has_equals(x) { return }
+    c.err(p, "it compares int, big, float, bool, str, and tuples, enums and `T?` of these: add such a column for what must differ", f"a column of type {x.str()} cannot be `unique`")
+}
+
 # jsonable says what keeps a type out of JSON, or "".
 fn jsonable(x: Type, read: bool, seen: [Type]) -> str {
     let t = prune(x)
@@ -58,7 +85,7 @@ fn table_call(c: Checker, e: CallX, name: str, np: Pos, t: Type) -> Type {
     c.uses_tables = true
     if name == "add" {
         c.call_flags[e.key] = "IC"
-        bind_args(c, e, s.fields[1:], f"`{s.name}.add`")
+        bind_args(c, e, s.fields[1:], f"`{s.name}.add`", row=true)
         return t
     }
     if name == "get" {
@@ -89,7 +116,7 @@ fn table_call(c: Checker, e: CallX, name: str, np: Pos, t: Type) -> Type {
                 c.err(n.pos, f"use `[r for r in {s.name} if ...]`", f"a column of type {ct.str()} cannot be searched this way")
                 continue
             }
-            c.check_to(n.x, ct, f"`{n.name}`")
+            c.check_to(n.x, bare(ct), f"`{n.name}`")  # only looked for
             call_info(c, e).argv.append(n.x)
         }
         return {"find": opt_of(t), "all": list_of(t), "count": ty_int}[name]
@@ -172,7 +199,7 @@ fn route(c: Checker, r: RouteDecl) {
         let by = c.lookup(is_param_ident(q.def))
         let t = if by != none and by.decl != none { c.result_typ(q.te) } else { c.typ(q.te) }  # `k: void = staff`
         q.t = t
-        binds.append(if q.name in in_path { "path" } elif is_param_ident(q.def) == "body" and c.lookup("body") == none { "field" } elif is_param_ident(q.def) != "" and c.lookup(is_param_ident(q.def)) != none and c.lookup(is_param_ident(q.def))!.decl != none { "call" } elif t.k == KStruct and t.sdecl!.name == "Request" { "req" } elif is_upload(if t.k == KOpt { t.elem() } else { t }) { "upload" } elif q.name == "body" { "body" } else { "query" })
+        binds.append(if q.name in in_path { "path" } elif is_param_ident(q.def) == "body" and c.lookup("body") == none { "field" } elif is_param_ident(q.def) != "" and c.lookup(is_param_ident(q.def)) != none and c.lookup(is_param_ident(q.def))!.decl != none { "call" } elif is_own(t, "Request") { "req" } elif is_upload(if t.k == KOpt { t.elem() } else { t }) { "upload" } elif q.name == "body" { "body" } else { "query" })
         let inner = if t.k == KOpt { t.elem() } else { t }
         let simple = inner.k in [KInt, KStr, KBool, KFloat, KErr]
         let id = is_param_ident(q.def)
@@ -184,14 +211,18 @@ fn route(c: Checker, r: RouteDecl) {
             }
         } elif id == "body" and c.lookup("body") == none {
             q.def = none
-            readable(c, q, t)
+            if t.k == KPartial {
+                c.err(q.pos, f"write `body: {t.str()}` for the whole body", "one field of the body cannot be `partial`")
+            } else {
+                readable(c, q, t)
+            }
         } elif fs != none and fs.decl != none {
             let f = fs.decl!
             q.call_fn = f
             if fill(c, r, i, ident_pos(q.def), in_path, used) and not unify(f.t!.ret!, t) {
                 c.err(q.pos, "", f"`{q.name}` should be {t.str()}, but `{id}` returns {f.t!.ret!.str()}")
             }
-        } elif t.k == KStruct and t.sdecl!.name == "Request" {} elif is_upload(inner) {
+        } elif is_own(t, "Request") {} elif is_upload(inner) {
             if q.def != none {
                 c.err(q.pos, f"write `{q.name}: Upload?` for a file that may be left out", "a file has no default")
             }
@@ -223,7 +254,7 @@ fn route(c: Checker, r: RouteDecl) {
         ret = c.result_typ(r.ret)
     }
     let k = prune(ret)
-    if k.k != KVoid and k.k != KHtml and not (k.k == KStruct and k.sdecl!.name == "Response") {
+    if k.k != KVoid and k.k != KHtml and not is_own(k, "Response") {
         let m = jsonable(ret, false, [])
         if m != "" { c.err(type_pos(r.ret!), "", m) }
     }
@@ -293,6 +324,10 @@ fn partial_method(c: Checker, e: CallX, t: Type, name: str, np: Pos) -> Type {
             return ty_void
         }
         for a in s.fields {
+            if a.name == "id" and to.sdecl!.table {
+                c.err(e.pos, f"take `id` out of `{s.name}`: a row keeps the `id` that `add` gave it", "`id` cannot be changed")
+                return ty_void
+            }
             let b: Param? = none
             for f in to.sdecl!.fields {
                 if f.name == a.name and b == none { b = f }
@@ -910,10 +945,15 @@ fn expr_value_returns(e: Expr) -> [Pos] {
 
 # --- services: outgoing requests, browser state, uploads ---
 
-# is_upload tells the Upload of the prelude from a struct of the program with that name.
-fn is_upload(x: Type) -> bool {
+# is_own tells Request, Response and Upload of the language (add_prelude: they stand in line 0) from a struct of the
+# program with that name.
+fn is_own(x: Type, name: str) -> bool {
     let t = prune(x)
-    return t.k == KStruct and t.sdecl!.name == "Upload" and t.sdecl!.pos.line == 0 and t.sdecl!.pos.col == 0 and t.sdecl!.pos.file == 0
+    return t.k == KStruct and t.sdecl!.name == name and t.sdecl!.pos.line == 0
+}
+
+fn is_upload(x: Type) -> bool {
+    return is_own(x, "Upload")
 }
 
 # service_builtin checks the built-in functions behind outgoing requests, their fakes and browser state; none for other names.
@@ -976,6 +1016,7 @@ fn service_builtin(c: Checker, e: CallX, name: str) -> Type? {
 fn uniques(c: Checker) {
     for s in c.prog.structs {
         for f in s.fields {
+            if s.table and f.unique { no_unique(c, f.pos, f.t!) }
             if f.ref != "" and not any([o.table and o.name == f.ref for o in c.prog.structs]) {
                 c.err(f.ref_pos, "the tables are: " + ", ".join([o.name for o in c.prog.structs if o.table]), f"there is no table `{f.ref}`")
             }
@@ -998,8 +1039,8 @@ fn uniques(c: Checker) {
                     c.err(p, "its columns are: " + field_names(s), f"table `{s.name}` has no column `{name}`")
                 } elif name in seen {
                     c.err(p, "name each column once", f"`{name}` stands twice in `unique(...)`")
-                } elif not indexable(col.t!) {
-                    c.err(p, "", f"a column of type {col.t!.str()} cannot be `unique`")
+                } else {
+                    no_unique(c, p, col.t!)
                 }
                 seen.add(name)
             }
@@ -1030,7 +1071,7 @@ fn fill(c: Checker, r: RouteDecl, i: int, pos: Pos, in_path: {str: bool}, used: 
             if left < 0 and r.params[j].name == p.name { left = j }
         }
         let a = RouteArg(p, "")
-        if t.k == KStruct and t.sdecl!.name == "Request" {
+        if is_own(t, "Request") {
             a.kind = "req"
         } elif left >= 0 {
             a.kind = "param"

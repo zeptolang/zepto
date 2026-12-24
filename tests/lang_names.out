@@ -1,0 +1,7 @@
+2 Point(x=3, y=4) [Point(x=0, y=2), Point(x=1, y=2)]
+false to_json(val=7, next=2) 5 call(word='x')
+send('a') serve(3) parse_json(4) heappush([1], 2) other
+2 3 [left, inf] true
+fail('none') ok(1) exit(3) fail('no 4')
+a 1
+['a']

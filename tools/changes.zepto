@@ -1127,7 +1127,7 @@ struct ChWalk {
     fn call(self, e: Expr) -> ChVal {
         match e {
             Call(p, callee, args, named) => {
-                let info = self.c.calls.get(call_key(p, len(args)))
+                let info = self.c.calls.get(call_key(p, callee, len(args)))
                 match callee {
                     Ident(ip, name) => {
                         let s = self.c.ident_syms.get(pos_key(ip))

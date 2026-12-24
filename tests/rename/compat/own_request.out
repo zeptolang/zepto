@@ -1,0 +1,4 @@
+own_request.zepto:4:17: error: a query parameter cannot be Request
+    route GET "/a" (req: Request) -> str { return req.path }
+                    ^
+    help: name it `body` to read it from the JSON body, or write `= body` for one field of the body

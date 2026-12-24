@@ -1,0 +1,30 @@
+struct Place { city: str }
+
+enum Where { Home, At(place: Place) }
+
+enum Tree { Leaf, Fork(left: Tree, right: Tree) }
+
+table Good {
+    a: big unique
+    b: big?
+    c: (int, big?) unique
+    d: Tree unique
+    e: Json unique
+    unique(a, b)
+    unique(d, e)
+}
+
+table Bad {
+    list: [int] unique
+    maybe: [int]? unique
+    many: {str} unique
+    map: {str: int} unique
+    place: Place unique
+    pair: (int, [str]) unique
+    found: Where unique = Home
+    n: int
+    unique(n, list)
+    unique(n, place)
+}
+
+fn main() {}

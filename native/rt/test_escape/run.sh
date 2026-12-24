@@ -6,7 +6,7 @@ t=$(mktemp -d) && trap 'rm -rf "$t"' EXIT
 FLAGS="-std=gnu11 -D_FORTIFY_SOURCE=0 -O2 -DZEPTO_RT_VISIBLE -ffp-contract=off -fno-math-errno -fno-stack-protector -fno-omit-frame-pointer -Wall -Wextra"
 SAN="-DPLAIN_ALLOC -fsanitize=address,undefined -fno-sanitize-recover=all -g"
 if [ "$(uname)" = Darwin ]; then sed -e '/^__asm__(.*);/d' -e '/^__asm__(/,/);/d' ../gc.c > "$t/gc.c"; else cp ../gc.c "$t/gc.c"; fi
-rest="../escape.c ../map.c ../desc.c ../str.c ../list.c ../strings.c ../fmt.c ../float.c ../big.c ../math.c"
+rest="../escape.c ../map.c ../desc.c ../str.c ../list.c ../flat.c ../strings.c ../fmt.c ../float.c ../big.c ../math.c"
 cc $FLAGS -I.. -o "$t/test" test.c "$t/gc.c" ../store.c $rest -lm && cc $FLAGS $SAN -I.. -o "$t/san" test.c $rest -lm ||
     { echo "ESCAPE FAILED"; exit 1; }
 ops=${1:-1000000} bad=0

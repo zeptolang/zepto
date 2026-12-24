@@ -434,7 +434,8 @@ static void answer(i64 status, Str *text) {
 
 static void turn(void) { // what the server does at the end of a turn of its loop
     rt_arena_on = arena_mode; // journal.c must not rely on the caller here
-    i64 n = data_sync();
+    i64 n = tables_sync();
+    if (n >= 0 && data_fd() >= 0) data_settle(), n = tables_sync(); // with ZEPTO_WORKERS: what the journal process has done
     rt_arena_on = false;
     for (i64 i = 0; i < nwaiting; i++) {
         Answer *a = &waiting[i];

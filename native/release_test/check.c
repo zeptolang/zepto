@@ -25,6 +25,8 @@ extern char image_start[] __asm("__ehdr_start"), data_start[] __asm("__data_star
 #endif
 
 i64 store_check(u64 p, u64 size);
+extern u8 *shared_base; // shared.h
+extern u64 shared_bytes;
 
 // rt_check is 0 if the size bytes at p lie in one living block, in the program itself or on its stack.
 i64 rt_check(u64 p, u64 size, i64 store) {
@@ -48,6 +50,8 @@ i64 rt_check(u64 p, u64 size, i64 store) {
         if (a->state[pg] == P_CONT) pg -= a->back[pg];
         return a->state[pg] == P_LARGE && off - pg * PAGE + size <= a->lsize[pg] ? 0 : 5;
     }
+    // the tables that several processes share: a route that only reads gets their rows themselves, and nobody writes to them here
+    if (p - (u64)shared_base < shared_bytes) return !store && p - (u64)shared_base + size <= shared_bytes ? 0 : 10;
     return store_check(p, size);
 }
 

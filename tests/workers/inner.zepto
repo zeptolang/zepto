@@ -1,0 +1,19 @@
+// A migrate that runs a service of its own on another folder.   PROGRAM PORT FOLDER PORT2 FOLDER2
+table Item {
+    key: str unique
+    n: int = 0
+}
+
+// from here
+migrate "a service inside" {
+    for i in Item { i.delete() }
+    serve(port=int(args()[2]), data=args()[3])
+    Item.add(key="after", n=1)
+}
+// to here
+
+route GET "/keys" () -> [str] { return [i.key for i in Item] }
+
+route POST "/items" (key: str) -> int { return Item.add(key=key).id }
+
+fn main() { serve(port=int(args()[0]), data=args()[1]) }

@@ -203,6 +203,23 @@ bool checked_same(Desc *d, u64 v, u64 clone) {
     return true;
 }
 void (*rt_gc_more)(void);
+// Only with several processes (jproc.c, view.c), and here is one: nobody comes here.
+void (*rt_gc_dead)(void);
+void store_keep(void *p) { (void)p; abort(); }
+bool store_dying(void *p) { (void)p; abort(); }
+i64 net_send(i64 fd, const u8 *p, i64 n) { (void)fd, (void)p, (void)n; abort(); }
+void *store_alloc_now(u64 size) { (void)size; abort(); }
+void store_release(void) { abort(); }
+u64 store_used(void) { return 0; }
+u64 store_took, store_shared, store_shared_free, st_most_held;
+void (*rt_shrink)(void), (*rt_not_here)(bool room);
+i64 (*rt_data_fd)(void);
+bool (*rt_data_rest)(void);
+void (*rt_data_news)(void), (*rt_data_settle)(void), (*rt_data_not_mine)(void);
+void rt_make_room(void) { abort(); }
+i64 clock_latest(void) { abort(); }
+void clock_before(void) {}
+void clock_told(i64 first, i64 last) { (void)first, (void)last; }
 void rt_gc_scan(void *from, void *to) { (void)from, (void)to; }
 void rt_gc_poll(void) {}
 

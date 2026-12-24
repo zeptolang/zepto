@@ -153,10 +153,17 @@ i64 table_count(TableDecl *t, i64 n, const u64 *conds); // len(T) with n == 0
 // The table as a list: [r for r in T], T[-20:], sorted(T, ...). A new list of the rows themselves.
 List *table_list(TableDecl *t);
 
-// for r in T { ... } without that list: r = table_next(t, &pos), from pos 0 until it gives 0. It goes over the rows
-// that are there when it begins; rows added meanwhile are not visited. Only for loops whose body surely does not change
-// this table (when in doubt, table_list).
+// for r in T { ... } and for r in T.all(...) { ... }: the next rows of that list, or 0 at the end. *at is 0 before the first call, and -1
+// when these are the last ones. What the loop goes over is settled when it begins: rows added meanwhile do not come, and rows
+// deleted meanwhile do. In one process the first call gives the whole list. Where the tables are shared, a list of all rows would be a copy of all.
+List *table_part(TableDecl *t, i64 n, const u64 *conds, i64 *at);
+
+// The next row after the one that *pos holds, from 0 until it gives 0, without a list. Only while nobody changes this table.
 Row table_next(TableDecl *t, i64 *pos);
+
+List *listSlice(List *l, i64 a, i64 ka, i64 b, i64 kb, i64 step); // list.c
+// T[a:b]: listSlice of table_list, but only these rows are copied where the tables are shared.
+List *table_slice(TableDecl *t, i64 a, i64 ka, i64 b, i64 kb, i64 step);
 
 // A copy of a value with everything in it that could be changed (lists, maps, sets, structs), for what is read out of a
 // row or stored into one. Never in the arena of a request when the value goes into a row: table.c sees to that itself
@@ -196,6 +203,7 @@ bool tx_changed(void);
 // write has reached the disk (tx_commit proves it with an fsync of its own), tx_commit fails with 503 for routes that
 // change something; those that read go on. -1 comes once for a failure, not again on the next call.
 i64 data_sync(void);
+bool data_wait(i64 *no); // only with a journal process: waits for it. True: it has come further, up to this line. What went wrong there is left to data_sync
 bool data_lost(i64 no); // among the lines that the last -1 was about
 bool data_in_doubt(void); // after a -1: those lines may come back after a power loss, so nobody may be told that they did not happen
 
@@ -208,6 +216,17 @@ bool data_in_doubt(void); // after a -1: those lines may come back after a power
 // come becomes 500): the tables were read back meanwhile, the rows that it holds are objects of before (they may hold
 // changes that were lost), and ids that it has seen may be given to other rows. Go goes on there.
 i64 data_losses(void); // how often the tables were read back from the disk
+
+// With a journal process (ZEPTO_WORKERS) data_sync does not wait: it passes the lines on and gives the last one that is on the
+// disk by now. The loop of the server watches data_fd() (-1: there is no such process), calls data_news when it can be read,
+// and asks data_rest before it sleeps: true if lines are on their way, so that the descriptor will wake it. data_settle waits
+// until none is.
+i64 tables_sync(void); // data_sync, and the versions of the tables hear of it
+i64 data_fd(void);
+bool data_rest(void);
+void data_news(void);
+void data_settle(void);
+void data_not_mine(void); // in another process of the service (workers.h), first of all
 void data_close(void); // at the end of serve, after the last data_sync; tables live only in memory from here on
 
 // For `zepto test`: all tables empty, ids from 1.

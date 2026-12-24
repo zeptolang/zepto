@@ -8,6 +8,7 @@ import argparse, http.client, json, os, re, shutil, socket, subprocess, sys, tem
 ap = argparse.ArgumentParser(); ap.add_argument("service"); ap.add_argument("--port", type=int, default=8650); ap.add_argument("--mb", type=int, default=256); ap.add_argument("--dir"); ap.add_argument("--only")
 a = ap.parse_args(); bad = 0; MB = 1 << 20
 emulated = sys.platform == "linux" and open(a.service, "rb").read(20)[18] != open(sys.executable, "rb").read(20)[18] # another processor
+shared = os.environ.get("ZEPTO_WORKERS", "0") not in ("", "0") # the tables lie in memory that the system shows twice (native/rt/shared.c)
 one, tables = a.mb // 4, a.mb - a.mb // 8 # what one request and what the tables may have
 
 def check(ok, what, *seen):
@@ -36,6 +37,8 @@ class Service:
     def said(self): self.log.seek(0); return self.log.read().decode("utf8", "replace")
     def memory(self): # megabytes, as the system counts them
         if emulated: return 0 # QEMU gives nothing back to the system
+        if shared: # each page once; macOS does not say that
+            return 0 if sys.platform == "darwin" else sum(int(x) for x in re.findall(r"Pss_(?:Anon|Shmem):\s*(\d+)", open(f"/proc/{self.p.pid}/smaps_rollup").read())) / 1024
         if sys.platform == "darwin":
             m = re.search(r"Footprint:\s*([\d.]+)\s*(KB|MB|GB)", subprocess.run(["footprint", "-p", str(self.p.pid)], capture_output=True, text=True).stdout)
             return float(m[1]) * {"KB": 1 / 1024, "MB": 1, "GB": 1024}[m[2]] if m else 0
@@ -115,7 +118,16 @@ def fill(d):
             st, x = s.ask("/grow", size=size * 2 + 500); check(st == 500, "all rows grow", st, x); whole(s, rows)
             check(s.ask("/garbage", "GET", mb=one)[0] == 200, "reading while the tables are full", s.said()[-300:])
             print(f"  rows of {size}: {rows} rows, then 500; {s.most:.0f} MB at most", flush=True)
-            st, x = s.ask("/drop", n=rows // 2); check(st == 200, "deleting makes room", st, x, s.said()[-300:]); rows = x; whole(s, rows)
+            half, part = rows // 2, rows
+            if shared: # a route that changes tables gets a copy of each row that it looks at: what goes in one request has to fit into the last eighth
+                st, x = s.ask("/drop", n=half); check(st == 500 or st == 200 and x == rows - half, "deleting half of a full table", st, x)
+                if st == 200: rows = x
+                whole(s, rows); half, part = rows // 2, max(a.mb * MB // 32 // (size + 300), 1)
+            while half > 0:
+                st, x = s.ask("/drop", n=min(part, half)); half -= part
+                if not check(st == 200, "deleting makes room", st, x, s.said()[-300:]): break
+                rows = x
+            whole(s, rows)
             st, x = s.ask("/fill", n=n, size=size); check(st == 200, "and then there is room", st, x, s.said()[-300:]); rows = x
         while s.ask("/fill", n=300, size=3000)[0] == 200: pass
         rows = s.ask("/seen", "GET")[1]["rows"]

@@ -183,6 +183,10 @@ static u64 hash_value(Desc *d, u64 v) {
     return hash_word(v); // lists, maps, sets and structs have no hash of their own: the compiler lets nobody look for one
 }
 
+void hash_seed(void) { // before other processes are forked that look at the same tables
+    if (!seed[1]) make_seed();
+}
+
 u64 rt_hash(Desc *d, u64 v) {
     nans++;
     if (!seed[1]) make_seed();

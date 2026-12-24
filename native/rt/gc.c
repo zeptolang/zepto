@@ -106,6 +106,12 @@ static u8 *stack_top;
 static RtStack *gc_stacks;
 static i64 hint; // where the search for a free page starts
 u64 rt_held, st_most_held;
+// Other processes count in the limit, too (workers.c). rt_others brings what they hold in rt_held up to date. more: what this one is about to
+// take; they see it from now on. rt_ask: they shall give back what they do not need, and it waits a moment until rt_held is down to
+// `enough`. 0: as much as there is. True, only in main: there is so much room now.
+void (*rt_others)(u64 more);
+bool (*rt_ask)(u64 enough);
+void (*rt_shrink)(void);
 static bool saying;          // an error is being written or a change taken back: that may go beyond the limit
 static u64 own, coming;      // what only the running route held at the last collection; a large block that is about to be made
 void rt_cat_swap(u64 hold[]); // strings.c
@@ -157,14 +163,24 @@ void rt_gc_init(u8 *globals, u8 *globals_end, u8 *rtdata, u8 *rtdata_end, void *
 
 // --- the limit for memory (limit.c) ---
 
+void (*rt_not_here)(bool room); // workers.h
+
+static void main_instead(void) { // in a reader main has the last word. What the route has here is garbage from now on
+    if (rt_not_here && !saying) since_gc = rt_limit, rt_not_here(true);
+}
+
+Str *(*rt_full_because)(void);
+
 static _Noreturn void oom(bool limit) { // because of the limit, or the system has no more
     static Str last;
+    main_instead();
     if (saying) { // not even for the text
         saying = false, last = (Str){13, (const u8 *)"out of memory"};
         fail(&last);
     }
     saying = true;
-    Str *s = limit ? rt_sprintf("out of memory: the limit is %s", rt_limit_text()) : S("out of memory");
+    Str *s = limit && rt_full_because ? rt_full_because() : 0;
+    if (!s) s = limit ? rt_sprintf("out of memory: the limit is %s", rt_limit_text()) : S("out of memory");
     saying = false;
     fail(s);
 }
@@ -177,9 +193,11 @@ static _Noreturn void oom_one(void) {
 }
 
 _Noreturn void rt_no_memory(void) { // a table found no room
+    main_instead();
     if (rt_held + ARENA_BYTES <= rt_limit_grow) oom(false);
     saying = true;
-    Str *s = rt_sprintf("out of memory: the tables hold %s, and the limit for the whole program is %s", rt_size_text(store_held()), rt_limit_text());
+    Str *s = rt_full_because ? rt_full_because() : 0;
+    if (!s) s = rt_sprintf("out of memory: the tables hold %s, and the limit for the whole program is %s", rt_size_text(store_held()), rt_limit_text());
     saying = false;
     fail(s);
 }
@@ -194,20 +212,42 @@ bool rt_reserve(bool on) { // gives what it was
     return was;
 }
 
+// Is there room for so much more? Whoever takes it says so before looking at the others: of two at the same time none may get it, but never both.
+static u64 enough;
+static bool promised; // rt_ask has found room, and nobody has looked yet whether it is still there
+static void want(u64 bytes, u64 limit) { // what `release` asks the others for
+    u64 wanted = bytes + rt_limit / 64; // or the next one would have to ask again
+    enough = limit > wanted ? limit - wanted : 0;
+}
+static bool room(u64 bytes, u64 limit) {
+    if (rt_others) rt_others(bytes);
+    if (rt_held + bytes <= limit) return promised = false, true;
+    if (rt_others) rt_others(0); // it takes nothing
+    want(bytes, limit);
+    return false;
+}
+
 // Who asks for memory. The server and the program itself may have an eighth more than the limit. A route that reads may go on until
-// close to that: the last MB, one page for each size of small blocks, and a 64th are for the server.
+// close to that: the last MB, one page for each size of small blocks, and a 64th are for the server. But not in another process: main
+// runs it again if it needs so much, and what it holds there above the limit would be missing for the changes.
 static int who = RT_PROGRAM;
 static bool went_on = true;
 void rt_gc_for(int w) { who = w, went_on = w != RT_READS; } // web.c, at each switch
-static u64 bound(void) { return !rt_in_route ? rt_limit + rt_limit / 8 : who == RT_READS ? rt_limit + rt_limit / 8 - rt_limit / 64 - (1 << 20) : rt_limit; }
+static u64 bound(void) {
+    u64 most = rt_limit + rt_limit / 8;
+    return !rt_in_route ? most : who == RT_READS && !rt_not_here ? most - rt_limit / 64 - (1 << 20) : rt_limit;
+}
 
 // An answer that is ready may go beyond the limit as well, but not all answers together, to clients that do not read them.
-bool rt_room_to_answer(void) { return rt_held <= rt_limit + rt_limit / 8 + ARENA_BYTES; }
+bool rt_room_to_answer(void) {
+    if (rt_others) rt_others(0);
+    return rt_held <= rt_limit + rt_limit / 8 + ARENA_BYTES;
+}
 
 // May the heap and the requests have so much more from the system?
 static bool within(u64 bytes) {
     do {
-        if (rt_held + bytes <= bound()) return true;
+        if (room(bytes, bound())) return true;
     } while (rt_limit_look());
     return false;
 }
@@ -239,10 +279,10 @@ static bool worn(void) { return since_gc < rt_limit / 32 && gc_debt - (rt_now() 
 static bool below(const u64 *limit, u64 over, u64 bytes) { // for the tables
     if (saying) return true;
     for (int tried = 0;;) {
-        if (rt_held + bytes <= *limit + *limit / 8 * over) return true;
+        if (room(bytes, *limit + *limit / 8 * over)) return true;
         if (rt_limit_look()) continue;
-        if (tried == 2) return false;
-        if (tried++ == 1) release();
+        if (tried > 1 && !promised) return false;
+        if (tried++) release();
         else if (!worn()) rt_gc();
     }
 }
@@ -264,12 +304,17 @@ bool rt_room_to_serve(void) {
 bool rt_room_to_grow(void) {
     static u64 seen; // store_took when a row was let in last. Not when one was refused: its pages are free now, but no holes
     if (store_took == seen) return true;
-    if (!below(&rt_limit_grow, 0, 0) && !(rt_held <= rt_limit_grow + rt_limit / 32 && store_holes() > rt_limit / 32)) return false;
+    if (!below(&rt_limit_grow, 0, 0) && !(rt_held - store_shared_free <= rt_limit_grow + rt_limit / 32 && store_holes() > rt_limit / 32)) return false;
     seen = store_took;
     return true;
 }
 void rt_gc_try(void) {
     if (!worn()) rt_gc();
+}
+void rt_make_room(void) {
+    rt_gc_try();
+    enough = 0;
+    release();
 }
 u64 rt_made(void) { return st_allocated + since_gc; }
 
@@ -293,6 +338,7 @@ static bool poor(void) {
     return was;
 }
 
+u64 rt_since_gc(void) { return since_gc; }
 static void collect(u64 size) { // before a block of this size is made
     coming = size;
     rt_gc();
@@ -340,9 +386,11 @@ static u8 *take(u64 n, int state, int cls, int kind, Arena **out, u64 *page) {
             // Look again after a collection, and after free pages have gone back to the system. If there is room then, but not for
             // a whole arena or not in a row, a thin one has it. So what an error says takes a few pages and no more.
             bool whole = k == narenas && within(ARENA_BYTES);
-            if (!whole && tried < 2) {
+            if (!whole && (tried < 2 || (promised && !saying))) {
+                if (k < narenas) want(n * PAGE, rt_limit);
                 if (tried == 0 && !worn()) {
                     collect(0);
+                    if (!saying && (rt_shrink || rt_others) && left() < rt_limit / 64) release(); // before anything is refused, all give back what they do not need
                     if (!saying && poor()) oom(true);
                     if (state == P_SMALL && runs[cls][kind]) return 0;
                 } else if (!saying) release(), tried = 1;
@@ -420,6 +468,7 @@ static __attribute__((noinline)) void *large(u64 size, int kind) {
     if (!fits(n * PAGE)) {
         collect(size);
         if (!fits(n * PAGE)) release();
+        if (!fits(n * PAGE) && promised) release();
         if (!fits(n * PAGE)) oom(true);
     }
     a = new_arena(n, false); // a mapping of its own, given back when the block dies
@@ -615,6 +664,10 @@ static bool ar_held[AR_N];
 
 bool rt_in_arena(const void *p) { return ar_base && (u64)p - (u64)ar_base < AR_N * AR_SIZE; }
 
+// Shared tables may fill all but a sixteenth of the limit (view.c): then a request has only what it uses. (To give all of it back after each
+// request would cost a third more for one that makes 100 KB; whoever finds no room asks for it: release.)
+static bool narrow(void) { return store_shared && rt_held > rt_limit_grow; }
+
 i64 rt_arena_begin(void) {
     if (!ar_base && !(ar_base = sys_mmap(AR_N * AR_SIZE))) return rt_arena_cur = -1;
     for (i64 i = 0; i < AR_N; i++)
@@ -657,6 +710,7 @@ static bool share_has(u64 bytes) {
 // before the memory is really full. A block below 1 MB is not worth the question.
 bool rt_plenty(u64 bytes) {
     if (bytes < 1 << 20) return true;
+    if (rt_others) rt_others(0);
     do {
         if (rt_held + bytes + ARENA_BYTES + rt_limit / 32 <= bound() && (!rt_in_route || share_has(bytes))) return true;
     } while (rt_limit_look());
@@ -668,7 +722,7 @@ bool rt_plenty(u64 bytes) {
 static bool arena_grow(i64 h, u64 used) {
     if (used > rt_limit_one / 4) rt_limit_look();
     if (used > rt_limit_one / 4) return false;
-    u64 top = (used + AR_KEEP - 1) & ~(AR_KEEP - 1);
+    u64 step = narrow() ? AR_KEEP / 16 : AR_KEEP, top = (used + step - 1) & ~(step - 1);
     if (!fits(top - ar_top[h])) return false;
     hold(top - ar_top[h]);
     ar_top[h] = top;
@@ -1182,6 +1236,8 @@ static void release(void) {
             rt_held -= ar_top[h], ar_top[h] = 0;
         }
     store_release();
+    if (rt_shrink) rt_shrink();
+    if (rt_ask) promised = rt_ask(enough) && !promised; // somebody else may take the room before this one looks: then it asks once more
 }
 
 static void drain(void) {
@@ -1216,6 +1272,8 @@ static bool unreached(u64 p) { // the beginning of a block of the heap that no m
 
 void (*rt_gc_more)(void);
 void rt_gc_scan(void *from, void *to) { scan(from, to); }
+
+void (*rt_gc_dead)(void); // everything that is alive has been found, and nothing has been freed yet
 
 void rt_gc_owe(u64 bytes) { since_gc += bytes; }
 void rt_gc_poll(void) {
@@ -1267,6 +1325,7 @@ __attribute__((used)) void rt_gc_from(u8 *sp) {
         sys_munmap(stack, stack_cap * sizeof(Item));
         stack = 0, stack_cap = 0;
     }
+    if (rt_gc_dead) rt_gc_dead();
     sweep();
     store_sweep();
     if (live_bytes > st_max_live) st_max_live = live_bytes;

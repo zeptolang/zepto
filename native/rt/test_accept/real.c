@@ -39,11 +39,16 @@ static i64 rss(void) { // kB, /proc/self/statm
     for (i++; i < n && b[i] >= '0' && b[i] <= '9'; i++) v = v * 10 + b[i] - '0';
     return v * 4;
 }
+static i64 stored(void) { // with ZEPTO_WORKERS another process writes: wait for it
+    i64 n = tables_sync();
+    if (n >= 0 && data_fd() >= 0) data_settle(), n = tables_sync();
+    return n;
+}
 static void answer(Str *line, bool script) {
     Answer a;
     acc_route(line, &a);
     rt_out_str(showInt(a.status)), rt_out_str(S(" ")), rt_out_str(a.text), rt_out_str(S("\n"));
-    if (data_sync() < a.wait) failc("data_sync");
+    if (stored() < a.wait) failc("data_sync");
     if (!script) return;
     Str *ix = acc_check_indexes();
     rt_out_str(acc_dump()), rt_out_str(S("\n"));
@@ -88,9 +93,9 @@ static __attribute__((noinline)) void go(void) { // in a frame of its own, below
         for (i64 i = table_size(t); i < n; i++) {
             u64 r[3] = {0, (u64)rt_sprintf("team number %d", i), (u64)rt_sprintf("note %d", i % 1000)};
             table_add(t, r), tx_commit();
-            if (i % 1000 == 999) data_sync();
+            if (i % 1000 == 999) stored();
         }
-        data_sync();
+        stored();
         rt_err_str(rt_sprintf("add up to %d rows: %d ms, %d kB\n", n, ms() - t0, rss())), t0 = ms();
         i64 sum = 0;
         for (i64 i = 0; i < n; i++) {
@@ -102,11 +107,11 @@ static __attribute__((noinline)) void go(void) { // in a frame of its own, below
             Row r = table_get(t, i * 7919 % n + 1);
             Str *v = rt_sprintf("changed %d", i);
             table_before(t, r), r[2] = (u64)v, table_after(t, r), tx_commit();
-            if (i % 1000 == 999) data_sync();
+            if (i % 1000 == 999) stored();
         }
         rt_err_str(rt_sprintf("100000 changes: %d ms, %d kB\n", ms() - t0, rss())), t0 = ms();
         for (i64 i = 0; i < 1000; i++) table_delete(t, table_get(t, i + 1)), tx_commit();
-        data_sync();
+        stored();
         rt_err_str(rt_sprintf("1000 deletes at the beginning: %d ms\n", ms() - t0));
         data_close(), exit_(0);
     }

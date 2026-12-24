@@ -8,6 +8,7 @@
 #include "strings.h"
 #include "sys.h"
 #include "wait.h"
+#include "workers.h"
 
 List *list_new(i64 len, i64 esz, int kind);
 void list_push(List *l, u64 word);
@@ -30,18 +31,29 @@ static void wall(i64 *sec, i64 *nsec) {
     *sec = tv[0], *nsec = tv[1] * 1000;
 }
 
-i64 now_(void) {
+i64 wall_ms(void) {
     i64 s, ns;
     wall(&s, &ns);
+    return s * 1000 + ns / 1000000;
+}
+
+i64 now_(void) {
+    i64 s, ns;
+    clock_before();
+    wall(&s, &ns);
+    clock_told(s * 1000, s * 1000 + 999);
     if (rec_run) rec_time(&s, &ns);
     return s;
 }
 
 i64 now_ms_(void) {
     i64 s, ns;
+    clock_before();
     wall(&s, &ns);
-    if (rec_run) rec_time(&s, &ns);
-    return s * 1000 + ns / 1000000;
+    i64 ms = s * 1000 + ns / 1000000;
+    clock_told(ms, ms);
+    if (rec_run) rec_time(&s, &ns), ms = s * 1000 + ns / 1000000;
+    return ms;
 }
 
 // --- the calendar ---
@@ -203,7 +215,13 @@ Str *rt_http_date(void) {
 
 Str *today_(void) {
     i64 s, ns, y, mo, d, h, mi, sec;
+    clock_before();
     wall(&s, &ns);
+    i64 from = floordiv(s, 86400) * 86400, len = 86400;
+#ifdef ZEPTO_RUNTIME_TESTS
+    if (env_(S("ZEPTO_TEST_DAY"))) from = s, len = 1, s = s % 1000000 * 86400; // each second is another day
+#endif
+    clock_told(from * 1000, (from + len) * 1000 - 1);
     if (rec_run) rec_time(&s, &ns);
     unix_split(s, &y, &mo, &d, &h, &mi, &sec);
     return date_text(y, mo, d);

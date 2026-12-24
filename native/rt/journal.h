@@ -15,12 +15,14 @@ typedef struct JournalLine {
 
 bool journal_open(void); // serve() has opened a data folder
 i64 journal_last(void);  // the number of the last line
+i64 journal_skip(void);  // a number without a line, for a change after the folder has been closed
 
 // One changed row: [["T", {"id": 1, ...}], ["T", 2]], the second one deleted. Fails with 400 if a text is not UTF-8.
 void journal_row(JournalLine *l, TableDecl *t, i64 id, Row r);
 
 // Appends the line and returns its number; -1 if it cannot be written (journal_why says why), -2 if the disk does not
 // hold data since an earlier failure. Nothing of it stays in the file then.
+void journal_end(JournalLine *l); // the line is complete
 i64 journal_write(JournalLine *l);
 Str *journal_take(const u8 *line, i64 n);
 void journal_peek(Str **path, i64 *size, i64 **lines); // for record.c: the open file (path 0: none) and its counter
@@ -35,6 +37,10 @@ extern void (*rt_journal_compact)(void); // for record.c: the same, 0 in a progr
 i64 table_size(TableDecl *t);
 i64 table_last(TableDecl *t);               // the highest id that was ever used
 void table_set_last(TableDecl *t, i64 id);  // raises it, never lowers it
+Row table_stored(TableDecl *t, i64 id, bool first); // the row with the next higher id, or the first one, only to look at
+void tables_share(i64 stored);              // from here on the rows of the file go where several workers see them, and those that are here are let go: the file has them; the lines up to `stored` are on the disk
+void tables_shared(void);                   // all rows have been read
+i64 tables_back(i64 stored);                // after a failed fsync, with the last line that is on the disk: 1: the tables are as on the disk again; 0: they must be read; -1: no memory
 Row table_row(TableDecl *t, i64 id);        // or 0; unlike table_get also before serve() has opened the data
 void table_load(TableDecl *t, JNode *row);  // puts a row or replaces it; fails with "JSON: ..." if it is no row of t
 bool table_read(TableDecl *t, Parser *p, bool put); // the same for the text of a row, or only reads it; false: read it with json_value

@@ -12,8 +12,11 @@
 #include "rt.h"
 #include "strings.h"
 #include "sys.h"
+#include "view.h"
 #include "table.h"
 #include "wait.h"
+#include "jproc.h"
+#include "workers.h"
 
 #if defined(__SANITIZE_ADDRESS__)
 #define RT_ASAN 1
@@ -83,6 +86,10 @@ i64 (*rt_data_sync)(void);
 bool (*rt_data_lost)(i64 no);
 bool (*rt_data_in_doubt)(void);
 i64 (*rt_data_losses)(void);
+i64 (*rt_data_fd)(void);
+bool (*rt_data_rest)(void);
+void (*rt_data_news)(void), (*rt_data_settle)(void);
+void (*rt_data_not_mine)(void);
 i64 (*rt_tables_wait)(void);
 void (*rt_tables_go_on)(i64 held);
 
@@ -136,10 +143,18 @@ typedef struct Everys {
 typedef struct Route {
     RouteDef *d;
     List *parts; // of Str *
+    i64 left, skipped, here; // webwork.h: how often a reader could not answer it, one after the other
+    i64 lacked, large;        // when a reader had no memory for it; until this moment none is tried
 } Route;
 
 static Route *routes;
 static i64 nroutes;
+
+static void had_no_room(Route *r) { // webwork.h: too_large. Once can be bad luck, and main would stand still if it had to run all of them
+    i64 now = rt_now(), second = 1000000000;
+    if (r->lacked && now - r->lacked < second) r->large = now + second;
+    r->lacked = now;
+}
 
 // --- a request ---
 
@@ -795,7 +810,7 @@ enum { OUT_MAX = 1 << 20 }; // with more than this to be written, a connection i
 enum { CORO_STACK_SIZE = 4 << 20, CORO_GUARD = 1 << 16, CORO_RESERVE = 1 << 20, CORO_KEEP = 64 << 10, CORO_POOL_MAX = 64 };
 enum { CORO_COUNTS = 16 << 10 }; // what a stack counts for in the limit for memory: a route that waits has touched so much of it
 static i64 stacks; // that there are
-enum { TAG_LISTEN = 1, TAG_WAIT = 2, TAG_SIG = 3 };
+enum { TAG_LISTEN = 1, TAG_WAIT = 2, TAG_SIG = 3, TAG_DATA = 5, TAG_PEER = 7, TAG_BELL = 9 };
 enum { CORO_ROUTE = 0, CORO_EVERY = 1 };
 
 struct RespQ {
@@ -856,6 +871,9 @@ typedef struct Conn {
     i64 queued; // bytes in it
     i64 kept, *kept_in; // count_in: the memory of what it has sent, and where that is counted
     i64 whole;          // the body of the request whose route waits
+    i64 pass;           // the next request is for another process, from 1 on (webwork.h)
+    bool must;          // it is for main and nobody else
+    bool no_room;       // because a reader had no memory for the route
 } Conn;
 
 typedef struct WaitSlot {
@@ -931,6 +949,8 @@ struct Coro {
     bool sync_lost;
     PwRun run, *pw_run; // what the runs of the route have hashed (password.h)
     bool left;          // the run has been thrown away for a hash
+    bool not_here;      // or because only main can do it
+    bool no_room;       // or because there was no memory for it here
     bool seen;          // rt_seen
     Coro *hash_next;    // in the queue of those that wait for a hash
     i64 losses; // rt_data_losses() when the run began: data_gone
@@ -1021,6 +1041,13 @@ static void poll_conn(Conn *c, bool read, bool write, bool add) {
         kev_u(e + 4, c->fd, -2, write ? (1 | 4) : (1 | 8), (u64)c); // EVFILT_WRITE, EV_ADD + ENABLE/DISABLE
         sc(0, 363, poll_fd, (i64)e, 2, 0, 0, 0);
     }
+}
+
+// Out of the loop of events. Linux reports a connection that is gone for good again and again, whatever poll_conn asks for.
+static void unpoll(Conn *c);
+static void poll_none(Conn *c) {
+    if (L) unpoll(c), c->poll_r = c->poll_w = false;
+    else poll_conn(c, false, false, false);
 }
 
 static void count_in(Conn *c);
@@ -1127,7 +1154,11 @@ static void stack_pool_trim_idle(void) {
 }
 
 static u8 *stack_take(void) {
-    if (pool_n > 0) return stack_pool[--pool_n].base;
+    if (pool_n > 0) {
+        u8 *old = stack_pool[--pool_n].base;
+        stack_pool[pool_n].base = 0; // when this one goes, a large block may get its place, and the address would keep it
+        return old;
+    }
     u8 *s = sys_mmap(CORO_STACK_SIZE);
     if (!s) failc("out of memory");
     sc(226, 74, (i64)s, CORO_GUARD, 0, 0, 0, 0); // mprotect(PROT_NONE) guard
@@ -1136,6 +1167,10 @@ static u8 *stack_take(void) {
 }
 
 static void stack_unmap(u8 *s) {
+#ifdef ZEPTO_RUNTIME_TESTS
+    for (i64 i = 0; i < CORO_POOL_MAX; i++)
+        if (stack_pool[i].base == s) failc("the pool still has the address of a stack that goes");
+#endif
     sys_munmap(s, CORO_STACK_SIZE);
     rt_held -= CORO_COUNTS, stacks--;
 }
@@ -1170,6 +1205,30 @@ static __attribute__((noinline)) void stack_clear(void) {
     memset(old, 0, sizeof old);
     __asm__ volatile("" : : "r"(old) : "memory");
 }
+
+#ifdef ZEPTO_RUNTIME_TESTS
+// ZEPTO_TEST_POS: each answer says its place in the order of all runs (header X-Pos), and `every` on stderr. If the routes ran one after
+// another in this order, every answer would be the same. A run that made a version stands at its beginning, others by the clock behind it.
+static i64 pos_from;    // the clock of the start, the same in all processes; -1: nobody asks
+static u64 pos_version; // before the run went on for the last time
+static void pos_look(void) {
+    if (!pos_from) pos_from = env_(S("ZEPTO_TEST_POS")) ? rt_now() / 1000 : -1;
+    if (pos_from > 0 && view_on) pos_version = view_version();
+}
+static i64 pos_now(void) {
+    u64 v = view_version();
+    return (i64)(v << 40) + (v == pos_version ? ((worker_me && clock_at ? clock_at : rt_now()) / 1000 - pos_from + 1) * 16 + worker_me : 0);
+}
+static __attribute__((noinline)) void say_pos(Answer *a) {
+    if (!a || pos_from < 0 || !view_on) return;
+    static const Desc sd = {K_STR, 0};
+    void *m = map_new((Desc *)&sd, SCAN, SCAN);
+    for (i64 i = 0, j; a->headers && (j = map_next(a->headers, i, *(i64 *)a->headers)) >= 0; i = j + 1) map_set(m, map_key(a->headers, j), map_val(a->headers, j));
+    map_set(m, (u64)S("X-Pos"), (u64)rt_sprintf("%d", pos_now()));
+    map_set(m, (u64)S("X-Who"), (u64)rt_sprintf("%d", worker_me));
+    a->headers = m;
+}
+#endif
 
 static void err_log(Str *s) {
     if (rt_err_log_hook) rt_err_log_hook(s->p, s->len);
@@ -1217,6 +1276,36 @@ static Answer *failed(Coro *co, Req *q, Str *msg) {
     return err;
 }
 
+// The answer to a route that has failed, and a line in the log.
+static Answer *failed_as(Coro *co, Req *q, Str *msg) {
+    rt_reserve(msg->len < LARGE);
+    TryFrame g;
+    Answer *err;
+    if (!rt_try_enter(&g)) err = failed(co, q, msg), rt_try_leave(&g);
+    else err = co->stream_begun ? 0 : plain_500;
+    rt_reserve(false);
+    return err;
+}
+
+// What a route in a reader writes with eprint: kept until its run has ended, because main may have to run it again and would write it a second time.
+static struct {
+    i64 n;
+    u8 p[4096]; // who writes more leaves the route to main at once
+} said;
+
+static bool say_later(const u8 *p, i64 n) {
+    if (!rt_not_here) return false;
+    if (said.n + n > (i64)sizeof said.p) only_in_main();
+    memcpy(said.p + said.n, p, (size_t)n);
+    said.n += n;
+    return true;
+}
+
+static void run_ended(void) { // from here on it is not thrown away
+    rt_not_here = 0;
+    if (said.n) rt_write_all(2, said.p, said.n), said.n = 0;
+}
+
 static Answer *attempt_once(Coro *co, Route *r, Req *q) {
     volatile Answer *a = 0;
     TryFrame f;
@@ -1249,6 +1338,7 @@ static Answer *attempt_once(Coro *co, Route *r, Req *q) {
         }
         if (rec_run) rec_room();
         if (rt_tx_commit) got->wait = rt_tx_commit();
+        run_ended();
         a = got;
         rt_try_leave(&f);
         rt_route_frame = saved;
@@ -1259,13 +1349,8 @@ static Answer *attempt_once(Coro *co, Route *r, Req *q) {
     rt_trace_stop = saved_stop;
     if (rt_tx_undo) rt_tx_undo();
     if (co->left) return 0;
-    rt_reserve(msg->len < LARGE);
-    TryFrame g;
-    Answer *err;
-    if (!rt_try_enter(&g)) err = failed(co, q, msg), rt_try_leave(&g);
-    else err = co->stream_begun ? 0 : plain_500;
-    rt_reserve(false);
-    return err;
+    run_ended();
+    return failed_as(co, q, msg);
 }
 
 // --- passwords are hashed beside other requests (password.h) ---
@@ -1326,6 +1411,7 @@ static Answer *attempt(Coro *co, Route *r, Req *q) {
         Answer *a = attempt_once(co, r, q);
         if (!co->left) return a;
         co->left = false;
+        if (co->not_here) return 0;
         if (rec_run) rec_left(hashing >= HASH_MAX);
         if (hashing >= HASH_MAX) return hashes_wait();
         hashing++, co->hash_next = 0;
@@ -1368,6 +1454,7 @@ static void hash_slice(void) {
 }
 
 static void coro_enter(Coro *co) {
+    if (workers_n) workers_run(true);
     loop_saved.seen = rt_seen;
     loop_saved.pw_run = pw_run;
     loop_saved.try_top = rt_try_top;
@@ -1412,8 +1499,12 @@ static void coro_enter(Coro *co) {
 #ifdef RT_ASAN
     __sanitizer_start_switch_fiber(&main_asan_fake, co->stack + CORO_GUARD, CORO_STACK_SIZE - CORO_GUARD);
 #endif
+#ifdef ZEPTO_RUNTIME_TESTS
+    pos_look();
+#endif
     u64 made = rt_made();
     rt_coro_switch(&main_gc_stack.saved_sp, to_sp);
+    if (workers_n && !worker_me) clock_done();
     co->made += rt_made() - made;
 #ifdef RT_ASAN
     __sanitizer_finish_switch_fiber(main_asan_fake, 0, 0);
@@ -1439,6 +1530,7 @@ static void coro_enter(Coro *co) {
     rt_arena_cur = loop_saved.arena;
     rt_arena_on = loop_saved.arena_on;
     rt_in_route = loop_saved.in_route;
+    if (workers_n) workers_run(false);
     rt_gc_for(RT_SERVER);
     rt_seen = loop_saved.seen;
     pw_run = loop_saved.pw_run;
@@ -2085,12 +2177,15 @@ static bool memory_left(i64 more) {
     static i64 not_before;
     rt_limit_look();
     if (rt_held + (u64)more <= rt_limit) return true;
+    if (rt_others) rt_others(0); // other processes have given something back since they were counted
+    if (rt_held + (u64)more <= rt_limit) return true;
     i64 now = rt_now();
     if (now < not_before) return false;
     i64 held = rt_held;
     bool found = rt_room((u64)more + rt_limit / 8); // it counts an eighth above the limit, which is for the server itself
     i64 end = rt_now();
     not_before = end + (held - (i64)rt_held > eighth() / 8 ? 4 : 20) * (end - now); // one that finds much may come again sooner
+    if (rt_others && found) not_before = 0; // the others have given only as much as was asked for, and the next piece of the same body needs more
     return found;
 }
 
@@ -2600,6 +2695,8 @@ static bool no_room(Conn *c) { // before and after more of it is read
 }
 
 static void last_words(Conn *c);
+static _Noreturn void web_not_here(bool room); // webwork.h
+static bool elsewhere(Conn *c, Route *r, bool body);
 
 struct Error {
     EveryState *ej;
@@ -2612,8 +2709,29 @@ static void say_error(void *p) {
     if (rt_route_trace) rt_write_all(2, rt_route_trace->p, rt_route_trace->len);
 }
 
+static bool ends(const void *p) { return is_shared(p) || rt_in_arena(p); }
+static Str *lasting(Str *s) { return s && (ends(s) || ends(s->p)) ? str_new(s->p, s->len) : s; } // also a part of a text
+
+// With a journal process other requests run while an answer waits for the disk, so it may not point into the shared rows, which are there only
+// as long as the route runs, and it does not keep the memory of its request: with many that wait that would be a lot.
+static Answer *answer_lasts(Answer *was) {
+    Answer *a = rt_alloc(sizeof(Answer), SCAN);
+    *a = *was;
+    a->kind = lasting(a->kind), a->body = lasting(a->body);
+    if (ends(a->wire.p)) a->wire = (Buf){0};
+    if (!a->headers) return a;
+    static const Desc sd = {K_STR, 0};
+    void *m = map_new((Desc *)&sd, SCAN, SCAN);
+    i64 n = *(i64 *)a->headers;
+    for (i64 i = 0, j; (j = map_next(a->headers, i, n)) >= 0; i = j + 1) map_set(m, (u64)lasting((Str *)map_key(a->headers, j)), (u64)lasting((Str *)map_val(a->headers, j)));
+    a->headers = m;
+    return a;
+}
+
+static void lasts(void *p) { *(Answer **)p = answer_lasts(*(Answer **)p); }
+
 static void route_over(Coro *co, Answer *a, i64 arena) {
-    if (shutting && stop_expired) {
+    if (co->not_here || (shutting && stop_expired)) {
         rt_arena_on = false;
         rt_arena_end(arena);
     } else if (co->stream_begun) {
@@ -2635,14 +2753,25 @@ static void route_over(Coro *co, Answer *a, i64 arena) {
         Conn *c = co->conn;
         c->rec = co->rec;
         bool close = co->req_close || shutting;
-        if ((!rt_data_sync || a->wait <= last_synced) && !c->qhead) {
+        i64 wait = a->wait;
+        if ((!rt_data_sync || wait <= last_synced) && !c->qhead) {
             c->hold_at = c->out.n;
             respond_flags(c, co->req_head, co->req_http10, co->req_keep10, a, close);
             rt_arena_on = false;
             rt_arena_end(arena);
             unread(c, co->req_waits);
         } else {
-            queue_answer(c, a, a->wait, arena, co->req_head, co->req_http10, co->req_keep10, close, false, co->req_waits);
+            if (view_on) {
+                rt_arena_on = false;
+                rt_route_trace = 0, rt_fail_status = 0;
+                Str *msg = tried(lasts, &a);
+                if (msg && !view_direct) fail(msg); // no memory for a copy, and nobody may say that nothing was changed
+                if (msg) a = failed_as(co, co->req, msg);
+                rt_arena_end(arena), arena = -1;
+            }
+            bool was = rt_reserve(view_on); // a few bytes
+            queue_answer(c, a, wait, arena, co->req_head, co->req_http10, co->req_keep10, close, false, co->req_waits);
+            rt_reserve(was);
             rt_arena_on = false;
             rt_arena_cur = -1;
         }
@@ -2675,8 +2804,18 @@ static _Noreturn void coro_main(void *arg) {
         rt_arena_cur = arena;
         rt_arena_on = arena >= 0;
         rt_in_route = true;
+        view_direct = view_on && (co->route->d->reads & ROUTE_READS);
+        if (worker_me) clock_done();
+        if (worker_me) view_look();
+        rt_not_here = worker_me ? web_not_here : 0;
+#ifdef ZEPTO_RUNTIME_TESTS
+        pos_look();
+#endif
         Answer *a = attempt(co, co->route, co->req);
-        rt_in_route = false;
+        rt_in_route = false, rt_not_here = 0;
+#ifdef ZEPTO_RUNTIME_TESTS
+        say_pos(a);
+#endif
         if (co->rec) rec_done(co->rec, 0, false);
         Req *q = co->req; // nor the body of the request
         if (q->body && q->body->len > LARGE) q->body = S("");
@@ -2694,6 +2833,8 @@ static _Noreturn void coro_main(void *arg) {
             rt_arena_end(arena);
             if (conn_alive(co->conn, co->conn_gen)) last_words(co->conn);
         }
+        view_direct = false;
+        if (worker_me) view_leave();
         if (rt_stack_overflows != overflows) co->stack_dirty = true, rt_gc();
     } else if (co->kind == CORO_EVERY) {
         EveryState *ej = co->every;
@@ -2713,6 +2854,9 @@ static _Noreturn void coro_main(void *arg) {
             if (data_gone(co)) failc(DATA_GONE);
             if (rec_run) rec_room();
             if (rt_tx_commit) rt_tx_commit();
+#ifdef ZEPTO_RUNTIME_TESTS
+            if (pos_from > 0 && view_on) err_log(rt_sprintf("every %d %d\n", pos_now(), (i64)(ej - everys_st)));
+#endif
             rt_try_leave(&f);
             rt_route_frame = saved;
             if (co->rec) rec_done(co->rec, 0, true);
@@ -2968,6 +3112,7 @@ static void begin_route(void *x) {
 // Reads one request from the connection's bytes and answers it. Returns false if more bytes are needed.
 static i64 web_rec(Conn *c, Req *q, Route *r, const u8 *p, i64 end, i64 n, i64 clen, bool isch, Body *body, bool *close); // webplay.h
 static bool serve_one(Conn *c) {
+    if (workers_n) memory_next();
     const u8 *p = c->in.p + c->at;
     i64 n = c->in.n - c->at;
     if (c->served > 0 && n < 4) { // net/http waits for 4 bytes of a next request before it reads one
@@ -3154,6 +3299,8 @@ static bool serve_one(Conn *c) {
     }
     List *allow;
     Route *r = find_route(q, &allow);
+    if (workers_n && elsewhere(c, r, isch || clen > 0)) return false;
+    Conn before = *c;
     // the body: all of it for a route (up to max_body + 1 kept), else at most 256 KB are taken in
     i64 limit = r ? max_body + 1 : 0;
     Body body = {.left = AT_SIZE};
@@ -3333,10 +3480,20 @@ static bool serve_one(Conn *c) {
     co->req_http10 = req_http10;
     co->req_keep10 = req_keep10;
     c->active = co;
+    i64 began = workers_n ? rt_now() : 0;
     coro_enter(co);
     if (co->done) {
+        bool not_here = co->not_here, no_room = co->no_room;
         coro_reap(co);
-        return true;
+        if (!not_here) {
+            if (workers_n) r->left = 0, workers_took(r - routes, rt_now() - began), workers_did(DID_ANSWER);
+            return true;
+        }
+        r->left++, workers_did(DID_LEAVE);
+        c->at = before.at, c->served = before.served, c->last_post = before.last_post, c->t0 = before.t0, c->idle_at = before.idle_at;
+        c->pass = 1, c->must = true, c->no_room = no_room;
+        if (no_room) had_no_room(r);
+        return false;
     }
     // Route suspended (rt_wait / sleep / send): freeze pipelining on c until it finishes.
     c->due = 0; // while it runs nobody waits for the client
@@ -3562,8 +3719,10 @@ static void work(Conn *c) {
     if (c && !c->closed && !c->active) guarded(c, work_now);
 }
 
+static void pass_on(Conn *c);
 static void work_now(void *p) {
     Conn *c = p;
+    c->pass = 0;
     if (c->chd && c->ch_left != 0 && c->ch_budget > 0 && c->ch_left != BROKEN) { // a chunked body (see serve_one)
         Body y = {.left = c->ch_left, .excess = c->ch_excess};
         i64 n = c->in.n - c->at;
@@ -3634,7 +3793,9 @@ static void work_now(void *p) {
     if (shutting && !c->reading && !c->active && !c->qhead && c->out.n == 0) c->closing = true;
     if (!c->active || !c->active->wait_write) {
         bool was = full(c);
-        if (flush_conn(c) && was && !full(c) && ready(c)) c->pending_work = conns_wait = true; // no event would come for it
+        bool open = flush_conn(c);
+        if (open && c->pass && !c->out.n) return pass_on(c); // else when its answers are written: then the loop comes here again
+        if (open && was && !full(c) && ready(c)) c->pending_work = conns_wait = true; // no event would come for it
     }
 }
 
@@ -3650,7 +3811,7 @@ static void on_read_active(Conn *c, bool err_hup) {
     if (co->is_events) {
         if (err_hup) {
             c->eof = true, co->write_err = true, co->client_gone = true, co->wake_now = true;
-            poll_conn(c, false, c->poll_w, false);
+            poll_none(c);
             return;
         }
         u8 tmp[4096];
@@ -3707,8 +3868,16 @@ static void on_read_active(Conn *c, bool err_hup) {
 
 static void on_more(void *c) { on_read_active(c, false); }
 
+// Answers wait for the disk, and this connection has nothing to say that can be used before they are gone. The socket must
+// not wake the loop for it again and again. flush_queued listens again.
+static bool deaf(Conn *c) { return c->qhead && (c->eof || (!c->drain && (c->closing || c->stop_read || full(c)))); }
+
 static void on_read(void *p) {
     Conn *c = p;
+    if (deaf(c)) {
+        poll_conn(c, false, c->poll_w, false);
+        return;
+    }
     if (full(c) && !c->drain) { // flush_conn reads again when all is written
         poll_conn(c, false, true, false);
         return;
@@ -3800,6 +3969,7 @@ static void on_read(void *p) {
     if (c->closed || c->active || c->pending_work) return; // whole requests that wait for their turn are no unfinished ones
     no_room(c);
     if (!c->closed && !c->active && !c->qhead && !c->pending_work && c->eof && c->out.n == 0 && !c->linger) conn_close_ptr(c);
+    else if (!c->closed && deaf(c)) poll_conn(c, false, c->poll_w, false);
 }
 
 // After a route or an answer that others had to wait for: the next request. If it is not whole, there has to be room for it from
@@ -3873,20 +4043,28 @@ static void flush_queued(Conn *c, i64 synced, bool lost_pass, bool run_next) {
             }
             c->hold_at = c->out.n;
             q->a = a, q->conn = c;
-            bool fine = !tried(respond_queued, q);
-            if (!fine && (q->head || a->body->len <= LARGE) && rt_room_to_answer()) { // its few KB may go beyond the limit, as the text of an error may
+            Str *why = tried(respond_queued, q);
+            if (why && (q->head || a->body->len <= LARGE) && rt_room_to_answer()) { // its few KB may go beyond the limit, as the text of an error may
                 c->out.n = c->hold_at;
                 rt_reserve(true);
-                fine = !tried(respond_queued, q);
+                if (!tried(respond_queued, q)) why = 0;
                 rt_reserve(false);
             }
+            if (why) { // there is no memory for the answer
+                bool was = rt_reserve(true);
+                err_log(rt_sprintf("%s: %s\n", S(worker_me ? "an answer was refused" : "a connection was closed"), why));
+                if (worker_me) c->out.n = c->hold_at, q->a = plain_500, why = tried(respond_queued, q); // in main it may be that of a change, which is done
+                rt_reserve(was);
+            }
             if (q->arena >= 0) rt_arena_end(q->arena);
-            if (!fine) return last_words(c); // there is no memory for the answer
+            if (why) return last_words(c);
             if (q->waitclose) c->waitclose = true;
             unread(c, q->waits);
         }
     }
-    if (flush_conn(c) && ready(c)) {
+    if (!flush_conn(c)) return;
+    if (!c->poll_r && !c->poll_w && !c->active && !deaf(c)) poll_conn(c, true, false, false);
+    if (ready(c)) {
         if (run_next) go_on(c);
         else c->pending_work = conns_wait = true;
     }
@@ -3973,6 +4151,12 @@ static bool give_way(void) {
 }
 
 static void accept_all(void) {
+    static bool late;
+    if (workers_n && !late && !workers_least()) { // all have been woken: who has fewer connections goes first
+        listen_poll(false), listen_again = now_ms() + 1, late = true;
+        return;
+    }
+    late = false;
     for (;;) {
         i64 fd = L ? sc(242, 0, listen_fd, 0, 0, 0x800 | 0x80000, 0, 0) : sc(0, 30, listen_fd, 0, 0, 0, 0, 0);
         if (fd == -EINTR_) continue;
@@ -3982,8 +4166,11 @@ static void accept_all(void) {
         }
         if (fd < 0) return;
         conn_new(fd);
+        if (workers_n) return workers_count(nconns); // the next one may be for somebody else
     }
 }
+
+static void new_poll(void) { poll_fd = L ? sc(20, 0, 0x80000, 0, 0, 0, 0, 0) : sc(0, 362, 0, 0, 0, 0, 0, 0); }
 
 // macOS: takes a stop signal that waits for the program, 0 if there is none. A blocked signal goes on waiting after kqueue has told of it.
 static i64 sig_take(void) {
@@ -4063,6 +4250,8 @@ static void listen_on(i64 port, Str *host) {
     if (v6) sc(208, 105, listen_fd, 41, L ? 26 : 27, (i64)&zero, 4, 0); // IPV6_V6ONLY off: both kinds
     if (port < 0 || port > 65535) failf("listen tcp %s: address %d: invalid port", addr, port);
     i64 r = sc(200, 104, listen_fd, (i64)sa, salen, 0, 0, 0);
+    // The readers of a program that was killed end a moment after it
+    for (i64 i = 0; r == -(L ? 98 : 48) && i < 50 && workers_wanted() > 1; i++) rest_a_moment(), r = sc(200, 104, listen_fd, (i64)sa, salen, 0, 0, 0);
     if (r < 0) failf("listen tcp %s: bind: %s", addr, rt_errno_text(-r));
     r = sc(201, 106, listen_fd, 4096, 0, 0, 0, 0);
     if (r < 0) failf("listen tcp %s: listen: %s", addr, rt_errno_text(-r));
@@ -4093,6 +4282,22 @@ void make_dir(Str *path);
 static Routes *call_routes_src;
 
 #include "webplay.h"
+#include "webwork.h"
+
+static i64 stop_at_ns;
+static void stop_serving(void) {
+    if (shutting) return;
+    shutting = true;
+    if (rec_on) rec_stop();
+    if (!worker_me) workers_stop();
+    stop_at_ns = rt_now() + 1000000000LL;
+    if (listen_fd >= 0) sclose(listen_fd), listen_fd = -1;
+    // End `-> Events` streams immediately on SIGTERM (runtime/web.go's closeStream)
+    for (Coro *co = coro_all; co; co = co->next)
+        if (co->is_events) co->wake_now = true;
+    for (i64 i = nconns - 1; i >= 0; i--)
+        if (!conns[i]->reading && conns[i]->out.n == 0 && !conns[i]->active && !conns[i]->qhead) conn_close_ptr(conns[i]);
+}
 
 // serve_(port, data, max_body, host) with the routes and every blocks of the program
 void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *es) {
@@ -4122,17 +4327,18 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
         rt_gc_for(RT_PROGRAM);
         return;
     }
-    poll_fd = L ? sc(20, 0, 0x80000, 0, 0, 0, 0, 0) : sc(0, 362, 0, 0, 0, 0, 0, 0);
     listen_on(port, host);
-    sigs();
-    if (L) {
-        EpollEvent ev = {1, TAG_LISTEN};
-        sc(21, 0, poll_fd, 1, listen_fd, (i64)&ev, 0, 0);
-    } else {
-        i64 e[4];
-        kev_u(e, listen_fd, -1, 1, TAG_LISTEN);
-        sc(0, 363, poll_fd, (i64)e, 1, 0, 0, 0);
-    }
+#ifdef ZEPTO_RUNTIME_TESTS
+    pos_look(); // the same clock in all processes
+#endif
+    new_poll();
+    sigs(); // before the fork: clients can already connect, and who does may also stop the service
+    workers_start(beside_main);
+    if (worker_me) new_poll(), view_reader(worker_me), workers_hello();
+    if (workers_n) poll_peer(0, true), poll_reads(workers_bell(), TAG_BELL);
+    poll_reads(listen_fd, TAG_LISTEN);
+    i64 data_fd = rt_data_fd ? rt_data_fd() : -1; // the journal process
+    poll_reads(data_fd, TAG_DATA);
     main_gc_stack.hi = rt_stack_hi;
     main_gc_stack.saved_sp = 0;
     rt_gc_stack_add(&main_gc_stack);
@@ -4142,12 +4348,15 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
     rt_wait_loop = web_wait;
     rt_fetch_changed = web_fetch_changed, rt_fetch_stored = web_fetch_stored;
     pw_may_leave = web_may_leave, pw_leave = web_leave;
-    i64 stop_at_ns = 0, now_ns = rt_now(), limits_at = 0;
+    stop_at_ns = 0;
+    i64 now_ns = rt_now(), limits_at = 0;
+    if (worker_me) on_peer(0, false); // what has come together with the first message
     for (;;) {
         if (shutting) {
             bool busy = ncoros > 0;
             for (i64 i = 0; i < nconns && !busy; i++)
                 busy = conns[i]->reading || conns[i]->out.n > 0 || conns[i]->active != 0 || conns[i]->qhead != 0;
+            if (workers_n && (worker_me ? !peer_has_all(0) : workers_left())) busy = true; // what readers have read of requests for main is answered, too
             if (!busy) break;
             if (now_ns >= stop_at_ns) { // srv.Shutdown 1 s deadline expired: cancel remaining coroutines
                 stop_expired = true;
@@ -4174,10 +4383,11 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             if (ms_now >= listen_again) listen_again = 0, listen_poll(true);
             else if (wait_ns > (listen_again - ms_now) * 1000000LL) wait_ns = (listen_again - ms_now) * 1000000LL;
         }
-        bool some = false;
+        bool some = false, on_way = data_fd >= 0 && rt_data_rest(); // answers wait for the journal process, and it will wake this loop
         for (i64 i = 0; conns_wait && i < nconns; i++) {
             Conn *c = conns[i];
-            if (c->qhead || c->pending_work) { wait_ns = 0, some = true; break; }
+            if (c->qhead || c->pending_work) some = true;
+            if ((c->qhead && !on_way) || c->pending_work) { wait_ns = 0; break; }
             if (c->linger) {
                 i64 rem = (c->linger - ms_now) * 1000000LL;
                 if (rem < wait_ns) wait_ns = rem;
@@ -4191,7 +4401,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             if (rem < wait_ns) wait_ns = rem;
         }
         for (Coro *co = coro_all; co && wait_ns > 0; co = co->next) {
-            if (co->wake_now || co->wait_sync) {
+            if (co->wait_sync ? !on_way : co->wake_now) {
                 wait_ns = 0;
             } else if (co->waiting || co->wait_write) {
                 i64 rem = co->until_ns - now_ns;
@@ -4217,6 +4427,8 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             n = sc(0, 363, poll_fd, 0, 0, (i64)evs, 256, (i64)ts);
         }
         if (n == 0) stack_pool_trim_idle();
+        turn_events = n;
+        if (workers_n) workers_count(nconns), memory_turn(n == 0 && wait_ns == 1000000000LL), poll_peers();
         i64 woke = turn = rt_now();
         for (i64 k = 0; k < n; k++) {
             u64 tag;
@@ -4250,21 +4462,23 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
                 } else {
                     while (sig_take()) {}
                 }
-                if (!shutting) {
-                    shutting = true;
-                    if (rec_on) rec_stop();
-                    stop_at_ns = rt_now() + 1000000000LL;
-                    if (listen_fd >= 0) sclose(listen_fd), listen_fd = -1;
-                    // End `-> Events` streams immediately on SIGTERM
-                    for (Coro *co = coro_all; co; co = co->next)
-                        if (co->is_events) co->wake_now = true;
-                    for (i64 i = nconns - 1; i >= 0; i--)
-                        if (!conns[i]->reading && conns[i]->out.n == 0 && !conns[i]->active && !conns[i]->qhead) conn_close_ptr(conns[i]);
-                }
+                stop_serving();
+                continue;
+            }
+            if ((tag & 255) == TAG_PEER) {
+                on_peer((i64)(tag >> 8), wr);
                 continue;
             }
             if (tag == TAG_LISTEN) {
                 if (!shutting) accept_all();
+                continue;
+            }
+            if (tag == TAG_DATA) {
+                rt_data_news();
+                continue;
+            }
+            if (tag == TAG_BELL) {
+                memory_rung();
                 continue;
             }
             if ((tag & 3) == TAG_WAIT) {
@@ -4294,6 +4508,7 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             }
             if (rd && !c->closed) {
                 if (c->active && err_hup) on_read_active(c, true);
+                else if (err_hup && c->qhead) conn_close_ptr(c); // nobody is there to get the answers
                 else guarded(c, c->active ? on_more : on_read);
             }
         }
@@ -4365,13 +4580,16 @@ void web_serve(i64 port, Str *data, i64 maxBody, Str *host, Routes *rs, Everys *
             else if (!c->linger && now > (c->due ? c->due : c->deadline)) conn_close_ptr(c);
         }
     }
+    if (rt_data_settle) rt_data_settle();
     sync_and_flush();
+    if (worker_me) sys_exit(0);
     while (nconns > 0) conn_close_ptr(conns[nconns - 1]);
     while (parted_n > 0) part_end();
     if (listen_fd >= 0) sclose(listen_fd), listen_fd = -1;
     if (sig_fd >= 0) sclose(sig_fd), sig_fd = -1;
     if (poll_fd >= 0) sclose(poll_fd), poll_fd = -1;
-    while (pool_n > 0) stack_unmap(stack_pool[--pool_n].base);
+    if (workers_n) workers_end();
+    while (pool_n > 0) stack_unmap(stack_take());
     rt_wait_loop = saved_wait_loop;
     rt_fetch_changed = saved_fetch_changed, rt_fetch_stored = 0;
     pw_may_leave = 0, pw_leave = 0;

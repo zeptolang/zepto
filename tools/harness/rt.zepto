@@ -308,6 +308,13 @@ fn zx_on_table_all(d: int, n: int, conds: int) -> int {
     return r
 }
 
+# A loop over the rows. In one process the first call gives all of them.
+fn zx_on_table_part(d: int, n: int, conds: int, at: int) -> int {
+    let r = zx_rt_table_part(d, n, conds, at)
+    if n > 0 { zx_looks(zx_state(), d, n, conds, r != 0) }
+    return r
+}
+
 # Which rows a request adds, changes and deletes; for the others, what they were before.
 fn zx_on_table_add(d: int, row: int) -> int {
     let r = zx_rt_table_add(d, row)

@@ -1,0 +1,298 @@
+// The service of server.py.   PROGRAM PORT FOLDER
+table Item {
+    key: str unique
+    n: int = 0
+    text: str = ""
+}
+
+// values of any size
+table Pile {
+    name: str unique
+    nums: [int] = []
+}
+
+// a reader needs a copy of its own of a row with a map
+table Doc {
+    name: str unique
+    words: {str: int} = {}
+}
+
+// many small rows, and the old ones go from time to time
+table Visit {
+    at: int
+    by: int = 0
+    note: str = ""
+}
+
+struct NewItem {
+    key: str
+    text: str = ""
+}
+
+route GET "/health" () -> str { return "ok" }
+
+route POST "/items" (body: NewItem) -> 201 int {
+    return Item.add(key=body.key, text=body.text).id
+}
+
+route GET "/items" () -> {str: int} {
+    return {i.key: i.n for i in Item}
+}
+
+route GET "/n/{id}" (id: int) -> int { return (Item.get(id) ?? fail(404, "no such item")).n }
+
+// reads for a while, some milliseconds for each million: what it has seen at the start and at the end, and if the text is still what it was
+route GET "/slow/{id}" (id: int, millions: int = 10) -> [int] {
+    let i = Item.get(id) ?? fail(404, "no such item")
+    let n = i.n
+    let x = 0
+    for k in range(millions * 1000000) { x = (x * 31 + k) % 1000003 }
+    let size = len(i.text)
+    return [n, i.n, size, if i.text == letter(size) * size { x * 0 } else { 1 }]
+}
+
+// what is told by the clock, with the number of changes before it: the last moment of what it says first, and the first moment of what it says then
+route GET "/clock/{id}" (id: int, seconds: bool = false, work: int = 0) -> [int] {
+    let i = Item.get(id) ?? fail(404, "no such item")
+    let last = if seconds { now() * 1000 + 999 } else { now_ms() }
+    let x = 0
+    for k in range(work * 100000) { x = (x * 31 + k) % 1000003 }
+    return [i.n, last, if seconds { now() * 1000 } else { now_ms() }, x]
+}
+
+// works for some milliseconds between the look and the change
+route POST "/clock/{id}" (id: int, looks: bool = true, work: int = 0) -> [int] {
+    let i = Item.get(id) ?? fail(404, "no such item")
+    let t = if looks { now_ms() } else { 0 }
+    let x = 0
+    for k in range(work * 100000) { x = (x * 31 + k) % 1000003 }
+    i.n += 1
+    return [i.n, t, x]
+}
+
+// how many changes it has seen, and which day it is
+route GET "/day/{id}" (id: int) -> [str] { return [str((Item.get(id) ?? fail(404, "no such item")).n), today()] }
+route POST "/day/{id}" (id: int) -> [str] {
+    let i = Item.get(id) ?? fail(404, "no such item")
+    let day = today()
+    i.n += 1
+    return [str(i.n), day]
+}
+
+// writes a line to the log. If the clock moves meanwhile, a reader leaves the route to main
+route GET "/said" (what: str, size: int = 0, work: int = 0, fails: bool = false) -> int {
+    eprint("said", what, letter(size) * size)
+    let from = now_ms()
+    let x = 0
+    for k in range(work * 100000) { x = (x * 31 + k) % 1000003 }
+    if fails { return [from][1] }
+    return now_ms() - from + x * 0
+}
+
+fn numbers(mb: int, no: int) -> [int] { return [k + no for k in range(mb * 131072)] }
+
+// needs so many MB, as long as it works, and leaves them behind. (Of two lists one is used at the end: the compiler, which gives back at once what
+// nobody has any more, cannot know which one.)
+route GET "/heap/{id}" (id: int, mb: int, work: int = 0) -> int {
+    let i = Item.get(id) ?? fail(404, "no such item")
+    let few = [0]
+    let l = if mb >= 0 { numbers(mb, 0) } else { few }
+    let x = 0
+    for k in range(work * 100000) { x = (x * 31 + k) % 1000003 }
+    return len(l) + i.n + x * 0
+}
+
+// the same in one block, and nothing before it
+route GET "/block" (mb: int, work: int) -> int {
+    let s = "x" * (mb * 1048576)
+    let x = 0
+    for k in range(work * 100000) { x = (x * 31 + k) % 1000003 }
+    return len(s) + x * 0
+}
+
+route POST "/docs" (name: str, n: int) -> int { return Doc.add(name=name, words={f"word {k}": k for k in range(n)}).id }
+route GET "/docs" () -> int { return sum([sum([n for _, n in d.words.items()]) for d in Doc]) }
+
+# the same in main, n times 1,000 small pieces, and no large block
+route POST "/parts/{id}" (id: int, n: int) -> int {
+    let l = [[f"{k} and more text for a piece of eighty bytes" for k in range(1000)] for j in range(n)]
+    (Item.get(id) ?? fail(404, "no such item")).n += 1
+    return len(l)
+}
+
+route GET "/token" () -> str { return random_token() }
+
+fn letter(size: int) -> str { return "abcdefghij"[size % 10] }
+
+route POST "/text/{id}" (id: int, size: int) -> int {
+    (Item.get(id) ?? fail(404, "no such item")).text = letter(size) * size
+    return size
+}
+
+route POST "/gone/{id}" (id: int) -> int { (Item.get(id) ?? fail(404, "no such item")).delete(); return id }
+
+route GET "/whole/{id}" (id: int) -> str { return (Item.get(id) ?? fail(404, "no such item")).text }
+
+route GET "/with/{n}" (n: int) -> [str] {
+    return [i.key for i in Item.all(n=n)]
+}
+
+route GET "/len/{id}" (id: int) -> int {
+    let i = Item.get(id)
+    return if i == none { -1 } else { len(i.text) }
+}
+
+route POST "/bump/{id}" (id: int) -> int {
+    let i = Item.get(id)
+    if i == none { fail(404, "no such item") }
+    i.n += 1
+    return i.n
+}
+
+route POST "/big" (key: str, size: int) -> int {
+    return Item.add(key=key, text="x" * size).id
+}
+
+route POST "/piles" (name: str, n: int) -> int {
+    return Pile.add(name=name, nums=[i for i in range(n)]).id
+}
+
+route GET "/piles" () -> [[int]] {
+    return [[len(p.nums), if len(p.nums) > 0 { p.nums[0] } else { -1 }, sum(p.nums)] for p in Pile]
+}
+
+route POST "/piles/{id}" (id: int, how: str) -> int {
+    let p = Pile.get(id)
+    if p == none { fail(404, "no such pile") }
+    match how {
+        "add" => p.nums[0] += 1
+        "none" => p.nums = []
+        "more" => p.nums.append(1)
+        "undo" => { p.nums[0] += 1; p.nums.append(2); fail(418, "undone") }
+        "gone" => p.delete()
+        _ => fail(400, "how?")
+    }
+    return id
+}
+
+// tells another service what it has read
+route POST "/tell" (port: int) -> int {
+    let n = len(Item)
+    fetch(f"http://127.0.0.1:{port}/told", method="POST", body=str(n))
+    return n
+}
+
+route GET "/events" () -> Events {
+    send(str(len(Item)))
+}
+
+// looks again and again, as services do that tell their clients of changes
+route GET "/ticks" () -> Events {
+    while true {
+        send(str(len(Item)))
+        sleep(0.05)
+    }
+}
+
+// a read that makes n small pieces
+route GET "/pieces/{id}" (id: int, n: int) -> int {
+    let l = [f"{k} small" for k in range(n)]
+    return len(l) + (Item.get(id) ?? fail(404, "no such item")).n
+}
+
+// it holds n small pieces as long as it runs
+route GET "/hold" (n: int) -> Events {
+    let l = [f"{k} small" for k in range(n)]
+    while true {
+        send(str(len(l)))
+        sleep(0.05)
+    }
+}
+
+route POST "/visits" (from: int, n: int) -> int {
+    for i in range(from, from + n) { Visit.add(at=i, by=i % 100, note="v" * 200) }
+    return len(Visit)
+}
+route POST "/visits/{by}" (by: int) -> int {
+    let n = 0
+    for v in Visit { if v.by == by { n += v.at; if n % 7 == 0 { v.by = 100 } } }
+    return n
+}
+route POST "/visits/kept" (keep: bool) -> int {
+    let l = if keep { [v for v in Visit] } else { [] }
+    let ids = [v.id for v in Visit]
+    Visit.get(ids[-1])!.by = len(l) % 100
+    return len(ids)
+}
+route POST "/visits/gone" (before: int) -> int {
+    let n = 0
+    for v in Visit { if v.at < before { v.delete(); n += 1 } }
+    return n
+}
+
+// Loops that are left early, in every way there is: each goes over more rows than come at once, and a row goes after it.
+fn by_break(by: int) -> int {
+    let n = 0
+    for v in Visit.all(by=by) { n = v.id; break }
+    return n
+}
+fn by_return(by: int) -> int {
+    for v in Visit.all(by=by) { return v.id }
+    return 0
+}
+fn from_inside(by: int) -> int {
+    for v in Visit.all(by=by) { for w in Visit.all(by=by) { if w.id > v.id { return w.id } } }
+    return 0
+}
+fn fails(by: int) -> int {
+    for v in Visit.all(by=by) { fail(409, str(v.id)) }
+    return 0
+}
+fn by_fail(by: int) -> int {
+    try { return fails(by) } catch e { return int(e) }
+}
+fn next_of_outer(by: int) -> int {
+    let n = 0
+    for k in range(3) {
+        for v in Visit.all(by=by) { if v.id > k { n = v.id; break } }
+        if n > 0 { continue }
+        n += 1
+    }
+    return n
+}
+fn deep(by: int, down: int) -> int { return if down > 0 { deep(by, down - 1) } else { by_return(by) } }
+route POST "/left" (way: str, times: int, from: int) -> int {
+    let n = 0
+    for i in range(times) {
+        n = if way == "break" { by_break(1) } elif way == "return" { by_return(1) } elif way == "inside" { from_inside(1) } elif way == "fail" { by_fail(1) } elif way == "outer" { next_of_outer(1) } else { deep(1, 199 - i % 200) }
+        Visit.get(from + i)!.delete()
+    }
+    return n
+}
+route POST "/left/some" () -> int {
+    for v in Visit { v.by = if v.id <= 100 { 1 } else { 0 } }
+    return Visit.count(by=1)
+}
+route GET "/left/slow" () -> Events {
+    let n = 0
+    for v in Visit.all(by=1) {
+        n += 1
+        if n == 1 { send("begun"); sleep(0.5) }
+    }
+    send(f"rows {n}")
+}
+route POST "/left/failed" () -> int {
+    Visit.add(at=0)
+    for v in Visit.all(by=1) { fail(409, str(v.id)) }
+    return 0
+}
+
+route POST "/leave" (key: str) {
+    Item.add(key=key)
+    exit(3)
+}
+
+fn main() {
+    if len(args()) > 2 { print(args()[2]) }
+    serve(port=int(args()[0]), data=args()[1], max_body=20000000)
+}

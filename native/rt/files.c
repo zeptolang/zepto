@@ -8,6 +8,7 @@
 #include "rt.h"
 #include "strings.h"
 #include "sys.h"
+#include "workers.h"
 
 enum { E_NAMETOOLONG_L = 36, E_NAMETOOLONG_D = 63 }; // Linux/macOS errno values
 enum { S_IFMT_ = 0xF000, S_IFDIR_ = 0x4000, S_IFREG_ = 0x8000, MAX_RW = 1 << 30 };
@@ -143,6 +144,7 @@ Str *rt_read_to_end(i64 fd, i64 first, i64 *e) {
 }
 
 Str *read_file(Str *path) {
+    only_in_main();
     u64 known;
     if (rec_run && replayed(REC_READ, path, 0, &known)) return (Str *)known;
     const char *p = cpath(path);
@@ -200,6 +202,7 @@ void append_file(Str *path, Str *text) {
 // --- asking ---
 
 i64 file_exists(Str *path) {
+    only_in_main();
     u64 known;
     if (rec_run && replayed(REC_EXISTS, path, 0, &known)) return (i64)known;
     const char *p = cpath(path);
@@ -210,6 +213,7 @@ i64 file_exists(Str *path) {
 }
 
 i64 is_dir(Str *path) {
+    only_in_main();
     u64 known;
     if (rec_run && replayed(REC_ISDIR, path, 0, &known)) return (i64)known;
     const char *p = cpath(path);
@@ -223,6 +227,7 @@ i64 is_dir(Str *path) {
 void sortList(List *l, Desc *d, i64 rev);
 
 List *list_dir(Str *path) {
+    only_in_main();
     u64 known;
     if (rec_run && !rec_opening && replayed(REC_LIST, path, 0, &known)) { // the names, each with a NUL behind it
         List *l = list_new(0, 8, SCAN);

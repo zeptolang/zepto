@@ -96,6 +96,11 @@ static SArena *map_arena(u64 npages, bool thin) {
 }
 
 static void unmap_arena(SArena *a) {
+    if (a->wlisted) { // what waited there was kept (store_keep), and then freed
+        SArena **p = &with_waiting;
+        while (*p != a) p = &(*p)->wnext;
+        *p = a->wnext;
+    }
     i64 lo = 0, hi = store_narenas;
     while (lo < hi) {
         i64 m = lo + (hi - lo) / 2;
@@ -146,6 +151,9 @@ static u64 free_run(SArena *a, u64 n) {
     return 0;
 }
 
+static bool now; // no collection
+static bool more_room(u64 bytes) { return now ? rt_held + bytes <= rt_limit : rt_room(bytes); }
+
 // Near the limit there may be room for some pages, but not for a whole arena.
 static bool whole_fits(void) {
     do {
@@ -165,7 +173,7 @@ static u8 *take_pages(u64 n, u8 state) {
         u64 more = first ? 0 : (HEAD_PAGES + n) * PAGE; // what this takes from the system
         for (u64 p = first; first && p < first + n; p++) more += (a->given[p >> 6] >> (p & 63) & 1) * PAGE;
         if (more <= granted) break;
-        if (!rt_room(more)) return 0;
+        if (!more_room(more)) return 0;
         granted = more; // it may have collected and given pages back: look again
     }
     if (!first) {
@@ -225,7 +233,7 @@ static __attribute__((noinline)) u8 *new_page(i64 c) {
         init();
         return 0;
     }
-    if (rt_held > rt_limit_grow && st_waiting > rt_limit / 64) { // the places of rows that went, before another page
+    if (!now && rt_held > rt_limit_grow && st_waiting > rt_limit / 64) { // the places of rows that went, before another page
         rt_gc_try();
         if (room[c]) return room[c];
     }
@@ -246,7 +254,7 @@ static __attribute__((noinline)) void *large(u64 size) {
         if (!(p = take_pages(n, P_LARGE))) return 0;
     } else { // a mapping of its own; if it had the pages of an ordinary arena it would be taken for one
         u64 all = n + HEAD_PAGES + (n + HEAD_PAGES == ARENA_PAGES);
-        SArena *a = rt_room(all * PAGE) ? map_arena(all, false) : 0;
+        SArena *a = more_room(all * PAGE) ? map_arena(all, false) : 0;
         if (!a) return 0;
         a->a.state[HEAD_PAGES] = P_LARGE;
         p = (u8 *)a + HEAD_PAGES * PAGE;
@@ -267,7 +275,7 @@ u64 store_size(u64 size) {
 
 void *store_alloc(u64 size) {
 #ifdef STORE_POISON
-    rt_gc_poll(); // the tests collect here too: near the limit for memory a collection may run in any allocation
+    if (!now) rt_gc_poll(); // the tests collect here too: near the limit for memory a collection may run in any allocation
 #endif
     if (__builtin_expect(size > SMALL_MAX, 0)) return large(size);
     i64 c = size_no[(size + 7) >> 3];
@@ -285,6 +293,13 @@ void *store_alloc(u64 size) {
     st_used += sizes[c];
     if (st_used > st_most) st_most = st_used;
     return page + (w * 64 + b) * sizes[c];
+}
+
+void *store_alloc_now(u64 size) {
+    now = true;
+    void *p = store_alloc(size);
+    now = false;
+    return p;
 }
 
 // n blocks of a page are free now: it had `had` before.
@@ -370,6 +385,28 @@ void store_retire(void *p) {
     }
     st_waiting += size;
     rt_gc_owe(size);
+}
+
+void store_keep(void *p) {
+    Place at = place_of(p);
+    SArena *a = at.a;
+    u64 pg = at.pg, n = 1, size, left = 0;
+    if (!(a->waits[pg][at.w] & at.bit)) broken("a block was kept that does not wait");
+    a->waits[pg][at.w] &= ~at.bit;
+    if (a->a.state[pg] == P_LARGE) {
+        size = (a->a.lsize[pg] + PAGE - 1) & ~(PAGE - 1);
+        if (a->a.npages == ARENA_PAGES) n = size >> PAGE_SHIFT;
+    } else size = sizes[a->a.cls[pg]];
+    st_waiting -= size;
+    for (i64 w = 0; w < 16; w++) left |= a->waits[pg][w];
+    if (left) return;
+    for (u64 q = pg; q < pg + n; q++) a->a.pinfo[q] = 0;
+    a->waiting[pg >> 6] &= ~((u64)1 << (pg & 63));
+}
+
+bool store_dying(void *p) {
+    Place at = place_of(p);
+    return at.a->waits[at.pg][at.w] & at.a->a.mark[at.pg][at.w] & at.bit;
 }
 
 bool store_mark(Arena *x, u64 off, u64 **from, u64 **to) {
@@ -472,8 +509,10 @@ void store_sweep(void) {
     give_back(false);
 }
 
-u64 store_held(void) { return st_mapped - st_given; }
-u64 store_holes(void) { return st_mapped - st_given - st_used; } // free, and of the system all the same
+u64 store_shared, store_shared_free;
+u64 store_held(void) { return st_mapped - st_given + store_shared; }
+u64 store_used(void) { return st_used; }
+u64 store_holes(void) { return st_mapped - st_given - st_used + store_shared_free; } // free, and of the system all the same
 
 void store_stats(void) {
     Str *s = rt_sprintf("tables: %d bytes in rows, values and indexes, %d bytes at most, %d of them wait for a collection, %d bytes of the system\n",

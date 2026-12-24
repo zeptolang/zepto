@@ -1,9 +1,11 @@
 // The data file, tables.jsonl: opening the folder, reading and checking the file, appending one line per transaction,
 // knowing when a line is on the disk, and writing the file anew. The bytes are those of version 0.2.7 and before.
 // The server has one thread: it appends while routes run, and one fsync (data_sync) covers all lines of a turn.
+// With ZEPTO_WORKERS a second process appends and syncs (jproc.c); `given` is the last line that it got.
 #include "journal.h"
 #include "files.h"
 #include "gc.h"
+#include "jproc.h"
 #include "limit.h"
 #include "record.h"
 #include "strings.h"
@@ -24,6 +26,8 @@ static _Noreturn void rethrow(Str *e) {
     if (rt_caught_has) rt_fail_status = rt_caught_status, rt_fail_has = 1;
     fail(e);
 }
+extern bool view_on;    // view.h
+void commit_undo(void); // versions.h
 _Noreturn void badIndex(i64 i, i64 n);
 void flushOut(void);
 void rt_err_str(Str *s);
@@ -44,6 +48,8 @@ static struct {
     Str *path;
     i64 size;       // the length of the file: whole lines only
     i64 lines;      // the lines of the file, to see when it is mostly history
+    i64 tried;      // so many lines had it when it could not be written anew
+    i64 header;     // 1: the first line, which reading does not count, is one of them
     i64 seq;        // the number of the last line
     i64 done;       // the last line that an fsync covers
     i64 done_size;  // the length of the file at that fsync
@@ -51,14 +57,21 @@ static struct {
     bool broken;    // an fsync failed, and no write has reached the disk since
     i64 losses;     // the tables were read back so often
     Str *why;       // the last line could not be written
+    i64 given;      // the last line that went to the journal process
+    bool moved;     // since then fd does not stand at the end of the file
+    bool anew;      // this start has written the file in a new form
     RanList migrated;
 } journal;
 
 void journal_init(ProgramDecl *p) { program = p; }
 bool journal_open(void) { return journal.open; }
 i64 journal_last(void) { return journal.seq; }
+i64 journal_skip(void) { return ++journal.seq; }
 Str *journal_why(void) { return journal.why; }
-void journal_peek(Str **path, i64 *size, i64 **lines) { *path = journal.open ? journal.path : 0, *size = journal.size, *lines = &journal.lines; }
+void journal_peek(Str **path, i64 *size, i64 **lines) {
+    journal.lines -= journal.tried, journal.tried = 0; // a recording that begins here knows one number: from here on both count alike
+    *path = journal.open ? journal.path : 0, *size = journal.size, *lines = &journal.lines;
+}
 
 // --- system calls; the texts are those of Go's *PathError: "write d/tables.jsonl: no space left on device" ---
 
@@ -113,10 +126,28 @@ i64 sys_rename(const char *from, const char *to) {
     return rec_io(sys_call(0, 128, (i64)from, (i64)to, 0, 0, 0, 0));
 }
 
-// Makes the file last: 0, or what went wrong. The tests make it fail while the file named by ZEPTO_TEST_FSYNC exists; only
-// once if there is something in it.
-static Str *sync_file(i64 fd, Str *path) {
+static void sleep_ms(i64 ms) {
+    if (rt_os == 0) {
+        i64 t[2] = {ms / 1000, ms % 1000 * 1000000};
+        sys_linux(101, (i64)t, 0, 0, 0, 0, 0); // nanosleep
+    } else {
+        i64 t[2] = {ms / 1000, ms % 1000 * 1000}; // the second one is an i32, and little-endian
+        sys_darwin(93, 0, 0, 0, 0, (i64)t, 0); // select
+    }
+}
+
+// Makes the file last: 0, or what went wrong. The tests make it fail while the file named by ZEPTO_TEST_FSYNC exists, only
+// once if there is something in it, and take ZEPTO_TEST_SYNC_MS longer. The file named by ZEPTO_TEST_SYNC_LOG gets 16 bytes for
+// each fsync that has worked, before anybody hears of it: the time in ms, and how long the file was before.
+enum { E_TEST = -2000 };
+
+i64 journal_sync_fd(i64 fd) {
 #ifdef ZEPTO_RUNTIME_TESTS
+    i64 now_ms_(void);
+    i64 at = sys_call(62, 199, fd, 0, 1, 0, 0, 0), done[2] = {0, sys_call(62, 199, fd, 0, 2, 0, 0, 0)}; // lseek
+    sys_call(62, 199, fd, at, 0, 0, 0, 0);
+    Str *ms = test_switch(S("ZEPTO_TEST_SYNC_MS"));
+    if (ms) sleep_ms(strToInt(ms));
     Str *flag = test_switch(S("ZEPTO_TEST_FSYNC"));
     i64 t = flag && cpath(flag) ? sys_open(cpath(flag), 0, 0) : -1;
     if (t >= 0) {
@@ -125,11 +156,24 @@ static Str *sync_file(i64 fd, Str *path) {
         sys_close(t);
         if (once) sys_unlink(cpath(flag));
         rec_io(-5); // EIO
-        return S("fsync failed (test)");
+        return E_TEST;
     }
+    Str *log = test_switch(S("ZEPTO_TEST_SYNC_LOG"));
+    i64 r = log ? sys_fsync(fd) : 0;
+    if (log && r == 0 && (t = sys_open(cpath(log), oflags(L_WRONLY | L_CREAT | L_APPEND, D_WRONLY | D_CREAT | D_APPEND), 0600)) >= 0) {
+        done[0] = now_ms_();
+        write_whole(t, (u8 *)done, 16), sys_close(t);
+    }
+    if (log) return r;
 #endif
-    i64 r = sys_fsync(fd);
-    return r < 0 ? path_error("sync", path, r) : 0;
+    return sys_fsync(fd);
+}
+
+static Str *sync_error(Str *path, i64 r) { return r == E_TEST ? S("fsync failed (test)") : path_error("sync", path, r); }
+
+static Str *sync_file(i64 fd, Str *path) {
+    i64 r = journal_sync_fd(fd);
+    return r < 0 ? sync_error(path, r) : 0;
 }
 
 void journal_kill(const char *point) {
@@ -714,7 +758,8 @@ static Str *file_schema(Str *path, StoredSchema *s) {
 
 _Noreturn void journal_refuse(Str *text) {
     flushOut();
-    rt_err_str(strCat(text, S("The program did not start and the data was not changed.\n")));
+    rt_err_str(strCat(text, journal.anew ? S("The program did not start, but the data has been written in its new form.\n")
+                                         : S("The program did not start and the data was not changed.\n")));
     sys_exit(1);
 }
 
@@ -800,14 +845,41 @@ void data_check(Str *path) {
 
 // --- opening the data ---
 
+// flock on a file or folder that is open: whether this program holds it now.
+enum { SHARED = 1, ALONE = 2 };
+static i64 hold(i64 fd, i64 how) { return sys_call(32, 131, fd, how | 4, 0, 0, 0, 0); } // LOCK_NB
+static bool taken(i64 r) { return r == -(rt_os == 0 ? 11 : 35); } // EWOULDBLOCK
+
+// A running server holds its data file as well as the folder. Its journal process holds only the folder.
+static void hold_file(i64 fd) {
+    for (i64 i = 0; i < 100 && taken(hold(fd, ALONE)); i++) sleep_ms(1); // a second program may be looking just now
+}
+
+static bool server_runs(Str *path) {
+    i64 fd = open_file(path, oflags(L_CLOEXEC, D_CLOEXEC));
+    if (fd < 0) return false;
+    bool runs = taken(hold(fd, SHARED));
+    sys_close(fd);
+    return runs;
+}
+
 // This program is the only one that works on the folder: a second one would not see the changes of the first and would
-// write over them. The lock ends with the program, however it ends.
-static void lock_folder(Str *dir) {
+// write over them. The lock ends with the program, however it ends. After kill -9 of a server its journal process still
+// writes what it has, and holds the folder until then: that is worth waiting for, a server that runs is not.
+static i64 *folders, nfolders; // that are locked
+static void lock_folder(Str *dir, Str *path) {
     i64 fd = open_file(dir, oflags(L_CLOEXEC, D_CLOEXEC));
     if (fd < 0) failf("%s: %s", dir, rt_errno_text(-fd));
-    if (sys_call(32, 131, fd, 2 | 4, 0, 0, 0, 0) < 0) // flock, LOCK_EX | LOCK_NB
-        journal_refuse(rt_sprintf("%s: another program is running on this data folder.\n    stop it first, or give this one a folder of its own\n", dir));
-} // fd stays open
+    i64 r;
+    for (i64 i = 0; (r = hold(fd, ALONE)) < 0; i++) {
+        if (!taken(r) || i == 500 || server_runs(path))
+            journal_refuse(rt_sprintf("%s: another program is running on this data folder.\n    stop it first, or give this one a folder of its own\n", dir));
+        sleep_ms(10);
+    }
+    i64 *all = rt_alloc(8 * (u64)(nfolders + 1), ATOMIC); // it stays open
+    if (nfolders) memcpy(all, folders, 8 * (u64)nfolders);
+    folders = all, folders[nfolders++] = fd;
+}
 
 typedef struct Loading {
     i64 lines;
@@ -860,7 +932,19 @@ static i64 rows_in_tables(void) {
     return n;
 }
 
-static bool mostly_history(void) { return !rec_no_compact && journal.lines > 2 * rows_in_tables() + 1000; }
+static bool mostly_history(void) { return !rec_no_compact && journal.lines - journal.tried > 2 * rows_in_tables() + 1000; }
+
+// With the switch: a file that has just been written anew, from rows that are in the memory of this worker, is read into the shared memory.
+static i64 share_file(Str *path, i64 size) {
+    if (!workers_wanted()) return size;
+    tables_share(journal.seq);
+    Loading l = {0, false};
+    i64 whole;
+    Str *e = journal_read(path, size, load_line, &l, &whole);
+    if (e || whole != size) failf("%s cannot be read again: %s", path, e ? e : S("it is shorter than it was written"));
+    tables_shared();
+    return size;
+}
 
 // Reads the file into the tables. Returns the length of what counts.
 static i64 open_journal(Str *dir, Str *path) {
@@ -895,12 +979,14 @@ static i64 open_journal(Str *dir, Str *path) {
         Loading l = {0, false};
         for (i64 i = 0; i < program->ntables; i++) // the file has the same columns
             for (i64 k = 0; k < program->tables[i]->ncols; k++) table_may_double(program->tables[i], k, true);
+        if (workers_wanted()) tables_share(journal.seq);
         e = journal_read(path, -1, load_line, &l, &whole);
         if (e) journal_refuse_damaged(path, dir, e);
+        if (workers_wanted()) tables_shared();
         for (i64 i = 0; i < program->ntables; i++) table_doubles(program->tables[i], false);
         data_check(path), data_fits();
         journal_warn_edited(&c);
-        journal.lines = l.lines, journal.migrated = s->migrated;
+        journal.lines = l.lines, journal.header = 0, journal.migrated = s->migrated;
         if (mostly_history()) whole = journal_rewrite(path, s->migrated, 0);
         return whole;
     }
@@ -910,13 +996,21 @@ static i64 open_journal(Str *dir, Str *path) {
     if (e) journal_refuse_damaged(path, dir, e);
     if (s->version != 0 || k.recs > 0) {
         if (!named) s->migrated.n = 0;
-        return schema_change(&c);
+        whole = schema_change(&c);
+        journal.anew = workers_wanted();
+        return share_file(path, whole);
     }
     // A new folder: there is nothing to change, and every migrate counts as run.
     journal_kill("planned");
     RanList all = {program->nmigrates, rt_alloc((program->nmigrates + 1) * sizeof(Ran), SCAN)};
     for (i64 i = 0; i < program->nmigrates; i++) all.m[i] = (Ran){program->migrates[i]->name, program->migrates[i]->hash};
-    return journal_rewrite(path, all, 0);
+    return share_file(path, journal_rewrite(path, all, 0));
+}
+
+static void say_full(Str *path) {
+    if (store_held() > rt_limit / 16 * 11) // of the 14 that they may have
+        rt_err_str(rt_sprintf("%s: the tables hold %s now and may hold %s: %c can be added. The limit is %s.\n", path, rt_size_text(store_held()),
+                              rt_size_text(rt_limit_grow), store_held() > rt_limit_grow ? "nothing" : "soon nothing", rt_limit_text()));
 }
 
 void data_open(Str *dir) {
@@ -937,24 +1031,33 @@ void data_open(Str *dir) {
     make_dirs(dir, 0700);
     for (i64 i = 0; i < program->ntables; i++)
         if (table_size(program->tables[i]) > 0) failf("rows were added to `%s` before serve() opened the data", program->tables[i]->name);
+    if (tables_migrating && workers_wanted()) // the rows of the folder above are not shared yet, and those of this one would be
+        fail(S("serve() inside a migrate runs only in one process: start once without ZEPTO_WORKERS"));
     data_close(); // a serve() that failed after it had opened its folder: that one is over. (One that is refused above changes nothing.)
     tables_empty();
     journal.fd = -1; // until its file is open
+    journal.done = journal.given = journal.seq, journal.moved = journal.anew = false, journal.tried = 0; // the journal process has no line for it, whatever a folder before has left
     Str *path = journal.path = path_join(dir, "tables.jsonl");
-    lock_folder(dir);
+    if (workers_wanted()) // descriptors 0 to 2 must not be the lock or the data: the journal process closes them
+        for (i64 fd; (fd = open_file(S("/dev/null"), oflags(L_RDWR, D_RDWR))) >= 0;)
+            if (fd > 2) { sys_close(fd); break; }
+    lock_folder(dir, path);
+    jproc_start();
+    i64 early = open_file(path, oflags(L_CLOEXEC, D_CLOEXEC)); // reading it can take a while
+    if (early >= 0) hold_file(early);
     rt_fail_hook = refuse_row, rt_fail_hook_frame = &f;
     i64 size = open_journal(dir, path);
     rt_fail_hook = 0, rt_fail_hook_frame = 0;
     if (store_held() > rt_limit / 16 * 11) rt_limit_look();
-    if (store_held() > rt_limit / 16 * 11) // of the 14 that they may have
-        rt_err_str(rt_sprintf("%s: the tables hold %s now and may hold %s: %c can be added. The limit is %s.\n", path, rt_size_text(store_held()),
-                              rt_size_text(rt_limit_grow), store_held() > rt_limit_grow ? "nothing" : "soon nothing", rt_limit_text()));
+    say_full(path);
     journal.fd = open_file(path, oflags(L_CREAT | L_RDWR | L_CLOEXEC, D_CREAT | D_RDWR | D_CLOEXEC));
     i64 r = journal.fd < 0 ? journal.fd : sys_truncate(journal.fd, size); // a half-written last line never happened
     if (r < 0) {
         if (journal.fd >= 0) sys_close(journal.fd), journal.fd = -1;
         failf("%s: %s", path, rt_errno_text(-r));
     }
+    if (early >= 0) sys_close(early); // it may be another file by now
+    hold_file(journal.fd);
     // What was read may be only in the memory of the system, if the program before was killed: nobody may see it before it
     // is on the disk, and the name of the file too, if that program was writing it anew.
     e = sync_file(journal.fd, path);
@@ -964,8 +1067,10 @@ void data_open(Str *dir) {
         fail(rt_sprintf("cannot store the data: %s", e));
     }
     journal.size = journal.done_size = size;
+    journal.broken = false;
     journal.open = true;
     tables_serving(true);
+    jproc_open(path, journal.fd, size, journal.seq);
     rt_try_leave(&f);
     rt_arena_on = arena;
 }
@@ -991,21 +1096,47 @@ static bool cut_file(i64 size) {
 }
 
 // After an fsync that failed: cuts off what was refused and makes that last, or a power loss could bring it back. The
-// disk has proved that it holds data again if both succeed. (proofs/journal/Model.lean: repair)
+// disk has proved that it holds data again if both succeed. (proofs/journal/Model.lean: repair) Nothing is with the journal
+// process then: it has stopped at the error, or all that it got is on the disk.
 static bool repair(void) {
     if (cut_file(journal.size)) journal.broken = sync_file(journal.fd, journal.path) != 0;
+    if (!journal.broken) journal.moved = false, jproc_open(journal.path, journal.fd, journal.size, journal.seq);
     return !journal.broken;
 }
 
-i64 journal_write(JournalLine *l) {
+void journal_end(JournalLine *l) { buf_c(&l->b, "]\n"); }
+
+#ifdef ZEPTO_RUNTIME_TESTS
+// ZEPTO_TEST_LINE=N: something is wrong with every N-th line, by turns: no memory before it is written, a full disk, and no memory to say so.
+static i64 test_line(void) {
+    static i64 calls, n = -1;
+    if (n < 0) {
+        Str *v = test_switch(S("ZEPTO_TEST_LINE"));
+        n = v ? strToInt(v) : 0;
+    }
+    return n && ++calls % n == 0 ? calls / n % 3 + 1 : 0;
+}
+#else
+static i64 test_line(void) { return 0; }
+#endif
+
+static i64 put_line(JournalLine *l) {
+    i64 wrong = test_line();
+    if (wrong == 1) fail(S("out of memory"));
     // An fsync that fails here is not reported again to data_sync, so none is tried while lines of others wait for theirs.
     if (journal.broken && (journal.done != journal.seq || !repair())) return -2;
-    buf_c(&l->b, "]\n");
     if (rec_run) rec_wrote(l->b.p, l->b.n);
-    i64 r = write_fully(journal.fd, l->b.p, l->b.n);
+    i64 r = wrong ? -28 : jproc_put(l->b.p, l->b.n);
+    if (r == E_LOST) return -2;
+    if (r == E_GONE) {
+        if (journal.moved && !cut_file(journal.size)) return -2;
+        journal.moved = false;
+        r = write_fully(journal.fd, l->b.p, l->b.n);
+    } else if (r == 0) journal.moved = true, journal.given = journal.seq + 1;
     if (r < 0) {
+        cut_file(journal.size); // before a text is made: there may be no memory for it
+        if (wrong == 3) fail(S("out of memory"));
         Str *e = path_error("write", journal.path, r);
-        cut_file(journal.size);
         bool arena = rt_arena_on;
         rt_arena_on = false;
         journal.why = rt_sprintf("cannot store the data: %s", e);
@@ -1016,6 +1147,19 @@ i64 journal_write(JournalLine *l) {
     journal.lines++, journal.seq++;
     if (rec_run) rec_stored(l->b.p, l->b.n);
     return journal.seq;
+}
+
+i64 journal_write(JournalLine *l) {
+    if (!view_on) return put_line(l);
+    TryFrame f; // the next version is not published yet: it goes, whatever ends this
+    Str *e = rt_try_enter(&f);
+    if (e) {
+        commit_undo();
+        rethrow(e);
+    }
+    i64 no = put_line(l);
+    rt_try_leave(&f);
+    return no;
 }
 
 // record.c, a recording is played back: a line that a run stored which the recording does not hold. 0, or what is wrong.
@@ -1042,6 +1186,16 @@ Str *journal_take(const u8 *line, i64 n) {
 
 // Makes the tables hold what the file holds.
 static void reload_tables(void) {
+    journal.tried = 0;
+    i64 back = tables_back(journal.lost_from);
+    if (back < 0) {
+        rt_err_str(rt_sprintf("%s: there is no memory to undo what could not be stored\n", journal.path));
+        sys_exit(1);
+    }
+    if (back) {
+        journal.lines -= journal.lost_to - journal.lost_from + journal.header, journal.header = 0; // as many as reading would count
+        return;
+    }
     TryFrame f;
     Str *e = rt_try_enter(&f);
     if (!e) {
@@ -1051,7 +1205,7 @@ static void reload_tables(void) {
         // only so far: if the file could not be cut, lines that are lost still stand behind it
         e = journal_read(journal.path, journal.size, load_line, &l, &whole);
         if (e) fail(e);
-        journal.lines = l.lines;
+        journal.lines = l.lines, journal.header = 0;
         rt_try_leave(&f);
         return;
     }
@@ -1061,7 +1215,18 @@ static void reload_tables(void) {
 
 i64 data_sync(void) {
     if (!journal.open || journal.done == journal.seq) return journal.seq;
-    Str *e = sync_file(journal.fd, journal.path);
+    Str *e = 0;
+    if (journal.done < journal.given) { // lines are with the journal process
+        i64 err;
+        bool sync;
+        jproc_go(journal.given);
+        journal.done = jproc_done(&journal.done_size, &err, &sync);
+        if (err) {
+            e = sync ? sync_error(journal.path, err) : path_error("write", journal.path, err);
+            sys_fsync(journal.fd); // Linux tells each descriptor once of a failed write: this one is told now
+        } else if (journal.done < journal.given || journal.done == journal.seq) return journal.done;
+    }
+    if (!e) e = sync_file(journal.fd, journal.path);
     if (!e) {
         journal.done = journal.seq, journal.done_size = journal.size;
         return journal.done;
@@ -1074,7 +1239,8 @@ i64 data_sync(void) {
     journal.size = journal.done_size;
     journal.lost_from = journal.done, journal.lost_to = journal.seq;
     journal.seq++; // what is read from here on is what the disk holds
-    journal.done = journal.seq, journal.broken = true;
+    journal.done = journal.given = journal.seq, journal.broken = true;
+    jproc_forget();
     repair(); // before anybody is told that a change did not happen
     journal.losses++;
     reload_tables();
@@ -1086,12 +1252,37 @@ i64 data_losses(void) { return journal.losses; }
 
 bool data_lost(i64 no) { return no > journal.lost_from && no <= journal.lost_to; }
 
+bool data_wait(i64 *no) {
+    if (!journal.open || journal.done >= journal.given) return false;
+    i64 size, err;
+    bool sync;
+    jproc_go(journal.given), jproc_settle();
+    *no = jproc_done(&size, &err, &sync);
+    return !err && *no > journal.done;
+}
+
 // After data_sync has given -1: the lost lines could not be cut off for good, a power loss may bring them back. Then nobody
 // can say that a change did not happen: such a request gets no answer (proofs/journal/Theorems.lean: refused_stays).
 bool data_in_doubt(void) { return journal.broken; }
 
+i64 data_fd(void) { return journal.open ? jproc_fd() : -1; }
+bool data_rest(void) { return jproc_rest(); }
+void data_news(void) { jproc_news(); }
+void data_settle(void) { jproc_settle(); }
+
+// In a process that is forked while the folder is open: the lock ends when the last one that has the file closes it, and the journal
+// process ends when nobody has its socket any more.
+void data_not_mine(void) {
+    if (!journal.open) return;
+    jproc_not_mine();
+    sys_close(journal.fd);
+    while (nfolders) sys_close(folders[--nfolders]);
+    journal.open = false;
+}
+
 void data_close(void) {
     if (!journal.open) return;
+    jproc_settle(), jproc_stop();
     journal.open = false;
     sys_fsync(journal.fd);
     sys_close(journal.fd);
@@ -1122,8 +1313,7 @@ i64 journal_rewrite(Str *path, RanList migrated, void (*keep)(Str *path)) {
     for (i64 i = 0; i < program->ntables; i++) {
         TableDecl *t = program->tables[i];
         buf_c(&o.b, "[["), json_add_str(&o.b, t->name), buf_str(&o.b, rt_sprintf(", %d]]\n", table_last(t)));
-        i64 pos = 0;
-        for (Row r; (r = table_next(t, &pos));) {
+        for (Row r = 0; (r = table_stored(t, r ? (i64)r[0] : 0, !r));) {
             buf_c(&o.b, "[["), json_add_str(&o.b, t->name), buf_c(&o.b, ", ");
             json_add(&o.b, t->row, (u64)r, true);
             buf_c(&o.b, "]]\n");
@@ -1136,12 +1326,12 @@ i64 journal_rewrite(Str *path, RanList migrated, void (*keep)(Str *path)) {
     if (r < 0) failf("%s: %s", o.path, rt_errno_text(-r));
     sys_close(o.fd);
     rewriting = -1;
-    journal.lines = 1 + program->ntables + rows_in_tables(), journal.migrated = migrated;
     journal_kill("written");
     if (keep) keep(path);
     journal_kill("kept");
     r = sys_rename(cpath(o.path), cpath(path));
     if (r < 0) failf("rename %s %s: %s", o.path, path, rt_errno_text(-r));
+    journal.header = 1, journal.lines = journal.header + program->ntables + rows_in_tables(), journal.tried = 0, journal.migrated = migrated;
     journal_kill("renamed");
     Str *e = sync_folder(path);
     if (e) { // after a power loss the old file could be back, without what is promised from here on
@@ -1155,9 +1345,10 @@ i64 journal_rewrite(Str *path, RanList migrated, void (*keep)(Str *path)) {
 void journal_compact(void) {
     if (!journal.open || !mostly_history()) return;
     if (rec_on && rec_compact()) { // it is recorded that there was no room
-        journal.lines = 0;
+        journal.tried = journal.lines;
         return;
     }
+    jproc_settle();
     bool arena = rt_arena_on;
     rt_arena_on = false;
     TryFrame f;
@@ -1165,7 +1356,7 @@ void journal_compact(void) {
     if (e) { // no room for a second file: go on with the old one, and try again later
         if (rewriting >= 0) sys_close(rewriting), rewriting = -1;
         remove_quietly(strCat(journal.path, S(".new")));
-        journal.lines = 0;
+        journal.tried = journal.lines;
         rt_arena_on = arena;
         if (rec_on) rec_compacted(e);
         return;
@@ -1179,7 +1370,10 @@ void journal_compact(void) {
         rt_err_str(rt_sprintf("%s: open %s: %s\n", journal.path, journal.path, rt_errno_text(-r)));
         sys_exit(1);
     }
+    hold_file(fd);
     sys_close(journal.fd);
-    journal.fd = fd, journal.size = journal.done_size = n, journal.done = journal.seq;
+    journal.fd = fd, journal.size = journal.done_size = n, journal.done = journal.given = journal.seq;
+    journal.moved = false;
+    jproc_open(journal.path, fd, n, journal.seq);
     rt_arena_on = arena;
 }

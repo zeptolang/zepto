@@ -45,17 +45,23 @@ extern Arena *store_arenas[MAX_ARENAS]; // sorted by address
 extern i64 store_narenas;
 bool store_mark(Arena *a, u64 off, u64 **from, u64 **to); // a word points there: true if a block that waits is seen for the first time
 void store_release(void);                                 // gives the memory of all free pages back to the system
+extern void (*rt_shrink)(void);                           // or 0: the same for the shared memory (view.c), in the process that changes it
 void store_sweep(void);                                   // after marking: frees the blocks that wait and were not seen
 void store_stats(void);
 u64 store_held(void); // what the tables have from the system
+u64 store_used(void);  // what of it is in blocks, without the shared memory
 u64 store_holes(void); // so much of it is in no block
 extern u64 store_took; // all that they ever took from the system
+extern u64 store_shared, store_shared_free; // the memory that workers share (view.c), which counts in all of these: what it has from the system, and what of that is in no block
 void rt_gc_try(void);  // near the limit: a collection, unless the last ones took too long
+void rt_make_room(void); // the same, and what is free goes back to the system
 
 // gc.c for store.c and table.c.
 extern i64 rt_arena_changes;    // counts arenas that come and go
 void rt_gc_owe(u64 bytes);      // so much waits for the next collection
+void rt_gc(void);               // a collection now
 void rt_gc_poll(void);          // a collection if one is due: for code that frees but does not allocate
 extern void (*rt_gc_more)(void); // more roots: calls rt_gc_scan
+extern void (*rt_gc_dead)(void); // in a collection, when everything that is alive has been found: store_dying
 void rt_gc_scan(void *from, void *to);
 #endif

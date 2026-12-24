@@ -8,6 +8,7 @@ extern u64 rt_limit, rt_limit_one, rt_limit_grow;
 extern bool rt_in_route; // web.c: true while a route runs
 void rt_limit_init(void);          // at the start: ZEPTO_MEMORY
 bool rt_limit_look(void);          // finds the limits if that is not done yet; false if they do not change
+extern Str *(*rt_full_because)(void); // the whole text when there is no memory, or 0: the usual one (view.c)
 Str *rt_limit_text(void);          // "ZEPTO_MEMORY=512M", or "18 GB: 75% of ..."
 extern Str *rt_limit_words;       // in a playback: what rt_limit_text says instead
 bool rt_limit_is_off(void);
@@ -16,6 +17,7 @@ bool rt_is_no_memory(Str *msg);    // an error of gc.c: then nothing is wrong wi
 
 // gc.c
 extern u64 rt_held;      // what the heap, the requests and the tables have from the system
+extern void (*rt_others)(u64 more); // gc.c: brings what other processes hold in it up to date; 0 if there are none
 bool rt_room(u64 bytes); // room for so much more of the tables? It may run a collection.
 bool rt_room_to_grow(void);
 bool rt_room_to_serve(void); // is enough left for requests, once the data has been read?

@@ -2643,3 +2643,13 @@ Row rec_table_next(TableDecl *t, i64 *pos) {
     if (r) saw(t, (i64)r[0]);
     return r;
 }
+List *rec_table_part(TableDecl *t, i64 n, const u64 *conds, i64 *at) {
+    List *l = table_part(t, n, conds, at);
+    for (i64 i = 0; l && i < l->len; i++) saw(t, (i64)((Row)list_get(l, i))[0]);
+    return l;
+}
+List *rec_table_slice(TableDecl *t, i64 a, i64 ka, i64 b, i64 kb, i64 step) {
+    List *l = table_list(t);
+    for (i64 i = 0; i < l->len; i++) saw(t, (i64)((Row)list_get(l, i))[0]);
+    return listSlice(l, a, ka, b, kb, step);
+}

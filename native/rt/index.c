@@ -1,6 +1,7 @@
-// Finding rows (index.h).
+// Finding rows (index.h). Tables that lie in the shared memory have trees instead: vindex.c.
 #include "index.h"
 #include "store.h"
+#include "view.h"
 
 u64 rt_hash(Desc *d, u64 v);
 
@@ -37,12 +38,13 @@ static Row *leaf_of(Ids *x, i64 id) {
     return x->spans[i].leaves[id >> LEAF_BITS & (LEAVES - 1)];
 }
 
-Row ids_get(Ids *x, i64 id) {
+Row flat_get(Ids *x, i64 id) {
     Row *leaf = leaf_of(x, id);
     return leaf ? leaf[id & (LEAF - 1)] : 0;
 }
 
 bool ids_room(Ids *x, i64 id) {
+    if (UNLIKELY(view_on)) return vids_room(&x->tree, id);
     i64 at = id >> SPAN_BITS, i = span_from(x, at);
     if (i == x->n || x->spans[i].at != at) {
         if (x->n == x->cap) {
@@ -63,9 +65,12 @@ bool ids_room(Ids *x, i64 id) {
     return *leaf != 0;
 }
 
-bool ids_place(Ids *x, i64 id) { return leaf_of(x, id) != 0; }
+bool ids_place(Ids *x, i64 id) { return view_on ? byid_place(&x->tree, id) : leaf_of(x, id) != 0; }
 
-void ids_set(Ids *x, i64 id, Row r) { leaf_of(x, id)[id & (LEAF - 1)] = r; }
+void ids_set(Ids *x, i64 id, Row r) {
+    if (UNLIKELY(view_on)) return vids_set(&x->tree, id, r);
+    leaf_of(x, id)[id & (LEAF - 1)] = r;
+}
 
 static bool all_zero(const void *p, i64 words) {
     for (i64 i = 0; i < words; i++)
@@ -74,6 +79,7 @@ static bool all_zero(const void *p, i64 words) {
 }
 
 void ids_trim(Ids *x, i64 id) {
+    if (UNLIKELY(view_on)) return; // the places go with the view
     i64 at = id >> SPAN_BITS, i = span_from(x, at);
     if (i == x->n || x->spans[i].at != at) return;
     Row **leaves = x->spans[i].leaves, **leaf = &leaves[id >> LEAF_BITS & (LEAVES - 1)];
@@ -89,6 +95,7 @@ Row ids_after(Ids *x, i64 id, bool first) {
     if (first) id = INT64_MIN;
     else if (id == INT64_MAX) return 0;
     else id++;
+    if (UNLIKELY(view_on)) return vids_after(&x->tree, id);
     i64 at = id >> SPAN_BITS, i = span_from(x, at), k = 0, m = 0;
     if (i < x->n && x->spans[i].at == at) k = id >> LEAF_BITS & (LEAVES - 1), m = id & (LEAF - 1);
     for (; i < x->n; i++, k = 0)
@@ -100,7 +107,21 @@ Row ids_after(Ids *x, i64 id, bool first) {
     return 0;
 }
 
+void ids_all(Ids *x, i64 n, const void **out) {
+    if (UNLIKELY(view_on)) return byid_all(&x->tree, out);
+    for (i64 i = 0; n; i++)
+        for (i64 k = 0; n && k < LEAVES; k++) {
+            Row *leaf = x->spans[i].leaves[k];
+            for (i64 m = 0; leaf && n && m < LEAF; m++)
+                if (leaf[m]) *out++ = leaf[m], n--;
+        }
+}
+
 void ids_free(Ids *x) {
+    if (UNLIKELY(view_on)) {
+        byid_free(space_view(), &x->tree, 0, 0, 0), *x = (Ids){0};
+        return;
+    }
     for (i64 i = 0; i < x->n; i++) {
         for (i64 k = 0; k < LEAVES; k++)
             if (x->spans[i].leaves[k]) store_free(x->spans[i].leaves[k]);
@@ -266,7 +287,7 @@ static bool rows_have(u64 ref, Row r) {
     return at < f->n && f->rows[at] == r;
 }
 
-bool rows_hold(Rows rows, Row r) { return rows.n && rows_have(rows.ref, r); }
+bool rows_hold(const Rows *rows, Row r) { return rows->n && rows_have(rows->ref, r); }
 
 static void many_cut(u64 *ref, Row r) {
     Many *m = MANY(*ref);
@@ -317,6 +338,7 @@ static void rows_free(u64 ref) {
 }
 
 Row walk_next(Walk *w) {
+    if (UNLIKELY(view_on)) return vwalk_next(w);
     u64 ref = w->rows.ref;
     if ((ref & TAG) == T_ROW) return w->at++ == 0 ? (Row)ref : 0;
     Few *f = (ref & TAG) == T_FEW ? FEW(ref) : MANY(ref)->parts[w->part].few;
@@ -327,12 +349,13 @@ Row walk_next(Walk *w) {
     return f->rows[w->at++];
 }
 
-void rows_copy(Rows rows, u64 *out) {
-    if ((rows.ref & TAG) == T_MANY) {
-        Many *m = MANY(rows.ref);
+void rows_copy(const Rows *rows, u64 *out) {
+    if (UNLIKELY(view_on)) return vrows_copy(rows, out);
+    if ((rows->ref & TAG) == T_MANY) {
+        Many *m = MANY(rows->ref);
         for (i64 i = 0; i < m->nparts; out += m->parts[i++].few->n) memcpy(out, m->parts[i].few->rows, m->parts[i].few->n * 8);
-    } else if ((rows.ref & TAG) == T_FEW) memcpy(out, FEW(rows.ref)->rows, rows.n * 8);
-    else if (rows.ref) *out = rows.ref;
+    } else if ((rows->ref & TAG) == T_FEW) memcpy(out, FEW(rows->ref)->rows, rows->n * 8);
+    else if (rows->ref) *out = rows->ref;
 }
 
 // --- values ---
@@ -415,7 +438,8 @@ static void seg_cut(Seg *g, u64 i) {
     g->s[i] = (Slot){0, 0}, g->n--;
 }
 
-Index *index_new(Desc *d, i64 col) {
+Index *index_new(Desc *d, i64 col, Ids *rows) {
+    if (UNLIKELY(view_on)) return vindex_new(d, col, &rows->tree);
     Index *x = zeroed(sizeof(Index));
     if (!x) return 0;
     x->d = d, x->col = col;
@@ -432,6 +456,7 @@ Index *index_new(Desc *d, i64 col) {
 }
 
 void index_free(Index *x) {
+    if (UNLIKELY(view_on)) return vindex_free(x);
     for (i64 i = 0; i < (i64)1 << x->bits; i++) {
         Seg *g = x->dir[i];
         if (i >> g->bits) continue; // it was met before
@@ -510,18 +535,24 @@ static void seg_shrink(Index *x, u64 h) {
 // The slot of a value, or 0. The value of a slot is that of its first row.
 static Slot *slot_of(Index *x, u64 v, u64 h) {
     Seg *g = seg_of(x, h);
-    for (u64 i = home(g, h); g->s[i].rows; i = i + 1 == g->size ? 0 : i + 1)
-        if (g->s[i].h == h && rt_eq(x->d, filed(rows_first(g->s[i].rows), x->col), v)) return &g->s[i];
+    for (u64 i = home(g, h); g->s[i].rows; i = i + 1 == g->size ? 0 : i + 1) {
+        if (g->s[i].h != h) continue;
+        u64 there = filed(rows_first(g->s[i].rows), x->col);
+        if (there == v || rt_eq(x->d, there, v)) return &g->s[i]; // both equal themselves
+    }
     return 0;
 }
 
-Rows index_rows(Index *x, u64 v) {
-    if (!reflexive(x->d, v)) return (Rows){0, 0};
+void index_rows(Index *x, u64 v, Rows *out) {
+    if (UNLIKELY(view_on)) return vindex_rows(x, v, out);
+    out->n = 0, out->ref = 0;
+    if (x->d->kind != K_INT && !reflexive(x->d, v)) return; // most columns that are searched have numbers
     Slot *s = slot_of(x, v, hash_of(x->d, v));
-    return s ? (Rows){rows_n(s->rows), s->rows} : (Rows){0, 0};
+    if (s) out->n = rows_n(s->rows), out->ref = s->rows;
 }
 
 bool index_add(Index *x, u64 v, Row r) {
+    if (UNLIKELY(view_on)) return index_add_in(space_view(), x, v, r);
     if (!reflexive(x->d, v)) return true;
     u64 h = hash_of(x->d, v);
     Slot *s = slot_of(x, v, h);
@@ -539,6 +570,7 @@ bool index_add(Index *x, u64 v, Row r) {
 }
 
 void index_cut(Index *x, u64 v, Row r) {
+    if (UNLIKELY(view_on)) return vindex_cut(x, v, r);
     if (!reflexive(x->d, v)) return;
     u64 h = hash_of(x->d, v);
     Seg *g = seg_of(x, h);
@@ -551,7 +583,8 @@ void index_cut(Index *x, u64 v, Row r) {
             return;
         }
         // While a row moves it stands under two values, and their hashes may be the same: another row tells which this is.
-        Walk w = {{0, s->rows}, 0, 0};
+        Walk w;
+        walk(&w, &(Rows){.ref = s->rows});
         Row o = walk_next(&w);
         if (o == r) o = walk_next(&w);
         if (!rt_eq(x->d, filed(o, x->col), v)) continue;
@@ -560,3 +593,5 @@ void index_cut(Index *x, u64 v, Row r) {
         return;
     }
 }
+
+bool index_single(Index *x, i64 rows) { return view_on ? byval_single(x->ids) : x->n == rows; }

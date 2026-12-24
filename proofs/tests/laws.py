@@ -82,7 +82,7 @@ def narrow(syms):
     found = {s: (bool(st), t) for st, t, s in kinds if t not in wide}
     said = "\n".join(open(f).read() for d in ("compiler/ir", "compiler/native", "compiler/x86") for f in glob.glob(os.path.join(root, d, "*.zepto")))
     out = [f"native/rt: {s} gives back a {found[s][1]}, generated code reads 64 bits" for s in sorted(found) if s in syms or not found[s][0] and f'"{s}"' in said]
-    if not 10 < sum(not st for st, _ in found.values()) < 100: out.append(f"native/rt: {len(found)} functions with a narrow result found, is the pattern still right?")
+    if not 10 < sum(not st for st, _ in found.values()) < 200: out.append(f"native/rt: {len(found)} functions with a narrow result found, is the pattern still right?")
     elf = os.path.join(root, "build", "rt_amd64.elf")
     if os.path.exists(elf):
         low8 = {s.decode() for s in re.findall(rb"ret8\$(\w+)", open(elf, "rb").read())}

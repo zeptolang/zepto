@@ -59,6 +59,7 @@ fn build_x86(m: Module, rt: RtImage, tls: TlsImage? = none) -> str {
     check_images(m, rt, tls, 62)
     let darwin = m.target == "darwin/amd64"
     let p = x86_module(m, rt, darwin)
-    if darwin { return build_macho(p, rt, tls) }
-    return build_elf(p, rt, tls)
+    let used = shrink(rt, p)
+    if darwin { return build_macho(p, used, tls) }
+    return build_elf(p, used, tls)
 }

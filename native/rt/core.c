@@ -399,7 +399,12 @@ Str *showFloat(f64 f);
 
 void rt_out_float(f64 f) { rt_out_str(showFloat(f)); }
 
-void rt_err_str(Str *s) { rt_seen = true, write_all(2, s->p, s->len); }
+bool (*rt_err_keeps)(const u8 *p, i64 n); // web.c
+
+void rt_err_str(Str *s) {
+    rt_seen = true;
+    if (!rt_err_keeps || !rt_err_keeps(s->p, s->len)) write_all(2, s->p, s->len);
+}
 
 Str *showInt(i64 v) {
     if ((u64)v < 100) {
@@ -506,9 +511,12 @@ void rt_try_leave(TryFrame *f) { rt_try_top = f->prev; }
 static bool gc_stats;
 void rt_gc_stats(void);
 
+void jproc_leave(void);
+
 _Noreturn void exit_(i64 code) {
     if (rt_in_test) failf("exit(%d) was called in a test", code);
     flushOut();
+    jproc_leave();
     if (rec_on) rec_finish();
     if (gc_stats) rt_gc_stats();
     sys_exit(code);

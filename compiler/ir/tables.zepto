@@ -332,6 +332,20 @@ fn table_addr(g: NG, s: StructDecl) -> int {
     return i.dst
 }
 
+# table_conds puts the conditions of T.all(col=value) and the like into the frame: for each the number of its column and the value.
+fn table_conds(g: NG, s: StructDecl, named: [NamedArg], a: [NVal]) -> int {
+    if len(named) == 0 { return g.konst(0) }
+    let at = g.f.frame_words
+    g.f.frame_words += 2 * len(named)
+    let fr = Ins("frame", new_reg(g.f, 0), imm=at)
+    g.emit(fr)
+    for k, nm in enumerate(named) {
+        g.store(fr.dst, 16 * k, g.konst(field_index(s, nm.name)))
+        g.store(fr.dst, 16 * k + 8, g.word(a[k]))
+    }
+    return fr.dst
+}
+
 # n_table_call lowers T.add(...), T.get(id), T.find(...), T.all(...), T.count(...).
 fn n_table_call(g: NG, fname: str, named: [NamedArg], argv: [Expr], s: StructDecl, t: Type) -> NVal {
     let a = g.operands(argv)
@@ -351,23 +365,7 @@ fn n_table_call(g: NG, fname: str, named: [NamedArg], argv: [Expr], s: StructDec
     }
     if fname == "get" { return NVal(g.rt("table_get", t, [td, a[0].r]), t) }
     if fname == "find" or fname == "all" or fname == "count" {
-        let n = len(named)
-        let conds = no_reg
-        if n == 0 {
-            conds = g.konst(0)
-        } else {
-            let at = g.f.frame_words
-            g.f.frame_words += 2 * n
-            let fr = Ins("frame", new_reg(g.f, 0), imm=at)
-            g.emit(fr)
-            for k, nm in enumerate(named) {
-                let col = field_index(s, nm.name)
-                g.store(fr.dst, 16 * k, g.konst(col))
-                g.store(fr.dst, 16 * k + 8, g.word(a[k]))
-            }
-            conds = fr.dst
-        }
-        return NVal(g.rt("table_" + fname, t, [td, g.konst(n), conds]), t)
+        return NVal(g.rt("table_" + fname, t, [td, g.konst(len(named)), table_conds(g, s, named, a)]), t)
     }
     fail(refuse(f"table `{s.name}.{fname}`"))
 }

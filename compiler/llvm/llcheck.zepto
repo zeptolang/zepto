@@ -80,8 +80,8 @@ let llf_p = 80
 let llf_m = 77
 let llf_f = 70
 
-# The lists that comp_sized fills, and the parts of a text that a loop goes over: these are 0 or have elements.
-let ll_parts = {"str_split_part", "str_split_part_", "str_splitlines_part"}
+# The lists that comp_sized fills, and the parts of a text or a table that a loop goes over: these are 0 or have elements.
+let ll_parts = {"str_split_part", "str_split_part_", "str_splitlines_part", "table_part"}
 let ll_own_lists = {"list_for", "list_for_at"} | ll_parts
 let ll_or_none = {"str_next_line", "str_next_line_at"} | ll_parts  # 0 at the end: compared with it before it is read
 let ll_quiet = {"rt_alloc", "strEq", "strCmp", "idiv", "imod", "ipow", "ishl", "ishr", "fdiv", "ffloorDiv", "fmod", "fpow", "fsqrt", "floatToInt"}  # these change no list

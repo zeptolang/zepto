@@ -11,7 +11,7 @@
 typedef struct TryFrame { struct TryFrame *prev; u64 w[21]; } TryFrame;
 __attribute__((returns_twice)) Str *rt_try_enter(TryFrame *f);
 void rt_try_leave(TryFrame *f);
-typedef struct ProgInfo { void (*main)(void), (*init)(void); u8 *globals, *globals_end, *rtdata, *rtdata_end; i64 os; u8 *text, *lines; } ProgInfo;
+typedef struct ProgInfo { void (*main)(void), (*init)(void); u8 *globals, *globals_end, *rtdata, *rtdata_end; i64 os; u8 *text, *lines; void *calls; } ProgInfo;
 _Noreturn void rt_start(i64 argc, char **argv, char **envp, ProgInfo *info);
 extern i64 rt_argc;
 extern char **rt_argv;

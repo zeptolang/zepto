@@ -904,9 +904,9 @@ struct LLGen {
             self.decl[s] = s + " = external global i8"
         }
         self.decl["rt_start"] = "declare void @rt_start(i64, ptr, ptr, ptr) noreturn nounwind"
-        self.p("\ndefine i32 @main(i32 %argc, ptr %argv, ptr %envp) #0 {\n  %info = alloca { ptr, ptr, ptr, ptr, ptr, ptr, i64, ptr, ptr }, align 8\n  %n = sext i32 %argc to i64\n")
+        self.p("\ndefine i32 @main(i32 %argc, ptr %argv, ptr %envp) #0 {\n  %info = alloca { ptr, ptr, ptr, ptr, ptr, ptr, i64, ptr, ptr, ptr }, align 8\n  %n = sext i32 %argc to i64\n")
         let fields = ["ptr " + ll_fn(self.m.main_fn), "ptr " + ll_fn(self.m.init_fn), "ptr @bss", f"ptr getelementptr (i8, ptr @bss, i64 {self.m.bss})",
-            "ptr " + from, "ptr " + to, f"i64 {os}", "ptr null", "ptr null"]
+            "ptr " + from, "ptr " + to, f"i64 {os}", "ptr null", "ptr null", "ptr null"]  # the last: calls, which only the compiler has
         if self.places.on {  # the table that lltable adds after linking
             let text = "@\"\\01segment$start$__TEXT\""
             let lines = "@\"\\01section$start$__ZLINES$__lines\""

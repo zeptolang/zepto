@@ -125,6 +125,7 @@ static void splits(Frame *f, Str **cur, Splits *z) {
         Str *a = ((Str **)got->data)[q], *b = ((Str **)want->data)[q], *own = text_own(a);
         CHECK(a->len == b->len && !memcmp(a->p, b->p, (size_t)b->len));
         CHECK(!within(a->p, f, sizeof *f) && !within(a->p, z, sizeof *z));
+        CHECK(!within(a, f, sizeof *f)); // also not s itself, where it is the only piece
         CHECK(got == (List *)to || !within(a, z, sizeof *z));
         CHECK(!within(own, z, sizeof *z) && own->len == b->len && !memcmp(own->p, b->p, (size_t)b->len));
     }

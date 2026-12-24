@@ -135,5 +135,6 @@ try "a deleted row still belongs to the transaction that is over" "same loops" t
 try "a slice of a table gives the shared rows themselves" "same loops" table.c 'return all_own(t, listSlice(' 'return (listSlice('
 try "a loop copies all rows at once" old_ones_go table.c 'part->len < PART) {' 'true) {'
 try "each deleted row keeps its copy until the end" old_ones_go table.c 'if (view_on && k->old == r) {' 'if (0) {'
+try "who keeps all rows hears nothing of the copies" old_ones_go view.c 'n >= 1000' 'false'
 seq "$n" | xargs -P "${JOBS:-3}" -n 1 sh tests/workers/read_broken.sh "$zc" one "$t" > "$t/found"
 sort "$t/found"; [ $bad = 0 ] && [ "$(grep -c "^caught: " "$t/found")" = "$n" ] && echo "ALL $n CAUGHT" || { echo "SOME NOT CAUGHT"; exit 1; }

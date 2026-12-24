@@ -90,6 +90,21 @@ Row view_own(Table *t, Row s) {
     return 0;
 }
 
+// A list of all rows is a list of as many copies. With one process it would have been a list of the rows themselves, so the text says
+// what to do. A row that the route has added or changed takes the same memory there: it does not count.
+static Str *full_because(void) {
+    for (i64 i = 0; i < ntables; i++) {
+        i64 n = 0;
+        ByIdScan all;
+        byid_scan(&all, &tables[i]->v.own, INT64_MIN);
+        for (Row r; (r = (Row)byid_next(&all));) n += !REC(r);
+        if (n >= 1000)
+            return rt_sprintf("out of memory: this route holds %d rows of %s that it has not changed, and with ZEPTO_WORKERS each of them is a copy. Go over the table with `for`, and keep the values you need in place of the rows (the limit for the whole program is %s)",
+                              n, tables[i]->d->name, rt_limit_text());
+    }
+    return 0;
+}
+
 // In a collection, before anything is freed: own rows that nothing points to are forgotten.
 static void forget_dead(void) {
     for (i64 i = 0; i < ntables; i++) {
@@ -514,7 +529,7 @@ void view_tables(Table **all, i64 n) {
     tables = all, ntables = n;
     for (i64 i = 0; i < n; i++) all[i]->v.no = i, all[i]->v.touched = true;
     forget_all(); // of another folder
-    rt_gc_dead = forget_dead;
+    rt_gc_dead = forget_dead, rt_full_because = full_because;
 }
 
 bool view_open(i64 stored) {

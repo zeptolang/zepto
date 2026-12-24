@@ -7,6 +7,7 @@
 extern u64 rt_limit, rt_limit_one, rt_limit_grow;
 void rt_limit_init(void);          // at the start: ZEPTO_MEMORY
 bool rt_limit_look(void);          // finds the limits if that is not done yet; false if they do not change
+extern Str *(*rt_full_because)(void); // the whole text when there is no memory, or 0: the usual one (view.c)
 Str *rt_limit_text(void);          // "ZEPTO_MEMORY=512M", or "18 GB: 75% of ..."
 extern Str *rt_limit_words;       // in a playback: what rt_limit_text says instead
 bool rt_limit_is_off(void);

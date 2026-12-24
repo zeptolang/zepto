@@ -4,7 +4,7 @@ what it prints, the exit code and the data file must be the same. On macOS and L
                [--workers N: so many processes in place of one with shared tables]
 RT_TEST is the runtime built with HOOKS=RT_TEST sh native/rt/build.sh, or that of view.sh. The random requests start the program again and
 again, so that the first search in a column, which makes its index, often comes in the middle of a transaction."""
-import http.client, json, os, random, re, resource, shutil, signal, socket, subprocess, sys, tempfile, threading, time
+import errno, http.client, json, os, random, re, resource, shutil, signal, socket, struct, subprocess, sys, tempfile, threading, time
 import ends
 from concurrent.futures import Future, ThreadPoolExecutor
 
@@ -25,6 +25,16 @@ def free_port(): # not one of those that the system gives to connections: anothe
         with socket.socket() as s:
             try: s.bind(("127.0.0.1", p)); return p
             except OSError: pass
+
+class Client(http.client.HTTPConnection):
+    def connect(self):
+        end = time.time() + 90
+        while True: # with no free port left on this machine nothing has reached the service: that is no answer of it
+            try: super().connect(); break
+            except OSError as e:
+                if e.errno != errno.EADDRNOTAVAIL or time.time() > end: raise
+                time.sleep(.2)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0)) # and this one takes none away for the next 30 s
 
 class Server:
     def __init__(self, exe, folder, workers, more=(), **env):
@@ -54,7 +64,7 @@ class Server:
                 if (k.connect_ex(("127.0.0.1", self.port)) == 0) == there: return
             time.sleep(.004)
     def said(self): return open(self.folder + ".err", errors="replace").read()[-500:]
-    def conn(self): return http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)
+    def conn(self): return Client("127.0.0.1", self.port, timeout=60)
     def ask(self, method, path, body=None, c=None):
         k = c or self.c
         try: k.request(method, path, None if body is None else json.dumps(body), {"Content-Type": "application/json"} if body is not None else {}); r = k.getresponse(); return r.status, r.read().decode("utf-8", "replace")

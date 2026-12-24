@@ -626,7 +626,11 @@ def old_ones_go(exe, test, w):
         n += 200
     check(a[0] == 500 and n > 30000, "the tables are full", n, a); was = memory_of(s)
     check(all_ok(a := [s.ask("POST", f"/visits/{k}", {}) for k in range(5)]), "a few change", a)
-    cuts = [0, n // 10, n // 10 + n // 5, n // 2, n * 3 // 4, n]
+    check((a := s.ask("POST", "/visits/gone?before=2000", {})) == (200, "2000"), "some rows go", a)
+    check((a := s.ask("POST", "/visits/kept?keep=false", {})) == (200, str(n - 2000)), "a list of all ids", a); a = s.ask("POST", "/visits/kept?keep=true", {}); end = time.time() + 3
+    while "rows of Visit that" not in s.said() and time.time() < end: time.sleep(.02) # the log may come after the answer
+    check(a[0] == 500 and re.search(r"holds \d{4,} rows of Visit that it has not changed", s.said()), "a list of all rows, and the log says what to do", a, s.said()[-400:])
+    cuts = [2000, n // 10, n // 10 + n // 5, n // 2, n * 3 // 4, n]
     for part, whole in zip(cuts[1:], [b - a for a, b in zip(cuts, cuts[1:])]):
         check((a := s.ask("POST", f"/visits/gone?before={part}", {})) == (200, str(whole)), "old rows go", a, part, whole)
     check((a := s.ask("POST", f"/visits?from=0&n=200", {})) == (200, "200"), "new ones come", a); s.stop(); return f"{n} rows, {was} MB"

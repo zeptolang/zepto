@@ -284,6 +284,7 @@ fn comp_sized(g: NG, val: Expr, cl: CompClause, et: Type) -> int {
     let pairs = "i" in fl and len(pat.subs) == 2  # of a map
     if not ranged and not numbered and (pairs or prune(g.vty(src)).k != KList or is_call_of(g, src, "read_lines")) { return no_reg }
     if g.c.jumpy_defaults or expr_key(val) in g.c.jumpy { return no_reg }
+    if of_table(g, if numbered { g.argv(src)[0] } else { src }) { return no_reg }  # a list of all rows would be a copy of each
     let hold = (r: int) => {
         let own = new_reg(g.f, 0)
         g.mov(own, r)
@@ -416,6 +417,15 @@ fn is_call_of(g: NG, e: Expr, want: str) -> bool {
     return match e {
         Call(_, Ident(_, name), _, _) => name == want and call_form(g, e) == "builtin"
         _ => false
+    }
+}
+
+# of_table: is e a table or T.all(...)?
+fn of_table(g: NG, e: Expr) -> bool {
+    if not g.bare(e) { return false }
+    match e {
+        Call(_, Field(_, x, "all", _), _, _) => { return table_ident(g, x) != none }
+        _ => { return table_ident(g, e) != none }
     }
 }
 

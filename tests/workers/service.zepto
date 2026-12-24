@@ -218,6 +218,12 @@ route POST "/visits/{by}" (by: int) -> int {
     for v in Visit { if v.by == by { n += v.at; if n % 7 == 0 { v.by = 100 } } }
     return n
 }
+route POST "/visits/kept" (keep: bool) -> int {
+    let l = if keep { [v for v in Visit] } else { [] }
+    let ids = [v.id for v in Visit]
+    Visit.get(ids[-1])!.by = len(l) % 100
+    return len(ids)
+}
 route POST "/visits/gone" (before: int) -> int {
     let n = 0
     for v in Visit { if v.at < before { v.delete(); n += 1 } }

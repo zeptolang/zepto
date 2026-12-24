@@ -168,6 +168,8 @@ static void main_instead(void) { // in a reader main has the last word. What the
     if (rt_not_here && !saying) since_gc = rt_limit, rt_not_here(true);
 }
 
+Str *(*rt_full_because)(void);
+
 static _Noreturn void oom(bool limit) { // because of the limit, or the system has no more
     static Str last;
     main_instead();
@@ -176,7 +178,8 @@ static _Noreturn void oom(bool limit) { // because of the limit, or the system h
         fail(&last);
     }
     saying = true;
-    Str *s = limit ? rt_sprintf("out of memory: the limit is %s", rt_limit_text()) : S("out of memory");
+    Str *s = limit && rt_full_because ? rt_full_because() : 0;
+    if (!s) s = limit ? rt_sprintf("out of memory: the limit is %s", rt_limit_text()) : S("out of memory");
     saying = false;
     fail(s);
 }
@@ -192,7 +195,8 @@ _Noreturn void rt_no_memory(void) { // a table found no room
     main_instead();
     if (rt_held + ARENA_BYTES <= rt_limit_grow) oom(false);
     saying = true;
-    Str *s = rt_sprintf("out of memory: the tables hold %s, and the limit for the whole program is %s", rt_size_text(store_held()), rt_limit_text());
+    Str *s = rt_full_because ? rt_full_because() : 0;
+    if (!s) s = rt_sprintf("out of memory: the tables hold %s, and the limit for the whole program is %s", rt_size_text(store_held()), rt_limit_text());
     saying = false;
     fail(s);
 }

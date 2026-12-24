@@ -1,6 +1,6 @@
 # lower gives the whole checked program as a Module.
 
-fn lower(c: Checker, files: [Source], rts: {str: int}, testing: bool = false) -> Module {
+fn lower(c: Checker, files: [Source], rts: {str: int}, testing: bool = false, release: bool = false) -> Module {
     let p = c.prog
     let g = NG(c, Module(main_fn="f_main", init_fn="init_globals"), rts)
     for s in p.structs {
@@ -122,7 +122,7 @@ fn lower(c: Checker, files: [Source], rts: {str: int}, testing: bool = false) ->
     }
     settle(g)  # owned.zepto
     let sides = flatten(g)  # flat.zepto
-    fast_loops(g.m, g.facts)  # copies instructions, so settle has to come first
+    fast_loops(g.m, g.facts, release)  # copies instructions, so settle has to come first
     flat_sums(g.m, sides)
     return g.m
 }
@@ -179,7 +179,7 @@ fn uses_builtin(g: NG, name: str) -> bool {
 # that return a text, and a call that is put in later would not give it.
 struct NCompiled { m: Module? = none, errors: str = "", status: int = 0 }
 
-fn compile_source(files: [Source], dir: bool, hint: fn(str) -> str, rts: {str: int}, testing: bool = false, places: bool = true) -> NCompiled {
+fn compile_source(files: [Source], dir: bool, hint: fn(str) -> str, rts: {str: int}, testing: bool = false, places: bool = true, release: bool = false) -> NCompiled {
     let absent: {str} = set()
     let c: Checker? = none
     while true {
@@ -206,7 +206,7 @@ fn compile_source(files: [Source], dir: bool, hint: fn(str) -> str, rts: {str: i
     if not testing { c!.prog.tests = [] }
     gen_refused = ""
     try {
-        let m = lower(c!, files, rts, testing)
+        let m = lower(c!, files, rts, testing, release)
         if places { escape(m, rts) }  # escape.zepto
         return NCompiled(m)
     } catch e {

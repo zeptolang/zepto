@@ -1,0 +1,567 @@
+# Loops with a call in some of their rounds (compiler/ir/loops.zepto, rare): the fast copy goes back to the start of the round
+# where the call would come. Each function would show it if something was done twice or left out, or if the copy
+# went on with what it knew before the call.
+
+struct Box { xs: [int], n: int, note: str }
+
+let limit = 6
+let log: [str] = []
+
+fn say(what: str, i: int) -> int {
+    log.append(f"{what}{i}")
+    return i
+}
+
+fn grow(xs: [int], i: int) {
+    for k in range(3) {
+        xs.append(i * 10 + k)
+    }
+}
+
+fn shrink(xs: [int]) {
+    xs.pop()
+    xs.pop()
+}
+
+fn grows(xs: [int]) -> int {  # the length is another one after the call
+    let t = 0
+    let i = 0
+    while i < len(xs) and i < 40 {
+        if xs[i] % 7 == 3 { grow(xs, i) }
+        t = t * 3 % 1000003 + xs[i]
+        i += 1
+    }
+    return t
+}
+
+fn shrinks(xs: [int], n: int) -> int {  # what the tests proved is wrong after the call
+    let t = 0
+    for i in range(n) {
+        if xs[i] == 5 { shrink(xs) }
+        t += xs[i]
+    }
+    return t
+}
+
+fn stores_before(xs: [int]) -> int {  # may be stored once only
+    let t = 0
+    for i in range(len(xs)) {
+        xs[i] += 100
+        if xs[i] % 9 == 4 { t += say("s", i) }
+    }
+    return t
+}
+
+fn sums_before(xs: [int]) -> int {  # may be added once only
+    let t = 0
+    for i in range(len(xs)) {
+        t += xs[i]
+        if xs[i] % 9 == 4 { say("t", t) }
+    }
+    return t
+}
+
+fn field_before(b: Box) -> int {
+    for i in range(len(b.xs)) {
+        b.n += b.xs[i]
+        if b.xs[i] % 9 == 4 { say("f", b.n) }
+    }
+    return b.n
+}
+
+fn global_before(xs: [int]) -> int {
+    for i in range(len(xs)) {
+        limit += xs[i]
+        if xs[i] % 9 == 4 { say("g", limit) }
+    }
+    return limit
+}
+
+fn last_one(xs: [int]) -> str {  # assigned before the call, read behind the loop and in the next round
+    let last = -1
+    let before = -1
+    let t = 0
+    for i in range(len(xs)) {
+        let x = xs[i]
+        if x > last { before = i }
+        if x % 5 == 2 { t += say("l", before) }
+        last = x
+        t = (t * 7 + last + before) % 1000003
+    }
+    return f"{last} {before} {t}"
+}
+
+fn set_limit(n: int) {
+    limit = n
+}
+
+fn to_limit(xs: [int]) -> int {  # the call changes the global that ends the loop
+    limit = 6
+    let t = 0
+    let i = 0
+    while i < limit {
+        if xs[i] == 4 { set_limit(limit + 5) }
+        t = t * 2 + xs[i]
+        i += 1
+    }
+    return t
+}
+
+fn swap(b: Box, i: int) {
+    b.xs = [i, i + 1, i + 2, i + 3]
+}
+
+fn other_list(b: Box, n: int) -> int {  # the call puts another list into the field
+    let t = 0
+    for i in range(n) {
+        if b.xs[i] == 8 { swap(b, i) }
+        t = t * 2 + b.xs[i]
+    }
+    return t
+}
+
+fn rows(g: [[int]], k: int) -> int {  # or into the list of lists
+    let t = 0
+    for i in range(8) {
+        if g[k][i] % 4 == 3 { g[k] = [x + 1 for x in g[k]] }
+        t = t * 3 + g[k][i]
+    }
+    return t
+}
+
+fn down(xs: [int], st: int) -> int {
+    let t = 0
+    let i = len(xs) - 1
+    while i >= 0 {
+        if xs[i] % 6 == 1 { t += say("d", i) }
+        t += xs[i] * i
+        i -= st
+    }
+    return t
+}
+
+fn every_round(xs: [int]) -> int {  # the copy never comes far
+    let t = 0
+    for i in range(len(xs)) {
+        if xs[i] >= 0 { t += say("", i) }
+    }
+    return t
+}
+
+fn leaves(xs: [int], what: int) -> int {  # break, continue and return around the call
+    let t = 0
+    for i in range(len(xs)) {
+        if xs[i] % 3 == 0 { continue }
+        if xs[i] == what {
+            t += say("b", i)
+            break
+        }
+        if xs[i] == what + 1 { return say("r", t) }
+        t += xs[i]
+    }
+    return t
+}
+
+fn no_end(xs: [int]) -> int {  # the loop is the last of the function
+    let i = 0
+    while true {
+        if xs[i] % 10 == 9 {
+            if say("e", i) > 12 { return i }
+        }
+        i += 1
+    }
+}
+
+fn by_value(xs: [int], f: fn(int) -> int) -> int {
+    let t = 0
+    for i in range(len(xs)) {
+        if xs[i] % 8 == 6 { t += f(i) }
+        t += xs[i]
+    }
+    return t
+}
+
+fn fails(xs: [int], n: int) -> str {  # the call ends the loop, and goes to a catch in the same function
+    let t = 0
+    let i = 0
+    try {
+        while i < n {
+            if xs[i] == 13 { t += int("no number") }
+            t += xs[i]
+            i += 1
+        }
+    } catch e {
+        return f"{t} {i} {e}"
+    }
+    return f"{t} {i}"
+}
+
+fn letters(s: str) -> str {
+    let out: [str] = []
+    let t = 0
+    for i in range(len(s)) {
+        if s[i] == "," { out.append(s[t:i]) }
+        if s[i] == "," { t = i + 1 }
+    }
+    return " ".join(out)
+}
+
+fn big_steps(xs: [int], from: int, st: int) -> int {  # counters near the ends of int
+    let t = 0
+    let i = from
+    let k = 0
+    while k < len(xs) {
+        if xs[k] % 11 == 10 { t += say("n", k) }
+        t += xs[k]
+        i += st
+        k += 1
+    }
+    return t ^ i
+}
+
+fn both(xs: [int], ys: [int]) -> int {  # two loops, the second starts where the first has stopped
+    let i = 0
+    while i < len(xs) {
+        if xs[i] % 13 == 12 { ys.append(xs[i]) }
+        i += 2
+    }
+    let t = i
+    while i < len(ys) {
+        if ys[i] % 5 == 4 { xs.append(t) }
+        t = (t * 5 + ys[i]) % 1000003
+        i += 1
+    }
+    return t
+}
+
+fn inner_loop(xs: [int], seen: [int]) -> int {  # a loop inside that not every round comes to, behind stores
+    let t = 0
+    let stamp = 0
+    for i in range(len(xs)) {
+        if xs[i] % 6 == 5 {
+            stamp += 1
+            seen[i] = stamp
+            let k = i
+            while k > 0 and seen[k] != stamp + 1 {
+                seen[k] = stamp + 1
+                k = xs[k] % (i + 1)
+                t += k
+            }
+        }
+        t = (t * 3 + seen[i]) % 1000003
+    }
+    return t
+}
+
+fn inner_shrinks(xs: [int], n: int) -> int {  # what the tests proved is wrong after a round with a loop inside
+    let t = 0
+    for i in range(n) {
+        if xs[i] % 7 == 3 {
+            for j in range(i % 3) {
+                t += say("n", j)
+            }
+            shrink(xs)
+        }
+        t += xs[i]
+    }
+    return t
+}
+
+fn inner_calls(g: [[int]], k: int) -> int {  # both: calls in the inner loop, and an inner loop in some rounds
+    let t = 0
+    for i in range(len(g)) {
+        let row = g[i]
+        if len(row) > k {
+            for j in range(len(row)) {
+                if row[j] % 5 == 3 { t += say("i", j) }
+                if row[j] % 50 == 49 { g[i] = [j] }
+                t += row[j]
+            }
+        }
+        t = (t * 3 + g[i][0]) % 1000003
+    }
+    return t
+}
+
+fn store_or_call(xs: [int], ys: [int]) -> int {  # a store on one way, a call on the other, one behind both
+    let t = 0
+    for i in range(len(xs)) {
+        let k = xs[i] % 4
+        if k == 1 {
+            ys[i] += 1000
+        } elif k == 2 {
+            t += say("o", i)
+        }
+        if xs[i] % 16 == 9 { say("p", ys[i]) }
+        t += ys[i] % 77
+    }
+    return t
+}
+
+fn half_new(xs: [int]) -> int {  # x has a new value on one way only, and is counted up before the call
+    let x = 0
+    let t = 0
+    for i in range(len(xs)) {
+        if xs[i] % 3 == 1 { x = xs[i] }
+        x = x + 1
+        if x % 7 == 5 { t += say("h", x) }
+        t = (t * 3 + x) % 1000003
+    }
+    return t
+}
+
+fn rewinds(xs: [int], by: int) -> int {  # the call moves the counter back, before the place where it has started
+    let t = 0
+    let i = 2
+    let left = 4
+    while i < len(xs) {
+        if xs[i] % 6 == 1 and left > 0 {
+            left -= 1
+            i = say("w", i) - by
+        } else {
+            t = (t * 3 + xs[i]) % 1000003
+        }
+        i += 1
+    }
+    return t
+}
+
+fn new_rows(g: [[int]], b: [int], k: int) -> int {  # no call: the loop puts another list where it reads
+    let t = 0
+    for i in range(len(b)) {
+        t = (t * 3 + g[k][i]) % 1000003
+        if i % 4 == 2 { g[i % len(g)] = b[:i + 1] }
+    }
+    return t
+}
+
+fn new_row(g: [[int]], b: [int], k: int, at: int) -> int {
+    let t = 0
+    for i in range(len(b)) {
+        if i == at { g[k] = b }
+        t = (t * 3 + g[k][i]) % 1000003
+    }
+    return t
+}
+
+fn strides(xs: [int], ys: [int], st: int) -> int {  # long steps; what comes behind the call uses what came before it
+    let t = 0
+    let i = 0
+    while i < len(xs) {
+        let x = xs[i]
+        if x > 12 { t += say("p", x + i) }
+        ys[i] += x
+        t = (t * 3 + ys[i]) % 1000003
+        i += st
+    }
+    return t
+}
+
+fn strides_down(xs: [int], n: int) -> int {
+    let t = 0
+    let i = n - 1
+    while i >= 0 {
+        let x = xs[i]
+        if x > 11 { shrink(xs) }
+        t = (t * 3 + x) % 1000003
+        i -= 3
+    }
+    return t
+}
+
+fn texts(xs: [int]) -> int {  # the text of the rare round is built from an array in the frame
+    let t = 0
+    for i in range(len(xs)) {
+        if xs[i] == 7 { t += len(f"<{i}:{t}>") }
+        t += xs[i]
+    }
+    return t
+}
+
+fn one_caller(xs: [int], at: int, out: [int]) -> int {  # is put into its caller
+    let x = xs[at]
+    if x == 3 {
+        out.append(at)
+        return len(out)
+    }
+    if x == 5 { xs[at] = 4 }
+    if x == 8 { return xs[at + 1] }
+    return x
+}
+
+fn helper(xs: [int]) -> int {
+    let out: [int] = []
+    let t = 0
+    for i in range(len(xs)) {
+        if xs[i] > 2 { t += one_caller(xs, i, out) }
+        t = (t * 3 + xs[i]) % 1000003
+    }
+    return t + len(out) * 10000000
+}
+
+fn words(ks: [str], xs: [int]) -> int {  # compares texts behind the call
+    let t = 0
+    for i in range(len(xs)) {
+        if xs[i] == 4 { t += say("w", i) }
+        if ks[i] < "k4" { t += i * 3 }
+    }
+    return t
+}
+
+fn many_lists(g: [[int]], xs: [int], from: int, to: int) -> int {  # few rounds, and more to test than that is worth
+    let t = 0
+    for i in range(from, to) {
+        let x = xs[i]
+        if x > 3 {
+            t += g[0][i] + g[1][i] * 3
+        } else {
+            other_row(g, xs, i)
+        }
+        t += x
+    }
+    return t
+}
+
+fn other_row(g: [[int]], xs: [int], i: int) {
+    g[i % 2] = xs[:len(xs) - i % 5]
+}
+
+fn some(n: int, a: int, m: int) -> [int] {
+    return [(i * a + 1) % m for i in range(n)]
+}
+
+fn arithmetic(xs: [int], ys: [int], d: int) -> int {  # what it had stored before an error stays
+    let f = 0.0
+    for i in range(len(xs)) {
+        let x = xs[i]
+        ys[i] = x // (d - i) + x % (i + 1)
+        if x % 3 == 0 { f += sqrt(float(x)) / float(i + 1) }
+        ys[i] += (x << (i % 5)) + (x >> (d + 9 - i)) + x ** 2 + int(f)
+        if x % 11 == 0 { say("a", i) }
+    }
+    return int(f * 1000.0) + int(f // 3.0 + f % 3.0)
+}
+
+fn walk(a: [int], b: [int], xs: [int]) -> int {  # a loop inside in some rounds, right behind a call
+    let t = 0
+    for i in range(len(a)) {
+        if b[i] > 1 {
+            if a[i] == 1 { say("w", i) }
+            for j in range(b[i]) {
+                t += xs[j] * 3
+            }
+        }
+    }
+    return t
+}
+
+fn walk_after(a: [int], b: [int], xs: [int], ys: [int]) -> int {  # the same with a branch between them
+    let t = 0
+    for i in range(len(a)) {
+        if a[i] == 1 { say("v", i) }
+        if b[i] > 1 {
+            for j in range(b[i]) {
+                t += xs[j] * ys[j]
+            }
+        }
+    }
+    return t
+}
+
+fn walk_calls(a: [int], b: [int], xs: [int], m: int) -> int {  # and with a call in the loop inside
+    let t = 0
+    for i in range(len(a)) {
+        if a[i] == 1 { t += say("x", i) }
+        if b[i] == 1 {
+            let k = 0
+            while k < m {
+                if xs[k] % 9 == 4 { t += say("y", k) }
+                k += 1
+            }
+        }
+    }
+    return t
+}
+
+fn show(name: str, r: str, xs: [int]) {
+    print(name, r, xs, limit, " ".join(log))
+    log = []
+}
+
+fn attempt(name: str, xs: [int], f: fn() -> str) {
+    let r = ""
+    try {
+        r = f()
+    } catch e {
+        r = "error: " + e
+    }
+    show(name, r, xs)
+}
+
+fn main() {
+    for n in [0, 1, 7, 8, 9, 10, 17, 30, 64] {
+        for a, m in [(1, 100), (3, 14), (5, 23), (7, 9)] {
+            let xs = some(n, a, m)
+            attempt("grows", xs, () => str(grows(xs)))
+            let ys = some(n, a, m)
+            attempt("shrinks", ys, () => str(shrinks(ys, n)))
+            attempt("stores", xs, () => str(stores_before(xs)))
+            attempt("sums", ys, () => str(sums_before(ys)))
+            let b = Box(some(n, a, m), 3, "")
+            attempt("field", b.xs, () => str(field_before(b)))
+            attempt("global", ys, () => str(global_before(ys)))
+            attempt("last", ys, () => last_one(ys))
+            attempt("limit", ys, () => str(to_limit(ys)))
+            attempt("other", b.xs, () => str(other_list(b, n)))
+            let g = [some(n, a, m), some(n + 1, a, m)]
+            attempt("rows", g[1], () => str(rows(g, 1)))
+            attempt("down", ys, () => str(down(ys, 1) + down(ys, 2) + down(ys, 3)))
+            attempt("every", ys, () => str(every_round(ys)))
+            attempt("leaves", ys, () => str(leaves(ys, 7) + leaves(ys, 10) * 1000))
+            attempt("no end", ys, () => str(no_end(ys)))
+            attempt("value", ys, () => str(by_value(ys, (i: int) => i * 1000)))
+            attempt("fails", ys, () => fails(ys, n))
+            attempt("steps", ys, () => str(big_steps(ys, 9223372036854775807 - n, 1) + big_steps(ys, -9223372036854775807 + 2 * n, -2) % 1000))
+            attempt("half new", ys, () => str(half_new(ys)))
+            for by in [1, 3, 9, 200] {
+                attempt("rewinds", ys, () => str(rewinds(ys, by)))
+            }
+            attempt("new rows", ys, () => str(new_rows([some(n, 1, 5), some(n, 2, 7)], ys, 1)))
+            for at in [0, 3, 5] {
+                attempt("new row", ys, () => str(new_row([some(n, 1, 5), some(n + 1, 2, 7)], ys[:n // 2], 1, at)))
+                attempt("shorter row", ys, () => str(new_row([some(n + 9, 1, 5), some(n + 9, 2, 7)], ys, 0, at)))
+            }
+            let ws = some(n, a, m)
+            attempt("inner", ws, () => str(inner_loop(ys, ws)))
+            let vs = some(n, a, m)
+            attempt("inner shrinks", vs, () => str(inner_shrinks(vs, n)))
+            let rs = [some(k % 7 + 1, a + k, 53) for k in range(n)]
+            attempt("inner calls", ws, () => str(inner_calls(rs, 3)) + str(rs))
+            attempt("store or call", ws, () => str(store_or_call(ys, ws)))
+            for st in [1, 2, 5, 11] {
+                attempt("strides", ws, () => str(strides(ys, ws, st)))
+            }
+            let us = some(n, a, m)
+            attempt("strides down", us, () => str(strides_down(us, n)))
+            attempt("texts", us, () => str(texts(us)))
+            attempt("helper", us, () => str(helper(us)))
+            attempt("words", us, () => str(words([f"k{x % 10}" for x in us], us)))
+            for k in [3, 9, 40] {
+                let hs = [some(n + k % 2, k, 13), some(n, k + 1, 13), some(n, k + 2, 13), some(n, k + 3, 13)]
+                attempt("many lists", us, () => str(many_lists(hs, us, 2, k)) + str(hs))
+            }
+            let calls = [x % 5 for x in us]
+            let sizes = [x % 7 for x in us]
+            attempt("walk", calls, () => str(walk(calls, sizes, ws)))
+            attempt("walk after", calls, () => str(walk_after(calls, sizes, ws, xs)))
+            attempt("walk calls", calls, () => str(walk_calls(calls, sizes, ws, n // 3)))
+            for d in [n + 5, 20] {
+                let qs = some(n, a, m)
+                attempt("arithmetic", qs, () => str(arithmetic(us, qs, d)))
+            }
+            let zs = some(n + 5, a + 1, m)
+            attempt("both", zs, () => str(both(ys, zs)))
+        }
+    }
+    print(letters("ab,c,,def,ghijklmnopqrstu,v,w,xyz,"))
+}

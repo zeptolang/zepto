@@ -1,0 +1,407 @@
+# Loops by an index with calls in them (compiler/ir/loops.zepto, Calls). Lists grow while the loop runs, and the functions that
+# it calls change one thing each: a length, a field, a list in a field, a row, a global. What was known before the loop must
+# not be used after such a call. Each function runs with several lists and numbers; an index that is too large is an error.
+struct Inner { xs: [int] }
+struct Box {
+    xs: [int]
+    n: int
+    q: Inner
+    rows: [[int]]
+}
+
+let last = [3, 1, 4, 1, 5]
+let most = 4
+let made = [0]
+
+fn more(a: [int], v: int) { if v % 3 == 0 { a.append(v) } }
+fn fewer(a: [int], v: int) { if v % 3 == 2 and len(a) > 1 { a.pop() } }
+fn number(p: Box, v: int) { if v % 4 == 1 { p.n = v * 3 } }
+# lists with two names: such a list does not lie inside its struct
+fn new_list(p: Box, v: int) {
+    if v % 4 == 1 {
+        let xs = [v, v]
+        p.xs = xs
+        made = xs
+    }
+}
+fn new_inner(p: Box, v: int) {
+    if v % 4 == 1 {
+        let xs = [v]
+        p.q = Inner(xs)
+        made = xs
+    }
+}
+fn new_first(p: Box, v: int) {
+    if v % 4 == 1 {
+        let xs = [v]
+        p.rows[0] = xs
+        made = xs
+    }
+}
+fn new_row(g: [[int]], v: int) { if v % 4 == 1 { g[0] = [v] } }
+fn new_global(v: int) { if v % 4 == 1 { last = [v, v, v] } }
+fn new_most(v: int) { if v % 4 == 1 { most = v + 5 } }
+# the same, two calls further down
+fn step(a: [int], p: Box, v: int, what: int) {
+    if what == 0 { more(a, v) }
+    elif what == 1 { number(p, v) }
+    elif what == 2 { new_list(p, v) }
+    elif what == 3 { new_inner(p, v) }
+    elif what == 4 { new_first(p, v) }
+    elif what == 5 { new_global(v) }
+    elif what == 6 { new_most(v) }
+}
+fn far(a: [int], p: Box, v: int, what: int) -> int {
+    step(a, p, v, what)
+    return v
+}
+fn far_fewer(a: [int], v: int) -> int {
+    fewer(a, v)
+    return v
+}
+fn by_name(f: fn([int], int), a: [int], v: int) { f(a, v) }
+fn caught(a: [int], v: int) -> int {
+    try { more(a, a[v]) } catch e { a.append(v) }
+    return len(a)
+}
+
+# --- lengths ---
+fn other(a: [int], n: int, out: [int]) -> int {  # another list grows
+    let t = 0
+    for i in range(n) {
+        t += a[i]
+        out.append(t)
+    }
+    return t
+}
+fn same(a: [int], n: int) -> int {  # the list itself: its data moves, and an index behind the first length becomes right
+    let t = 0
+    for i in range(n) {
+        t += a[i] * i
+        a.append(t % 7)
+    }
+    return t
+}
+fn before(a: [int], n: int) -> int {  # the length before the call is an index after it
+    let t = 0
+    for i in range(n) {
+        let k = len(a)
+        a.append(i)
+        t += a[k] + a[k - 1]
+    }
+    return t
+}
+fn before_some(a: [int], n: int) -> int {  # only in some rounds: else it is one too large
+    let t = 0
+    for i in range(n) {
+        let k = len(a)
+        if i % 5 != 4 { a.append(i) }
+        t += a[k]
+    }
+    return t
+}
+fn grown(a: [int], n: int) -> int {  # by how much it has grown
+    let t = 0
+    for i in range(n) {
+        let k = len(a)
+        if i % 2 == 0 { a.append(i) }
+        t += a[len(a) - k] + a[len(a) - 1]
+    }
+    return t
+}
+fn grown_back(a: [int], n: int) -> int {  # below 0 as soon as it has grown
+    let t = 0
+    for i in range(n) {
+        let k = len(a)
+        if i >= 6 { a.append(i) }
+        t += a[k - len(a)]
+    }
+    return t
+}
+fn grown_back_else(a: [int], n: int) -> int {  # the same, by the other of two ways
+    let t = 0
+    for i in range(n) {
+        let k = len(a)
+        if i < 6 { t += 1 } else { a.append(i) }
+        t += a[k - len(a)]
+    }
+    return t
+}
+fn from_six(a: [int], v: int) { if v >= 6 { a.append(v) } }
+fn from_six_far(a: [int], v: int) -> int {
+    from_six(a, v)
+    return v
+}
+fn grown_back_call(a: [int], n: int) -> int {  # the same, two calls further down
+    let t = 0
+    for i in range(n) {
+        let k = len(a)
+        t += from_six_far(a, i)
+        t += a[k - len(a)]
+    }
+    return t
+}
+fn down_to(a: [int], b: [int], n: int) -> int {  # -1 passes the comparison once b has grown
+    let t = 0
+    let j = n - 1
+    while j > 0 - 4 {
+        let k = len(b)
+        b.append(j)
+        if j >= k - len(b) { t += a[j] }
+        j -= 1
+    }
+    return t
+}
+fn two_ways(a: [int], n: int) -> int {  # two ways that meet, each with a length of its own
+    let t = 0
+    for i in range(n) {
+        let k = 0
+        if i % 2 == 0 {
+            a.append(i)
+            k = len(a)
+        } else {
+            k = len(a)
+            if i % 3 == 0 { a.append(i) }
+        }
+        t += a[k - 1]
+        if k < len(a) { t += a[k] }
+        t += a[len(a) - k]
+    }
+    return t
+}
+fn while_grows(a: [int], n: int) -> int {  # the end of the loop moves
+    let t = 0
+    let i = 0
+    while i < len(a) {
+        t += a[i]
+        if a[i] > 2 and len(a) < n { a.append(a[i] - 1) }
+        i += 1
+    }
+    return t
+}
+fn tested(a: [int], n: int) -> int {  # a comparison before the call holds after it
+    let t = 0
+    for i in range(n) {
+        if i + 1 < len(a) {
+            more(a, i)
+            t += a[i + 1]
+        }
+        more(a, i + 1)
+    }
+    return t
+}
+fn from_end(a: [int], n: int) -> int {
+    let t = 0
+    for i in range(n) {
+        t += a[len(a) - 1 - i]
+        more(a, i)
+        t += a[len(a) - 1 - i]
+    }
+    return t
+}
+fn end_far(a: [int], p: Box, n: int) -> int {  # it grows two calls further down
+    let t = 0
+    for i in range(n) {
+        t += a[len(a) - 1] + a[i]
+        t += far(a, p, i, 0) + a[len(a) - 1] * 3
+    }
+    return t
+}
+fn alias(a: [int], b: [int], n: int) -> int {  # b may be a
+    let t = 0
+    for i in range(n) {
+        let k = len(b)
+        a.append(i)
+        t += b[k - 1] + b[len(b) - 1]
+    }
+    return t
+}
+fn itself(a: [int], n: int) -> int {
+    let t = 0
+    for i in range(n) {
+        if len(a) < 40 { a.extend(a) }
+        t += a[i * 2]
+    }
+    return t
+}
+fn shorter(a: [int], n: int) -> int {
+    let t = 0
+    for i in range(n) {
+        t += a[i]
+        fewer(a, i)
+    }
+    return t
+}
+fn shorter_far(a: [int], n: int) -> int {
+    let t = 0
+    for i in range(n) { t += a[i] + far_fewer(a, i) }
+    return t
+}
+fn shorter_here(a: [int], n: int) -> int {
+    let t = 0
+    for i in range(n) {
+        t += a[i]
+        if i == 2 { a.pop() }
+    }
+    return t
+}
+fn cleared(a: [int], n: int) -> int {
+    let t = 0
+    for i in range(n) {
+        t += a[i]
+        if i == 2 { a.clear() }
+    }
+    return t
+}
+fn named(a: [int], n: int, f: fn([int], int)) -> int {
+    let t = 0
+    for i in range(n) {
+        t += a[i]
+        by_name(f, a, i)
+    }
+    return t
+}
+fn catches(a: [int], n: int) -> int {
+    let t = 0
+    for i in range(n) { t += a[i] + caught(a, i * 2) }
+    return t
+}
+
+# --- what lies in structs, rows and globals ---
+fn field_number(a: [int], p: Box, n: int, what: int) -> int {
+    let t = 0
+    for i in range(n) {
+        t += a[p.n] + far(a, p, i, what)
+    }
+    return t
+}
+fn field_list(a: [int], p: Box, n: int, what: int) -> int {
+    let t = 0
+    for i in range(n) {
+        t += p.xs[i] + far(a, p, i, what)
+        t += p.q.xs[i]
+    }
+    return t
+}
+fn first(a: [int], p: Box, n: int, what: int) -> int {
+    let t = 0
+    for i in range(n) {
+        t += p.rows[0][i] + far(a, p, i, what)
+    }
+    return t
+}
+fn row(g: [[int]], n: int) -> int {
+    let t = 0
+    for i in range(n) {
+        t += g[0][i]
+        new_row(g, i)
+    }
+    return t
+}
+fn last_of(g: [[int]], n: int, out: [int]) -> int {  # the last row, while another list grows
+    let t = 0
+    for i in range(n) {
+        t += g[len(g) - 1][i]
+        out.append(t)
+    }
+    return t
+}
+fn last_row(g: [[int]], n: int) -> int {
+    let t = 0
+    for i in range(n) {
+        t += g[len(g) - 1][i]
+        if i % 2 == 0 { g.append([i, i + 1, i + 2, i + 3]) }
+    }
+    return t
+}
+fn global_list(a: [int], p: Box, n: int, what: int) -> int {
+    let t = 0
+    for i in range(n) {
+        t += last[i] + far(a, p, i, what)
+    }
+    return t
+}
+fn global_number(a: [int], p: Box, n: int, what: int) -> int {
+    let t = 0
+    for i in range(n) {
+        t += a[most] + far(a, p, i, what)
+    }
+    return t
+}
+
+# --- texts and memory: the tests keep addresses while the collector runs ---
+fn texts(p: Box, words: [str], n: int) -> int {
+    let t = 0
+    for i in range(n) {
+        let w = f"{p.q.xs[i % len(p.q.xs)]} and {i}"
+        words.append(w)
+        t += len(words[len(words) - 1]) + len(words[i])
+    }
+    return t
+}
+
+fn list_of(k: int) -> [int] { return [(i * 7 + 3) % 5 for i in range(k)] }
+
+fn main() {
+    for k in [1, 3, 6, 9] {
+        for n in [0, 1, 3, 6, 10] {
+            for f in range(22) {
+                last = [3, 1, 4, 1, 5]
+                most = 4
+                let a = list_of(k)
+                let out: [int] = []
+                let r = ""
+                try {
+                    let t = if f == 0 { other(a, n, out) }
+                        elif f == 1 { same(a, n) }
+                        elif f == 2 { before(a, n) }
+                        elif f == 3 { before_some(a, n) }
+                        elif f == 4 { grown(a, n) }
+                        elif f == 5 { grown_back(a, n) }
+                        elif f == 6 { two_ways(a, n) }
+                        elif f == 7 { while_grows(a, n) }
+                        elif f == 8 { tested(a, n) }
+                        elif f == 9 { from_end(a, n) }
+                        elif f == 10 { alias(a, if n % 2 == 0 { a } else { list_of(k) }, n) }
+                        elif f == 11 { itself(a, n) }
+                        elif f == 12 { shorter(a, n) }
+                        elif f == 13 { shorter_here(a, n) }
+                        elif f == 14 { cleared(a, n) }
+                        elif f == 15 { named(a, n, more) + named(a, n, fewer) }
+                        elif f == 16 { end_far(a, Box([], 0, Inner([]), [[1]]), n) }
+                        elif f == 17 { shorter_far(a, n) }
+                        elif f == 18 { grown_back_else(a, n) }
+                        elif f == 19 { down_to(a, list_of(3), n) }
+                        elif f == 20 { grown_back_call(a, n) }
+                        else { catches(a, n) }
+                    r = str(t)
+                } catch e { r = "error: " + e }
+                print(k, n, f, r, a, len(out))
+            }
+            for what in range(7) {
+                for f in range(8) {
+                    last = [3, 1, 4, 1, 5, 9, 2]
+                    most = 4
+                    let a = list_of(k)
+                    let p = Box(list_of(k + 1), 2, Inner(list_of(k + 2)), [list_of(k + 1)])
+                    let g = [list_of(k), list_of(4)]
+                    let r = ""
+                    try {
+                        let t = if f == 0 { field_number(a, p, n, what) }
+                            elif f == 1 { field_list(a, p, n, what) }
+                            elif f == 2 { first(a, p, n, what) }
+                            elif f == 3 { global_list(a, p, n, what) }
+                            elif f == 4 { global_number(a, p, n, what) }
+                            elif f == 5 { row(g, n) }
+                            elif f == 6 { last_of(g, n, a) }
+                            else { last_row(g, n) }
+                        r = str(t)
+                    } catch e { r = "error: " + e }
+                    print(k, n, what, f, r, len(a), p.n, len(p.xs), len(p.q.xs), len(p.rows[0]), len(g), len(g[0]), len(last), most)
+                }
+            }
+        }
+    }
+    let words = ["a"]
+    print(texts(Box([1], 1, Inner(list_of(50)), []), words, 300000), len(words))
+}

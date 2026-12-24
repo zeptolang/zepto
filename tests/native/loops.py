@@ -3,10 +3,10 @@
 
 usage: loops.py path/to/zepto [SEED [SECONDS]]      programs from SEED (1) on, for SECONDS (50); JOBS (2) at a time
        loops.py path/to/zepto planted               compilers with one mistake each in loops.zepto: every one has to be found,
-                                                    by tests/fast_loops.zepto, tests/fast_loop_sizes.zepto or a random program
+                                                    by one of tests/fast_loop*.zepto or a random program
        loops.py program SEED                        prints one of the programs
-What a program prints must be the same with ZEPTO_LOOPS=0, with nothing set, and with ZEPTO_LOOPS=check, where the fast copy
-looks whether what was proven is so. ZEPTO_TARGET=darwin/amd64 on a Mac: the same for x86-64, by Rosetta.
+What a program prints must be the same with ZEPTO_LOOPS=0, with ZEPTO_LOOPS=calls (the copies of a release build), and with
+ZEPTO_LOOPS=check, where they also look whether what was proven is so. RELEASE=1: release builds with nothing set, too. ZEPTO_TARGET=darwin/amd64 on a Mac: the same for x86-64, by Rosetta.
 Ends with LOOPS OK or LOOPS FAILED."""
 import os, random, shutil, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
@@ -98,6 +98,23 @@ class G:
                 out.append(p + x)
             else: out.append(f'{p}t += {s.val(vs)}')
         return out
+    def call(s, vs, ind):  # a call in some rounds, that may change what the tests before the loop have looked at
+        r = s.r; p = '    ' * ind; v = r.choice(vs)
+        c = s.c(f'{v} % {s.c(2, 3, 5, 9)} == {s.small()}', f'{s.lst()}[{v}] % {s.c(3, 7)} == {s.small()}', f'{s.lst()}[{v}] == {s.small()}', s.cond(vs))
+        w = s.idx(vs) if r.random() < .3 else v
+        x = s.c(f'a.append({v})', f'b.append({v})', f'p.xs.append({v})', f'gl.append({v})', f'a.extend([{v}, 1])', f'g.append([{v}, 3, 1, 4, 1])', f't += far({w})', f't += more(a, b, p, {w})', f'more(b, a, p, {v})',
+            f'fields(p, {v})', f'lists(g, {v})', f'news(p, {v})', f't += deep(a, b, g, p, {w})', f'print(f"{{t}} {{{v}}}")', f'by_name({s.c("more", "fewer")}, a, b, p, {v})',
+            f't += a.count({w})', f'if {w} in b {{ t += 1 }}', f't += len(sorted(b)) + len(a[1:])', f't += len(f"{{{v}}} b".split()) + len("-".join(sl))', f't += int(big({v}) * big(3) % big(7))')
+        if r.random() < .15: x = s.c(f't += touch(a, b, g, p, {w})', 'if len(a) > 2 { a.pop() }', f'p.xs = p.xs[1:] + [{v}]', f'less(a, {v})')
+        if r.random() < .3: x += s.c('\n', ' ; ').replace(' ; ', '\n') + f'{p}    t += {s.val(vs)}'  # what it reads after the call
+        if s.back and r.random() < .3: x = f'i -= touch(a, b, g, p, {v}) + {s.small()}'
+        if r.random() < .3:  # a length before the call and one after it
+            l = s.c('a', 'a', 'b', 'p.xs', 'gl'); s.z = getattr(s, 'z', 0) + 1; z = f'z{s.z}'
+            i = s.c(z, f'{z} - 1', f'len({l}) - {z}', f'len({l}) - 1', f'{z} - len({l})', f'len({l}) - 1 - {v}', f'{z} - 1 - {v}')
+            f = [f'{p}if {c} {{'] + ['    ' + y for y in (p + x).split('\n')] + [p + '}'] if r.random() < .5 else [p + x]
+            return [f'{p}let {z} = len({l})'] + f + [f'{p}t += {l}[{i}]']
+        if r.random() < .3: return [p + x]  # in every round
+        return [f'{p}if {c} {{ {x} }}'] if '\n' not in x and r.random() < .7 else [f'{p}if {c} {{', f'{p}    {x}'] + s.stmts(vs, 2, ind + 1, 2) + [p + '}']
     def pair(s, ind, outer):  # two counters that meet, or one that runs to 0: a few statements, all about them
         r = s.r; p = '    ' * ind; s.outer = outer or ['0']; s.row = False
         a0 = s.c('0','0','1','k','-1'); b0 = s.c('n','n - 1','len(a) - 1','len(a)','3','5','m','-2','k'); st = s.c('1','1','1','2')
@@ -144,7 +161,9 @@ class G:
         if r.random() < .5: vs = [r.choice(vs[:1] + vs[-1:])]
         body = s.stmts(vs, 0, ind + 1, 2 if (w or sec) else 1)
         # a break in a while loop is fine, a continue would pass the step
-        front = not w or r.random() < .5
+        s.back = w and head.startswith('while i <')  # there a call may move the counter back
+        if r.random() < .4: body.insert(0 if r.random() < .7 else len(body), '\n'.join(s.call(vs[:1] if r.random() < .5 else vs, ind + 1)))
+        front = r.random() < .3 or any('continue' in x for x in body)  # fuel that changes before the call keeps the copy away
         out.append(p + head)
         out += (fuel if front else []) + body + (fuel if not front else []) + tail
         out.append(p + '}')
@@ -167,6 +186,18 @@ def program(seed, n):
     """n functions, each a loop, or one in another; main calls each with 16 sets of arguments and prints the result or the error, and all lists."""
     g = G(seed); r = g.r
     o = ['struct P2 {', '    xs: [int]', '}', '', 'struct P {', '    xs: [int]', '    n: int', '    w: int', '    q: P2', '}', '', 'let gl = [3, 1, 4, 1, 5, 9, 2, 6]', 'let gn = 4', 'let sl = ["a", "bc", "a", "", "long text here", "long text herf", "a", "x"]', '']
+    o += ['fn far(v: int) -> int {', '    if v == 7 { return int("seven") }', '    return v ^ 5', '}', '']
+    o += ['fn touch(a: [int], b: [int], g: [[int]], p: P, v: int) -> int {', '    let w = v % 8', '    if w == 0 { a.append(v) }', '    if w == 1 and len(b) > 1 { b.pop() }', '    if w == 2 { gn = v % 9 }', '    if w == 3 { p.n = v % 11 }',
+          '    if w == 4 { p.xs = [v, 1, 2, 3, 4, 5] }', '    if w == 5 and len(g) > 0 { g[0] = [v, v, 2, 1] }', '    if w == 6 { p.q = P2([1, v, 3, 0, 1, 2]) }', '    if w == 7 and len(a) > 3 {', '        a.pop()', '        a.pop()', '    }', '    return w', '}', '']
+    o += ['fn more(a: [int], b: [int], p: P, v: int) -> int {', '    if v % 3 == 0 { a.append(v) }', '    if v % 5 == 1 { b.extend([v, 2]) }', '    if v % 4 == 2 { p.xs.append(v % 7) }', '    return v % 6', '}', '']
+    o += ['fn fewer(a: [int], b: [int], p: P, v: int) -> int {', '    if len(a) > 1 { a.pop() }', '    if len(b) > 2 and v % 2 == 0 { b.pop() }', '    return v % 6', '}', '']
+    o += ['fn by_name(f: fn([int], [int], P, int) -> int, a: [int], b: [int], p: P, v: int) { f(a, b, p, v) }', '']
+    o += ['fn fields(p: P, v: int) {', '    if v % 3 == 1 { p.n = v % 11 }', '    if v % 4 == 1 { p.w = v % 3 }', '    if v % 5 == 2 { gn = v % 9 }', '}', '']
+    o += ['fn lists(g: [[int]], v: int) {', '    if len(g) > 0 and v % 3 == 1 { g[v % len(g)] = [v, 2] }', '}', '']
+    o += ['fn news(p: P, v: int) {', '    if v % 3 == 1 { p.xs = [v, 1, 2] }', '    if v % 4 == 3 { p.q = P2([1, v]) }', '    if v % 5 == 4 { gl = [v, 1] }', '}', '']
+    o += ['fn less(a: [int], v: int) { if v % 2 == 1 { a.clear() } }', '']
+    o += ['fn deeper(a: [int], b: [int], g: [[int]], p: P, v: int) -> int {', '    if v % 6 == 1 { fields(p, v) }', '    if v % 6 == 2 { news(p, v) }', '    if v % 6 == 3 { lists(g, v) }', '    return more(a, b, p, v)', '}', '']
+    o += ['fn deep(a: [int], b: [int], g: [[int]], p: P, v: int) -> int { return if v % 7 == 5 { v } else { deeper(a, b, g, p, v) } }', '']
     for k in range(n): o += g.fn(k)
     o += ['fn show(k: int, t: str, a: [int], b: [int], g: [[int]], bs: [bool], fl: [float], p: P) {', '    print(k, t, a, b, g, bs, fl, p, gl, gn)', '}', '', 'fn run(k: int, c: int) {', '    let v = args_of(c)']
     o += ['    gl = [3, 1, 4, 1, 5, 9, 2, 6]', '    gn = v.gn', '    let r = ""', '    try {', '        r = str(call(k, v))', '    } catch e {', '        r = "error: " + e', '    }',
@@ -285,7 +316,8 @@ def result(zepto, src, mode):
     exe = f"{src[:-6]}-{os.path.basename(zepto)}-{mode or 'on'}"
     lib = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(zepto))), "lib", "zepto")
     to = os.environ.get("ZEPTO_TARGET")  # the command `zepto` builds for this machine only, its compiler for others too
-    r = run([f"{lib}/zc", "build", src, "-o", exe, "--rt", f"{lib}/rt_{to.split('/')[1]}.elf"] if to else [zepto, "build", src, "-o", exe], ZEPTO_LOOPS=mode)
+    release = ["--release"] if mode == "release" else []
+    r = run([f"{lib}/zc", "build", src, "-o", exe, "--rt", f"{lib}/rt_{to.split('/')[1]}.elf"] if to else [zepto, "build", *release, src, "-o", exe], 300, ZEPTO_LOOPS="" if release else mode)
     if r[0]: return "not built", r[2][:300]
     r = run([exe])
     os.remove(exe)
@@ -299,13 +331,13 @@ def differs(a, b):
     return next((f"{x[:100].decode()} | {y[:100].decode()}" for x, y in zip(a[1].split(b"\n"), b[1].split(b"\n")) if x != y), "the length")
 
 
-def fuzz(tmp, tests, first, seconds, fixed=()):
-    """tests: (compiler, mode); fixed: programs that come before the random ones. Returns which were found, and with what; the first of tests[0]'s own differences ends the run."""
+def fuzz(tmp, tests, first, seconds, fixed=(), most=0):
+    """tests: (compiler, mode); fixed: programs that come before the random ones; most: ends when so many are found. Returns which were found, and with what; the first of tests[0]'s own differences ends the run."""
     end, found, seen = time.time() + seconds, {}, [0, 0, 0]
     right = tests[0][0]
 
     def one(seed):
-        if time.time() > end or len(found) == len(tests): return
+        if time.time() > end or len(found) == (most or len(tests)): return
         src = os.path.join(tmp, f"p{seed}.zepto" if isinstance(seed, int) else os.path.basename(seed))
         open(src, "w").write(some(seed) if isinstance(seed, int) else open(seed).read())
         want = result(right, src, "0")
@@ -346,6 +378,35 @@ PLANTED = [
     ("len((self.rests_on(s.deps) | self.size_rests(s, facts)) - self.need) == 0", "len(self.rests_on(s.deps) - self.need) == 0"),
     ("big_[v.atom + 1] = max(m, least)", "big_[v.atom + 1] = least"),
     ("p.deps = p.deps | x.deps\n                    sure = true", "sure = true"),
+    # loops with calls
+    ("if self.grows and i.op == \"call\" and (i.sym in lp_grows or i.sym in self.effects) { self.new_era() }", ""),
+    ("i.sym in lp_grows or i.sym in self.effects) { self.new_era() }", "i.sym in lp_grows) { self.new_era() }"),
+    ("if any([self.era_out.get(e.src, 1) != self.era for e in edges]) { self.new_era() }", ""),
+    ("for e in sorted(eras)[::-1] {", "for e in sorted(eras) {"),
+    ("                if c < 0 { return none }\n            }\n            if c > 0 {", "            }\n            if c > 0 {"),
+    ("if self.grows { self.atom(\"later\", n, self.era) } else { self.atom(\"len\", n, 0) }", "self.atom(\"len\", n, 0)"),
+    ("                    if self.atoms[d].kind == \"later\" { continue }".replace("        ", "", 1), ""),
+    ("                    if idx != none and any([self.atoms[a].kind == \"later\" for a in idx.deps]) { return LpNone }\n", ""),
+    ("self.places[n].reg >= 0 and not self.calls {", "self.places[n].reg >= 0 {"),
+    ("self.grows = self.grows or e.grows", ""),
+    ("self.stores_pointers = self.stores_pointers or e.pointers", ""),
+    ("self.stored = self.stored | e.fields", ""),
+    ("self.stored_globals = self.stored_globals | e.globals", ""),
+    ("if e == none or e.bad or e.only { return false }", "if e == none or e.only { return false }"),
+    ("let lp_grows = {\"list_push\", \"list_extend\"}", "let lp_grows = {\"list_push\", \"list_extend\", \"list_pop\"}"),
+    ("let lp_grows = {\"list_push\", \"list_extend\"}", "let lp_grows = {\"list_push\", \"list_extend\", \"list_clear\"}"),
+    ("                        e.grows = true\n                    } elif", "                    } elif"),
+    ("                } elif i.op == \"callr\" {\n                    e.bad = true\n", ""),
+    ("if i.size == 8 and i.a not in flat { e.pointers = true }", ""),
+    ("e.fields.add(i.imm)", "e.globals.add(i.imm)"),
+    ("i.op == \"load\" and i.hdr and not self.calls and len(s.deps) == 1", "i.op == \"load\" and i.hdr and len(s.deps) == 1"),
+    ("e.globals.add(i.imm)\n                } elif i.op == \"store\"", "e.grows = true\n                } elif i.op == \"store\""),
+    ("            x.bad = e.bad\n", ""),
+    ("x.grows = x.grows or e.grows", ""),
+    ("x.pointers = x.pointers or e.pointers", ""),
+    ("x.fields = x.fields | e.fields", ""),
+    ("x.globals = x.globals | e.globals", ""),
+    ("!= was { todo.append(c) }", "!= was { }"),
 ]
 
 
@@ -356,21 +417,28 @@ def planted(zepto, tmp):
     src = os.path.join(tmp, "src")
     subprocess.run(["sh", os.path.join(root, "compiler/ir", "build.sh")], cwd=root, check=True)
     shutil.copytree(os.path.join(root, "build", "zc-src"), src)
-    tests = [(zepto, "check")]
-    for k, (a, b) in enumerate(PLANTED):
+    for a, _ in PLANTED:
         if right.count(a) != 1: sys.exit(f"loops.zepto has this {right.count(a)} times, PLANTED is out of date: {a}")
-        open(os.path.join(src, "compiler/ir", "loops.zepto"), "w").write(right.replace(a, b))
+
+    def build(k):
+        own = shutil.copytree(src, os.path.join(tmp, f"src{k}"))
+        open(os.path.join(own, "compiler/ir", "loops.zepto"), "w").write(right.replace(*PLANTED[k]))
         copy = os.path.join(tmp, f"pk{k}")
         shutil.copytree(package, copy, symlinks=True)
         zc = os.path.join(copy, "lib", "zepto", "zc")
         os.remove(zc)
-        r = run([zepto, "build", src, "-o", zc])
-        if r[0]: sys.exit(f"planted {k} is not built: {r[2][:300]}")
+        r = run([zepto, "build", own, "-o", zc])
+        if r[0]: return f"planted {k} is not built: {r[2][:300]}"
         z = os.path.join(copy, "bin", f"zepto{k}")
         shutil.copy2(os.path.join(copy, "bin", "zepto"), z)
-        tests.append((z, "check"))
-    fixed = [os.path.join(root, "tests", f) for f in ("fast_loops.zepto", "fast_loop_sizes.zepto")]
-    found = fuzz(tmp, tests, 1, float(os.environ.get("SECONDS_PLANTED", "300")), fixed)
+        return (z, "check")
+
+    with ThreadPoolExecutor(int(os.environ.get("JOBS", "2"))) as ex: built = list(ex.map(build, range(len(PLANTED))))
+    bad = [x for x in built if isinstance(x, str)]
+    if bad: sys.exit("\n".join(bad))
+    tests = [(zepto, "check")] + built
+    fixed = [os.path.join(root, "tests", f) for f in ("fast_loops.zepto", "fast_loop_sizes.zepto", "fast_loop_calls.zepto", "fast_loop_grow.zepto")]
+    found = fuzz(tmp, tests, 1, float(os.environ.get("SECONDS_PLANTED", "300")), fixed, len(PLANTED))
     missed = [k for k in range(len(PLANTED)) if tests[k + 1] not in found]
     for k in missed: print(f"not found: {PLANTED[k]}")
     wrong = {k: v for k, v in found.items() if k not in tests[1:]}
@@ -387,7 +455,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="loops-") as tmp:
         if a[1:] == ["planted"]: ok = planted(zepto, tmp)
         else:
-            found = fuzz(tmp, [(zepto, ""), (zepto, "check")], int(a[1]) if len(a) > 1 else 1, float(a[2]) if len(a) > 2 else 50)
+            found = fuzz(tmp, [(zepto, "calls"), (zepto, "check")] + [(zepto, "release")] * (os.environ.get("RELEASE") == "1"), int(a[1]) if len(a) > 1 else 1, float(a[2]) if len(a) > 2 else 50)
             for k, v in found.items(): print(f"ZEPTO_LOOPS={k[1] or 'not set'}: {v}" if isinstance(k, tuple) else f"{k}: {v}")
             ok = not found
     print("LOOPS OK" if ok else "LOOPS FAILED")

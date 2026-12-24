@@ -101,7 +101,11 @@ try "the error stands before what the route has written" logged web.c '    run_e
     return err;'
 try "the day follows no rule" days misc.c '    clock_told(from * 1000, (from + len) * 1000 - 1);' '    (void)from, (void)len;'
 try "the journal process hears of a reader only when the template is dead" template_first workers.c 'SET(words[i].pid, pid), jproc_ends(i, pid); // before' 'SET(words[i].pid, pid); // before'
-try "the number of a process is read twice" template_first jproc.c 'kill_it(get(&J->ends[i]));' 'if (get(&J->ends[i])) sys_call(101, 0, (i64)(i64[2]){0, 1000000}, 0, 0, 0, 0, 0), sys_call(129, 37, get(&J->ends[i]), 9, 0, 0, 0, 0);'
+# Here the template is the last one to be ended, so that it takes the numbers away while the journal process reads them. As it is, it is the first one, and hardly anybody would see this.
+try "the number of a process is read twice" template_first jproc.c 'kill_it(get(&J->ends[i]));' '{
+                        i64 k = (i + 1) % WORKERS_MOST;
+                        if (get(&J->ends[k])) sys_call(101, 0, (i64)(i64[2]){0, 1000000}, 0, 0, 0, 0, 0), sys_call(129, 37, get(&J->ends[k]), 9, 0, 0, 0, 0);
+                    }'
 try "a migrate may call serve() with several processes" service_inside journal.c 'if (tables_migrating && workers_wanted())' 'if (0)'
 try "main waits without end for a stopped template" template_first workers.c 'if (rt_now() > until) kill_it' 'if (until < 0) kill_it'
 try "nobody ends a stopped template after kill -9 of main" template_first workers.c 'jproc_ends(0, pid);' '(void)pid;'

@@ -738,9 +738,9 @@ def template_first(exe, test, w):
     for _ in range(12): # killed as soon as it answers: that readers end then is nothing for the log. And nobody else in the group ends with them
         s = Server(test, folder("tf"), w, ("sh", "-c", '(sleep 30 & echo "beside $!" >&2); exec "$@"', "-")); s.kill(); s.gone(); o = s.said(); k = int(re.search(r"beside (\d+)", o)[1]); there = alive(k); there and os.kill(k, signal.SIGKILL)
         check("reader process" not in o, "the log after kill -9", o); check(there, "a process beside the service was ended, too")
-    # The same with readers in a long route: they are ended by a signal, and the process that starts readers sees all ends at once.
-    s = Server(test, folder("tf"), w); s.add("one"); ts = [threading.Thread(target=lambda: at_once(1, lambda _: s.ask("GET", "/slow/1?millions=1000000"))) for _ in range(4 * w)]; [t.start() for t in ts]; time.sleep(.3)
-    os.kill(s.kids[1], signal.SIGSTOP); s.kill(); s.gone(); [t.join() for t in ts]; check("reader process" not in s.said(), "the log when all end at once", s.said())
+    # The same without the journal process, which would end the one that starts readers first: that one sees all ends at once.
+    s = Server(test, folder("tf"), w); s.add("one"); os.kill(s.kids[0], signal.SIGKILL); time.sleep(.1); os.kill(s.kids[1], signal.SIGSTOP); s.kill(); time.sleep(.3); os.kill(s.kids[1], signal.SIGCONT); s.gone()
+    check("reader process" not in s.said(), "the log when all end at once", s.said())
     for sig in (signal.SIGTERM, signal.SIGKILL): # somebody has stopped that process: it does not hold the end up, and does not keep the port
         s = Server(test, s.folder, w); ts = [threading.Thread(target=lambda: at_once(1, lambda _: s.ask("GET", "/slow/1?millions=1000000"))) for _ in range(w)]; [t.start() for t in ts]; time.sleep(.2); os.kill(s.kids[1], signal.SIGSTOP); t = time.time(); s.p.send_signal(sig)
         try: s.p.wait(10); took = time.time() - t

@@ -79,7 +79,9 @@ try "a row that was deleted is still remembered" table.c '            if (view_o
 try "a row that was added in vain is still remembered" table.c '            if (view_on) view_forget(t, k->id);
             else if' '            if (view_on) {}
             else if'
-try "the program gets shared rows out of all()" table.c 'for (i64 i = 0; view_on && i < l->len; i++) r[i] = own(t, r[i]);' '(void)t, (void)r;'
+try "the program gets shared rows out of all()" table.c '    if (UNLIKELY(view_on))
+        for (i64 i = 0; i < l->len; i++) ((Row *)l->data)[i] =' '    if (0)
+        for (i64 i = 0; i < l->len; i++) ((Row *)l->data)[i] ='
 try "a commit without memory goes on" view.c 'if (ok && commit_sound()) return w;' 'if (commit_sound() || !ok) return w;'
 try "a view that is of no use is committed" view.c 'for (i64 tried = 0; !view_lame; tried++) {' 'for (i64 tried = 0; true; tried++) {'
 try "a view that is of no use is looked at when a row is checked" table.c '    if (view_lame) return (Wrong){.what = NO_MEMORY};
@@ -149,8 +151,8 @@ try "a second folder is read while the view is on" table.c '    view_on = sharin
 try "the versions for a second folder do not hear what is stored" view.c 'versions_synced(SYNCS, (u64)(told = stored));' 'view_synced(stored);'
 try "what was changed after serve() is written into the next folder" table.c '    tx_commit(); // what the program' '    // what the program'
 try "a serve() that failed leaves its folder open" journal.c '    data_close(); // a serve() that' '    // a serve() that'
-try "a serve() that is refused closes the folder that is open" journal.c '    tables_opened();
-' '    data_close(), tables_opened();
+try "a serve() that is refused closes the folder that is open" journal.c '    tables_opened(), tables_serving(false);
+' '    data_close(), tables_opened(), tables_serving(false);
 '
 try "what main has changed after serve() waits for the next disk" journal.c '    journal.done = journal.given = journal.seq, journal.moved' '    journal.moved'
 try "the lines of the folder before count for one without a file" journal.c 'journal.moved = journal.anew = false' 'journal.anew = false'

@@ -230,7 +230,7 @@ i64 sim_call(i64 n, i64 a, i64 b, i64 c, i64 d) {
         free(place), place = 0;
         return chance(50) ? -12 : (i64)(place = malloc(b));
     }
-    case 261: ((u64 *)d)[0] = chance(5) ? 0 : 1ull << 40; return 0;                            // prlimit64: ulimit -f
+    case 261: ((u64 *)d)[0] = chance(20) ? (u64)(file->len + rnd(800)) : 1ull << 40; return 0; // prlimit64: ulimit -f
     case 47: return chance(20) ? -4 : chance(10) ? -95 : fails(WRITE) ? -28 : 0;               // fallocate: room behind the end, which nobody sees
     case 46: {                                                                                 // ftruncate
         File *f = fds[a].f;

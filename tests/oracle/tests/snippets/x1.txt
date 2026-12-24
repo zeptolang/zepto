@@ -1,0 +1,65 @@
+TOP struct U { name: str(1..3)\n k: str("a" | "b") = "a" }\nfn main() { let u: U = parse_json("{\"name\": \"abé\"}")\nprint(u) }
+TOP struct U { name: str(1..3) }\nfn main() { let u: U = parse_json("{\"name\": \"abcd\"}")\nprint(u) }
+TOP struct U { name: str(1..3) }\nfn main() { let u: U = parse_json("{\"name\": \"\"}")\nprint(u) }
+TOP struct U { name: str("a" | "b") }\nfn main() { let u: U = parse_json("{\"name\": \"c\"}")\nprint(u) }
+TOP struct U { name: str(2..9, "[a-z]+") }\nfn main() { let u: U = parse_json("{\"name\": \"abc1\"}")\nprint(u) }
+TOP struct U { name: str(2..9, "[a-z]+|[0-9]+") }\nfn main() { let u: U = parse_json("{\"name\": \"12\"}")\nprint(u) }
+TOP struct U { d: str(date) }\nfn main() { let u: U = parse_json("{\"d\": \"2026-02-29\"}")\nprint(u) }
+TOP struct U { d: str(date) }\nfn main() { let u: U = parse_json("{\"d\": \"2028-02-29\"}")\nprint(u) }
+TOP struct U { d: str(datetime) }\nfn main() { for t in ["2026-05-01T12:00:00Z", "2026-05-01T12:00", "2026-05-01 12:00:00", "2026-05-01T24:00:00Z", "2026-05-01T23:59:60Z", "2026-05-01T12:00:00.5Z", "2026-05-01T12:00:00+02:00", "2026-05-01"] { try { let u: U = parse_json(to_json({"d": t}))\nprint(t, "ok", u) } catch e { print(t, "bad") } } }
+TOP struct U { d: str(date) }\nfn main() { for t in ["2026-5-01", "0000-01-01", "0001-01-01", "9999-12-31", " 2026-05-01", "2026-05-01\n", "2026-00-10", "2100-02-29", "2000-02-29"] { try { let u: U = parse_json(to_json({"d": t}))\nprint([t], "ok") } catch e { print([t], "bad") } } }
+TOP struct U { n: int(1..5) }\nfn main() { let u: U = parse_json("{\"n\": 6}")\nprint(u) }
+TOP struct U { n: int(1..5) }\nfn main() { let u: U = parse_json("{\"n\": 5}")\nprint(u) }
+TOP struct U { n: int(1..) }\nfn main() { let u: U = parse_json("{\"n\": 0}")\nprint(u) }
+TOP struct U { n: [int](1..2) }\nfn main() { let u: U = parse_json("{\"n\": [1, 2, 3]}")\nprint(u) }
+TOP struct U { n: float(0..1) }\nfn main() { let u: U = parse_json("{\"n\": 1.01}")\nprint(u) }
+TOP struct U { n: int(1..5) }\nfn main() { print(U(9)) }
+TOP struct U { n: str(1..5)? }\nfn main() { let u: U = parse_json("{\"n\": \"\"}")\nprint(u) }
+TOP struct U { n: str(1..5)? }\nfn main() { let u: U = parse_json("{\"n\": null}")\nprint(u) }
+print(add_days("2026-02-27", 2), add_days("2024-02-28", 1), add_days("2026-01-01", -1), add_days("2026-12-31T23:00:00Z", 1))
+print(days_between("2026-01-01", "2026-03-01"), days_between("2026-03-01", "2026-01-01"), days_between("2026-01-01T23:00:00Z", "2026-01-02T01:00:00Z"))
+print(weekday("2026-12-24"), weekday("1969-12-31"), weekday("0001-01-01"), weekday("2000-02-29"))
+print(unix_time("1970-01-01"), unix_time("2026-05-01T12:00:00Z"), unix_time("1969-12-31T23:59:59Z"), iso_time(0), iso_time(-1), iso_time(1777636800))
+print(add_days("9999-12-31", 1))
+print(add_days("0001-01-01", -1))
+print(add_days("2026-02-30", 1))
+print(iso_time(int("999999999999999")))
+print(csv_rows("a,b\n1,\"x,\"\"y\"\"\"\n"))
+print(csv_rows("a,b\r\n\r\n1,2"), csv_rows(""), csv_rows("a"), csv_rows(",\n"))
+print(csv_rows("a,\"b\nc\",d\n"), csv_rows("a\"b,c"), csv_rows("\"a\"b,c"))
+print(csv_rows("\"abc"))
+print([to_csv([["a", "b,c"], ["d\"e", "f\ng"], ["", " x "], ["=1+1", "-3"], ["@x", "+y"]])])
+print(sha256(""), sha256("abc"), sha256("é"))
+print(html"<b>{"<a href='x'>&\""}</b>")
+print(html"<a href=\"{"javascript:alert(1)"}\">x</a>", html"<a href=\"{" JaVaScript:x"}\">x</a>", html"<a href=\"{"/a?b=1&c=2"}\">x</a>")
+let xs = [html"<i>{i}</i>" for i in range(3)]\nprint(html"<p>{xs}</p>")
+print(html"{1.5} {true} {[1, 2]} {none}")
+print(html"{{x}} {3:>4}|{"<":>3}")
+write_file("t.txt", "a\nb")\nappend_file("t.txt", "c\n")\nprint([read_file("t.txt")], file_exists("t.txt"), file_exists("u"), is_dir("."), is_dir("t.txt"))\nremove_file("t.txt")\nprint(file_exists("t.txt"))
+make_dir("a/b")\nwrite_file("a/z", "")\nwrite_file("a/c", "")\nprint(list_dir("a"))\nremove_file("a/b")\nprint(list_dir("a"))
+remove_file("nothing")
+try { print(read_file("nothing")) } catch e { print("caught") }
+try { print(list_dir("nothing")) } catch e { print("caught") }
+write_file("t", "\xff\x00a")\nlet s = read_file("t")\nprint(len(s), s.bytes())
+let h: [int] = []\nfor x in [5, 1, 4, 1] { heappush(h, x) }\nprint(h, heappop(h), h)
+let h: [(int, str)] = []\nheappush(h, (2, "a"))\nheappush(h, (1, "z"))\nheappush(h, (1, "b"))\nprint(heappop(h), heappop(h), len(h))
+let h: [int] = []\nprint(heappop(h))
+print(isqrt(17), gcd(-12, 18), gcd(0, 0), fma(2.0, 3.0, 1.0), floor(-1.5), ceil(-1.5), trunc_div(-7, 2), trunc_mod(-7, 2))
+print(isqrt(int("-1")))
+print(sqrt(float("-1")))
+print(log(float("0")))
+print(floor(float("nan")))
+print(floor(1e30))
+print(wrap64(big(2) ** 64 + 5), wrap64(big(2) ** 63), int(big(5)))
+print(int(big(2) ** 63))
+print(big(2) ** 200 // 3, -(big(2) ** 70) % 7, big("123456789012345678901234567890") >> 5, big(1) << 100, big(7) & 3)
+print(-9223372036854775808 // int("-1"))
+print(abs(int("-9223372036854775808")))
+print(5 % int("0"))
+print(5.0 / float("0"))
+print(5.0 % float("0"))
+print(parse_int("12x"), parse_int(" 5 "), parse_int("99999999999999999999"), parse_float("1e400"), parse_float("x"))
+print("a\tb\x0bc\nd".splitlines(), "a\n\nb\n".splitlines(), "x".join(["a", "b"]))
+print("abc".isdigit(), "12".isdigit(), "".isalpha(), "aB1".isalnum(), " \t".isspace(), "A1".isupper(), "".islower())
+print("ab".ljust(4, "."), "ab".rjust(4) + "|", "-5".zfill(4), "+5".zfill(4), "abc".center(6) + "|", "xxaxx".strip("x"), "abc".strip("ca"))
+print("a,b,c".split(",", 1), "héllo".rfind("l"), "abc".startswith("ab"), "abc".removeprefix("a").removesuffix("c"))

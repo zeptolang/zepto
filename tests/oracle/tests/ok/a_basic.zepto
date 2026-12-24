@@ -53,6 +53,6 @@ fn main() {
     print(w)
     let t = (1, "a")
     print(match t { (1, z) => z, _ => "no" }, t[1], t)
-    let o: int? = 5
+    let o = first_len(["12345"])
     print(match o { none => 0, v => v + 1 })
 }

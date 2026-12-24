@@ -10,9 +10,10 @@ let keywords = String.split_on_char ' '
 let ops = [ "**="; "//="; "<<="; ">>="; "??="; "**"; "//"; "<<"; ">>"; "<="; ">="; "=="; "!="; "+="; "-="; "*=";
   "/="; "%="; "&="; "|="; "^="; "=>"; "->"; "??"; ".."; "+"; "-"; "*"; "/"; "%"; "<"; ">"; "="; "("; ")"; "[";
   "]"; "{"; "}"; ","; ":"; ";"; "."; "?"; "!"; "&"; "|"; "^"; "~" ]
-(* UNCLEAR 1: only true binary operators and the comma carry a line on; "=", "+=", "=>" do not *)
+(* UNCLEAR 1: "=", "+=" and "=>" carry a line on as well *)
 let continues = function
-  | OP ("+"|"-"|"*"|"/"|"//"|"%"|"**"|"=="|"!="|"<"|"<="|">"|">="|"&"|"|"|"^"|"<<"|">>"|"??"|",") -> true
+  | OP ("+"|"-"|"*"|"/"|"//"|"%"|"**"|"=="|"!="|"<"|"<="|">"|">="|"&"|"|"|"^"|"<<"|">>"|"??"|","
+    |"="|"=>"|"->"|"+="|"-="|"*="|"/="|"//="|"%="|"**="|"&="|"|="|"^="|"<<="|">>=") -> true
   | KW ("and"|"or"|"in") -> true
   | _ -> false
 
@@ -75,12 +76,18 @@ let tokenize ?(inner = false) ?(line = 1) src : (tok * int) array =
   let escape b i = (* i at the character after the backslash; gives the next place *)
     match peek i with
     | 'n' -> Buffer.add_char b '\n'; i + 1 | 't' -> Buffer.add_char b '\t'; i + 1
-    | 'r' -> refuse !ln "unknown escape \\r"  (* UNCLEAR 2: \r is not in the list *)
+    | 'r' -> Buffer.add_char b '\r'; i + 1  (* UNCLEAR 2: the list in SPEC.md is not complete *)
+    | 'a' -> Buffer.add_char b '\007'; i + 1 | 'b' -> Buffer.add_char b '\b'; i + 1
+    | 'f' -> Buffer.add_char b '\012'; i + 1 | 'v' -> Buffer.add_char b '\011'; i + 1
     | '\\' -> Buffer.add_char b '\\'; i + 1 | '"' -> Buffer.add_char b '"'; i + 1
     | '\'' -> Buffer.add_char b '\''; i + 1 | '0' -> Buffer.add_char b '\000'; i + 1
     | 'x' when ishex (peek (i+1)) && ishex (peek (i+2)) ->
-      (* UNCLEAR 3: one byte, not one code point *)
-      Buffer.add_char b (Char.chr (hexv (String.sub src (i+1) 2))); i + 3
+      (* UNCLEAR 3: a code point, as in Python *)
+      Buffer.add_string b (utf8 (hexv (String.sub src (i+1) 2))); i + 3
+    | 'u' when i + 4 < n && String.for_all ishex (String.sub src (i+1) 4) ->
+      let v = hexv (String.sub src (i+1) 4) in
+      if not (Uchar.is_valid v) then refuse !ln "bad code point";
+      Buffer.add_string b (utf8 v); i + 5
     | 'u' when peek (i+1) = '{' ->
       let e = try String.index_from src i '}' with Not_found -> refuse !ln "bad escape" in
       let h = String.sub src (i+2) (e-i-2) in
@@ -182,15 +189,23 @@ let tokenize ?(inner = false) ?(line = 1) src : (tok * int) array =
         let rec next j = match peek j with
           | ' ' | '\t' | '\r' | '\n' when j < n -> next (j + 1)
           | '#' -> next (try String.index_from src j '\n' with Not_found -> n)
+          | '/' when peek (j+1) = '/' -> next (try String.index_from src j '\n' with Not_found -> n)
           | _ -> j in
         let j = next i in
         let word w = let l = String.length w in
           j + l <= n && String.sub src j l = w && not (is_id (peek (j + l))) in
-        let joined = (peek j = '.' && not (is_dig (peek (j+1)))) || word "and" || word "or" in
+        let joined = (peek j = '.' && not (is_dig (peek (j+1)))) || word "and" || word "or"
+          || (last () = OP "}" && (word "else" || word "elif" || word "catch")) in
         let inside = match !stack with ('(' | '[') :: _ -> true | _ -> false in
         if not (inside || joined || continues (last ()) || last () = NL) then push NL;
         incr ln; go (i + 1)
       | '"' | '\'' -> go (str i)
+      | '/' when peek (i+1) = '/' && (match last () with
+          | INT _ | BIG _ | FLOAT _ | STR _ | FSTR _ | NAME _ | KW ("true" | "false" | "none") | OP (")" | "]" | "}" | "!") -> false | _ -> true) ->
+        let e = try String.index_from src i '\n' with Not_found -> n in go e
+      | c when is_dig c && last () = OP "." -> (* parts of a tuple: p.1.0 *)
+        let rec e j = if is_dig (peek j) then e (j + 1) else j in
+        let e = e i in push (INT (Int64.of_string (String.sub src i (e - i)))); go e
       | c when is_dig c -> go (number i)
       | c when is_id0 c ->
         let rec e j = if is_id (peek j) then e (j + 1) else j in

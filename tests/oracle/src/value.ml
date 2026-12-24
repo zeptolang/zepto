@@ -144,7 +144,7 @@ let nchars s =
       let d = String.get_utf_8_uchar s i in
       go (i + if Uchar.utf_decode_is_valid d then Uchar.utf_decode_length d else 1) (k + 1) in
   go 0 0
-let code c = let d = String.get_utf_8_uchar c 0 in
+let code c = if c = "" then None else let d = String.get_utf_8_uchar c 0 in
   if c <> "" && Uchar.utf_decode_is_valid d then Some (Uchar.to_int (Uchar.utf_decode_uchar d)) else None
 
 (* ---- printing ---- *)
@@ -199,6 +199,7 @@ let str_repr s =
           else Printf.bprintf b "\\U%08x" k
         | Some _ -> Buffer.add_string b c) (chars s);
   Buffer.add_char b q; Buffer.contents b
+let str_hook : (string, value -> string) Hashtbl.t = Hashtbl.create 8  (* UNCLEAR 51: a method str decides how a value is printed *)
 let rec repr seen v = match v with
   | Str s -> str_repr s
   | List l -> if List.memq v seen || List.exists (function List m -> m == l | _ -> false) seen then "[...]"
@@ -216,7 +217,9 @@ let rec repr seen v = match v with
 and text v = match v with
   | Unit -> "" | None_ -> "none" | Int i -> Int64.to_string i | Big b -> Big.to_string b
   | Float f -> float_repr f | Bool b -> string_of_bool b | Str s | Html s -> s
-  | Fn _ -> "<function>" | v -> repr [] v
+  | Fn _ -> "<function>"
+  | Struct ({ sname = n }, _) | Enum ({ ename = n }, _, _) when Hashtbl.mem str_hook n -> Hashtbl.find str_hook n v
+  | v -> repr [] v
 
 (* ---- format rules of Python ---- *)
 type spec = { fill : string; align : char; sign : char; zneg : bool; alt : bool; zero : bool; width : int;
@@ -308,7 +311,10 @@ let fmt_float sp f =
         if sp.alt && p = 0 then String.sub s 0 1 ^ "." ^ String.sub s 1 (String.length s - 1) else s
       | 'g' -> let p1 = if p = 0 then 1 else p in snd (g p sp.alt) p1
       | _ -> (* no letter: as str, or like g with at least one digit after the point *)
-        if sp.prec < 0 then float_repr a
+        if sp.prec < 0 then (let s = float_repr a in
+          match String.index_opt s 'e' with
+          | Some i when sp.alt && not (String.contains s '.') -> String.sub s 0 i ^ "." ^ String.sub s i (String.length s - i)
+          | _ -> s)
         else let p1 = if sp.prec = 0 then 1 else sp.prec in
           let x, r = g sp.prec sp.alt in
           let s = r (p1 - 1) in
@@ -345,8 +351,10 @@ let format spec v =
   | Int i -> fmt_big sp (Big.of_int64 i)
   | Big b -> fmt_big sp b
   | Float f -> fmt_float sp f
-  (* UNCLEAR 8: in Python a bool with a format is the number 0 or 1 *)
-  | Bool b -> if spec = "" then string_of_bool b else fmt_big sp (if b then Big.one else Big.zero)
+  (* UNCLEAR 8: the word true or false is padded; in Python it is the number 0 or 1 *)
+  | Bool b ->
+    if not (sp.kind = 's' || sp.kind = '\000') || sp.sign <> '-' || sp.alt || sp.group <> '\000' then fail "format not allowed for bool";
+    pad (if sp.align = '=' then { sp with align = '<' } else sp) '<' "" (string_of_bool b)
   | Str s | Html s ->
     if not (sp.kind = 's' || sp.kind = '\000') then fail "unknown format code '%c' for str" sp.kind;
     if sp.align = '=' && not sp.zero || sp.sign <> '-' || sp.alt || sp.zneg || sp.group <> '\000' then fail "format not allowed for str";
@@ -390,7 +398,7 @@ let split_ws s maxn =
       go !j (k - 1) (sub i !j :: acc) end in
   go 0 maxn []
 let split_sep s sep maxn =
-  if sep = "" then fail "empty separator";
+  if sep = "" then fail "empty separator (use list(s) for the characters)";
   let rec go i k acc =
     let j = if k = 0 then -1 else find_from s sep i in
     if j < 0 then List.rev (String.sub s i (String.length s - i) :: acc)

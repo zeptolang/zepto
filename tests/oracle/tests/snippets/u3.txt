@@ -1,0 +1,78 @@
+let m = "zz"\nassert 1 == 2, f"value {m}"
+let m = "zz"\nlet q = false\ntry { assert q, f"value {m}" } catch e { print(e) }
+let q = false\ntry { assert q } catch e { print(e) }
+print(["\a\b\f\v\r\n"])
+print("\e")
+print("\/")
+print("\u0041")
+print(f"{true:<6}|{true:^6}|{false:*>7}|{true:s}")
+print(f"{none}")
+print(f"{true:06}")
+for l in csv_rows("a,b\r\n\"x,y\"\"z\",\n\nq") { print(l) }
+print(csv_text([["-1.5", "-", "+3", "=", "-1a", "+1 2"]]))
+let x = 1\nlet g = () => { let x = 2\nreturn x }\nprint(g(), x)
+let g = (x: int) => { if x > 1 { "a" } else { "b" } }\nprint(g(1))
+let g = (xs: [int]) => { xs.pop() }\nlet q = [1, 2]\ng(q)\nprint(q, g(q))
+let xs = [3, 1]\nxs.sort(key=x => -x)\nprint(xs.sort())
+let e = [1, 2] == []\nprint(e)
+print(f"{1:{2}}")
+let a = [1, 2]\nlet b = a[:]\nb.append(3)\nprint(a, b, a[0:-1], a[-1:])
+let i = 5\nprint([1, 2][:i], [1, 2][i:])
+print(round(1e18), round(123.456, -1), round(7, 2))
+let f1 = (a: int, b: int) => a * b\nprint(f1(2, 3))
+let d = {"b": 1, "a": 2}\nfor k in sorted(d) { print(k, d[k]) }\nd.pop("b")\nd["b"] = 3\nprint(d)
+print("x" in {"x": 1}, 2 in {1}, none in [none, 1])
+let o: int? = none\nprint(o in [1, 2])
+let o: int? = 2\nlet q: [int?] = [1, none]\nprint(o in q, none in q)
+let s = S(1)\nlet c = s.copy()\nc.a = 5\nprint(s, c)
+print(to_json("é\n\"\\/\x01"), to_json(1e16), to_json(1.0), to_json(big(5)), to_json((1, "a")), to_json({1: none}))
+print(to_json([[], [1]], indent=2), to_json({"a": {"b": [1, 2]}}, indent=1))
+print(to_json({1, 2}))
+let x: float = parse_json("5")\nlet y: big = parse_json("123456789012345678901234567890")\nprint(x, y)
+let x: int = parse_json("1.0")\nprint(x)
+let x: int = parse_json("1e2")\nprint(x)
+let x: Json = parse_json("[1, 1.0, 1e2, 99999999999999999999, {\"a\": null, \"a\": 2}]")\nprint(x)
+let x: {str: int} = parse_json("{\"a\": 1, \"a\": 2}")\nprint(x)
+let x: (int, str) = parse_json("[1, \"a\", 2]")\nprint(x)
+let x: str = parse_json("\"\\\\u00e9\\\\ud83d\\\\ude00\"")\nprint(x)
+let x: int? = parse_json("null")\nprint(x)
+let x: [int] = parse_json("[1,]")\nprint(x)
+let x: bool = parse_json(" true ")\nprint(x)
+let x: E = parse_json("\"C\"")\nprint(x)
+print(match (1, "a") { (1, s) if s == "b" => 1, (n, "a") => n + 5, _ => 0 })
+let v = B(4)\nmatch v { A => print("a"), B(n) if n > 5 => print("big"), B(n) => print(n) }
+let b2: big = 5\nprint(b2 / 2, b2 ** 40, big(7) // 2, -b2, b2 > 4, b2 == 5, 10 - b2)
+let b2: big = 5\nb2 += 1\nb2 *= 1000000000000000000000\nprint(b2, f"{b2:,}", len(str(b2)), hash_password("a") != "a")
+print(check_password("a", hash_password("a")), check_password("b", hash_password("a")), check_password("a", none), len(random_token()), len(random_token(length=5)))
+print(floor(2.7), ceil(-2.7), floor(5), sqrt(16), pi, atan2(1, 1), sin(0), exp(1), log(e_()))\n}\nfn e_() -> float { return 2.5
+print(isqrt(99), gcd(-12, 18), gcd(big(12), 18), fma(0.1, 10.0, -1.0), abs(-2.5))
+print("Straße".lower(), "ПРИВЕТ".lower(), "ñ".upper(), "abc".center(6), "abc".rjust(5, "0"), "é"[0:1] == "\x{c3}")
+print("a\tb  c\n".split(), "aXbXc".split("X"), "mississippi".replace("ss", "S"), "abcabc".count("bc"), "aaa".count("aa"))
+print("hello"[1], "hello"[-2:], "hello"[::2], "h" * 0, "hello".find("z"), "hello".find("l", 3), "hello".rfind("l"))
+print("a b".removeprefix("a "), "a b".removesuffix(" b"), "x".isalnum(), "".isalpha(), "1a".isdigit(), " \t".isspace())
+print(any([]), all([]), sum([]), list(range(0)), min("b", "a"), max(1, 2.5), min([2, 1], key=x => -x))
+print(max([1, 3, 3], key=x => 1), sorted([(1, "b"), (1, "a"), (0, "c")], key=p => p[0]), sorted([(1, "b"), (1, "a"), (0, "c")], key=p => p[0], reverse=true))
+let i = 0\nwhile i < 5 { i += 1\nif i == 2 { continue }\nif i == 4 { break }\nprint(i) }
+let x = 5\nx = "a"
+let s = S(1)\ns.zz = 3
+let x: str = 5
+f(1, 2, 3)
+f()
+f(1, c=2)
+return 5
+let x = 1 / 2\nlet y: int = x
+print(1 + none)
+let t3 = (1, 2)\nt3[0] = 5
+let z = S\nprint(1)
+for i in range(3) { print(i) } print("x")
+let x = [1, 2,]\nlet y = {"a": 1,}\nprint(x, y, (1, 2,), f(1, 2,))
+print(((1)), -(-1), not not true, - 1, +1)
+if (1 < 2) and (3 > 2) { print("ok") }
+print("a" "b")
+let class = 1\nlet import = 2\nprint(class, import)
+let x = 5; let y = 6; print(x, y)
+{ print(1) }
+print(1);;print(2)
+print("""a\n  "b" \\n""")
+print('it\'s', "a\\b", '\u{41}')
+print(len("é"), "é"[0] == "é", ["é"[0]], ord("é"), chr(0x1F600), len(chr(0x1F600)))

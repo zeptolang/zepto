@@ -1,0 +1,36 @@
+print([csv_text([["a", "b,c"], ["d\"e", "f\ng"], ["", " x "], ["=1+1", "-3"], ["@x", "+y"], ["\tq", "-x"]])])
+TOP struct U { n: int(1..5) }\nfn main() { let k = int("9")\nlet u = U(3)\nu.n = k\nprint(u) }
+TOP type R = str("a" | "b")\nfn main() { let m: {str: R} = parse_json("{\"x\": \"c\"}")\nprint(m) }
+TOP type R = str("a" | "b")\nfn main() { let m: [R] = parse_json("[\"a\", \"b\"]")\nprint(m)\nlet t: (R, int) = parse_json("[\"z\", 1]")\nprint(t) }
+TOP enum E { A, B(x: int), C(y: str, z: float) }\nfn main() { let e: [E] = [A, B(1), C("q", 2.0)]\nprint(to_json(e))\nlet f: [E] = parse_json(to_json(e))\nprint(f == e, f) }
+TOP enum E { A, B(x: int) }\nfn main() { let e: E = parse_json("{\"D\": 1}")\nprint(e) }
+let m: {int: str} = parse_json("{\"1\": \"a\", \"-2\": \"b\"}")\nprint(m, to_json(m))
+let m: {int: str} = parse_json("{\"x\": \"a\"}")\nprint(m)
+let t: (int, str) = parse_json("[1, \"a\"]")\nprint(t, to_json(t))
+let t: (int, str) = parse_json("[1, \"a\", 3]")\nprint(t)
+print(to_json([1, 2], indent=2), to_json({"a": {}}, indent=2), to_json([], indent=2), to_json({"a": [1]}, indent=2))
+let j: Json = parse_json("[1, 1.0, true, null, \"s\", {\"a\": 2}]")\nmatch j { JList(xs) => print(len(xs), xs[0]), _ => print("no") }\nprint(to_json(j))
+let x: float = parse_json("1e999")\nprint(x)
+let x: bool = parse_json("tru")\nprint(x)
+let x: [int] = parse_json("[1 2]")\nprint(x)
+let x: str = parse_json("'a'")\nprint(x)
+let x: int = parse_json("9223372036854775808")\nprint(x)
+let x: float = parse_json(" \n-0 ")\nprint(x)
+print(re_find("a+", "xaab"))
+print(base64_encode("héllo?>"), base64_encode("héllo?>", url=true), base64_decode("aGk="), quote_url("a b/é?&~"))
+print(base64_decode("a$"))
+let xs = [1, 2, 3, 4]\nxs.insert(-1, 9)\nxs.insert(100, 8)\nprint(xs, xs.pop(), xs.pop(0), xs.index(3), xs.count(9))\nxs.remove(77)
+let xs = [1, 2, 3]\nxs[0] += 5\nxs[-1] = 0\nprint(xs)\nlet i = -1\nprint(xs[i])
+let m = {"a": 1}\nprint(m.setdefault("b", 2), m.pop("a"), m, m.pop("zz", 7))\nprint(m.pop("zz"))
+let m = {"a": 1}\nm["a"] += 1\nm.update({"c": 3})\nprint(m, m.keys(), m.values(), m.items())
+let xs = ["bb", "a", "cc"]\nprint(sorted(xs, key=x => len(x)), min(xs, key=x => len(x)), max(xs, key=x => len(x)), sorted(xs, key=x => len(x), reverse=true))
+print([x * y for x in range(3) for y in range(x) if y != 5], {k: k * 2 for k in range(2)}, {c for c in "aa"})
+let fs: [fn() -> int] = []\nfor i in range(3) { fs.append(() => i) }\nprint([f() for f in fs])
+let i = 5\nwhile i > 0 { i -= 1\nif i == 3 { continue }\nif i == 1 { break }\nprint(i) }
+fail("x")
+try { fail("x") } catch e { print([e]) }
+try { try { fail("a") } catch e { fail(e + "b") } } catch e { print(e) }
+print(divmod(-7, 2), pow(2, 5, 7), round(-0.5), round(0.5), round(1e300) > big(1))
+print(1e16, 1e15, 0.0001, 0.00001, 1.0, 1e22, 123456789012345680.0, inf, -inf, inf - inf)
+print(f"{1234567.891:,.2f} {5:b} {255:#x} {255:X} {-5:+06d} {3.0:g} {1e10:g} {0.5:%} {"a":*^5} {12345:_} {65:c} {1.5:e}")
+print(repr("a'b"), ["a'b", "a\"b'"], ("x",), {"k": none}, [""], {1: [2]}, ["\x01\x7f"])

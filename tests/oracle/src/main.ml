@@ -32,11 +32,11 @@ let program decls =
   let bodies = ref [] in
   let mets tn self ms fields =
     List.iter (fun f ->
-        if not f.self then refuse f.fln "a method needs self";
         if List.mem f.fname fields then refuse f.fln "%s is a field too" f.fname;
         if Hashtbl.mem methods (tn, f.fname) then refuse f.fln "%s is declared twice" f.fname;
         let g = signature f in
-        Hashtbl.replace methods (tn, f.fname) g; bodies := (!where, g, f, Some self) :: !bodies) ms in
+        Hashtbl.replace methods (tn, f.fname) g; bodies := (!where, g, f, if f.self then Some self else None) :: !bodies;
+        if not f.self then Hashtbl.replace statics (tn, f.fname) ()) ms in
   let n_g = ref 0 and gl = ref [] in
   all (function
       | DStruct (n, fs, ms, ln) ->
@@ -48,7 +48,9 @@ let program decls =
         let e = match Hashtbl.find types n with E e -> e | _ -> assert false in
         dup ln (List.map fst vs);
         if vs = [] then refuse ln "an enum without variants";
-        e.variants <- Array.of_list (List.map (fun (v, a) -> dup ln (List.map fst a); v, Array.of_list (List.map (fun (f, t) -> f, strip (resolve ln t)) a)) vs)
+        e.variants <- Array.of_list (List.map (fun (v, a) -> dup ln (List.map (fun p -> p.pn) a);
+            Hashtbl.replace variant_defaults (n, v) (Array.of_list (List.map (fun p -> Option.map (fun e -> default ln e (resolve ln p.pt)) p.pd) a));
+            v, Array.of_list (List.map (fun p -> p.pn, resolve ln p.pt) a)) vs)
       | DType (_, t, ln) -> ignore (resolve ln t)
       | _ -> ());
   Hashtbl.iter (fun _ t -> match t with E e -> Array.iteri (fun i (v, _) -> Hashtbl.add variants v (e, i)) e.variants | _ -> ()) types;
@@ -68,7 +70,10 @@ let program decls =
           let env = new_env slots TUnit in
           let r = match t with
             | Some t -> let raw = resolve ln t in checkr env e raw, strip raw
-            | None -> let x, t = expr env None e in x, settled ln t in
+            | None -> let k = ln, n in
+              let x, t = loose_let env (Hashtbl.find_opt found_types k) e in
+              if t = TUnit || t = TNever then ignore (settled ln t);
+              if unclear t then Hashtbl.replace gloose n k; x, t in
           where := old; r) in
         let ty = lazy (match t with Some t -> strip (resolve ln t)
                                   | None -> try snd (Lazy.force made) with Lazy.Undefined -> refuse ln "%s depends on itself" n) in
@@ -79,6 +84,7 @@ let program decls =
         let slots = ref 0 in
         tests := (n, lazy (where := w; let s, _ = block (new_env slots TUnit) b in fun () -> run (Array.make !slots dummy) s)) :: !tests
       | _ -> ());
+  Hashtbl.iter (fun (tn, m) g -> if m = "str" && g.ps = [||] && g.rt = TStr then Hashtbl.replace str_hook tn (fun v -> Lib.tos (g.go [| v |]))) methods;
   globals := Array.of_list (List.rev_map snd !gl);
   List.iter (fun (m, _) -> ignore (Lazy.force m)) (List.rev !gl);
   List.iter (fun (w, g, f, self) ->
@@ -97,6 +103,11 @@ let program decls =
   List.iter (fun (ln, t) -> need_key ln t) !keys_seen
 
 (* UNCLEAR 36: globals in source order, a later one is worked out when it is needed *)
+let rec whole decls = try program decls with Retype (k, t) ->
+  Hashtbl.replace found_types k t;
+  Hashtbl.reset types; Hashtbl.reset funcs; Hashtbl.reset methods; Hashtbl.reset variants; Hashtbl.reset gvars; Hashtbl.reset gloose;
+  Hashtbl.reset variant_defaults; Hashtbl.reset statics; Hashtbl.reset str_hook; keys_seen := []; pending := []; tests := [];
+  whole decls
 let start_globals () = Array.iter (fun g -> g.st <- 0; g.gv <- Unit) !globals; Array.iteri (fun i _ -> ignore (global i)) !globals
 let stop c = flush_out (); exit c
 (* UNCLEAR 25: exit code 1, words of run-time errors; UNCLEAR 41: too deep a recursion is an ordinary error *)
@@ -110,7 +121,7 @@ let () =
   match Array.to_list Sys.argv with
   | _ :: ("run" | "check" | "test" as cmd) :: path :: rest ->
     (try
-       program (load (files path));
+       whole (load (files path));
        if cmd = "check" then stop 0;
        if cmd = "run" then begin
          let m = match Hashtbl.find_opt funcs "main" with
@@ -119,7 +130,7 @@ let () =
          program_args := rest;
          match attempt (fun () -> start_globals (); ignore (m.go [||])) with
          | None -> stop 0
-         | Some m -> flush_out (); prerr_endline ("error: " ^ m); exit 1
+         | Some m -> flush_out (); prerr_endline ("runtime error: " ^ m); exit 1
        end else begin
          let want = match rest with [] -> "" | w :: _ -> w in
          let bad = ref 0 in

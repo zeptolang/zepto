@@ -1,0 +1,84 @@
+let x: int? = 1\nx = parse_json("null")\nprint(x)
+TOP fn p(s: str) -> int? { return parse_json(s) }\nfn main() { print(p("null"), p("3")) }
+TOP struct Q { a: int? }\nfn main() { let q = Q(parse_json("null"))\nq.a = parse_json("null")\nprint(q)\nlet s: Q? = parse_json("null")\nprint(s) }
+let x: [int?] = parse_json("[null, 1]")\nprint(x)
+let x: [int]? = parse_json("null")\nprint(x)
+let x: int? = parse_json("3")\nprint(x)
+let x: float? = 3\nprint(x)
+let x: big? = 3\nprint(x ?? 5)
+let x: int? = heappop([1])\nprint(x)
+let x: int? = {1: 2}.get(5)\nprint(x)
+let x: int? = {1: 2}[1]\nprint(x == none)
+let x: int? = 3\nlet f1 = () => { x = none }\nf1()\nprint(x)
+let x: int? = 3\nlet f1 = () => { x = none }\nf1()\nprint(x + 1)
+let x: int? = 3\nx = none\nprint(x == none)
+let x: int? = 3\nprint(x == none)
+let x: int? = 3\nprint(x!)
+let x: int? = 3\nprint(x ?? 4)
+let x: int? = 3\nprint([x, none])
+let x: int? = 3\nlet y = x\ny = none
+let x: int? = 3\nlet xs = [x]\nxs.append(none)
+TOP let g: int? = none\nfn main() { if g != none { print(g + 1) }\ng = 4\nprint(g + 1) }
+TOP let g: int? = 1\nfn z() { g = none }\nfn main() { if g != none { z()\nprint(g + 1) } }
+let s = S(1, 2)\nlet u = s\nif s.o != none { u.o = none\nprint(s.o + 1) }
+let xs: [int?] = [1]\nif xs[0] != none { print(xs[0] + 1) }
+let m: {str: int} = {"a": 1}\nif m.get("a") != none { print(m.get("a") + 1) }
+let m: {str: int} = {"a": 1}\nlet v = m.get("a")\nif v != none and v > 0 { print(v * 2) } else { print("no") }
+let v: int? = none\nif v != none or true { print("x") }
+let v: int? = none\nprint(if v == none { 0 } else { v + 1 })
+let v: int? = none\nif v != none { print(v) } elif 1 > 0 { v = 5\nprint(v + 1) }\nprint(v)
+let v: int? = none\nif v == none { v = 5 }\nprint(v + 1)
+let v: int? = none\nif 1 > 0 { v = 5 }\nprint(v + 1)
+let v: int? = 3\nfor i in range(2) { if v == none { break }\nprint(v + 1)\nv = none }
+let v: int? = 3\nfor i in range(2) { print(v + 1)\nv = none }
+let v: int? = none\ntry { v = 1\nfail("x") } catch e { print(v) }
+let v: int? = 1\ntry { v = none\nfail("x") } catch e { print(v + 1) }
+let n: S? = S(1, 3)\nwhile n != none and n.a < 3 { n.a += 1 }\nprint(n.a)
+let a: int? = 1\nlet b: int? = 2\nif a == none or b == none { return }\nprint(a + b)
+let a: int? = none\nlet b: int? = 2\nif a != none and b != none { print(a + b) } else { print("n") }
+let a: int? = 1\nif (a != none) == true { print(a) }
+let a: int? = 1\nlet ok = a != none\nif ok { print(a + 1) }
+let i = 1\nlet g = () => { let i = 5\ni += 1\nreturn i }\nprint(g(), i)
+let g: [fn()] = []\nlet c = 0\nfor i in range(3) { g.append(() => { c += i }) }\nfor h in g { h() }\nprint(c)
+let i = 0\nlet g: [fn() -> int] = []\nwhile i < 3 { g.append(() => i)\ni += 1 }\nprint([h() for h in g])
+fn a1(n: int) -> int { return if n == 0 { 0 } else { n + a1(n - 1) } }\nprint(a1(5))
+fn a1(n: int) -> int { return b1(n) }\nfn b1(n: int) -> int { return n }\nprint(a1(5))
+let mk = (n: int) => { let c = n\nreturn () => { c += 1\nreturn c } }\nlet p1 = mk(1)\nlet p2 = mk(10)\np1()\nprint(p1(), p2())
+for i in range(3) { let g = () => { i += 10 }\ng()\nprint(i) }
+let xs = [1, 2, 3]\nfor x in xs { x = 9 }\nprint(xs)
+let t1 = 0\nfor k, v in {"a": 1, "b": 2}.items() { t1 += v }\nprint(t1)
+let xs = [3, 1, 2]\nfor x in sorted(xs) { xs.append(x) }\nprint(xs)
+print(t("a", 1) < t("b", 2) < t("c", 0) < t("d", 1))
+print(t("a", 1) == 2 and t("b", 1) == 1 or t("c", 3) == 3)
+print([t("a", 1), t("b", 2)][t("i", 1)], (t("x", 1), t("y", 2)))
+print(f"{t('a', 1)}{t('b', 2):>{t('w', 4)}}")
+print(max(t("a", 1), t("b", 2)), S(t("p", 1), o=t("q", 2)))
+print(S(o=t("q", 2), a=t("p", 1)))
+let m = {"k": 1}\nm[str(t("i", 1))] = t("v", 2)\nm["k"] += t("w", 3)\nprint(m)
+let s = S(1)\nlet g = () => { print("obj", end=" ")\nreturn s }\ng().a = t("v", 5)\ng().a += t("w", 1)\nprint(s)
+let a = 1\nlet b = 2\na, b = b, a + b\nprint(a, b)
+let xs = [1, 2, 3]\nxs[0], xs[2] = xs[2], xs[0]\nprint(xs)
+let xs = [1, 2]\nlet a, b = xs\nlet (c, d) = (a, b)\nprint(c + d)
+let (a, b), c = (1, 2), 3\nprint(a, b, c)
+let d = {"a": [1]}\nlet e2 = d["a"]\ne2.append(2)\nd["a"] += [3]\nprint(d, e2)
+let xs = [[0] * 2] * 2\nxs[0][0] = 1\nprint(xs)
+let xs = [1, 2, 3, 4, 5]\nprint(xs[1:4:2], xs[4:1:-1], xs[::-2], xs[-2:], xs[:-6], xs[10:], xs[3:1])
+let a = "abc"\nprint(a[1:2], a[:0] == "", a[5:9], a[-1:0:-1])
+print("a-b_c".replace("-", "").split("_"), ",".join(["a"]), "".join([]), "x".join("abc"), "-".join({"a": 1}))
+print("Hello".startswith(""), "".endswith("a"), "abc".find(""), "abc".rfind(""), "" in "abc", "aXa".strip("a"), "xyx".lstrip("xy"))
+print("%", "a%b", "{}", "\{")
+print("ab" < "abc", "a" < "B", "é" > "z", max(["a", "é", "z"]))
+print(str(1.0), str(1e100), str(-0.0), str(1.5e-10), str(100000000000000000000.0), str(0.1 + 0.2))
+print(1.0 == 1, 0.1 + 0.2 == 0.3, inf > 1e308, -inf < 0, inf - inf == inf - inf)
+print(int(2.9), int(-2.9), round(2.5), round(-3.5), round(0.5), round(1.5), round(2.675, 2), round(1e20, 2))
+print(5 % 3, -5 % 3, 5 % -3, -5 // 3, 5.5 % 2, -5.5 % 2, 5.5 // -2)
+print(1 << 62, -1 << 63, 1 >> 70, -1 >> 70, 5 & -2, 5 | -8, 5 ^ -1, ~0)
+print(9223372036854775807 + 0, -9223372036854775807 - 1, 3037000499 * 3037000499)
+print(0xffffffffffffffff, 0x7fffffffffffffff, 1_0.5, 1E3, 0B1)
+print(2 ** 63)
+print(-2 ** 63)
+print((-2) ** 63, (-1) ** 9223372036854775807, 0 ** 0, 1 ** 100000)
+print(-9223372036854775807 * -1, -9223372036854775808 * -1)
+print(-9223372036854775808 // -1)
+print(-9223372036854775808 % -1, trunc_mod(-9223372036854775808, -1))
+print(abs(-9223372036854775808))

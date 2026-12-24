@@ -68,7 +68,7 @@ and rule p t =
   | TyName "str", _ ->
     let r = range () in
     if take p "," then (match tk p with STR s -> adv p; { r with re = Some s } | _ -> bad p "a pattern") else r
-  | (TyName ("int" | "float") | TyList _), _ -> range ()
+  | (TyName ("int" | "float" | "big") | TyList _ | TySet _ | TyMap _), _ -> range ()
   | _ -> refuse l "this type takes no rule"
 
 (* ---- expressions ---- *)
@@ -81,6 +81,25 @@ let lambda_ahead p =
     | _ -> go (k + 1) d in
   go 0 0
 
+(* "{" after "=>": a map if a ":" comes before the end of the first line or part *)
+let map_ahead p =
+  let rec go k d = match at p k with
+    | OP ("(" | "[" | "{") -> go (k + 1) (d + 1)
+    | OP (")" | "]" | "}") -> if d = 1 then false else go (k + 1) (d - 1)
+    | OP ":" when d = 1 -> true
+    | (NL | OP (";" | "," | "=" | "=>")) when d = 1 && k > 1 -> false
+    | KW ("let" | "return" | "for" | "while" | "try" | "if" | "match") when d = 1 -> false
+    | EOF -> false | _ -> go (k + 1) d in
+  go 0 0
+(* "{3}", "{1, 2}": a set where a statement could start *)
+let set_ahead p =
+  let rec go k d comma = match at p k with
+    | OP ("(" | "[" | "{") -> go (k + 1) (d + 1) comma
+    | OP (")" | "]" | "}") -> if d = 1 then comma || k = 2 else go (k + 1) (d - 1) comma
+    | OP "," when d = 1 -> go (k + 1) d true
+    | (NL | OP (";" | "=")) when d = 1 && k > 1 && not comma -> false
+    | KW _ when d = 1 -> false | EOF -> false | _ -> go (k + 1) d comma in
+  go 0 0 false
 let with_lam p v f = let o = p.nolam in p.nolam <- v;
   let r = f () in p.nolam <- o; r
 
@@ -98,14 +117,19 @@ let rec expr p : expr =
       if not (isop p ")") then op p ","
     done;
     adv p; op p "=>"; lam p l (List.rev !ps)
-  | _ -> coal p
+  | _ ->
+    let a = or_ p in
+    if not p.nolam && iskw p "if" then begin
+      adv p; let c = or_ p in kw p "else"; let b = expr p in
+      let s x = [ { s = SExpr x; sl = x.ln } ] in e l (EIf (c, s a, Some (s b)))
+    end else a
 and lam p l ps =
   if isop p "{" then e l (ELam (ps, LBlock (with_lam p false (fun () -> block p))))
   else e l (ELam (ps, LExpr (expr p)))
-(* UNCLEAR 4: "??" binds more loosely than "or" and groups to the right *)
+(* UNCLEAR 4: "??" binds more tightly than a comparison and more loosely than "|" *)
 and coal p =
   let l = ln p in
-  let a = or_ p in
+  let a = bor p in
   if take p "??" then e l (ECoal (a, (match tk p with NAME _ when at p 1 = OP "=>" -> expr p | _ -> coal p))) else a
 and or_ p = let l = ln p in let a = ref (and_ p) in
   while iskw p "or" do adv p; a := e l (EOr (!a, and_ p)) done; !a
@@ -115,11 +139,11 @@ and not_ p = let l = ln p in
   if iskw p "not" then (adv p; e l (ENot (not_ p))) else cmp p
 and cmp p =
   let l = ln p in
-  let a = bor p in
+  let a = coal p in
   let rec go acc = match tk p with
-    | OP ("==" | "!=" | "<" | "<=" | ">" | ">=" as o) -> adv p; let b = bor p in go ((o, b) :: acc)
-    | KW "in" -> adv p; let b = bor p in go (("in", b) :: acc)
-    | KW "not" when at p 1 = KW "in" -> adv p; adv p; let b = bor p in go (("not in", b) :: acc)
+    | OP ("==" | "!=" | "<" | "<=" | ">" | ">=" as o) -> adv p; let b = coal p in go ((o, b) :: acc)
+    | KW "in" -> adv p; let b = coal p in go (("in", b) :: acc)
+    | KW "not" when at p 1 = KW "in" -> adv p; adv p; let b = coal p in go (("not in", b) :: acc)
     | _ -> List.rev acc in
   match go [] with [] -> a | r -> e l (ECmp (a, r))
 and left p ops sub =
@@ -148,7 +172,9 @@ and postfix p =
     match tk p with
     | OP "(" -> adv p; a := e l (ECall (!a, with_lam p false (fun () -> args p))); go ()
     | OP "[" -> adv p; a := with_lam p false (fun () -> index p l !a); go ()
-    | OP "." -> adv p; a := e l (EField (!a, name p)); go ()
+    | OP "." -> adv p; (match tk p with
+        | INT _ -> let i = prim p in a := e l (EIndex (!a, i))
+        | _ -> a := e l (EField (!a, name p))); go ()
     | OP "!" -> adv p; a := e l (EUnwrap !a); go ()
     | _ -> () in
   go (); !a
@@ -160,7 +186,10 @@ and args p =
      | NAME n when at p 1 = OP "=" -> adv p; adv p; named := true;
        if List.mem_assoc (Some n) !r then refuse (ln p) "%s is given twice" n;
        r := (Some n, expr p) :: !r
-     | _ -> if !named then refuse (ln p) "a plain argument after a named one"; r := (None, expr p) :: !r);
+     | _ -> if !named then refuse (ln p) "a plain argument after a named one"; 
+       let x = expr p in
+       let x = if iskw p "for" then e x.ln (EListC (x, clauses p)) else x in
+       r := (None, x) :: !r);
     if not (isop p ")") then op p ","
   done;
   adv p; List.rev !r
@@ -178,9 +207,9 @@ and clauses p =
   let r = ref [] in
   let rec go () =
     if iskw p "for" then begin
-      adv p; let t = targets p in kw p "in"; let x = coal p in r := CFor (t, x) :: !r; go ()
+      adv p; let t = targets p in kw p "in"; let x = or_ p in r := CFor (t, x) :: !r; go ()
     end else if iskw p "if" then begin
-      adv p; let c = coal p in r := CIf c :: !r; go () end in
+      adv p; let c = or_ p in r := CIf c :: !r; go () end in
   go (); List.rev !r
 and targets p =
   let one () = if take p "(" then (let t = targets p in op p ")"; t) else TgName (name p) in
@@ -192,7 +221,10 @@ and prim p : expr =
   let l = ln p in
   match tk p with
   | INT i -> adv p; e l (EInt i) | BIG s -> adv p; e l (EBig s) | FLOAT f -> adv p; e l (EFloat f)
-  | STR s -> adv p; e l (EStr s)
+  | STR s -> adv p;
+    let s = ref s in
+    let rec more () = match tk p with STR t -> adv p; s := !s ^ t; more () | _ -> () in
+    more (); e l (EStr !s)
   | FSTR (h, ps) -> adv p; e l (EF (h, fparts ps))
   | KW "true" -> adv p; e l (EBool true) | KW "false" -> adv p; e l (EBool false)
   | KW "none" -> adv p; e l ENone
@@ -257,6 +289,7 @@ and if_ p =
   let c = with_lam p false (fun () -> expr p) in
   let a = block p in
   if iskw p "elif" then (let x = if_ p in e l (EIf (c, a, Some [ { s = SExpr x; sl = x.ln } ])))
+  else if iskw p "else" && at p 1 = KW "if" then (adv p; let x = if_ p in e l (EIf (c, a, Some [ { s = SExpr x; sl = x.ln } ])))
   else if iskw p "else" then (adv p; let b = block p in e l (EIf (c, a, Some b)))
   else e l (EIf (c, a, None))
 and match_ p =
@@ -270,7 +303,7 @@ and match_ p =
     let pats = pattern p in
     let guard = if iskw p "if" then (adv p; Some (with_lam p true (fun () -> expr p))) else None in
     op p "=>";
-    let body = with_lam p false (fun () -> if isop p "{" then block p else [ stmt ~arm:true p ]) in
+    let body = with_lam p false (fun () -> if isop p "{" && not (map_ahead p) then block p else [ stmt ~arm:true p ]) in
     arms := { pats; guard; body; aln } :: !arms;
     if isop p "," || tk p = NL then (while isop p "," || tk p = NL do adv p done)
     else if not (isop p "}") then bad p "a new line or a comma"
@@ -337,10 +370,12 @@ and stmt ?(arm = false) p : stmt =
   | KW "while" -> adv p; let c = expr p in mk (SWhile (c, block p))
   | KW "for" -> adv p; let t = targets p in kw p "in"; let x = expr p in mk (SFor (t, x, block p))
   | KW "try" -> adv p; let a = block p in
-    kw p "catch"; let n = name p in mk (STry (a, n, block p))
+    kw p "catch"; let n = if isop p "{" then "_" else name p in mk (STry (a, n, block p))
   | KW "fn" -> mk (SFn (fndecl p))
+  | OP "{" when not arm && not (map_ahead p) && at p 1 <> OP "}" && not (set_ahead p) ->
+    let b = block p in mk (SExpr (e sl (EIf (e sl (EBool true), b, None))))
   | NAME "assert" when (match at p 1 with
-      | OP ("=" | "." | "," | ")" | "+=" | "-=" | "*=" | "/=" | "==" | "[") | NL | EOF -> false | _ -> true) ->
+      | OP ("=" | "." | "," | ")" | "+=" | "-=" | "*=" | "/=" | "==") | NL | EOF -> false | _ -> true) ->
     adv p; let c = expr p in
     let m = if not arm && take p "," then Some (expr p) else None in mk (SAssert (c, m))
   | _ ->
@@ -380,7 +415,7 @@ let body p field =
   let fs = ref [] and ms = ref [] in
   while not (isop p "}") do
     if iskw p "fn" then ms := fndecl p :: !ms else fs := field () :: !fs;
-    if isop p "," || tk p = NL then (while isop p "," || tk p = NL do adv p done)
+    if isop p "," || isop p ";" || tk p = NL then (while isop p "," || isop p ";" || tk p = NL do adv p done)
     else if not (isop p "}") then bad p "a new line or a comma"
   done;
   adv p; List.rev !fs, List.rev !ms
@@ -391,7 +426,17 @@ let file src : top list =
   seps ();
   while tk p <> EOF do
     let l = ln p in
-    let d = match tk p, at p 1 with
+    let d = if iskw p "let" && (match at p 2 with OP ("=" | ":") -> false | _ -> true) then begin
+        (* let a, b = pair: the pair under a name of its own, then its parts *)
+        adv p; let t = targets p in op p "="; let x = exprs p in
+        let n = Printf.sprintf "$let%d" p.i in
+        r := DLet (n, None, x, l) :: !r;
+        let rec go t from = match t with
+          | TgName m -> r := DLet (m, None, from, l) :: !r
+          | TgTuple ts -> List.iteri (fun i t -> go t (e l (EIndex (from, e l (EInt (Int64.of_int i)))))) ts in
+        go t (e l (EName n));
+        let d = List.hd !r in r := List.tl !r; d
+      end else match tk p, at p 1 with
       | KW "fn", _ -> DFn (fndecl p)
       | KW "struct", _ -> adv p; let n = name p in
         let fs, ms = body p (fun () -> let n = name p in op p ":"; let t = ty p in
@@ -402,7 +447,10 @@ let file src : top list =
           n, if take p "(" then begin
             let r = ref [] in
             while not (isop p ")") do
-              let f = name p in op p ":"; r := (f, ty p) :: !r;
+              (match tk p, at p 1 with
+               | NAME f, OP ":" -> adv p; adv p; let t = ty p in
+                 r := { pn = f; pt = t; pd = if take p "=" then Some (expr p) else None } :: !r
+               | _ -> let t = ty p in r := { pn = Printf.sprintf "$%d" (List.length !r); pt = t; pd = None } :: !r);
               if not (isop p ")") then op p "," done;
             adv p; List.rev !r end else []) in
         DEnum (n, vs, ms, l)

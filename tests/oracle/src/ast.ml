@@ -55,7 +55,7 @@ and fndecl = { fname : string; self : bool; params : param list; ret : texpr opt
 type top =
   | DFn of fndecl
   | DStruct of string * param list * fndecl list * int
-  | DEnum of string * (string * (string * texpr) list) list * fndecl list * int
+  | DEnum of string * (string * param list) list * fndecl list * int
   | DType of string * texpr * int
   | DLet of string * texpr option * expr * int
   | DTest of string * block * int

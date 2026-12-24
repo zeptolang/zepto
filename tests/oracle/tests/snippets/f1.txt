@@ -1,0 +1,28 @@
+let x: int? = parse_json("null")\nprint(x)
+TOP fn t(s: str, n: int) -> int { print(s)\n return n }\nfn f(a: int, b: int) -> int { return a - b }\nfn main() { print(f(b=t("b", 1), a=t("a", 2))) }
+TOP let a = b\nlet b = a\nfn main() { print(a) }
+TOP let a: int = b\nlet b: int = a\nfn main() { print(a) }
+print(big(10) / big(4))
+print(big(10) / 4)
+let x = 1\n + 2\nprint(x)
+let x = 1\n - 2\nprint(x)
+print(float(big(10) ** 400))
+print(divmod(7.5, 2.0))
+print(len((1, 2)))
+print(1 in (1, 2))
+print("ab".center(5, "xy"))
+let x = 07\nprint(x)
+print(f"[{42:{-8}}]")
+print(f"[{42:-8}]")
+let n: int? = none\nn ??= 4\nprint(n)
+let s = {1}\ns.remove(2)\nprint(s)
+let j: Json = parse_json("9223372036854775808")\nprint(j)
+let xs = [1]\nprint(xs[-9223372036854775808])
+let c = true\nlet s = if c { {1, 2} } else { {3} }\nprint(s)
+print(iso_time(253402300800))
+print(10.0 ** -5.0, 1.1 ** 100.0, 10.0 ** 23.0)
+print("a\x1cb\x0bc".split(), "a\x1cb".splitlines())
+TOP struct N { v: int\n next: N? }\nfn main() { let n = N(1, none)\nn.next = n\nprint(n) }
+let o: int? = 5\nmatch o { none => print("n"), _ => print("v") }
+let xs = [[0] * 2] * 2\nprint(xs)
+print(f"{1:99999999999}")

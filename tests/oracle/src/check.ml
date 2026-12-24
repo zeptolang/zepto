@@ -52,7 +52,7 @@ let rec eval (fr : value ref array) x : value = match x with
   | Const v -> v
   | Local i -> !(fr.(i))
   | Global i -> global i
-  | Nonnull x -> (match eval fr x with None_ -> fail "a value is none" | v -> v)
+  | Nonnull x -> (match eval fr x with None_ -> fail "the value is none" | v -> v)
   | Op (f, [| a |]) -> f [| eval fr a |]
   | Op (f, [| a; b |]) -> let a = eval fr a in let b = eval fr b in f [| a; b |]
   | Op (f, a) -> f (evals fr a)
@@ -148,7 +148,12 @@ and aug fr lv get f = match lv with
 
 (* ================= the checker ================= *)
 type fsig = { ps : (string * ty * (unit -> value) option) array; rt : ty; mutable go : value array -> value }
-type var = { vt : ty; slot : int; sg : fsig option }        (* slot < 0: global number -1 - slot *)
+(* UNCLEAR 52: `let xs = []` without a type takes it from its first use. When that use is met, the check of the
+   whole program starts again with the type noted here. *)
+type wkey = int * string
+exception Retype of wkey * ty
+let found_types : (wkey, ty) Hashtbl.t = Hashtbl.create 8
+type var = { vt : ty; slot : int; sg : fsig option; loose : wkey option }        (* slot < 0: global number -1 - slot *)
 type ret = { known : ty option; mutable got : ty list }
 type env = {
   mutable vars : (string * var) list; mutable facts : (int * string list) list;
@@ -159,6 +164,9 @@ let types : (string, tdecl) Hashtbl.t = Hashtbl.create 16
 let funcs : (string, fsig) Hashtbl.t = Hashtbl.create 16
 let methods : (string * string, fsig) Hashtbl.t = Hashtbl.create 16
 let variants : (string, einfo * int) Hashtbl.t = Hashtbl.create 16
+let statics : (string * string, unit) Hashtbl.t = Hashtbl.create 8  (* written in a type without self, called T.f(...) *)
+let variant_defaults : (string * string, (unit -> value) option array) Hashtbl.t = Hashtbl.create 8
+let gloose : (string, wkey) Hashtbl.t = Hashtbl.create 8
 let gvars : (string, int * ty Lazy.t) Hashtbl.t = Hashtbl.create 16
 let keys_seen : (int * ty) list ref = ref []
 
@@ -217,6 +225,7 @@ let rec join a b =
     | _ -> None
 let joinx ln a b = match join a b with Some t -> t | None -> refuse ln "%s and %s do not go together" (tname a) (tname b)
 let rec has p t = p t || match t with
+  | TFn (a, _) -> List.exists (has p) a
   | TList t | TSet t | TOpt t -> has p t | TMap (a, b) -> has p a || has p b
   | TTuple l -> List.exists (has p) l | _ -> false
 let unclear t = has (function TUnk | TNone -> true | _ -> false) t
@@ -224,7 +233,7 @@ let settled ln t =
   if t = TUnit then refuse ln "this gives no value";
   if t = TNever then refuse ln "this never gives a value";
   if unclear t then refuse ln "the type is unclear here, write it down"; t
-let printable ln t = if has (function TUnit | TFn _ -> true | _ -> false) t then refuse ln "%s cannot be printed" (tname t)
+let printable ln t = if has (function TUnit -> true | _ -> false) t then refuse ln "%s cannot be printed" (tname t)
 let rec orderable = function
   | TInt | TBig | TFloat | TBool | TStr | TUnk | TNever -> true
   | TList t -> orderable t | TTuple l -> List.for_all orderable l | _ -> false
@@ -240,22 +249,21 @@ let op2 f x y = Op ((fun a -> f a.(0) a.(1)), [| x; y |])
 let inter a b = List.filter (fun p -> List.mem p b) a
 let union a b = List.filter (fun p -> not (List.mem p b)) a @ b
 (* UNCLEAR 30: a check holds until the name or a field of that name is assigned; calls do not end it, reading then fails
-   if the value is none after all; assigning a plain value is no check *)
+   if the value is none after all; a T given to a T? counts as a check *)
 let kill_var env s = env.facts <- List.filter (fun (v, _) -> v <> s) env.facts
 let kill_field env f = env.facts <- List.filter (fun (_, l) -> not (List.mem f l)) env.facts
 
 let find_var env n = match List.assoc_opt n env.vars with
   | Some v -> Some v
   | None -> match Hashtbl.find_opt gvars n with
-    | Some (i, t) -> Some { vt = Lazy.force t; slot = -1 - i; sg = None } | None -> None
+    | Some (i, t) -> Some { vt = Lazy.force t; slot = -1 - i; sg = None; loose = Hashtbl.find_opt gloose n } | None -> None
 let fresh env = let s = !(env.slots) in incr env.slots; s
-let declare ln env n t =
+let declare ?loose ln env n t =
   if n = "_" then fresh env else begin
-    (* UNCLEAR 17: a name once per block; an inner block may use it anew *)
-    if List.mem n env.here then refuse ln "%s is declared twice in one block" n;
+    (* UNCLEAR 17: a name may be declared again, in an inner block and in the same one *)
     let s = fresh env in
     env.here <- n :: env.here;
-    env.vars <- (n, { vt = t; slot = s; sg = None }) :: env.vars; s end
+    env.vars <- (n, { vt = t; slot = s; sg = None; loose }) :: env.vars; s end
 let child ?(loop = None) env = { env with here = []; loop = (match loop with Some l -> l | None -> env.loop) }
 let read v = if v.slot < 0 then Global (-1 - v.slot) else Local v.slot
 let is_free env n = List.assoc_opt n env.vars = None && not (Hashtbl.mem gvars n) && not (Hashtbl.mem funcs n)
@@ -303,6 +311,7 @@ let binf ln op a b : (value -> value -> value) * ty =
   match op, a, b with
   | _, TNever, _ | _, _, TNever -> no ()
   | "+", TStr, TStr -> (fun a b -> Str (tos a ^ tos b)), TStr
+  | "+", THtml, THtml -> (fun a b -> Html (tos a ^ tos b)), THtml
   | "+", TList _, TList _ -> let t = joinx ln a b in
     if not (fits a t && fits b t) then no (); (fun a b -> concat (tol a) (tol b)), t
   | "*", TStr, TInt -> (fun a b -> rep_str (tos a) (toint b)), TStr
@@ -357,7 +366,7 @@ let rec expand t p : sp list = match t, p with
   | TOpt u, _ -> List.map (fun q -> C ("some", [ q ])) (expand u p)
   | TEnum e, PName n -> if Array.exists (fun (m, _) -> m = n) e.variants then [ C (n, []) ] else [ W ]
   | TEnum e, PVariant (_, n, ps) ->
-    let ts = match List.assoc_opt n (Array.to_list e.variants) with Some a -> List.map snd (Array.to_list a) | None -> [] in
+    let ts = match List.assoc_opt n (Array.to_list e.variants) with Some a -> List.map (fun (_, t) -> strip t) (Array.to_list a) | None -> [] in
     List.map (fun l -> C (n, l)) (product (List.map2 expand ts ps))
   | TTuple ts, PTuple ps -> List.map (fun l -> C ("tuple", l)) (product (List.map2 expand ts ps))
   | TBool, PLit { d = EBool b } -> [ C (string_of_bool b, []) ]
@@ -370,7 +379,7 @@ let rec covers rows ts = match ts with
     if List.for_all (fun r -> List.hd r = W) rows then covers (List.map List.tl rows) ts
     else
       let cs = match t with
-        | TEnum e -> Some (List.map (fun (n, a) -> n, List.map snd (Array.to_list a)) (Array.to_list e.variants))
+        | TEnum e -> Some (List.map (fun (n, a) -> n, List.map (fun (_, t) -> strip t) (Array.to_list a)) (Array.to_list e.variants))
         | TBool -> Some [ "true", []; "false", [] ] | TOpt t -> Some [ "none", []; "some", [ t ] ]
         | TTuple l -> Some [ "tuple", l ] | _ -> None in
       match cs with
@@ -394,6 +403,22 @@ let rec path env e = match e.d with
   | EField (o, f) -> Option.map (fun (s, l) -> s, l @ [ f ]) (path env o)
   | _ -> None
 
+let rec refine env (e : expr) (cur : ty) (t : ty) =
+  if not (same cur t) then match e.d with
+    | EName n -> (match find_var env n with
+        | Some { loose = Some k } when conv cur t <> None || has (function TUnk | TNone -> true | _ -> false) cur -> raise (Retype (k, t)) | _ -> ())
+    | EIndex (o, _) | ECall ({ d = EField (o, ("setdefault" | "get")) }, _) -> up env o t
+    | _ -> ()
+and up env o t = match base_type env o with
+  | Some (TMap (k, v) as c) -> refine env o c (TMap (k, t)) | Some (TList _ as c) -> refine env o c (TList t) | _ -> ()
+and base_type env e = match e.d with
+  | EName n -> Option.map (fun v -> v.vt) (find_var env n)
+  | EIndex (o, _) | ECall ({ d = EField (o, ("setdefault" | "get")) }, _) ->
+    (match base_type env o with Some (TMap (_, v)) -> Some v | Some (TList v) -> Some v | _ -> None)
+  | _ -> None
+(* the more exact of what is known and what a use shows *)
+let better a b = match join a b with Some t -> t | None -> a
+
 let rec expr env (hint : ty option) (e : expr) : x * ty =
   let ln = e.ln in
   match e.d with
@@ -412,6 +437,8 @@ let rec expr env (hint : ty option) (e : expr) : x * ty =
   | ESet l -> let h = match hint with Some t -> (match unopt t with TSet t -> Some t | _ -> None) | None -> None in
     let xs, t = same_all env ln h l in
     need_key ln t; Op ((fun a -> let m = mnew () in Array.iter (fun k -> mset m k Unit) a; Set m), xs), TSet t
+  | EMap [] when (match hint with Some t -> (match unopt t with TSet _ -> true | _ -> false) | None -> false) ->
+    Op ((fun _ -> Set (mnew ())), [||]), unopt (Option.get hint)
   | EMap l ->
     let hk, hv = match hint with Some t -> (match unopt t with TMap (k, v) -> Some k, Some v | _ -> None, None) | None -> None, None in
     let ks, k = same_all env ln hk (List.map fst l) in
@@ -443,6 +470,9 @@ let rec expr env (hint : ty option) (e : expr) : x * ty =
      | "~", TInt -> op1 (fun v -> Int (Int64.lognot (toi v))) x, t
      | "~", TBig -> op1 (fun v -> Big (Big.sub (Big.neg (tob v)) Big.one)) x, t
      | _ -> refuse ln "%s does not work on %s" o (tname t))
+  | EBin ("**", a, ({ d = EUn ("-", { d = EInt k }) } as b)) when k <> 0L && (match snd (expr env None a) with TInt -> true | _ -> false) ->
+    (* UNCLEAR 10: a written negative exponent gives a float *)
+    let x = check env a TFloat in op2 (arith "**") x (check env b TFloat), TFloat
   | EBin (o, a, b) ->
     let x, ta = expr env None a in let y, tb = expr env None b in
     let f, t = binf ln o ta tb in op2 f x y, t
@@ -454,6 +484,8 @@ let rec expr env (hint : ty option) (e : expr) : x * ty =
     let rec go ta prev = function
       | [] -> [] | (o, b) :: r ->
         let y, tb = sub b prev in
+        (match ta, tb with TNone, u when o <> "==" && o <> "!=" && u <> TNone -> refine env a ta (mkopt u)
+                         | u, TNone when o <> "==" && o <> "!=" && u <> TNone -> refine env b tb (mkopt u) | _ -> ());
         let f = cmpf ln o ta tb in (f, y) :: go tb b r in
     Chain (x, go ta a l), TBool
   | EAnd _ | EOr _ | ENot _ -> let x, _, _ = cond env e in x, TBool
@@ -470,14 +502,17 @@ let rec expr env (hint : ty option) (e : expr) : x * ty =
   | ESlice (a, lo, hi, st) ->
     let x, t = expr env None a in
     (match t with TList _ | TStr -> () | _ -> refuse ln "%s has no slices" (tname t));
+    let neg = function Some { d = EUn ("-", { d = EInt _ }) } -> true | _ -> false in
+    let lit = neg lo, neg hi in
     let o = Option.map (fun e -> check env e TInt) in
     let lo = o lo in let hi = o hi in let st = o st in
     let l = List.filter_map id [ Some x; lo; hi; st ] in
     let a = lo <> None and b = hi <> None and c = st <> None in
     Op ((fun v -> let i = ref 0 in let next h = if h then (incr i; Some v.(!i)) else None in
-          let lo = next a in let hi = next b in let st = next c in slice v.(0) lo hi st), Array.of_list l), t
+          let lo = next a in let hi = next b in let st = next c in slice lit v.(0) lo hi st), Array.of_list l), t
   | ECall (f, args) -> callx env hint ln f args
   | ELam (ps, body) -> lambda env hint ln ps body
+  | EIf ({ d = EBool true }, a, None) -> vblock (child env) hint ln a
   | EIf (c, a, b) ->
     let c, yes, no = cond env c in
     let b = match b with Some b -> b | None -> refuse ln "an if that gives a value needs an else" in
@@ -526,7 +561,9 @@ and hinted env h e = match h with
   | Some t when not (unclear t) -> check env e t, t
   | _ -> let x, t = expr env None e in if t = TUnit || t = TNever then ignore (settled e.ln t); x, t
 and check env e t =
-  let x, u = expr env (Some t) e in coerce e.ln x u t
+  let x, u = expr env (Some t) e in
+  if unclear u && not (unclear t) then refine env e u t;
+  coerce e.ln x u t
 (* t may carry rules, which matter for parse_json *)
 and checkr env e raw = match e.d with
   | ECall ({ d = EName "parse_json" }, [ None, a ]) when is_free env "parse_json" ->
@@ -535,7 +572,7 @@ and checkr env e raw = match e.d with
 and jsonable ln t =
   let rec go seen t = match t with
     | TInt | TBig | TFloat | TBool | TStr | TNone | TUnk -> ()
-    | TRuled (t, _) | TList t | TOpt t -> go seen t | TTuple l -> List.iter (go seen) l
+    | TRuled (t, _) | TList t | TOpt t -> go seen t | TTuple l -> List.iter (go seen) l | TSet t -> go seen t
     | TMap (k, v) -> (match strip k with TInt | TStr | TUnk -> () | _ -> refuse ln "a map in JSON has str or int keys"); go seen v
     | TStruct s -> if not (List.mem s.sname seen) then Array.iter (fun f -> go (s.sname :: seen) f.fty) s.fields
     | TEnum e -> if not (List.mem e.ename seen) then Array.iter (fun (_, a) -> Array.iter (fun (_, t) -> go (e.ename :: seen) t) a) e.variants
@@ -568,6 +605,11 @@ and place_expr env hint e =
   | EField ({ d = EName n }, v) when find_var env n = None && (match Hashtbl.find_opt types n with Some (E _) -> true | _ -> false) ->
     (match variant env hint ln (Some n) v with
      | Some (en, i) when snd en.variants.(i) = [||] -> Const (Enum (en, i, [||])), TEnum en
+     | Some (en, i) when (match hint with Some h -> (match unopt h with TFn _ -> true | _ -> false) | None -> false) ->
+       let ps = match unopt (Option.get hint) with TFn (ps, _) -> ps | _ -> [] in
+       let names = List.mapi (fun i _ -> Printf.sprintf "$%d" i) ps in
+       let m d = { d; ln } in
+       lambda env hint ln (List.map (fun n -> n, None) names) (LExpr (m (ECall (e, List.map (fun n -> None, m (EName n)) names))))
      | Some _ -> refuse ln "%s needs its parts" v | None -> refuse ln "%s has no %s" n v)
   | EField (o, f) ->
     let x, t = expr env None o in
@@ -620,7 +662,7 @@ and index env ln a i : x array * (value array -> value) * (value array -> value 
      | _ -> assert false)
   | TMap (k, v) ->
     let kx = check env i k in
-    [| x; kx |], (fun a -> match mget (tom a.(0)) a.(1) with Some v -> v | None -> fail "key not found: %s" (repr [] a.(1))),
+    [| x; kx |], (fun a -> match mget (tom a.(0)) a.(1) with Some v -> v | None -> fail "key %s is not in the map" (repr [] a.(1))),
     Some (fun a v -> mset (tom a.(0)) a.(1) v), v
   | TTuple ts ->
     let n = List.length ts in
@@ -679,7 +721,7 @@ and seq env (e : expr) : (value ref array -> unit -> value option) * ty =
     if k < 1 || k > 3 then refuse ln "range takes 1 to 3 numbers";
     (fun fr -> let v = Array.map toi (evals fr xs) in
       let a, b, st = if k = 1 then 0L, v.(0), 1L else v.(0), v.(1), if k = 3 then v.(2) else 1L in
-      if st = 0L then fail "range step cannot be zero";
+      if st = 0L then fail "the step of range cannot be 0";
       let cur = ref (Some a) in
       fun () -> match !cur with
         | Some c when (if Int64.compare st 0L > 0 then Int64.compare c b < 0 else Int64.compare c b > 0) ->
@@ -735,14 +777,19 @@ and lambda env hint ln ps body =
      | Some r -> Lam (slots, check e b r), TFn (ts, r)
      | None -> let x, t = expr e None b in Lam (slots, x), TFn (ts, t))
   | LBlock b ->
-    let known = match known with Some r -> r | None ->
-      let e, _, ret = go None in
-      let _, falls = block e b in
-      if ret.got = [] then (if falls then TUnit else TNever)
-      else List.fold_left (joinx ln) TNever ret.got in
-    let e, slots, _ = go (Some known) in
-    let s, falls = block e b in
-    (* UNCLEAR 20: the last expression of a function's block is not its result *)
+    let last_value b = match List.rev b with { s = SExpr e; sl } :: r -> List.rev ({ s = SReturn (Some e); sl } :: r) | _ -> b in
+    let try_ b known = let e, slots, ret = go known in let s, falls = block e b in s, falls, slots, ret in
+    let known, b = match known with
+      | Some r -> r, if r = TUnit then b else (match try_ b known with (_, false, _, _) -> b | _ -> last_value b)
+      | None ->
+        let _, falls, _, ret = try_ b None in
+        let of_ got = List.fold_left (joinx ln) TNever got in
+        if not falls then of_ ret.got, b
+        else match (try let _, f, _, ret = try_ (last_value b) None in if f then None else Some (of_ ret.got) with Refused _ -> None) with
+          | Some t when t <> TUnit -> t, last_value b
+          | _ -> (if ret.got = [] then TUnit else of_ ret.got), b in
+    let s, falls, slots, _ = try_ b (Some known) in
+    (* UNCLEAR 20: the last expression of a function's block is its result, if one is wanted *)
     if falls && known <> TUnit then refuse ln "the function can end without a result";
     Lam (slots, Block (s, Const Unit)), TFn (ts, known)
 (* a block that gives a value: its last expression *)
@@ -784,10 +831,17 @@ and pattern env ln mode t p : value ref array -> value -> bool = match p with
   | PWild -> (fun _ _ -> true)
   | PNone -> (match t with TOpt _ | TNone -> (fun _ v -> v = None_) | _ -> refuse ln "%s is never none" (tname t))
   | PAlt l ->
-    let n = List.length env.here in
-    let l = List.map (pattern env ln mode t) l in
-    if List.length env.here <> n then refuse ln "alternatives cannot bind names";
-    (fun fr v -> List.exists (fun p -> p fr v) l)
+    let start = env.vars in
+    let l = List.map (fun p -> let e = child env in let f = pattern e ln mode t p in
+                       f, List.sort compare (List.map (fun n -> n) e.here), e) l in
+    let _, names, e0 = List.hd l in
+    ignore start;
+    let var e n = List.assoc n e.vars in
+    List.iter (fun (_, ns, e) -> if ns <> names || List.exists (fun n -> not (same (var e n).vt (var e0 n).vt)) names then
+                  refuse ln "the alternatives bind different names") l;
+    let outs = List.map (fun n -> n, declare ln env n (var e0 n).vt) names in
+    let l = List.map (fun (f, _, e) -> f, List.map (fun (n, s) -> (var e n).slot, s) outs) l in
+    (fun fr v -> List.exists (fun (p, cp) -> p fr v && (List.iter (fun (a, b) -> fr.(b) <- fr.(a)) cp; true)) l)
   | PName n when (match unopt t with TEnum e -> Array.exists (fun (m, _) -> m = n) e.variants | _ -> false) ->
     pattern env ln mode t (PVariant (None, n, []))
   | PName n ->
@@ -810,7 +864,7 @@ and pattern env ln mode t p : value ref array -> value -> bool = match p with
         let i = !i in
         let fs = snd e.variants.(i) in
         if Array.length fs <> List.length ps then refuse ln "%s has %d parts" n (Array.length fs);
-        let l = Array.of_list (List.map2 (fun (_, t) p -> pattern env ln `Any t p) (Array.to_list fs) ps) in
+        let l = Array.of_list (List.map2 (fun (_, t) p -> pattern env ln `Any (strip t) p) (Array.to_list fs) ps) in
         (fun fr v -> match v with Enum (_, j, a) -> i = j && Array.for_all2 (fun p v -> p fr v) l a | _ -> false)
       | _ -> refuse ln "%s is no enum" (tname t))
 and lval env (e : expr) : lv * (value array -> value) * ty = match e.d with
@@ -829,6 +883,19 @@ and lval env (e : expr) : lv * (value array -> value) * ty = match e.d with
       | ps, get, Some set, t -> LStore (ps, set), get, t
       | _, _, None, _ -> refuse e.ln "this cannot be changed")
   | _ -> refuse e.ln "this cannot be assigned"
+and loose_let env known e = match e.d, known with
+  | ELam (ps, _), None when List.exists (fun (_, t) -> t = None) ps -> Const Unit, TFn (List.map (fun _ -> TUnk) ps, TUnk)
+  | ELam _, Some _ -> expr env known e
+  | _, Some t -> let x, u = expr env (if unclear t then None else known) e in coerce e.ln x u t, t
+  | _ -> expr env None e
+and plain_value env e raw = match strip raw with
+  | TOpt _ -> (match e.d with
+      | ECall ({ d = EName "parse_json" }, _) -> false
+      | _ -> let o = env.facts and s = !(env.slots) and p = !pending in
+        let _, t = expr env (Some (strip raw)) e in env.facts <- o; pending := p;
+        (match t with TOpt _ | TNone | TNever -> false | _ -> true))
+  | _ -> false
+and narrow env e = match path env e with Some p -> env.facts <- p :: env.facts | None -> ()
 and forget_target env e = match e.d with
   | EName n -> (match find_var env n with Some v -> kill_var env v.slot | None -> ())
   | EField (_, f) -> kill_field env f | ETuple l -> List.iter (forget_target env) l | _ -> ()
@@ -855,22 +922,50 @@ and stmt env (st : stmt) : s * bool =
   | SLet (tg, ann, e) ->
     (match ann with
      | Some a -> let raw = resolve ln a in
-       let x = checkr env e raw in SBind (bind env ln tg (strip raw), x), true
+       let x = checkr env e raw in
+       let plain = plain_value env e raw in
+       let b = bind env ln tg (strip raw) in
+       (match tg with TgName n when plain -> narrow env { d = EName n; ln } | _ -> ()); SBind (b, x), snd (expr env (Some (strip raw)) e) <> TNever
      | None ->
-       let x, t = expr env None e in
-       if t = TNever then SX x, false else SBind (bind env ln tg (settled ln t), x), true)
+       (match tg with
+        | TgName n when n <> "_" ->
+          let k = ln, n in
+          let known = Hashtbl.find_opt found_types k in
+          let x, t = loose_let env known e in
+          if t = TNever then SX x, false
+          else if t = TUnit then (ignore (settled ln t); assert false)
+          else begin
+            let plain = match known with Some (TOpt _) -> plain_value env e t | _ -> false in
+            let s = if unclear t then declare ~loose:k ln env n t else declare ln env n t in
+            if plain then narrow env { d = EName n; ln };
+            SBind ((fun fr v -> fr.(s) <- ref v), x), true end
+        | _ ->
+          let x, t = expr env None e in
+          if t = TNever then SX x, false else SBind (bind env ln tg (settled ln t), x), true))
+  | SAssign ({ d = EIndex (o, i) }, e) when (match base_type env o with Some (TMap _ as t) when unclear t -> true | Some (TList _ as t) -> unclear t | _ -> false)
+                                            && (match Option.get (base_type env o), snd (expr env None i), snd (expr env None e) with
+                                                | TMap (k, v) as c, i, e -> refine env o c (TMap (better k i, better v e)); false
+                                                | TList v as c, _, e -> refine env o c (TList (better v e)); false | _ -> false) -> assert false
+  | SAssign ({ d = EName n } as o, e) when (match find_var env n with
+      | Some { loose = Some _; vt } when unclear vt -> let t = snd (expr env None e) in refine env o vt (better vt t); false | _ -> false) -> assert false
+  | SAug ("+", o, e) when (match base_type env o with
+      | Some (TList _ as t) when unclear t -> refine env o t (better t (snd (expr env None e))); false | _ -> false) -> assert false
   | SAssign ({ d = ETuple ts }, e) ->
     let ls = List.map (fun t -> let l, _, ty = lval env t in l, ty) ts in
     let x, t = expr env (Some (TTuple (List.map snd ls))) e in
+    if t = TNever then SX x, false else
     let us = match t with TTuple us when List.length us = List.length ts -> us | TList u -> List.map (fun _ -> u) ts
                         | _ -> refuse ln "%s cannot be taken apart into %d places" (tname t) (List.length ts) in
     List.iter (forget_target env) ts;
     SSet (LTup (List.map2 (fun (l, ty) u -> match conv u ty with Some c -> l, c | None -> refuse ln "expected %s, found %s" (tname ty) (tname u)) ls us), x), true
+  | SAssign ({ d = EName "_" }, e) -> let x, t = expr env None e in SX x, t <> TNever
   | SAssign (t, e) ->
     let l, _, ty = lval env t in
     let raw = match t.d with EField (o, f) -> (match snd (expr env None o) with TStruct s -> (match field s f with Some (_, g) -> g.fraw | None -> ty) | _ -> ty) | _ -> ty in
     let x = checkr env e raw in
-    forget_target env t; SSet (l, x), true
+    let plain = plain_value env e raw in
+    let ends = snd (expr env (Some ty) e) = TNever in
+    forget_target env t; if plain then narrow env t; SSet (l, x), not ends
   | SAug ("??", t, e) ->
     let l, get, ty = lval env t in
     (match ty with TOpt u -> let x = check env e u in SAugCoal (l, get, x), true | _ -> refuse ln "??= needs an optional place")
@@ -888,7 +983,7 @@ and stmt env (st : stmt) : s * bool =
       | ("|" | "&" | "-" | "^"), TSet _ -> (fun a b -> let m = tom a in let r = set_op o m (tom b) in
                                              mclear m; miter (fun k v -> mset m k v) r; a)
       | _ -> fun a b -> c (f a b) in
-    let f = if narrowed then (fun a b -> if a = None_ then fail "a value is none" else f a b) else f in
+    let f = if narrowed then (fun a b -> if a = None_ then fail "the value is none" else f a b) else f in
     SAugm (l, get, f, x), true
   | SReturn None ->
     (match env.ret.known with Some TUnit -> () | None -> env.ret.got <- TUnit :: env.ret.got
@@ -936,12 +1031,12 @@ and stmt env (st : stmt) : s * bool =
     if f.self then refuse ln "self outside of a type";
     let sg = signature f in
     let i = declare ln env f.fname (sig_type sg) in
-    env.vars <- (f.fname, { vt = sig_type sg; slot = i; sg = Some sg }) :: List.tl env.vars;
+    env.vars <- (f.fname, { vt = sig_type sg; slot = i; sg = Some sg; loose = None }) :: List.tl env.vars;
     let ps, x = body { env with here = []; loop = false; ret = { known = Some sg.rt; got = [] } } sg f in
     SFnx (i, ps, x), true
   | SAssert (c, m) ->
     let x, y, _ = cond env c in
-    let m = match m with Some m -> check env m TStr | None -> Const (Str "assertion failed") in
+    let m = match m with Some m -> check env m TStr | None -> Const (Str "assert") in
     env.facts <- union y env.facts;
     SIf (x, [||], [| SX (op1 (fun v -> fail "%s" (tos v)) m) |]), true
 and sig_type sg = TFn (List.map (fun (_, t, _) -> strip t) (Array.to_list sg.ps), strip sg.rt)
@@ -962,7 +1057,11 @@ and new_env slots rt = { vars = []; facts = []; ret = { known = Some rt; got = [
 (* UNCLEAR 46: a function with a result that can reach its end is refused; while true without break has no end *)
 and body env sg (f : fndecl) =
   let ps = Array.map (fun (n, t, _) -> declare f.fln env n (strip t)) sg.ps in
-  let s, falls = block { env with here = [] } f.fbody in
+  let bl = { env with here = [] } in
+  let s, falls = block { bl with here = [] } f.fbody in
+  let s, falls = match List.rev f.fbody with
+    | { s = SExpr e; sl } :: r when falls && sg.rt <> TUnit -> block bl (List.rev ({ s = SReturn (Some e); sl } :: r))
+    | _ -> s, falls in
   if falls && sg.rt <> TUnit then refuse f.fln "%s can end without a result" f.fname;
   ps, Block (s, Const Unit)
 
@@ -990,10 +1089,12 @@ and callx env hint ln (f : expr) args : x * ty =
   let make_variant (en, i) name =
     let fs = snd en.variants.(i) in
     if fs = [||] then refuse ln "%s has no parts" name;
-    let n, g, d = arrange env ln name (Array.map (fun (n, t) -> n, t, None) fs) args in
+    let n, g, d = arrange env ln name (Array.mapi (fun i (n, t) -> n, t, match Hashtbl.find_opt variant_defaults (en.ename, name) with Some d -> d.(i) | None -> None) fs) args in
     CallP (Static (fun a -> Enum (en, i, a)), n, g, d), TEnum en in
   let value () =
-    let x, t = expr env None f in
+    let x, t = match f.d with
+      | ELam (ps, _) when List.length ps = List.length args -> expr env (Some (TFn (List.map (fun (_, a) -> snd (expr env None a)) args, TUnk))) f
+      | _ -> expr env None f in
     match t with
     | TFn (ps, r) ->
       if List.exists (fun (n, _) -> n <> None) args then refuse ln "a function value takes no named arguments";
@@ -1002,6 +1103,10 @@ and callx env hint ln (f : expr) args : x * ty =
     | t -> refuse ln "%s cannot be called" (tname t) in
   match f.d with
   | EName n when List.mem_assoc n env.vars -> (match List.assoc n env.vars with
+      | { loose = Some _; vt = TFn (ps, _) as c } when List.exists unclear ps && List.length ps = List.length args ->
+        let ts = List.map (fun (_, a) -> snd (expr env None a)) args in
+        if List.exists unclear ts then refuse ln "the types of these values are not known yet";
+        refine env f c (TFn (ts, TUnk)); value ()
       | { sg = Some sg } as v -> call_sig env ln n sg (Dyn (read v)) args
       | _ -> value ())
   | EName n when Hashtbl.mem gvars n -> value ()
@@ -1013,11 +1118,26 @@ and callx env hint ln (f : expr) args : x * ty =
     let n, g, d = arrange env ln n ps args in CallP (Static (fun a -> Struct (s, a)), n, g, d), TStruct s
   | EName n when Hashtbl.mem variants n -> make_variant (Option.get (variant env hint ln None n)) n
   | EName n -> builtin env hint ln n args
+  | EField ({ d = EName t }, v) when find_var env t = None && Hashtbl.mem types t && Hashtbl.mem statics (t, v) ->
+    let g = Hashtbl.find methods (t, v) in call_sig env ln v g (Static (fun a -> g.go a)) args
   | EField ({ d = EName t }, v) when find_var env t = None && (match Hashtbl.find_opt types t with Some (E _) -> true | _ -> false) ->
     (match variant env hint ln (Some t) v with Some r -> make_variant r v | None -> refuse ln "%s has no %s" t v)
   | EField (o, m) ->
     let x, t = expr env None o in
+    if unclear t then begin
+      let ty a = snd (expr env None a) in
+      match t, m, args with
+      | TList c, "append", [ None, a ] | TList c, "insert", [ _; None, a ] -> refine env o t (TList (better c (ty a)))
+      | TList c, "extend", [ None, a ] -> refine env o t (TList (better c (elem ln (ty a))))
+      | TSet c, "add", [ None, a ] -> refine env o t (TSet (better c (ty a)))
+      | TMap (k, v), "setdefault", [ None, a; None, b ] -> let k = better k (ty a) in refine env o t (TMap (k, better v (ty b)))
+      | TMap (k, v), ("get" | "pop"), [ None, a; None, b ] -> let k = better k (ty a) in refine env o t (TMap (k, better v (ty b)))
+      | TMap (k, v), ("get" | "pop"), [ None, a ] -> let k = better k (ty a) in refine env o t (TMap (k, v))
+      | (TList _ | TMap _ | TSet _), "update", [ None, a ] -> refine env o t (better t (ty a))
+      | _ -> ()
+    end;
     let user tn = match Hashtbl.find_opt methods (tn, m) with
+      | Some _ when Hashtbl.mem statics (tn, m) -> refuse ln "%s takes no self" m
       | Some g -> let n, gi, d = arrange env ln m g.ps args in
         Some (CallP (Static (fun a -> g.go a), n + 1, Array.append [| 0, x |] (Array.map (fun (i, x) -> i + 1, x) gi), List.map (fun (i, d) -> i + 1, d) d), strip g.rt)
       | None -> None in
@@ -1040,8 +1160,11 @@ and meth env hint ln x t m args : x * ty =
   | TList el when m = "sort" ->
     let key, rev = sort_args env ln el args in
     app (fun a -> let l = tol a.(0) in
-          let r = sort_arr (match a.(1) with None_ -> None | f -> Some f) (tobool a.(2)) (larr l) in lset_all l r; Unit) [ key; rev ], TUnit
+          let r = sort_arr (match a.(1) with None_ -> None | f -> Some f) (tobool a.(2)) (larr l) in
+          if l.n <> Array.length r then fail "the list was changed while the keys to sort it were calculated"; lset_all l r; Unit) [ key; rev ], TUnit
   | TStr -> 
+    let args = match m, args with
+      | "split", [ a; (Some "maxsplit", k) ] -> [ a; None, k ] | _ -> args in
     let a = positional ln m args in
     let s v = tos v.(0) in
     let rng v i = (* optional start and end, in bytes *)
@@ -1086,6 +1209,8 @@ and meth env hint ln x t m args : x * ty =
                                       Str (if String.ends_with ~suffix:u t then String.sub t 0 (String.length t - String.length u) else t)) [ c p TStr ], TStr
      | "upper", [] -> app (fun v -> Str (recase up_code (s v))) [], TStr
      | "lower", [] -> app (fun v -> Str (recase low_code (s v))) [], TStr
+     | "capitalize", [] -> app (fun v -> Str (match chars (s v) with [] -> "" | c :: r ->
+         recase (fun k -> match up_code k with a :: b -> a :: List.concat_map low_code b | l -> l) c ^ recase low_code (String.concat "" r))) [], TStr
      | "isdigit", [] -> boolm (is_all digit) | "isalpha", [] -> boolm (is_all (fun c -> lowc c || upc c))
      | "isalnum", [] -> boolm (is_all (fun c -> digit c || lowc c || upc c))
      | "isspace", [] -> boolm (is_all (fun c -> Char.code c < 128 && is_space_code (Char.code c)))
@@ -1119,8 +1244,8 @@ and meth env hint ln x t m args : x * ty =
      | "pop", [] -> app (fun v -> let l = l v in if l.n = 0 then fail "pop from an empty list"; pop_at l (l.n - 1)) [], el
      | "pop", [ i ] -> let lit = match i.d with EUn ("-", { d = EInt _ }) -> true | _ -> false in
        app (fun v -> let l = l v in if l.n = 0 then fail "pop from an empty list"; pop_at l (place lit l.n (toi v.(1)) "pop")) [ c i TInt ], el
-     | "remove", [ e ] -> need_eq ln el; app (fun v -> let i = find v v.(1) in if i < 0 then fail "remove: the value is not in the list"; ignore (pop_at (l v) i); Unit) [ c e el ], TUnit
-     | "index", [ e ] -> need_eq ln el; app (fun v -> let i = find v v.(1) in if i < 0 then fail "index: the value is not in the list"; i_of i) [ c e el ], TInt
+     | "remove", [ e ] -> need_eq ln el; app (fun v -> let i = find v v.(1) in if i < 0 then fail "the value is not in the list"; ignore (pop_at (l v) i); Unit) [ c e el ], TUnit
+     | "index", [ e ] -> need_eq ln el; app (fun v -> let i = find v v.(1) in if i < 0 then fail "the value is not in the list"; i_of i) [ c e el ], TInt
      | "count", [ e ] -> need_eq ln el; app (fun v -> i_of (Array.fold_left (fun n x -> if eq x v.(1) then n + 1 else n) 0 (larr (l v)))) [ c e el ], TInt
      | "reverse", [] -> app (fun v -> let l = l v in lset_all l (Array.of_list (List.rev (Array.to_list (larr l)))); Unit) [], TUnit
      | "copy", [] -> app (fun v -> copy_list (l v)) [], t
@@ -1138,7 +1263,7 @@ and meth env hint ln x t m args : x * ty =
        let ks = c (List.hd l) k in
        app (fun v -> match mget (mp v) v.(1) with
            | Some x -> ignore (mdel (mp v) v.(1)); x
-           | None -> if Array.length v > 2 then v.(2) else fail "key not found: %s" (repr [] v.(1))) (ks :: List.map (fun e -> c e vt) (List.tl l)), vt
+           | None -> if Array.length v > 2 then v.(2) else fail "key %s is not in the map" (repr [] v.(1))) (ks :: List.map (fun e -> c e vt) (List.tl l)), vt
      | "setdefault", [ a; d ] -> let a = c a k in app (fun v -> match mget (mp v) v.(1) with Some x -> x | None -> mset (mp v) v.(1) v.(2); v.(2)) [ a; c d vt ], vt
      | "update", [ o ] -> app (fun v -> miter (mset (mp v)) (mcopy (tom v.(1))); Unit) [ c o t ], TUnit
      | "copy", [] -> app (fun v -> Map (mcopy (mp v))) [], t
@@ -1148,9 +1273,13 @@ and meth env hint ln x t m args : x * ty =
     let mp v = tom v.(0) in
     (match m, positional ln m args with
      | "add", [ a ] -> app (fun v -> mset (mp v) v.(1) Unit; Unit) [ c a k ], TUnit
-     | "remove", [ a ] -> app (fun v -> if not (mdel (mp v) v.(1)) then fail "not in the set: %s" (repr [] v.(1)); Unit) [ c a k ], TUnit
+     | "remove", [ a ] -> app (fun v -> if not (mdel (mp v) v.(1)) then fail "%s is not in the set" (repr [] v.(1)); Unit) [ c a k ], TUnit
      | "discard", [ a ] -> app (fun v -> ignore (mdel (mp v) v.(1)); Unit) [ c a k ], TUnit
      | "copy", [] -> app (fun v -> Set (mcopy (mp v))) [], t
+     | "clear", [] -> app (fun v -> mclear (mp v); Unit) [], TUnit
+     | "union", [ a ] -> app (fun v -> Set (set_op "|" (mp v) (tom v.(1)))) [ c a t ], t
+     | "update", [ a ] -> app (fun v -> miter (fun k _ -> mset (mp v) k Unit) (mcopy (tom v.(1))); Unit) [ c a t ], TUnit
+     | "issubset", [ a ] -> app (fun v -> Bool (List.for_all (fun k -> mfind (tom v.(1)) k <> None) (mkeys (mp v)))) [ c a t ], TBool
      | _ -> no ())
   | _ -> no ()
 and sort_args env ln el args =
@@ -1244,13 +1373,40 @@ and builtin env hint ln n args : x * ty =
     allow [ "start" ];
     let x, t = (match pos with a :: _ -> ex a | _ -> bad ()) in
     let el = elem ln t in
+    let el = if el = TUnk then TInt else el in
     (match el with TInt | TBig | TFloat -> () | _ -> refuse ln "sum needs numbers");
     let st = match pos, named "start" with [ _; s ], None | [ _ ], Some s -> Some (ex s) | [ _ ], None -> None | _ -> bad () in
     let r = match st with None -> el | Some (_, u) -> num_join ln "sum" el u in
     let zero = match st with Some (s, u) -> coerce ln s u r | None -> Const (match r with TInt -> Int 0L | TBig -> Big Big.zero | _ -> Float 0.) in
     let c = conv_x el r in
-    (* UNCLEAR 24: floats are added one after the other *)
-    app (fun v -> Array.fold_left (fun a b -> arith "+" a (c b)) v.(1) (elems v.(0))) [ x; zero ], r
+    (* UNCLEAR 24: floats with compensation, as Python does it from 3.12 on *)
+    app (fun v -> if r <> TFloat then Array.fold_left (fun a b -> arith "+" a (c b)) v.(1) (elems v.(0)) else begin
+          let s = ref (tof v.(1)) and e = ref 0. in
+          Array.iter (fun b -> let x = tof (c b) in let t = !s +. x in
+                       (if Float.abs !s >= Float.abs x then e := !e +. ((!s -. t) +. x) else e := !e +. ((x -. t) +. !s)); s := t) (elems v.(0));
+          Float (if !e <> 0. && Float.is_finite !e then !s +. !e else !s) end) [ x; zero ], r
+  (* not in SPEC.md, but in Python *)
+  | "map" | "filter" -> (match pos with
+      | [ g; l ] -> let y, t = ex l in let el = elem ln t in
+        let x, ft = expr env (Some (TFn ([ el ], TUnk))) g in
+        (match ft with
+         | TFn ([ a ], r) when conv el a <> None && r <> TUnit ->
+           let c = conv_x el a in
+           if n = "map" then op2 (fun f l -> mklist (Array.map (fun v -> call f [| c v |]) (elems l))) x y, TList r
+           else if r <> TBool then bad ()
+           else op2 (fun f l -> of_l (List.filter (fun v -> tobool (call f [| c v |])) (Array.to_list (elems l)))) x y, TList el
+         | _ -> bad ())
+      | _ -> bad ())
+  | "heapify" -> (match pos with [ h ] -> let x, t = ex h in
+                    (match t with TList el -> need_order ln el;
+                       op1 (fun h -> let h = tol h in
+                             for i = h.n / 2 - 1 downto 0 do (* as heapq: down to a leaf, then up again *)
+                               let nw = lget h i in
+                               let pos = ref i in let c = ref (2 * i + 1) in
+                               while !c < h.n do
+                                 if !c + 1 < h.n && not (lt (lget h !c) (lget h (!c + 1))) then incr c;
+                                 h.a.(h.off + !pos) <- lget h !c; pos := !c; c := 2 * !pos + 1 done;
+                               h.a.(h.off + !pos) <- nw; siftdown h i !pos done; Unit) x, TUnit | _ -> bad ()) | _ -> bad ())
   | "any" | "all" -> let x, el = iter1 () in if el <> TBool && el <> TUnk then refuse ln "%s needs bools" n;
     op1 (fun v -> let a = elems v in Bool (if n = "any" then Array.exists tobool a else Array.for_all tobool a)) x, TBool
   | "abs" -> (match pos with [ a ] -> let x, t = ex a in (match t with
@@ -1286,10 +1442,10 @@ and builtin env hint ln n args : x * ty =
               Big !r) (List.map fst l) |> fun x ->
         (if r = TInt then op1 (function Big b -> of_big b | v -> v) x else x), r
       | _ -> bad ())
-  | "ord" -> str1 (fun s -> match code s with Some k when nchars s = 1 -> i_of k | _ -> fail "ord needs one character"), TInt
+  | "ord" -> str1 (fun s -> match (if s = "" then None else code s) with Some k when nchars s = 1 -> i_of k | None when String.length s = 1 -> i_of (Char.code s.[0]) (* UNCLEAR 5 *) | _ -> fail "ord needs exactly one character, got %s" (str_repr s)), TInt
   | "chr" -> int1 (fun v -> let i = toint v in if i < 0 || i > 0x10FFFF || not (Uchar.is_valid i) then fail "chr: no such character"; Str (Lexer.utf8 i)), TStr
   | "bytes" -> (match pos with [ a ] -> op1 (fun v -> let l = larr (tol v) in
-                                               Str (String.init (Array.length l) (fun i -> let b = toint l.(i) in if b < 0 || b > 255 then fail "bytes: %d is no byte" b; Char.chr b))) (check env a (TList TInt)), TStr | _ -> bad ())
+                                               Str (String.init (Array.length l) (fun i -> let b = toint l.(i) in if b < 0 || b > 255 then fail "bytes: %d is not a byte (0..255)" b; Char.chr b))) (check env a (TList TInt)), TStr | _ -> bad ())
   | "list" -> if pos = [] then Op ((fun _ -> mklist [||]), [||]), TList TUnk else
       let x, el = iter1 () in op1 (fun v -> mklist (elems v)) x, TList el
   | "set" -> if pos = [] then Op ((fun _ -> Set (mnew ())), [||]), TSet TUnk else
@@ -1300,20 +1456,20 @@ and builtin env hint ln n args : x * ty =
       | [ a ] -> let x, t = ex a in (match t with
           | TInt -> x | TBig -> op1 (fun v -> of_big (tob v)) x | TFloat -> op1 (fun v -> float_to_int (tof v)) x
           | TBool -> op1 (fun v -> Int (if tobool v then 1L else 0L)) x
-          | TStr -> op1 (fun v -> match read_big (tos v) with Some b -> of_big b | None -> fail "int: not a number: %s" (str_repr (tos v))) x
+          | TStr -> op1 (fun v -> match read_big (tos v) with Some b -> of_big b | None -> fail "invalid number for int: %s" (str_repr (tos v))) x
           | _ -> bad ()), TInt
       | [ a; b ] -> let a = check env a TStr in
         app (fun v -> let b = toint v.(1) in if b <> 0 && (b < 2 || b > 36) then fail "int: bad base %d" b;
-              match read_big ~b (tos v.(0)) with Some b -> of_big b | None -> fail "int: not a number: %s" (str_repr (tos v.(0)))) [ a; check env b TInt ], TInt
+              match read_big ~b (tos v.(0)) with Some b -> of_big b | None -> fail "invalid number for int: %s" (str_repr (tos v.(0)))) [ a; check env b TInt ], TInt
       | _ -> bad ())
   | "big" -> (match pos with [ a ] -> let x, t = ex a in (match t with
       | TInt -> op1 (fun v -> Big (tob v)) x | TBig -> x | TFloat -> op1 (fun v -> Big (float_to_big (tof v))) x
-      | TStr -> op1 (fun v -> match read_big (tos v) with Some b -> Big b | None -> fail "big: not a number: %s" (str_repr (tos v))) x
+      | TStr -> op1 (fun v -> match read_big (tos v) with Some b -> Big b | None -> fail "invalid number for big: %s" (str_repr (tos v))) x
       | _ -> bad ()), TBig | _ -> bad ())
   | "float" -> (match pos with [ a ] -> let x, t = ex a in (match t with
       | TInt -> coerce ln x t TFloat | TFloat -> x | TBig -> op1 (fun v -> Float (big_float (tob v))) x
       | TBool -> op1 (fun v -> Float (if tobool v then 1. else 0.)) x
-      | TStr -> op1 (fun v -> match read_float (tos v) with Some f -> Float f | None -> fail "float: not a number: %s" (str_repr (tos v))) x
+      | TStr -> op1 (fun v -> match read_float (tos v) with Some f -> Float f | None -> fail "invalid number for float: %s" (str_repr (tos v))) x
       | _ -> bad ()), TFloat | _ -> bad ())
   | "bool" -> (match pos with [ a ] -> let x, t = ex a in
                  op1 (fun v -> Bool (match v with
@@ -1330,6 +1486,8 @@ and builtin env hint ln n args : x * ty =
   | "isqrt" -> (match pos with [ a ] -> let x, t = ex a in
                   let f b = if b.Big.neg then fail "isqrt of a negative number" else Big.isqrt b in
                   (match t with TInt -> op1 (fun v -> of_big (f (tob v))) x | TBig -> op1 (fun v -> Big (f (tob v))) x | _ -> bad ()), t | _ -> bad ())
+  | "log2" -> math (fun x -> if x <= 0. then nan else Float.log2 x) | "log10" -> math (fun x -> if x <= 0. then nan else log10 x)
+  | "asin" -> math asin | "acos" -> math acos | "atan" -> math atan
   | "sqrt" -> math sqrt | "sin" -> math sin | "cos" -> math cos | "tan" -> math tan | "exp" -> math exp
   | "log" -> let l1 a = let x, t = ex a in (match t with TInt | TBig | TFloat -> op1 log_ x | _ -> bad ()) in
     (match pos with [ a ] -> l1 a, TFloat
@@ -1337,14 +1495,16 @@ and builtin env hint ln n args : x * ty =
   | "atan2" -> (match pos with [ a; b ] -> let a = flo a in op2 (fun a b -> Float (Float.atan2 (tof a) (tof b))) a (flo b), TFloat | _ -> bad ())
   | "fma" -> (match pos with [ a; b; c ] -> let a = flo a in let b = flo b in app (fun v -> Float (Float.fma (tof v.(0)) (tof v.(1)) (tof v.(2)))) [ a; b; flo c ], TFloat | _ -> bad ())
   | "heappush" -> (match pos with [ h; e ] -> let x, t = ex h in
+                     (match t with TList c when unclear t -> refine env h t (TList (better c (snd (ex e)))) | _ -> ());
                      (match t with TList el -> need_order ln el; op2 (fun h v -> heappush (tol h) v; Unit) x (check env e el), TUnit | _ -> bad ()) | _ -> bad ())
   | "heappop" -> (match pos with [ h ] -> let x, t = ex h in
                     (match t with TList el -> need_order ln el; op1 (fun h -> heappop (tol h)) x, el | _ -> bad ()) | _ -> bad ())
   (* input, files *)
   | "read_all" -> if pos <> [] then bad (); Op ((fun _ -> Str (In_channel.input_all stdin)), [||]), TStr
-  (* UNCLEAR 39: \r\n is a line end too *)
+  (* UNCLEAR 39: \r\n and \r are line ends too *)
   | "read_lines" -> if pos <> [] then bad ();
     Op ((fun _ -> let s = In_channel.input_all stdin in
+          let s = String.concat "\n" (split_sep (String.concat "\n" (split_sep s "\r\n" (-1))) "\r" (-1)) in
           let l = String.split_on_char '\n' s in
           let l = match List.rev l with "" :: r -> List.rev r | _ -> l in of_l (List.map (fun s -> Str (chomp s)) l)), [||]), TList TStr
   | "read_line" -> if pos <> [] then bad ();
@@ -1356,9 +1516,10 @@ and builtin env hint ln n args : x * ty =
                                     (fun c -> output_string c (tos t))); Unit) p (check env t TStr), TUnit | _ -> bad ())
   | "file_exists" -> str1 (fun p -> Bool (Sys.file_exists p)), TBool
   | "is_dir" -> str1 (fun p -> Bool (Sys.file_exists p && Sys.is_directory p)), TBool
-  (* UNCLEAR 48: names sorted; make_dir makes one folder and fails if it exists *)
+  (* UNCLEAR 48: names sorted; make_dir makes the folders above too and accepts one that exists *)
   | "list_dir" -> str1 (fun p -> sysfail (fun () -> let a = Sys.readdir p in Array.sort compare a; mklist (Array.map (fun s -> Str s) a))), TList TStr
-  | "make_dir" -> str1 (fun p -> sysfail (fun () -> Sys.mkdir p 0o755); Unit), TUnit
+  | "make_dir" -> str1 (fun p -> sysfail (fun () ->
+      let rec mk p = if p <> "" && not (Sys.file_exists p) then (mk (Filename.dirname p); Sys.mkdir p 0o755) in mk p); Unit), TUnit
   | "remove_file" -> str1 (fun p -> sysfail (fun () -> Sys.remove p); Unit), TUnit
   | "make_executable" -> str1 (fun p -> sysfail (fun () -> Unix.chmod p ((Unix.stat p).Unix.st_perm lor 0o111)); Unit), TUnit
   | "args" -> if pos <> [] then bad (); Op ((fun _ -> of_l (List.map (fun s -> Str s) !program_args)), [||]), TList TStr
@@ -1390,7 +1551,7 @@ and builtin env hint ln n args : x * ty =
   | "today" -> if pos <> [] then bad (); Op ((fun _ -> Str (String.sub (iso_time (Int64.of_float (Unix.time ()))) 0 10)), [||]), TStr
   | "add_days" -> (match pos with [ d; k ] -> let d = check env d TStr in
                      op2 (fun d k -> let z, _, rest = date (tos d) in let k = toint k in
-                           if abs k > 4_000_000 then fail "date out of range"; Str (date_text (z + k) ^ rest)) d (check env k TInt), TStr | _ -> bad ())
+                           if abs k > 4_000_000 then fail "the date is out of range"; Str (date_text (z + k) ^ rest)) d (check env k TInt), TStr | _ -> bad ())
   | "days_between" -> (match pos with [ a; b ] -> let a = check env a TStr in
                          op2 (fun a b -> let x, _, _ = date (tos a) in let y, _, _ = date (tos b) in i_of (y - x)) a (check env b TStr), TInt | _ -> bad ())
   | "weekday" -> str1 (fun s -> let z, _, _ = date s in i_of (((z + 3) mod 7 + 7) mod 7)), TInt
@@ -1400,6 +1561,8 @@ and builtin env hint ln n args : x * ty =
                      (match t with TList (TList u) -> printable ln u | TList TUnk -> () | _ -> refuse ln "csv_text needs rows"); op1 (fun v -> Str (csv_text (tol v))) x, TStr | _ -> bad ())
   | "quote_url" -> str1 (fun s -> Str (quote_url s)), TStr
   | "base64_encode" | "base64_decode" -> allow [ "url" ];
+    let pos, args = match pos with [ a; u ] -> [ a ], (Some "url", u) :: args | _ -> pos, args in
+    let named k = List.assoc_opt (Some k) args in
     (match pos with [ a ] -> let a = check env a TStr in
        let u = match named "url" with Some u -> check env u TBool | None -> Const (Bool false) in
        op2 (fun s u -> Str ((if n = "base64_encode" then base64_encode else base64_decode) (tobool u) (tos s))) a u, TStr | _ -> bad ())

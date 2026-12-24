@@ -1,0 +1,38 @@
+print("é".ljust(3, ".") + "|", f"{"é":>3}|", "é".zfill(3), "héé".find("é"), "é".count(""))
+print(9007199254740993 / 3, 9223372036854775807 / 9223372036854775806)
+print(html"<a href=\"{"data:text/html,x"}\">", html"<a href=\"{"vbscript:x"}\">", html"<img src=\"{"data:image/png;base64,xx"}\">", html"<a href=\"{"java\tscript:x"}\">")
+let m: {str: int?} = {"a": none}\nprint(m.get("a"), m.get("b"))
+print(-9223372036854775808)
+TOP enum A { X, Y }\nenum B { X, Z }\nfn main() { let a: A = X\nlet b: B = X\nprint(a, b, A.X) }
+let xs = [1]\nlet ys = xs\nxs += [2]\nprint(ys)
+TOP fn f(a: [int] = []) -> int { a.append(1)\n return len(a) }\nfn main() { print(f(), f()) }
+let m = {\n "a": 1,\n "b": 2\n}\nprint(m)
+match 5 { 1 => print("a"), 2 => print("b") }
+let o: int? = parse_int("4")\nprint(match o { none => 0, v => v + 1 })
+print([1, 2.5])
+let c = true\nprint(if c { 1 } else { 2.5 })
+let b: big = 2 ** 100\nprint(b)
+let f: float = 7 // 2\nprint(f)
+print(big(2) + 1.5)
+print(1.0 / float("0"))
+print(1e308 * 10.0)
+print((-8.0) ** 0.5)
+print("ÀÉ".lower(), "éß".upper(), "\u{a0}x\u{a0}".strip() == "x")
+TOP fn f(a: int) -> int { if a > 0 { return 1 } }\nfn main() { print(f(0)) }
+TOP fn f(a: int, b: int) -> int { return a - b }\nfn main() { let g = f\nprint(g(b=1, a=2)) }
+try { exit(3) } catch e { print("no") }
+try { assert 1 == 2 } catch e { print("caught") }
+let x: int? = 5\nx = none\nprint(x)
+let x: int? = parse_int("3")\nif x != none { x = none\nprint(x) }
+let x: int? = parse_int("3")\nif x != none and x > 2 { print(x + 1) }
+let x: int? = parse_int("3")\nwhile x != none { print(x + 1)\nx = none }
+print("%d" % 3)
+let xs = [1, 2, 3]\nxs[0:1] = [9]\nprint(xs)
+print("abc".startswith(("a", "b")))
+let i = 1\nprint("abc"[i - 3:2])
+let x = 1\nif true { let x = 2\nprint(x) }\nprint(x)
+print(f"{5!r}")
+let x = 3\nprint(f"{x=}")
+let a = [0, 0]\nfn i() -> int { print("i")\nreturn 0 }\na[i()] = 1\nprint(a)
+TOP fn i() -> int { print("i")\n return 0 }\nfn v() -> int { print("v")\n return 7 }\nfn main() { let a = [1, 2]\na[i()] = v()\na[i()] += v()\nprint(a) }
+print([x for x in "a\xffb"], len(list("\xe9")), [bytes([255])], ord(bytes([255])))

@@ -139,7 +139,9 @@ def run(prog, way):
 
 
 ways = [("ordinary", [])]
-if shutil.which("clang") and (sys.platform == "darwin" or shutil.which("ld.lld")): ways.append(("release", ["--release"]))
+system = Path(zepto).resolve().parent.parent.joinpath("lib/zepto/TARGET").read_text().strip()
+if system == "darwin/amd64": print("left out: --release, it does not know Intel Macs")
+elif shutil.which("clang") and (sys.platform == "darwin" or shutil.which("ld.lld")): ways.append(("release", ["--release"]))
 else: print("left out: --release, there is no clang here")
 with tempfile.TemporaryDirectory(prefix="t16-") as tmp:
     Path(tmp, "p.zepto").write_text(PROG)

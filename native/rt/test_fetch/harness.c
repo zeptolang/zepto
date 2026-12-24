@@ -71,6 +71,8 @@ static Arena *cur, *freed;
 static u64 allocated;
 bool rt_arena_on;
 bool rt_seen; // core.c
+i64 (*rt_tables_wait)(void); // web.c: here are no tables
+void (*rt_tables_go_on)(i64 held);
 
 static Arena *arena_take(void) {
     Arena *a = freed;

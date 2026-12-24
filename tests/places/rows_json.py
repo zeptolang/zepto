@@ -139,8 +139,9 @@ for wrong_row in (False, True):
         r = s("POST", "/do/roles.add/3", '"boss"'); look(r[0] >= 400, "wrong into the wrong row", r); r = s("POST", "/do/small/3", '9'); look(r[0] >= 400, "old rule in the wrong row", r); r = s("POST", "/do/add.copy/3", "0"); look(r[0] == 409, "copy of the wrong row", r)
     a = s("GET", "/rows"); s.end(); s = S(new, d); look(s("GET", "/rows") == a, "after a restart", a, s("GET", "/rows")); s.end()
 for (what, w, wr), r in say.items():
-    if wr and say[what, w, False] != r: print("another answer with a wrong row stored:", what, w, say[what, w, False], r)
+    if wr and say[what, w, False] != r: bad += 1; print("another answer with a wrong row stored:", what, w, say[what, w, False], r)
 print(f"{n} looks, {bad} bad")
 if v:
     for (what, w, wr), r in say.items():
         if not wr: print(f"   {what:20} {w:36} {r[0]} {r[1]}")
+sys.exit(1 if bad or not n else 0)

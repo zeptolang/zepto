@@ -136,11 +136,12 @@ def by_hand(old, new):
     for n, t in list(C.items()) + [("match: " + n, R(t) if t else O('for t in T { match t.k { "a" => { t.sec = 1 }, "c" => { t.sec = 2 } } }')) for n, t in M.items()]:
         k, *ab = judge(old, new, t); k = "a known limit" if "FAULT" in k and n in LIMITS else k; c[k] = c.get(k, 0) + 1
         if "FAULT" in k: print(f"{k}: {n}\n{t}   new: {str(ab[1])[:200]}")
-    print("by hand:", ", ".join(f"{n} {k}" for k, n in sorted(c.items())))
+    print("by hand:", ", ".join(f"{n} {k}" for k, n in sorted(c.items()))); return any("FAULT" in k for k in c)
 if __name__ == "__main__":
     q = argparse.ArgumentParser(); q.add_argument("old"); q.add_argument("new"); q.add_argument("--n", type=int, default=300); q.add_argument("--seed", type=int, default=1); q.add_argument("-v", action="store_true"); q.add_argument("--hand", action="store_true"); o = q.parse_args(); c = {}
-    if o.hand: by_hand(o.old, o.new); sys.exit()
+    if o.hand: sys.exit(by_hand(o.old, o.new))
     for s in range(o.seed, o.seed + o.n):
         t = Make(s).text(); k, a, b = judge(o.old, o.new, t); c[k] = c.get(k, 0) + 1
         if "FAULT" in k or o.v and k == "refused at build" and c[k] < 4: print(f"== seed {s}: {k}\n{t}   old: {str(a)[:300]}\n   new: {str(b)[:300]}")
     print(f"seeds {o.seed}..{o.seed + o.n - 1}:", ", ".join(f"{n} {k}" for k, n in sorted(c.items())))
+    sys.exit(1 if any("FAULT" in k for k in c) else 0)

@@ -235,3 +235,4 @@ if __name__ == "__main__":
         k, t = one(a.new, a.old, s, ["--release"] * a.release, a.rt); c[k] = c.get(k, 0) + 1
         if k in ("BAD", "BUILD"): print(f"== seed {s} {k} {Model(s).u} {Model(s).t}: {t}", flush=True)
     print(f"{os.path.basename(a.new)} seeds {a.seed}..{a.seed + a.n - 1}: " + ", ".join(f"{n} {k}" for k, n in sorted(c.items()))); print("  ", ", ".join(f"{k}: {n}" for k, n in sorted(N.items())))
+    sys.exit(1 if set(c) & {"BAD", "BUILD"} or not c.get("right") else 0)

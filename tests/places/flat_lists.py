@@ -3,7 +3,7 @@ frames that nobody needs any more while an element of them is still read, lists 
 Most programs keep to what the rule allows (an element is not used after its type may have moved), so that many types are changed; RISK of the statements do not.
 Judges: the same compiler with ZEPTO_FLAT=0, and OLD (a package without the step).
 usage: flat_lists.py PACKAGE OLD N SEED [--rt STRESS] [--release] [--jobs 2] [--show] [--keep DIR] [--parts 14]"""
-import argparse, collections, os, random, re, subprocess, sys, tempfile
+import argparse, collections, hashlib, itertools, os, random, re, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 VAL = {"int": ["{n} * 7 % 13", "{n} + 3", "{n} % 5 - 2", "{n} * {n} % 1000"], "str": ['f"a{{{n}}}"', '"k" * ({n} % 60)', '"xyz"', 'f"{{{n}}} is a longer text, too long for a place in a frame {{{n}}}"', 'str({n} % 4)'],
        "float": ["float({n}) / 4.0", "-0.5", "float({n} % 3)"], "bool": ["{n} % 2 == 0", "{n} > 4"], "int?": ["(if {n} % 3 == 0 {{ none }} else {{ {n} }})", "none"], "str?": ['(if {n} % 2 == 0 {{ none }} else {{ f"o{{{n}}}" }})'],
@@ -157,6 +157,11 @@ def program(seed, parts, risk):
     r = random.Random(seed); used = set(); us = [Unit(r, k, used, 0 if r.random() < .7 else risk) for k in range(parts)]
     return [("struct In { v: int }\nlet steps = 0\n", None)] + [(u.text(), f"    run{u.k}()") for u in us]
 def whole(ps): return "\n".join(p[0] for p in ps) + "\nfn main() {\n" + "\n".join(f'    print("== {j}")\n{p[1]}' for j, p in enumerate(ps) if p[1]) + "\n}\n"
+def digest(f):
+    h = hashlib.sha1()
+    with open(f, "rb") as x:
+        while (b := x.read(1 << 20)): h.update(b)
+    return h.hexdigest()
 def work(a, seed, d):
     ps = program(seed, a.parts, a.risk); f = f"{d}/r{seed}.zepto"; zepto = a.package + "/bin/zepto"; lost = 0
     good = [ps[0]]
@@ -176,18 +181,25 @@ def work(a, seed, d):
     for name, env, fl, pk in modes:
         e = {**os.environ, **env}; b = subprocess.run([pk + "/bin/zepto", "build", *fl, f, "-o", f + ".x"], capture_output=True, text=True, env=e)
         if b.returncode: msg += f"{seed} {name}: not built: {(b.stdout + b.stderr)[:300]}\n"; wrong += 1; continue
-        try: q = subprocess.run([f + ".x"], capture_output=True, text=True, timeout=200 if first else 12, env=e); res = (q.returncode, q.stdout)
+        if first and name.startswith("stress") and os.path.getsize(f + ".first") > 20_000_000: msg += f"{seed} {name}: prints {os.path.getsize(f + '.first') // 10**6} MB, left out\n"; continue
+        try: q = subprocess.run([f + ".x"], stdout=open(f + (".now" if first else ".first"), "wb"), stderr=subprocess.DEVNULL, timeout=200 if first else 12, env=e); res = (q.returncode, digest(f + (".now" if first else ".first")))
         except subprocess.TimeoutExpired: res = ("too long", "")
         if first is not None and res[0] == "too long" and name.startswith("stress"):  # slow with the collector at every step in any case? then nothing is said about it
             z = {**e, "ZEPTO_FLAT": "0"}; subprocess.run([pk + "/bin/zepto", "build", f, "-o", f + ".x"], capture_output=True, env=z)
-            try: subprocess.run([f + ".x"], capture_output=True, timeout=200, env=z)
+            try: subprocess.run([f + ".x"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=200, env=z)
             except subprocess.TimeoutExpired: msg += f"{seed} {name}: too long, with ZEPTO_FLAT=0 too: not judged\n"; continue
         if first is None:
             first = res
             if res[0] == "too long": return f"{seed}: too long, left out\n", 0, 0, 0, lost, {}
         elif res != first:
-            wrong += 1; x, y = first[1].split("\n"), res[1].split("\n"); j = next((j for j in range(min(len(x), len(y))) if x[j] != y[j]), min(len(x), len(y))); sec = next((l for l in reversed(x[:j + 1]) if l.startswith("== ")), "")
-            msg += f"{seed} {name}: exit {res[0]} (0: {first[0]}), part {sec}, line {j}\n   0: {(x[j] if j < len(x) else None)!r:.200}\n   {name}: {(y[j] if j < len(y) else None)!r:.200}\n"
+            wrong += 1; sec = ""; x = y = b""; n = 0
+            if res[0] != "too long":  # line by line: some programs print more than 100 MB
+                for n, (x, y) in enumerate(itertools.zip_longest(open(f + ".first", "rb"), open(f + ".now", "rb"), fillvalue=b"")):
+                    if x[:3] == b"== ": sec = x.decode().strip()
+                    if x != y: break
+            msg += f"{seed} {name}: exit {res[0]} (0: {first[0]}), part {sec}, line {n}\n   0: {x!r:.200}\n   {name}: {y!r:.200}\n"
+    for x in (".first", ".now", ".x"):
+        if os.path.exists(f + x): os.remove(f + x)
     if msg and a.keep: os.makedirs(a.keep, exist_ok=True); open(f"{a.keep}/r{seed}.zepto", "w").write(whole(ps))
     return msg, wrong, len(ps) - 1, flat, lost, why
 if __name__ == "__main__":

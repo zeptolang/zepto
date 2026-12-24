@@ -91,9 +91,9 @@ def lines(path): return open(path, "rb").read().split(b"\n", 1)[-1] # the first 
 def two(name): # a folder for each of the two
     d = tempfile.mkdtemp(prefix=name + "-", dir=BOX); out = [f"{d}/{w}" for w in (0, 1)]; [os.mkdir(x) for x in out]; return out
 
-def both(what, folders, f, exe="new", **env): # f(server) with both side by side; returns what it gives without the switch
+def both(what, folders, f, exe="new", shared={}, **env): # f(server) with both side by side; returns what it gives without the switch. shared: only for the other one
     def one(w):
-        s = Server(exe, folders[w], w, **env)
+        s = Server(exe, folders[w], w, **env, **(shared if w else {}))
         try: a = f(s)
         finally: code = s.stop(); getattr(s, "end", int)()
         return a, code, open(folders[w] + ".out").read(), lines(s.file)
@@ -398,6 +398,38 @@ def full_fits(): # as many rows as with one process, though each request leaves 
         s.stop()
     if fit[0] < 1000 or fit[1] < fit[0] * .94: raise Different(f"full_fits: without and with the switch so many rows fit: {fit}")
 
+PARTS = """struct Conf {
+    xs: [int] = []
+    fn look(self, f: fn() -> int) -> int { let a = sum(self.xs); f(); return a * 7 + sum(self.xs) }
+}
+table Row { k: int, up: Row.id? cascade, by: Row.id?, conf: Conf }
+route POST "/fill" (n: int, m: int) -> int { for i in range(n) { Row.add(k=i, conf=Conf(xs=[x for x in range(m)])) }; return len(Row) }
+route GET "/look" (id: int) -> Events { let r = Row.get(id)!; send(str(r.conf.look(() => { sleep(0.0001); return 0 }))) }
+route POST "/more" (id: int) -> int { let r = Row.get(id)!; r.conf.xs.append(1); return len(r.conf.xs) }
+route POST "/link" (id: int, to: int, along: bool) -> int { let r = Row.get(id)!; if along { r.up = to } else { r.by = to }; return r.id }
+route POST "/undone" (id: int, other: int) -> int { let r = Row.get(id)!; r.up = none; r.by = none; Row.get(other)!.delete(); fail(418, "undone") }
+route POST "/gone" (id: int) -> int { Row.get(id)!.delete(); return len(Row) }
+route GET "/rows" () -> [(int, int?, int?)] { return [(r.id, r.up, r.by) for r in Row] }
+fn main() { serve(port=int(args()[0]), data=args()[1]) }
+"""
+
+def held_parts(): # a method that only looks at a row waits: what the row had until then must go, and once
+    build("parts", PARTS)
+    def f(s): # 3,000 times 32 KB do not fit
+        out = [s.ask("POST", "/fill?n=3&m=4000")]; c = s.conn()
+        for i in range(3000):
+            out.append(s.ask("GET", f"/look?id={1 + i % 3}", c=c))
+            if i % 100 == 0: out.append(s.ask("POST", f"/more?id={1 + i % 3}"))
+        if [a for a in out if a[0] != 200]: raise Different(f"held_parts, workers {s.workers}: {[a for a in out if a[0] != 200][:2]} {s.said()}")
+        return out
+    return len(both("held_parts", two("parts"), f, "parts", ZEPTO_MEMORY="32M"))
+
+def undone_names(): # with no room for an index the tables know which ids a column names: a route that fails gives a row its reference back
+    build("names", PARTS); d = two("names")
+    def f(s): return [s.ask("POST", p) if "?" in p else s.ask("GET", p) for p in ("/fill?n=9&m=1", "/link?id=5&to=2&along=true", "/link?id=6&to=3&along=false", "/undone?id=5&other=2", "/gone?id=2", "/undone?id=6&other=3", "/gone?id=3", "/rows")]
+    got = both("undone_names", d, f, "names", {"ZEPTO_TEST_NO_INDEX": 1})
+    if [a[0] for a in got] != [200, 200, 200, 418, 200, 418, 409, 200] or [r[0] for r in json.loads(got[-1][1])] != [1, 3, 4, 6, 7, 8, 9]: raise Different(f"undone_names: this is no test: {got}")
+
 def anew(): # at which change is the file written anew, if lines are lost before, or the new file cannot take the place?
     def fill(s, k):
         def some(i): c = s.conn(); return [s.ask("POST", f"/set?n={n}", c=c)[0] for n in range(i, k, 16)]
@@ -459,7 +491,7 @@ def build(name, t): os.mkdir(f"{BOX}/{name}.src"); open(f"{BOX}/{name}.src/main.
 def main():
     text = open(HERE + "/same.zepto").read(); old = "\n".join(l for l in text.split("\n") if not l.startswith("migrate "))
     for name, t in (("new", text), ("old", old)): build(name, t)
-    lo, hi = map(int, SEEDS.split("-")); cases = [(f.__name__, f) for f in (first_search, migrated, far_apart, long_values, like_addresses, after_serve, second_folder, unwritable, half_stored, far_back, let_go, waits, full_at_once, full_long, full_beside, full_lines, refused, tried, moving, loops, full_fits, anew)] + [(f"full {a}", lambda a=a: full(*a)) for a in ((20, "log", 48), (3000, "log", 48), (10000, "wide", 48), (30, "key", 32))] + [(f"seed {s}", lambda s=s: play(s)) for s in range(lo, hi + 1)]
+    lo, hi = map(int, SEEDS.split("-")); cases = [(f.__name__, f) for f in (first_search, migrated, far_apart, long_values, like_addresses, after_serve, second_folder, unwritable, half_stored, far_back, let_go, waits, full_at_once, full_long, full_beside, held_parts, undone_names, full_lines, refused, tried, moving, loops, full_fits, anew)] + [(f"full {a}", lambda a=a: full(*a)) for a in ((20, "log", 48), (3000, "log", 48), (10000, "wide", 48), (30, "key", 32))] + [(f"seed {s}", lambda s=s: play(s)) for s in range(lo, hi + 1)]
     cases = [c for c in cases if ONLY in c[0] and BUT not in c[0]]; bad = []
     def one(c):
         if FIRST and bad: return

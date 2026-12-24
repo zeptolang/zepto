@@ -6,6 +6,7 @@ if [ "$2" = one ]; then
     d="$3/$4"; name=$(cat "$d/name"); test=$(cat "$d/test")
     sh "$d/rt/build.sh" > "$d/build" 2>&1 && HOOKS="$d/test.elf" sh "$d/rt/build.sh" > "$d/build" 2>&1 || { echo "DOES NOT BUILD: $name: $(grep -m1 error "$d/build" | cut -c1-150)"; exit 0; }
     case $test in
+        walks) timeout 400 python3 tests/workers/walks.py "$zc" "$d/test.elf" --workers 4 --jobs 1 --seeds 1-24 > "$d/out" 2>&1; r=$? ;;
         same*) timeout 300 python3 tests/workers/same.py "$zc" "$d/test.elf" --workers 4 --first --jobs 1 --seeds 1-4 --only "${test#same }" > "$d/out" 2>&1; r=$? ;;
         *) timeout 200 python3 tests/workers/server.py "$zc" "$d/rt/rt_arm64.elf" "$d/test.elf" --workers 4 --rounds 3 --only "$test" > "$d/out" 2>&1; r=$? ;;
     esac
@@ -136,5 +137,12 @@ try "a slice of a table gives the shared rows themselves" "same loops" table.c '
 try "a loop copies all rows at once" old_ones_go table.c 'part->len < PART) {' 'true) {'
 try "each deleted row keeps its copy until the end" old_ones_go table.c 'if (view_on && k->old == r) {' 'if (0) {'
 try "who keeps all rows hears nothing of the copies" old_ones_go view.c 'n >= 1000' 'false'
+try "without an index: a row that goes already is not known by its shared one" walks table.c '    return own ? own : r;' '    return own ? r : r;'
+try "without an index: what goes along is the shared row" walks table.c 'if (view_on && is_shared(r) && !(r = view_own(t, r))) return false; // own() would leave marks behind' ''
+try "without an index: an undo does not forget who refers to what" "same undone_names" table.c '    if (view_on) names_over();' ''
+try "a wait: the parts of a copy that nobody has changed wait twice for the collector" "same held_parts" table.c 'bool waits = view_on && !k;' 'bool waits = false;'
+try "a wait: the new parts of such a copy never go" "same held_parts" table.c 'waits ? own[c] : r[c]);
+        if (b) store_retire(b);' 'r[c]);
+        if (b && !waits) store_retire(b);'
 seq "$n" | xargs -P "${JOBS:-3}" -n 1 sh tests/workers/read_broken.sh "$zc" one "$t" > "$t/found"
 sort "$t/found"; [ $bad = 0 ] && [ "$(grep -c "^caught: " "$t/found")" = "$n" ] && echo "ALL $n CAUGHT" || { echo "SOME NOT CAUGHT"; exit 1; }

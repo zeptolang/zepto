@@ -361,9 +361,21 @@ static void named_free(Table *t, i64 col) {
     t->named[col] = 0;
 }
 
+#ifdef ZEPTO_RUNTIME_TESTS
+Str *env_(Str *name); // or 0
+static bool no_indexes(void) { // while the service runs there is room for none
+    static i64 on;
+    if (!on) on = env_(S("ZEPTO_TEST_NO_INDEX")) ? 1 : -1;
+    return on > 0 && serving;
+}
+#endif
+
 // 0 if there is no memory. So much of the limit has to stay free; with 0 the store alone decides.
 static __attribute__((noinline)) Index *index_make(Table *t, i64 col, u64 free) {
     Index *x = 0;
+#ifdef ZEPTO_RUNTIME_TESTS
+    if (no_indexes()) return 0;
+#endif
     if (view_on) { // one that is there costs nothing, and a reader leaves it to main
         if (!free || worker_me || view_has_index(t, col) || view_may_grow() || rt_room(free)) x = view_index(t, col, changes());
     } else if (!free || rt_room(free)) x = index_new(field_desc(t->d->row, col), col, &t->rows);

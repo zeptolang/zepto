@@ -1,6 +1,7 @@
 """Random programs whose routes go over a table and change it on the way: the row at hand, others, what goes with them, new ones; loops inside of
-loops over the same table, break, a fail that undoes everything, and waits (fetch, sleep) in which another client changes and deletes. With the
-tables of one process and with shared ones all answers, the rows after each request and the data file must be the same. On macOS and Linux.
+loops over the same table, break, a fail that undoes everything, methods that read a part of a row while others change it, and waits (fetch, sleep) in
+which another client changes and deletes. With the tables of one process and with shared ones all answers, the rows after each request and the data
+file must be the same; every other time the shared ones find no room for any index. On macOS and Linux.
      walks.py ZC RT_TEST [--seeds 1-40] [--workers 4] [--jobs 2] [--asks 30: requests to each program] [--keep DIR: the programs that differ]"""
 import http.client, os, random, sys, time
 
@@ -11,24 +12,39 @@ SEEDS, ASKS, KEEP = option("--seeds", "1-40"), int(option("--asks", 30)), option
 import same
 from same import Different, both, two
 
-HEAD = """table Row {
+HEAD = """struct Conf {
+    xs: [int] = []
+    n: int = 0
+
+    fn add(self, k: int) -> int { self.xs.append(k); self.n += 1; return self.n }
+    fn look(self, f: fn(int) -> int) -> int {
+        let a = len(self.xs) * 100 + self.n
+        for i in range(2) { f(i); a = a * 7 + sum(self.xs) % 1000 + self.n }
+        return a % 1000003
+    }
+}
+table Row {
     k: int
     g: int = 0
     s: str = ""
     l: [int] = []
     up: Row.id? cascade
+    conf: Conf
 }
+table Note { row: Row.id, s: str = "" }
 table Gate { n: int }
 
 fn near(id: int, n: int) -> Row? { return Row.get(id + n) }
 fn wait(route: str, a: int, b: int) -> int { return fetch(f"http://127.0.0.1:{args()[0]}/{route}?a={a}&b={b}", method="POST").status }
-fn see(out: [int], r: Row) { out.append(r.id * 1000 + r.k % 1000); out.append(len(r.s) * 100 + len(r.l) * 10 + r.g) }
+fn see(out: [int], r: Row) { out.append(r.id * 1000 + r.k % 1000); out.append(len(r.s) * 100 + len(r.l) * 10 + r.g + r.conf.n * 10000 + sum(r.conf.xs)) }
+fn gone(out: [int], r: Row) { try { r.delete() } catch e { out.append(-len(e)) } }
 
 route POST "/fill" (n: int) -> int {
-    for i in range(n) { let r = Row.add(k=i % 17, g=i % 5); if i % 4 == 3 { r.up = r.id - 1 - i % 3 } }
+    for i in range(n) { let r = Row.add(k=i % 17, g=i % 5, conf=Conf()); if i % 4 == 3 { r.up = r.id - 1 - i % 3 }; if i % 23 == 7 { Note.add(row=r.id) } }
     return len(Row)
 }
 route GET "/rows" () -> [Row] { return [r for r in Row] }
+route GET "/notes" () -> [Note] { return [r for r in Note] }
 route POST "/gate" (n: int) -> int { return Gate.add(n=n).id }
 fn main() { serve(port=int(args()[0]), data=args()[1]) }
 """
@@ -47,24 +63,31 @@ class Gen:
         while self.waits == "fetch" and (.16 <= kind < .66 or .74 <= kind < .755): kind = r.random() # after a change of its own a route may not fetch
         far = f"{r.choice([-70, -3, -1, 1, 1, 2, 5, 40, 64, 65, 130])}"
         if kind < .16: return [f"{pad}see(out, {v})"]
-        if kind < .30: return [pad + r.choice([f"{v}.k += {self.num()}", f"{v}.g = ({v}.g + {self.num()}) % 5", f'{v}.s += "x"', f"{v}.l.append(n)", f"{v}.up = none"])]
+        if kind < .30: return [pad + r.choice([f"{v}.k += {self.num()}", f"{v}.g = ({v}.g + {self.num()}) % 5", f'{v}.s += "x"', f"{v}.conf.add({self.num()})", f"{v}.conf.xs.append(n)", f"{v}.l.append(n)", f"{v}.up = none"])]
         if kind < .42: return [f"{pad}let {o} = near({v}.id, {far})", f"{pad}if {o} != none {{ {r.choice([f'{o}.k += {self.num()}', f'{o}.g = {self.num()} % 5', f'{o}.l.append({v}.k)', f'see(out, {o})'])} }}"]
-        if kind < .50: return [f"{pad}let {o} = near({v}.id, {far})", f"{pad}if {o} != none {{ {o}.delete() }}"]
-        if kind < .57: return [f"{pad}if {v}.k % {r.randrange(1, 6)} == 0 and Row.get({v}.id) == {v} {{ {v}.delete() }}"]
+        if kind < .50: return [f"{pad}let {o} = near({v}.id, {far})", f"{pad}if {o} != none {{ gone(out, {o}) }}"]
+        if kind < .57: return [f"{pad}if {v}.k % {r.randrange(1, 6)} == 0 and Row.get({v}.id) == {v} {{ gone(out, {v}) }}"]
         if kind < .59: return [f"{pad}{v}.delete()"]
-        if kind < .66: return [f"{pad}see(out, Row.add(k={self.num()}, g={v}.g" + r.choice(["", f", up=if Row.get({v}.id) != none {{ {v}.id }} else {{ none }}"]) + "))"]
+        if kind < .66: return [f"{pad}see(out, Row.add(k={self.num()}, conf=Conf(), g={v}.g" + r.choice(["", f", up=if Row.get({v}.id) != none {{ {v}.id }} else {{ none }}"]) + "))"]
         if kind < .69: return [f"{pad}out.append({r.choice(['sum([x.k for x in Row])', f'len(Row.all(g={v}.g))', 'len(Row)', f'len([x for x in Row if x.up == {v}.id])'])})"]
-        if kind < .74: return [f"{pad}if {self.num()} % {r.randrange(2, 40)} == 1 {{ {r.choice(['break', 'continue'])} }}"]
+        if kind < .705: return [f"{pad}if {self.num()} % {r.randrange(2, 40)} == 1 {{ {r.choice(['break', 'continue'])} }}"]
+        if kind < (.71 if self.waits else .75): return [f"{pad}out.append({v}.conf.n)"]
+        if kind < .75: # while a method reads a part of the row, this happens to the row
+            i = [l for _ in range(r.randrange(1, 3)) for l in self.step(vs, 2, ind + 1)]
+            if self.waits and "waits" not in "".join(i): i += self.wait(v, "    " + pad)
+            return [f"{pad}out.append({v}.conf.look((k: int) => {{", *(l for l in i if not l.strip().startswith(("break", "continue")) and "{ break }" not in l and "{ continue }" not in l), f"{pad}    return k", f"{pad}}}))"]
         if kind < .755: return [f"{pad}if n == {r.randrange(1, 300)} {{ fail(418, \"undone\") }}"]
         if kind < .79 and deep < 2 and not self.tries:
             self.tries += 1; body = [l for _ in range(r.randrange(1, 4)) for l in self.step(vs, deep, ind + 1)]; self.tries -= 1
             return [f"{pad}try {{", *body, f'{pad}}} catch e {{ out.append(-len(e)) }}']
         if kind < .90 and self.waits:
-            every = f"{pad}if n % {r.choice([2, 7, 20, 50])} == 0 and waits < 12 {{ waits += 1;"
-            if self.waits == "fetch": return [f'{every} out.append(wait("other{r.randrange(3)}", {v}.id + {r.randrange(3)}, {self.num()})) }}']
-            return [every + " turn += 1", f"{pad}    send(turn)", f"{pad}    while Gate.find(n=turn) == none {{ sleep(0.002) }}", f"{pad}}}"]
+            return self.wait(v, pad)
         if deep < 2: return self.loop(vs, deep + 1, ind)
         return [f"{pad}see(out, {v})"]
+    def wait(self, v, pad):
+        r = self.r; every = f"{pad}if n % {r.choice([2, 7, 20, 50])} == 0 and waits < 12 {{ waits += 1;"
+        if self.waits == "fetch": return [f'{every} out.append(wait("other{r.randrange(3)}", {v}.id + {r.randrange(3)}, {self.num()})) }}']
+        return [every + " turn += 1", f"{pad}    send(turn)", f"{pad}    while Gate.find(n=turn) == none {{ sleep(0.002) }}", f"{pad}}}"]
     def loop(self, vs, deep, ind):
         r, pad = self.r, "    " * ind; v = self.name("r"); x = self.rows(); head = f"for {v} in {x}"
         if r.random() < .15: i = self.name("i"); head = f"for {i}, {v} in enumerate({x})"
@@ -101,11 +124,11 @@ def one(seed):
             if what < .75: got.append(s.ask("POST", f"/run{i}?a={a}&b={b}"))
             else: got.append(listen(s, f"/events{i % 2}?a={a}&b={b}", more))
             if os.path.exists(s.flag): os.remove(s.flag) # nothing had to be stored
-            got.append(s.ask("GET", "/rows"))
+            got.append(s.ask("GET", "/rows")); got.append(s.ask("GET", "/notes"))
             if got[-1][0] != 200: return got # it has crashed
-            if len(got[-1][1]) < 1500 or what > .97: got.append(s.ask("POST", f"/fill?n={first}"))
+            if len(got[-2][1]) < 1500 or what > .97: got.append(s.ask("POST", f"/fill?n={first}"))
         return got
-    try: got = both(f"seed {seed}", two(name), run, name, **({"STRESS": 9} if seed % 3 == 0 else {}))
+    try: got = both(f"seed {seed}", two(name), run, name, {"ZEPTO_TEST_NO_INDEX": 1} if seed % 2 == 0 else {}, **({"STRESS": 9} if seed % 3 == 0 else {}))
     except Different:
         if KEEP: os.makedirs(KEEP, exist_ok=True); open(f"{KEEP}/{name}.zepto", "w").write(text)
         raise

@@ -106,6 +106,37 @@ void (*rt_gc_more)(void);
 void rt_gc_scan(void *from, void *to) { (void)from, (void)to; }
 void rt_gc_poll(void) {}
 #endif
+#ifdef JPROC // What only a service with several processes calls, and here is one: nobody comes here.
+#define NOBODY { __builtin_trap(); }
+bool rt_room(u64 bytes) { return (void)bytes, true; }
+bool rt_room_to_serve(void) { return true; }
+i64 worker_me;
+#include "no_gc.h"
+u64 rt_gives(u64 size) { return size; }
+bool rt_plenty(u64 bytes) { return (void)bytes, true; }
+Str *(*rt_full_because)(void);
+i64 rt_now(void) NOBODY
+void rt_clock_linux(i64 id, i64 *ts) NOBODY
+void (*rt_data_open)(Str *dir), (*rt_data_close)(void), (*rt_tx_undo)(void), (*rt_tables_reset)(void), (*rt_journal_compact)(void);
+i64 (*rt_tx_commit)(void), (*rt_data_sync)(void), (*rt_data_losses)(void), (*rt_tables_wait)(void);
+bool (*rt_tx_changed)(void), (*rt_data_lost)(i64 no), (*rt_data_in_doubt)(void);
+void (*rt_tables_go_on)(i64 held);
+void (*rt_gc_dead)(void), (*rt_shrink)(void), (*rt_not_here)(bool room);
+u64 store_took, store_shared, store_shared_free, st_most_held;
+u64 store_used(void) { return 0; }
+i64 (*rt_data_fd)(void);
+bool (*rt_data_rest)(void);
+void (*rt_data_news)(void), (*rt_data_settle)(void), (*rt_data_not_mine)(void);
+void store_keep(void *p) NOBODY
+bool store_dying(void *p) NOBODY
+void *store_alloc_now(u64 size) NOBODY
+void store_release(void) NOBODY
+i64 net_send(i64 fd, const u8 *p, i64 n) NOBODY
+void rt_make_room(void) NOBODY
+i64 clock_latest(void) NOBODY
+void clock_before(void) {}
+void clock_told(i64 first, i64 last) { (void)first, (void)last; }
+#endif
 static void free_all(struct Blocks *b) { while (b->n) free(b->p[--b->n]); }
 void request_over(void) { free_all(&request), rt_cat_forget(0, (u8 *)-1); }
 void run_over(void) { request_over(), free_all(&stored), free_all(&others); }

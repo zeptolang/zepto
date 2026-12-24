@@ -23,6 +23,13 @@ void pack_new_process(void);
 #else
 static void pack_new_process(void) {}
 #endif
+#ifdef JPROC
+void jproc_new_process(void);
+static void forget_folders(void) { folders = 0, nfolders = 0; }
+#else
+static void forget_folders(void) {}
+static void jproc_new_process(void) {}
+#endif
 Str *showInt(i64 v);
 void __sanitizer_set_death_callback(void (*f)(void));
 #define N(a) (i64)(sizeof(a) / sizeof *(a))
@@ -369,7 +376,7 @@ static void new_program(void) {
     static const char *const items[] = {"id:int", "name:str", "n:int"}, *const marks[] = {"id:int", "no:int"};
     static TableDecl *both[] = {&Item, &Mark};
     static MigrateDecl ran, *migrates[] = {&ran}; // if the file forgets it, the next start wants to run it, which the model does not know
-    memset(&journal, 0, sizeof journal), rewriting = -1, new_process(), tx_new_process(), pack_new_process();
+    memset(&journal, 0, sizeof journal), rewriting = -1, new_process(), tx_new_process(), pack_new_process(), jproc_new_process(), forget_folders();
     declare(&Item, "Item", N(items), items), declare(&Mark, "Mark", N(marks), marks);
     ran = (MigrateDecl){.name = S("first \"one\""), .hash = S("0123456789abcdef"), .at = S("main.zepto:9")};
     prog = (ProgramDecl){.ntables = 2, .tables = both, .nmigrates = 1, .migrates = migrates, .serves = 1}, tables_init(&prog);

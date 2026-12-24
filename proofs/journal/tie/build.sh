@@ -11,11 +11,13 @@ cc="$cc -fsanitize=address,undefined -fno-sanitize-recover=undefined"
 rest="table json desc map list strings str float big files misc form schema schema_types math fmt host"
 [ ! -f "$rt/pack.c" ] || { rest="$rest pack index"; cc="$cc -DSTORE"; } # the tables have a store of their own
 [ ! -f "$rt/parts.c" ] || rest="$rest parts" # and what a method puts into its own row is a copy
+[ ! -f "$rt/jproc.c" ] || { rest="$rest jproc view versions shared trees vindex flat escape"; cc="$cc -DJPROC"; } # several processes, which nobody asks for here; and the lines of a turn
 [ ! -f "$rt/test_replay/off.h" ] || rest="$rest off" # nothing is recorded here
 drive() { $cc -I"$1" -Isrc -c src/drive.c -o "$1/drive.o" && $cc -o "drive-$1" "$1/drive.o" $(for f in $rest; do echo "src/$f.o"; done); }
 if [ $# = 1 ]; then
     cp "$rt"/*.c "$rt"/*.h src/ && cp "$here"/*.c "$here"/sys.h src/ && mkdir -p today fixed || exit 1
     [ ! -f "$rt/test_replay/off.h" ] || sed 's|"../record.h"|"record.h"|' "$rt/test_replay/off.h" > src/off.c
+    [ ! -f "$rt/test_map/no_gc.h" ] || sed 's|"../rt.h"|"rt.h"|' "$rt/test_map/no_gc.h" > src/no_gc.h
     # the limit of mostly_history is asked for, so that a run can decide when the file is written anew; and that goes in pieces of 200 bytes, not 1 MB
     sed 's/ + 1000; }/ + tie_limit(); }/; s/^static bool mostly_history/i64 tie_limit(void);\n&/; s/o\.b\.n >= 1 << 20/o.b.n >= 200/' src/journal.c >today/journal.c &&
         rm src/journal.c
@@ -26,6 +28,7 @@ if [ $# = 1 ]; then
         more=', copy_cache = 0, ncopy_cache = capcopy_cache = 0, rule_cache = 0, nrule_cache = caprule_cache = 0, all_tables = 0'
         echo 'void pack_new_process(void) { memset(&links, 0, sizeof links), memset(&image, 0, sizeof image), memset(&jobs, 0, sizeof jobs); }' >>src/pack.c
     fi
+    [ ! -f src/jproc.c ] || echo 'void jproc_new_process(void) { memset(&P, 0, sizeof P), kept.n = kept.lost = 0, kept.on = false; }' >>src/jproc.c
     echo "void tx_new_process(void) { memset(&tx, 0, sizeof tx), data_is_open = false$more; }" >>src/table.c
     for f in $rest; do echo "src/$f"; done | xargs -P 2 -I F $cc -c F.c -o F.o && { [ -z "$both" ] || drive today; } && drive fixed
 else

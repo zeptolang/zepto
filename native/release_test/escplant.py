@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Do the tests notice a value that escapes in a way compiler/ir/escape.zepto did not see? Plants mistakes in a copy of the
-compiler, one at a time, and expects that tests/native/escape.zepto or escape_lists.zepto prints something else with each, and says whether
+compiler, one at a time, and expects that tests/native/escape.zepto, escape_lists.zepto or escape_split.zepto prints something else with each, and says whether
 RANDOM (default 0) random programs of escrand.py would have noticed too.
 usage: escplant.py ZC [NAME...]      ZC builds the compilers (its runtime: ZEPTO_RT). Exit status 1 if a mistake is not found.
 STRESS_RT=RT.elf (made by stress.py): the programs also run with it, and a collection at every 7th allocation."""
@@ -8,7 +8,6 @@ import os, re, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 here = os.path.dirname(os.path.abspath(__file__)); root = os.path.dirname(os.path.dirname(here))
 RANDOM = os.environ.get('RANDOM', '')
-RULE = 'byteAt -.. |'
 PLANTS = {
     'a list keeps nothing': [('list_push -.k', 'list_push -..')],
     'list_insert keeps nothing': [('list_insert -..k', 'list_insert -...')],
@@ -23,7 +22,7 @@ PLANTS = {
     'a text is emptied while an array has it': [('if esc_has(s, r, o) and not (p in holds[r])', 'if s.pts[r * s.words] & 1 == 0 and esc_has(s, r, o) and not (p in holds[r])')],
     'a number in the place of a piece is forgotten': [('if s.place[o] != 1 or not (s.slot[o] in slots) { continue }', 'if s.place[o] != 1 or not (s.slot[o] in slots) or s.ins[s.at[o]].sym == "showInt" { continue }')],
     'a map keeps no value': [('map_set -..k', 'map_set -...')],
-    'pieces of a text are copies': [(RULE, RULE + ' str_split -. | str_split_ -.. |')],
+    'pieces of a text are copies': [('str_split S. | str_split_ S.. |', 'str_split -. | str_split_ -.. |')],
     'a list that moves into a struct is not kept': [('list_put -.k', 'list_put -..')],
     'an empty map is marked as an empty list': [('imm=if list { 8 } else { 24 }', 'imm=8')],
     'str_upper never gives its argument': [('str_upper ->', 'str_upper -.')],
@@ -32,10 +31,17 @@ PLANTS = {
     'an earlier value is never needed': [('if len(old) > 0 {', 'if false {')],
     'places are shared without looking': [('all([apart(o, p) for p in users[j]])', 'true')],
     'an argument may lie where the result goes': [('or s.callee[k] >= 0 and any([esc_has(s, r, o) for r in i.args])', 'or false')],
-    'functions that catch errors have places': [('or s.dead[k] or s.f.noregs or', 'or s.dead[k] or'), ('and not s.f.noregs }', '}')],
+    'functions that catch errors have places': [('or s.dead[k] or s.f.noregs or', 'or s.dead[k] or'), ('and not (s.f.name in taken) and not s.f.noregs\n', 'and not (s.f.name in taken)\n')],
     'a returned value stays in the frame': [('let mine = 0\n', 'let mine = 0\n                    if true { continue }\n')],
     'two values for the place of the caller': [('direct.remove(o)', 'break')],
     'a parameter is never the result': [('esc_takes(fns[g], j) and fns[g].back[j]', 'false')],
+    'an element of a split is nothing': [('v |= (a & splits[x] & ~ESC_HEADS) << 1', 'v |= 0')],
+    'a join never gives an element': [('str_join -.*', 'str_join -..')],
+    'a function that gets a split keeps no piece': [('            for r in i.args { drop(r, false) }\n            if c == ESC_CALLR {', '            if c == ESC_CALLR {')],
+    'a split without a place keeps nothing': [('        s.lost.append(s.at[o])\n', '')],
+    'a piece needs no place': [('{ alive[o] = alive[o - 1] }', '{ alive[o] = [] }'), ('            if s.kinds[o] == ESC_SPLIT { s.slot[o + 1] = at }\n', '')],
+    'the place of a split is shared while a piece is read': [('clash[o][x] |= clash[o][x] >> 2 & m', 'clash[o][x] |= 0')],
+    'a split is given back while a piece is read': [('        let p = slots.index(s.slot[o])\n', '        if s.pieces[o] { continue }\n        let p = slots.index(s.slot[o])\n')],
     'a callee does not know of the frame': [('let v = fns[g].may[j] | esc_framed(s, r)', 'let v = 0')],
 }
 def one(j):
@@ -49,7 +55,7 @@ def one(j):
     if q.returncode: return name, 'not built: ' + (q.stdout + q.stderr)[-300:]
     what = 'NOT FOUND'
     rts = [({}, '')] + ([({'ZEPTO_RT': os.environ['STRESS_RT'], 'STRESS': '7'}, ' under stress')] if os.environ.get('STRESS_RT') else [])
-    for more, how, program in [(m, h, p) for m, h in rts for p in ('escape', 'escape_lists')]:
+    for more, how, program in [(m, h, p) for m, h in rts for p in ('escape', 'escape_lists', 'escape_split')]:
         got = []
         for mode in ('0', '1', 'check'):
             env = {**os.environ, 'ZEPTO_ESCAPE': mode, **more}; q = subprocess.run([d + '/zc', 'build', f'{root}/tests/native/{program}.zepto', '-o', d + '/esc'], capture_output=True, env=env)
@@ -57,7 +63,7 @@ def one(j):
                 if q.returncode == 0: q = subprocess.run([d + '/esc'], capture_output=True, timeout=60, env=env); got.append((q.returncode, q.stdout, q.stderr))
                 else: got.append('not built')
             except subprocess.TimeoutExpired: got.append('slow')
-        if got[0] != got[1] or got[0] != got[2]: what = 'found' + (' (checked only)' if got[0] == got[1] else '') + ('' if program == 'escape' else ' by the lists') + how; break
+        if got[0] != got[1] or got[0] != got[2]: what = 'found' + (' (checked only)' if got[0] == got[1] else '') + {'escape': '', 'escape_lists': ' by the lists', 'escape_split': ' by the splits'}[program] + how; break
     if RANDOM:
         q = subprocess.run([sys.executable, f'{here}/escrand.py', d + '/zc', RANDOM, 'plant'], capture_output=True, text=True, env={**os.environ, 'JOBS': '1', 'STOP': '1'})
         what += ', random: ' + ('found' if 'DIFFERS' in q.stdout else 'not found, ' + q.stdout.strip()[-60:])

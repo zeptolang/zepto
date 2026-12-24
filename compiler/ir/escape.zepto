@@ -13,6 +13,12 @@
 # grows, the elements move to the heap as before, and list_drop or map_drop gives them back before the first call
 # after which nobody reads the list any more (esc_ends). In a long function they would else live until it returns.
 #
+# A split gives two objects: the list, and its pieces, which are texts (`pieces`: the number behind that of the list). Up to 8 pieces lie in
+# the place with it, as heads whose bytes are those of the text that was split. A piece that is kept moves to the heap like every text. The list
+# goes to nobody but esc_split_readers: whoever got it could keep a piece, or give it back, unseen. A split of which more than one piece
+# is kept has no place: to copy them out one by one takes longer. The bytes stay as they are: a text never changes, the collector
+# finds it by the heads, and if the bytes themselves lie in a frame the runtime takes the heap (str_split_at).
+#
 # What must hold, and what makes sure of it:
 #   1. No pointer into a frame is stored anywhere but in arrays of the same frame. esc_leaks lists every instruction that
 #      could; a function of the runtime keeps every argument unless esc_rules says otherwise.
@@ -27,11 +33,11 @@
 # before it is used again and all of them at every return (tests/native/escape.zepto and escape_lists.zepto,
 # native/release_test/escplant.py, escrand.py, escrand2.py, escmem.py; stress.py makes a runtime for them).
 
-# How the runtime treats its arguments. First the kind of the result: T a text, B a big, L a list, W one with its elements side by side, M a map or a set (there is
-# a variant with a place), - anything else. Then one sign per argument: . only read, > may be the result, < the result may be an address inside
-# of it (an element of a list that has them side by side: flat.zepto), ] an array of texts
-# that are only read, k kept (for an array: its texts too, as in grow_parts, whose first one may stay). A function that is not
-# here keeps all.
+# How the runtime treats its arguments. First the kind of the result: T a text, B a big, L a list, W one with its elements side by side, S the
+# list of a split, M a map or a set (there is a variant with a place), - anything else. Then one sign per argument: . only read, > may be the
+# result, < the result may be an address inside of it (an element of a list that has them side by side: flat.zepto), * the result may be an
+# element of it, ] an array of texts that are only read, k kept (for an array: its texts too, as in grow_parts, whose first one may stay).
+# A function that is not here keeps all.
 let esc_rules_text = """
 strCat T.. | rt_cat T.. | strCatN T]. | strConcatN T]. | showInt T. | fmtInt T..... | fmtStr T..... | strSlice T...... | strSub T...
 strRepeat T.. | str_strip T. | str_next_line T.. | str_ljust T.. | str_rjust T..
@@ -44,12 +50,13 @@ rt_show -.. | setFrom -... | splitCheck -.. | heappush -.k. | heappop -.. | heap
 bigOf B. | bigAdd B.. | bigSub B.. | bigMul B.. | bigDiv B.. | bigMod B.. | bigNeg B.
 strEq -.. | strCmp -.. | strHas -.. | str_find -.. | str_find_ -... | str_rfind -.. | str_startswith -.. | str_endswith -..
 str_count -.. | str_isalpha -. | str_isdigit -. | str_isalnum -. | str_isspace -. | str_islower -. | str_isupper -.
-ord -. | byteAt -.. | strAt -.. | strRuneLen -.. | rt_runecount -. | strChars -. | str_upper -> | str_lower -> | str_join -..
+ord -. | byteAt -.. | strAt -.. | strRuneLen -.. | rt_runecount -. | strChars -. | str_upper -> | str_lower -> | str_join -.*
 strToInt -. | strToFloat -. | strToIntBase -. | intBase -.. | parse_int -. | parse_float -. | rt_out_str -.
 str_ljust_ ->.. | str_rjust_ ->.. | str_center ->. | str_center_ ->.. | str_zfill ->. | str_replace ->.. | str_removeprefix -k. | str_removesuffix -k.
 fmtBig -..... | bigAbs -. | showBig -. | cmpBig -.. | bigToInt -. | bigSign -. | bigToFloat -. | bigHash -. | bigQuo -.. | bigRem -.. | bigPow -..
 bigShl -.. | bigShr -.. | bigAnd -.. | bigOr -.. | bigXor -.. | rt_none_check ->
 map_set -..k | set_add -.. | map_setdefault -..k | map_at -.. | map_has -.. | map_find ->. | map_getOr -..> | map_pop -.. | map_popOr -..> | set_discard -.. | set_remove -..
+str_split S. | str_split_ S.. | str_split__ S...
 listHas -... | listFind -... | listIndex -... | listCount -... | listRemove -...
 rt_out_parts -].. | charCmp -.. | char_code -. | char_ord -. | char_str -. | char_in -.... | strCharAt -.. | strHasChar -.. | strIsChar -.. | strIs2 -... | strIs4 -...
 flat_new W... | flat_for W.... | flat_room -<. | flat_pop -<. | flat_popFront -<. | flat_popAt -<. | flat_heappop2 -< | flat_heappop -<. | flat_best -<.. | flat_bestOr -<..>
@@ -66,7 +73,10 @@ let ESC_ANY = 15
 let ESC_WIDE = 16  # a list with its elements side by side: also a list, with a larger place
 let ESC_SIDE = 36  # of a parameter: the address of an element inside of a list (flat.zepto), so it may lie in a frame as the list does (32, and
                    # ESC_LIST: esc_framed says that of all that lies in one). What is read there is no address in a frame
-let ESC_WORDS = [0, 8, 6, 0, 12, 0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0, 20]  # of a place
+let ESC_SPLIT = 48  # what a split gives, with its pieces: a list (its place is not one for other lists), of which only elements are read
+let ESC_WORDS = [0, 8, 6, 0, 12, 0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0, 20] + [0] * 31 + [28]  # of a place
+# What may get the list of a split. These read it, and give no element of it but with the sign *.
+let esc_split_readers = {"splitCheck", "listHas", "listIndex", "listCount", "str_join"}
 let ESC_FRAME_MAX = 256    # words for places in one frame
 let ESC_DEEP_MAX = 28      # in one that can call itself, and one more for 32 instructions: a list and a map have room beside one another in the
                            # shortest one, too, for what has none is kept until the function returns. More would make recursion shallower
@@ -119,6 +129,8 @@ struct EscFn {
     yes: [int] = []        # the block after a block, -1 for none
     no: [int] = []         # and the other one
     freq: [float] = []     # how often a block runs when the function is called once
+    loops: [[int]] = []    # the blocks of every loop
+    heads: [bool] = []     # whether a loop begins with this block
     np: int = 0
     # what callers know, per parameter:
     keeps: [float] = []    # how often it is kept
@@ -129,21 +141,25 @@ struct EscFn {
     kind: int = 0          # what it makes and returns
     to: bool = false       # it has the parameter `to`
     known: bool = false    # only called by name
+    first: bool = false    # only the runtime calls it, once
     deep: bool = false     # can call itself
     # the analysis:
     site: [int] = []       # the object of every instruction, 0 if it is no site
     at: [int] = []         # the instruction of every object, -1 for the others
     kinds: [int] = []      # the kind of every object
+    pieces: [bool] = []    # whether it is the pieces of the split that is the object before it
     dead: [bool] = []      # per instruction: no place here
     split: [bool] = []     # per instruction, a mov: the value moves to the heap here
     words: int = 1
     pts: [int] = []
     arrays: [int] = []     # what the arrays in the frame hold
+    splits: [int] = []     # the lists of splits, both bits for each. The pieces of one stand in the next two bits, of the same word
     gone: [int] = []       # objects that were dropped and are still in the sets (esc_sweep)
     texts: [int] = []      # the objects that may lie in a frame, by kind (esc_masks)
     bigs: [int] = []
     lists: [int] = []
     leaks: [EscLeak] = []
+    lost: [int] = []       # the splits that were dropped and still have to become ordinary calls (esc_sweep)
     place: [int] = []      # per object: 0 none, 1 in the frame, 2 `to`
     slot: [int] = []       # per object: the first word in the frame
 }
@@ -164,14 +180,19 @@ fn escape(m: Module, rts: {str: int}) {
             }
         }
     }
-    for k, name in enumerate(esc_ruled) { known[name] = -2 - k }
+    for k, name in enumerate(esc_ruled) {
+        if esc_rules[k][0] != "S" or name + "_at" in rts { known[name] = -2 - k }
+    }
     for k, f in enumerate(m.funcs) { known[f.name] = k }
-    let taken: {str} = set([m.main_fn, m.init_fn])
+    let taken: {str} = set()
     for r in m.data_rel { taken.add(r.sym) }
     let fns: [EscFn] = []
     for f in m.funcs { fns.append(esc_calls(f, known, taken)) }
     let frames = [f.frame_words for f in m.funcs]
-    for s in fns { s.known = not (s.f.name in taken) and not s.f.noregs }
+    for s in fns {
+        s.first = s.f.name in [m.main_fn, m.init_fn] and not (s.f.name in taken)
+        s.known = not s.first and not (s.f.name in taken) and not s.f.noregs
+    }
     let order = esc_order(fns)
     # Callees first: what each function does with its parameters, and whether it returns a value it made.
     let callers: [[int]] = [[] for s in fns]
@@ -295,7 +316,35 @@ fn esc_read(s: EscFn) {
             if c == ESC_ARRAY { s.code[k] = ESC_NONE }
         }
     }
+    esc_numbers(s)
     esc_freq(s)
+}
+
+# An array that only gets constants, and goes to functions of the runtime that keep nothing of what they are given, holds no address: the position
+# in a text or a map that a loop goes through. The sets have one object for all arrays, and this one would seem to hold what a print gets.
+fn esc_numbers(s: EscFn) {
+    let made: {int: int} = {}  # by register
+    for k, c in enumerate(s.code) {
+        if c == ESC_ARRAY { made[s.ins[k].dst] = k }
+    }
+    if len(made) < 2 { return }
+    let constant: {int: bool} = {}
+    for i in s.ins {
+        if i.dst != -1 { constant[i.dst] = i.op == "const" and not (i.dst in constant) }
+    }
+    let not_so = (r: int) => {
+        if r in made { made.remove(r) }
+    }
+    for k, i in enumerate(s.ins) {
+        if s.code[k] != ESC_STORE or not constant.get(i.c, false) { not_so(i.a) }
+        if i.dst != -1 and made.get(i.dst, k) != k { not_so(i.dst) }
+        not_so(i.b)
+        not_so(i.c)
+        for j, r in enumerate(i.args) {
+            if s.code[k] != ESC_CALL or j + 1 >= len(s.rule[k]) or s.rule[k][j + 1] != "." { not_so(r) }
+        }
+    }
+    for k in made.values() { s.code[k] = ESC_NONE }
 }
 
 # esc_freq guesses how often each block runs: a loop 8 times, a block from which every way ends in an error never.
@@ -365,6 +414,7 @@ fn esc_freq(s: EscFn) {
                 body.append(x)
                 work.extend(prev[x])
             }
+            s.loops.append(body)
             for b in body {
                 if no[b] < 0 { continue }
                 let y = inside[yes[b]]
@@ -374,6 +424,7 @@ fn esc_freq(s: EscFn) {
             }
         }
     }
+    s.heads = is_head
     let fr = [0.0] * n
     fr[0] = 1.0
     let passed = [false] * n
@@ -395,7 +446,7 @@ fn esc_freq(s: EscFn) {
 let esc_nothing = Ins("")
 
 # esc_order puts callees before callers and finds the functions that can call themselves (Tarjan). Whoever calls a
-# function value may call every function whose address somebody takes.
+# function value may call every function whose address somebody takes. The runtime calls main, but no function value does.
 fn esc_order(fns: [EscFn]) -> [int] {
     let n = len(fns)
     let next: [[int]] = []
@@ -406,7 +457,7 @@ fn esc_order(fns: [EscFn]) -> [int] {
         }
         next.append(list(seen))
     }
-    next.append([k for k, s in enumerate(fns) if not s.known])
+    next.append([k for k, s in enumerate(fns) if not s.known and not s.first])
     let order: [int] = []
     let low = [0] * (n + 1)
     let num = [0] * (n + 1)
@@ -467,7 +518,7 @@ fn esc_kind_of(s: EscFn, k: int, fns: [EscFn]) -> int {
     if c >= 0 { return if fns[c].to { fns[c].kind } else { 0 } }
     let r = s.rule[k]
     if r == "" { return 0 }
-    return if r[0] == "T" { ESC_TEXT } elif r[0] == "B" { ESC_BIG } elif r[0] == "L" { ESC_LIST } elif r[0] == "M" { ESC_MAP } elif r[0] == "W" { ESC_WIDE } else { 0 }
+    return if r[0] == "T" { ESC_TEXT } elif r[0] == "B" { ESC_BIG } elif r[0] == "L" { ESC_LIST } elif r[0] == "M" { ESC_MAP } elif r[0] == "W" { ESC_WIDE } elif r[0] == "S" { ESC_SPLIT } else { 0 }
 }
 
 # esc_sites lists the instructions of s that make a value which could lie in a place.
@@ -485,12 +536,23 @@ fn esc_solve(s: EscFn, fns: [EscFn]) {
     s.at = [-1] * (s.np + 1)
     s.kinds = [0] * (s.np + 1)
     s.site = [0] * len(s.ins)
-    for k in esc_sites(s, fns) {
-        s.site[k] = len(s.at)
+    s.pieces = [false] * (s.np + 1)
+    let object = (k: int, kind: int, pieces: bool) => {
         s.at.append(k)
-        s.kinds.append(esc_kind_of(s, k, fns))
+        s.kinds.append(kind)
+        s.pieces.append(pieces)
     }
-    # What flows: kind (0 as it is, 1 becomes inner, 2 a load, 3 a store, 4 a load of the first word), to, from in one number.
+    for k in esc_sites(s, fns) {
+        let kind = esc_kind_of(s, k, fns)
+        if kind == ESC_SPLIT and len(s.at) % ESC_PER == ESC_PER - 1 { object(k, 0, true) }  # nobody's: its pieces would stand in the next word
+        s.site[k] = len(s.at)
+        object(k, kind, false)
+        if kind == ESC_SPLIT { object(k, ESC_TEXT, true) }
+    }
+    for k, r in enumerate(s.rule) {
+        if r != "" and r[0] == "S" and s.site[k] == 0 { s.rule[k] = "" }  # as in esc_sweep
+    }
+    # What flows: kind (0 as it is, 1 becomes inner, 2 a load, 3 a store, 4 a load of the first word, 5 an element of a list), to, from in one number.
     let flows: [int] = []
     for k, c in enumerate(s.code) {
         if c == ESC_NONE or c >= ESC_CALLR and c != ESC_MATH { continue }
@@ -505,7 +567,7 @@ fn esc_solve(s: EscFn, fns: [EscFn]) {
             } else {
                 let rule = s.rule[k]
                 for j, r in enumerate(i.args) {
-                    if j + 1 < len(rule) and rule[j + 1] in "><" { flows.append(r << 32 | i.dst << 3 | (if rule[j + 1] == "<" { 1 } else { 0 })) }
+                    if j + 1 < len(rule) and rule[j + 1] in "><*" { flows.append(r << 32 | i.dst << 3 | (if rule[j + 1] == "<" { 1 } elif rule[j + 1] == "*" { 5 } else { 0 })) }
                 }
             }
         } elif c == ESC_MOV {
@@ -522,6 +584,11 @@ fn esc_solve(s: EscFn, fns: [EscFn]) {
     }
     let w = (len(s.at) + ESC_PER - 1) // ESC_PER
     s.words = w
+    s.splits = [0] * w
+    for o, kind in enumerate(s.kinds) {
+        if kind == ESC_SPLIT { s.splits[o // ESC_PER] |= 3 << o % ESC_PER * 2 }
+    }
+    let splits = s.splits
     let pts = [0] * (n * w)
     let arrays = [0] * w
     # The flows out of each register; a store counts for both of its registers.
@@ -551,6 +618,7 @@ fn esc_solve(s: EscFn, fns: [EscFn]) {
         work.append(r)
     }
     for o in range(s.np + 1, len(s.at)) {
+        if s.pieces[o] { continue }  # who reads an element of the list gets them
         let r = s.ins[s.at[o]].dst
         pts[r * w + o // ESC_PER] |= 1 << o % ESC_PER * 2
         work.append(r)
@@ -589,6 +657,14 @@ fn esc_solve(s: EscFn, fns: [EscFn]) {
                         new = true
                     }
                 }
+            } elif kind == 5 {
+                for x in range(w) {
+                    let v = pts[d + x] | (pts[from + x] & splits[x] & ESC_HEADS) << 2
+                    if v != pts[d + x] {
+                        pts[d + x] = v
+                        new = true
+                    }
+                }
             } elif kind == 3 {
                 if pts[d] & 1 == 0 { continue }
                 let c = (e >> 32) * w
@@ -609,6 +685,7 @@ fn esc_solve(s: EscFn, fns: [EscFn]) {
                     let a = pts[from + x] & ~(if x == 0 { 1 } else { 0 })
                     let v = pts[d + x]
                     if array { v |= arrays[x] }
+                    v |= (a & splits[x] & ~ESC_HEADS) << 1  # an element of the list of a split
                     if kind == 2 { v |= esc_inner(a & ESC_HEADS) }
                     if v != pts[d + x] {
                         pts[d + x] = v
@@ -714,6 +791,7 @@ fn esc_summary(s: EscFn, fns: [EscFn]) -> bool {
     if len(s.ins) == 0 { esc_read(s) }
     esc_solve(s, fns)
     esc_leaks(s, fns)
+    esc_refuse_all(s)  # the callers have to know that a split keeps its text after all
     let new = false
     let keeps = [0.0] * s.np
     let kind = 0
@@ -862,7 +940,87 @@ fn esc_flow(s: EscFn, want: [bool]) -> EscFlow {
     return EscFlow(regs, id, w, exit)
 }
 
+# esc_refuse drops the splits whose list goes where a piece could be kept or changed unseen: to a function other than esc_split_readers, in an
+# array, a field or a global, to the caller; or somebody reckons with its address. (A split of a piece of itself may have one: str_split_at reads all of it first.)
+fn esc_refuse(s: EscFn) -> bool {
+    if not any([x != 0 for x in s.splits]) { return false }
+    let bad = false
+    let drop = (r: int, heads: bool) => {
+        if r == -1 { return }
+        for x, m in enumerate(s.splits) {
+            let v = esc_word(s, r, x) & m
+            if heads { v &= ESC_HEADS }
+            if v == 0 { continue }
+            for o in range(max(x * ESC_PER, s.np + 1), min((x + 1) * ESC_PER, len(s.at))) {
+                if s.kinds[o] == ESC_SPLIT and v >> o % ESC_PER * 2 & 3 != 0 {
+                    esc_drop(s, o)
+                    bad = true
+                }
+            }
+        }
+    }
+    for k, c in enumerate(s.code) {
+        let i = s.ins[k]
+        if c == ESC_CALL and i.sym in esc_split_readers and s.callee[k] < 0 {
+            for r in i.args {
+                if esc_array(s, r) { drop(r, false) }
+            }
+        } elif c == ESC_CALL or c == ESC_CALLR {
+            for r in i.args { drop(r, false) }
+            if c == ESC_CALLR {
+                drop(i.a, false)
+                drop(i.b, false)
+                drop(i.c, false)
+            }
+        } elif c == ESC_STORE {
+            drop(i.a, true)  # an element may be written: the pieces stand beside the list, and what is written is kept, so it moves to the heap
+            drop(i.c, false)
+        } elif c == ESC_STOREG or c == ESC_RET {
+            drop(i.a, false)
+        } elif c == ESC_MATH {
+            drop(i.a, true)
+            drop(i.b, true)
+            drop(i.c, true)
+        }
+    }
+    return bad
+}
+
+# The same, and the splits of which more than one piece is kept.
+fn esc_refuse_all(s: EscFn) {
+    let bad = any([x != 0 for x in s.splits])
+    while bad {
+        while esc_refuse(s) { esc_sweep(s) }
+        bad = false
+        let cost = [0.0] * len(s.at)
+        for l in s.leaks {
+            for x, m in enumerate(s.splits) {
+                let v = esc_word(s, l.reg, x) & m << 2
+                if v == 0 { continue }
+                for o in range(max(x * ESC_PER, s.np + 1), min((x + 1) * ESC_PER, len(s.at))) {
+                    if s.pieces[o] and v >> o % ESC_PER * 2 & 3 != 0 { cost[o] += l.often }
+                }
+            }
+        }
+        for o, c in enumerate(cost) {
+            if c > 0.0 and s.kinds[o] != 0 and c > esc_most(s, o) {
+                esc_drop(s, o)
+                bad = true
+            }
+        }
+        if bad { esc_sweep(s) }
+    }
+}
+
 fn esc_drop(s: EscFn, o: int) {
+    if s.pieces[o] and s.kinds[o] != 0 { o -= 1 }
+    if s.kinds[o] == ESC_SPLIT {
+        s.kinds[o + 1] = 0
+        s.place[o + 1] = 0
+        s.rule[s.at[o]] = ""
+        s.lost.append(s.at[o])
+        s.gone[(o + 1) // ESC_PER] |= 3 << (o + 1) % ESC_PER * 2
+    }
     let k = s.at[o]
     s.dead[k] = true
     s.site[k] = 0
@@ -871,13 +1029,24 @@ fn esc_drop(s: EscFn, o: int) {
     s.gone[o // ESC_PER] |= 3 << o % ESC_PER * 2
 }
 
-# esc_sweep takes the dropped objects out of all sets: nothing else changes for the others.
+# esc_sweep takes the dropped objects out of all sets: nothing else changes for the others. A split without a place is a call like that of any
+# function that esc_rules does not have, and keeps what it gets.
 fn esc_sweep(s: EscFn) {
+    if len(s.lost) > 0 {
+        for k in s.lost {
+            for j, r in enumerate(s.ins[k].args) {
+                if esc_any(s, r) { s.leaks.append(EscLeak(k, j, r, if esc_array(s, r) { ESC_INSIDE } else { ESC_KEPT }, s.freq[s.blk[k]])) }
+            }
+        }
+        s.lost = []
+        s.leaks.sort(key=l => l.at)
+    }
     let w = s.words
     for x in range(w) {
         let gone = s.gone[x]
         if gone == 0 { continue }
         s.gone[x] = 0
+        s.splits[x] &= ~gone
         s.arrays[x] &= ~gone
         for at in range(x, len(s.pts), w) {
             if s.pts[at] & gone != 0 { s.pts[at] &= ~gone }
@@ -901,6 +1070,11 @@ fn esc_wanted(s: EscFn) -> [bool] {
     return out
 }
 
+# How often a value may be kept, for each time that it is made, and still have a place. At most one piece of a split.
+fn esc_most(s: EscFn, o: int) -> float {
+    return (if s.pieces[o] { 1.01 } else { 0.5 }) * s.freq[s.blk[s.at[o]]]
+}
+
 # esc_decide: which sites get a place. Every site that is dropped only makes room for the others.
 # The sets are those of the last esc_summary, unless a callee has changed since.
 fn esc_decide(s: EscFn, fns: [EscFn], again: bool) {
@@ -913,6 +1087,7 @@ fn esc_decide(s: EscFn, fns: [EscFn], again: bool) {
     }
     if len(s.at) == s.np + 1 { return }
     while true {
+        if esc_refuse(s) { esc_sweep(s) }
         let n = len(s.at)
         let cost = [0.0] * n
         let back = [0.0] * n
@@ -942,7 +1117,7 @@ fn esc_decide(s: EscFn, fns: [EscFn], again: bool) {
         if not bad {
             # Those that leave in any case need no look at what is alive.
             for o in range(s.np + 1, n) {
-                if s.kinds[o] != 0 and cost[o] + (if s.to { 0.0 } else { back[o] }) > 0.5 * s.freq[s.blk[s.at[o]]] {
+                if s.kinds[o] != 0 and cost[o] + (if s.to and not s.pieces[o] { 0.0 } else { back[o] }) > esc_most(s, o) {
                     esc_drop(s, o)
                     bad = true
                 }
@@ -953,8 +1128,11 @@ fn esc_decide(s: EscFn, fns: [EscFn], again: bool) {
             continue
         }
         let alive = esc_live(s, esc_wanted(s))
+        for o in range(s.np + 1, n) {
+            if s.pieces[o] { alive[o] = alive[o - 1] }
+        }
         # Straight into the place of the caller: if no other value for it is alive then, nor given to who fills it.
-        let direct = [o for o in range(s.np + 1, n) if s.to and returned[o] and s.kinds[o] == s.kind]
+        let direct = [o for o in range(s.np + 1, n) if s.to and returned[o] and s.kinds[o] == s.kind and not s.pieces[o]]
         let those = esc_set(s, direct)
         let found = true
         while found {
@@ -975,7 +1153,7 @@ fn esc_decide(s: EscFn, fns: [EscFn], again: bool) {
             let i = s.ins[k]
             let often = s.freq[s.blk[k]]
             s.place[o] = 0
-            if cost[o] + (if o in direct { 0.0 } else { back[o] }) > 0.5 * often
+            if cost[o] + (if o in direct { 0.0 } else { back[o] }) > esc_most(s, o)
                 or s.callee[k] >= 0 and any([esc_has(s, r, o) for r in i.args]) {
                 esc_drop(s, o)
                 bad = true
@@ -1056,7 +1234,7 @@ fn esc_split(s: EscFn, o: int, old: [int], most: float) -> bool {
 # runs while a value of the other is needed, or is an argument.
 fn esc_slots(s: EscFn, alive: [[int]]) {
     let n = len(s.at)
-    let own = [o for o in range(s.np + 1, n) if s.place[o] == 1]
+    let own = [o for o in range(s.np + 1, n) if s.place[o] == 1 and not s.pieces[o]]
     if len(own) == 0 { return }
     let clash: [[int]] = [[] for o in s.at]  # per site, a set of others
     for o in own {
@@ -1066,10 +1244,11 @@ fn esc_slots(s: EscFn, alive: [[int]]) {
                 for x in range(s.words) { clash[o][x] |= esc_word(s, r, x) }
             }
         }
+        for x, m in enumerate(s.splits) { clash[o][x] |= clash[o][x] >> 2 & m }  # who needs a piece needs the place of the list
     }
     let apart = (o: int, p: int) => clash[o][p // ESC_PER] >> p % ESC_PER * 2 & 3 == 0 and clash[p][o // ESC_PER] >> o % ESC_PER * 2 & 3 == 0
     # Where the function can call itself there is little room, and the maps come last: one with a few entries must not push out a long list.
-    own.sort(key=o => (s.deep and s.kinds[o] == ESC_MAP, -s.freq[s.blk[s.at[o]]]))
+    own.sort(key=o => (s.deep and s.kinds[o] in [ESC_MAP, ESC_SPLIT], -s.freq[s.blk[s.at[o]]]))
     let most = if s.deep { min(64, ESC_DEEP_MAX + len(s.ins) // 32) } else { ESC_FRAME_MAX }
     # A function that can call itself has places for as many lists as if none had its elements side by side: only the end of a place gives
     # back what a list holds before the function calls itself again. For the same reason both kinds of lists can share one.
@@ -1104,7 +1283,10 @@ fn esc_slots(s: EscFn, alive: [[int]]) {
     }
     let at = s.f.frame_words
     for os in users {
-        for o in os { s.slot[o] = at }
+        for o in os {
+            s.slot[o] = at
+            if s.kinds[o] == ESC_SPLIT { s.slot[o + 1] = at }
+        }
         at += max([ESC_WORDS[s.kinds[o]] for o in os])
     }
     s.f.frame_words = at
@@ -1118,7 +1300,8 @@ struct EscEnds {
     blank: [bool] = []         # per place: a way leads to where it is given back on which nothing was made there, so it must say so from the first
 }
 
-fn esc_ends(s: EscFn, slots: [int]) -> EscEnds {
+# `rounds`: per place of a split, the loops that are left with it.
+fn esc_ends(s: EscFn, slots: [int], rounds: {int: [[int]]}) -> EscEnds {
     let ends = EscEnds()
     let holds: [[int]] = [[] for r in range(len(s.pts) // s.words)]  # per register: the places it may point to
     let made: {int: int} = {}
@@ -1213,6 +1396,15 @@ fn esc_ends(s: EscFn, slots: [int]) -> EscEnds {
             if y < 0 { continue }
             for p, x in enumerate(last[b]) {
                 if x and filled[b][p] and not first[y][p] and not (p in ends.start.get(y, [])) { ends.start[y] = ends.start.get(y, []) + [p] }
+            }
+        }
+    }
+    for p, loops in rounds.items() {
+        for body in loops {
+            for b in body {
+                for y in [s.yes[b], s.no[b]] {
+                    if y >= 0 and not (y in body) and filled[b][p] and not first[y][p] and not (p in ends.start.get(y, [])) { ends.start[y] = ends.start.get(y, []) + [p] }
+                }
             }
         }
     }
@@ -1381,7 +1573,7 @@ fn esc_rewrite(s: EscFn, fns: [EscFn], check: bool) {
         if s.kinds[o] < ESC_LIST or s.place[o] != 1 { continue }
         if not (s.slot[o] in lists) {
             lists.append(s.slot[o])
-            drops.append(if s.kinds[o] == ESC_MAP { "map_drop" } else { "list_drop" })
+            drops.append(if s.kinds[o] == ESC_MAP { "map_drop" } elif s.kinds[o] == ESC_SPLIT { "split_drop" } else { "list_drop" })
             wide.append(0)
         }
         let p = lists.index(s.slot[o])
@@ -1390,12 +1582,25 @@ fn esc_rewrite(s: EscFn, fns: [EscFn], check: bool) {
     # A text in its place can be a head only: the address of a piece of a text in the heap, and the collector keeps all of that text as long as
     # the address stands there. So it is emptied where the piece is read for the last time.
     for o in sites {
-        if s.kinds[o] == ESC_TEXT and s.place[o] == 1 and not (s.ins[s.at[o]].sym in ["showInt", "fmtInt"]) and not (s.slot[o] in lists) {
+        if s.kinds[o] == ESC_TEXT and not s.pieces[o] and s.place[o] == 1 and not (s.ins[s.at[o]].sym in ["showInt", "fmtInt"]) and not (s.slot[o] in lists) {
             lists.append(s.slot[o])
             drops.append("")
         }
     }
-    let ends = if len(lists) > 0 { esc_ends(s, lists) } else { EscEnds() }
+    # The place of a split holds addresses of a text, too. In a loop without another one in it, it is filled again soon: it is emptied where the
+    # loop is left. Eight stores for every line would cost a good part of what the place gains.
+    let rounds: {int: [[int]]} = {}
+    for o in sites {
+        if s.kinds[o] != ESC_SPLIT { continue }
+        let b = s.blk[s.at[o]]
+        let around = [l for l in s.loops if b in l]
+        if len(around) == 0 { continue }
+        let body = min(around, key=l => len(l))
+        if sum([1 for x in body if s.heads[x]]) != 1 { continue }
+        let p = lists.index(s.slot[o])
+        rounds[p] = rounds.get(p, []) + [body]
+    }
+    let ends = if len(lists) > 0 { esc_ends(s, lists, rounds) } else { EscEnds() }
     let give_back = (like: Ins, places: [int]) => {
         for p in places {
             if drops[p] == "" {
@@ -1405,10 +1610,12 @@ fn esc_rewrite(s: EscFn, fns: [EscFn], check: bool) {
                 empty(like, lists[p], true)
                 continue
             }
-            put(like, "call", false, 0, drops[p], [put(like, "frame", true, lists[p], "", [])])
+            if drops[p] != "split_drop" or not any([s.blk[k] in l for l in rounds.get(p, [])]) {
+                put(like, "call", false, 0, drops[p], [put(like, "frame", true, lists[p], "", [])])
+            }
             if check {
                 spoil(like, lists[p], wide[p])
-                empty(like, lists[p], drops[p] == "list_drop")
+                empty(like, lists[p], drops[p] != "map_drop")
             }
         }
     }
@@ -1417,7 +1624,7 @@ fn esc_rewrite(s: EscFn, fns: [EscFn], check: bool) {
         if at == 0 {
             for p, w in enumerate(lists) {
                 if drops[p] == "" { continue }
-                if ends.blank[p] { empty(b.ins[0], w, drops[p] == "list_drop") } elif check { spoil(b.ins[0], w, wide[p]) }
+                if ends.blank[p] { empty(b.ins[0], w, drops[p] != "map_drop") } elif check { spoil(b.ins[0], w, wide[p]) }
             }
         }
         # Given back before the next call, not at once: the instructions between a call and the use of what it gave, or between a check
@@ -1459,7 +1666,7 @@ fn esc_rewrite(s: EscFn, fns: [EscFn], check: bool) {
                 if g >= 0 or where != 0 or any([esc_framed(s, r) != 0 for r in i.args]) {
                     let at = to
                     if where == 1 {
-                        if check and s.kinds[o] < ESC_LIST and not any([esc_framed(s, r) != 0 for r in i.args]) {
+                        if check and (s.kinds[o] < ESC_LIST or s.kinds[o] == ESC_SPLIT) and not any([esc_framed(s, r) != 0 for r in i.args]) {
                             spoil(i, s.slot[o], ESC_WORDS[s.kinds[o]])
                         }
                         at = put(i, "frame", true, s.slot[o], "", [])

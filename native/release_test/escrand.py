@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Random programs for compiler/ir/escape.zepto: texts, big integers, lists and maps that are carried around loops, swapped, kept now and
+"""Random programs for compiler/ir/escape.zepto: texts, pieces of texts, big integers, lists and maps that are carried around loops, swapped, kept now and
 then, given to functions that keep, return or drop them, returned through several functions, caught after errors.
 usage: escrand.py ZC [N] [SEED]      builds N programs (default 60) with the compiler ZC (its runtime: ZEPTO_RT) three times:
 without the step (ZEPTO_ESCAPE=0), with it, and checked (ZEPTO_ESCAPE=check); output and exit status must be the same.
@@ -126,6 +126,7 @@ class Gen:
     def stmt(g, depth, loop):
         r = g.r; k = r.randrange(27); t = r.choice('ssb')
         if r.random() < g.holds: return g.held(depth)
+        if r.random() < g.splits: return g.parts(depth, loop)
         if k < 4 or not g.v[t]:
             e = g.of(t); x = g.new(t); g.v[t].append(x); return [f'let {x} = {e}']
         x = r.choice(g.v[t])
@@ -174,6 +175,28 @@ class Gen:
             i = g.new('i'); return [f'for {i} in range({r.randrange(2, 5)}) {{', f'    {x} = {call}'] + ['    ' + y for y in short] + ['}', f'show({x if t == "s" else f"str({x})"})']
         return [f'show({g.text()})']
 
+    def parts(g, depth, loop):
+        """The pieces of a split: read, kept, given back, written over, carried around loops. The list has one piece at least."""
+        r = g.r; ps = g.v.setdefault('p', []); cut = lambda: f'({g.text(1)}).split({r.choice([chr(34) + s + chr(34) for s in (",", ",", "a", "wo", "k")])}{r.choice(["", "", "", ", 1", ", 9"])})'
+        if not ps or r.random() < .35:
+            x = g.new('p'); out = [f'let {x} = {cut()}']; ps.append(x); at = [f'{x}[0]', f'{x}[-1]', f'{x}[len({x}) // 2]']; g.v['s'] += at; g.fixed.update(at); return out
+        x = r.choice(ps); k = r.randrange(17); y = r.choice(ps); one = f'{x}[{r.choice(["0", "-1", f"len({x}) // 2"])}]'
+        if k < 3: return [f'{x} = {cut()}']
+        if k == 3: return [f'kept.append({one})']
+        if k == 4: return [f'mapped[{one}] = {g.text()}']
+        if k == 5: return [f'{one} = {g.text()}']
+        if k == 6: return [f'show("/".join({x}))'] if r.random() < .5 else [f'kept.append("+".join({x}))']
+        if k == 7: return [f'{x}[0], {x}[-1] = {x}[-1], {x}[0]']
+        if k == 8: return [f'show(f"{{len({x})}} {{{g.text(1)} in {x}}} {{{x}.count({one})}} {{{x}}}")']
+        if k == 9: return [f'lists.append({r.choice([x, x + "[1:]", f"sorted({x})", x + ".copy()"])})']
+        if k == 10: return [f'last = {r.choice(["min", "max"])}({x})']
+        if k == 11: return [f'if len({x}) < 60 {{ {x}.append({g.text()}) }}'] if r.random() < .5 else [f'if len({x}) > 1 {{ show({x}.pop()) }}']
+        if k == 12 and x != y: return [f'{x} = {y}'] if r.random() < .5 else [f'{x}, {y} = {y}, {cut()}']
+        if k == 13 and depth < 3: i = g.new('i'); return [f'for {i} in {x} {{', f'    show({i} + {g.text()})'] + ([f'    kept.append({i})'] if r.random() < .3 else []) + ['}']
+        if k > 13 and depth < 3:  # once more in every round, with something of the round before
+            i = g.new('i'); return [f'for {i} in range({r.randrange(2, 9)}) {{', f'    let old{i} = {one}', f'    {x} = {cut()}'] + g.block(depth + 1, True) + [f'    show(old{i} + {x}[0])', '}']
+        return [f'show({one})']
+
     def carried(g, t, x):
         r = g.r; g.v[t].append(x); i = g.new('i'); g.v['i'].append(i); one = f'{x} = {x} + {g.of(t, 1)}' if t == 's' else f'{x} = cut({x} * big(10) + {g.big(1)})'
         out = [f'    for {i} in range({r.randrange(1, 12)}) {{'] + ['    ' + y for y in ['    ' + one] + (g.block(1, True) if r.random() < .5 else [])]
@@ -184,7 +207,7 @@ class Gen:
         return out + ['    }']
 
     def program(g):
-        r = g.r; g.holds = r.choice([0, .3, .6]); out = ['struct Shelf { items: [str], table: {str: str} }', 'let shelf = Shelf([], {})', 'let lists: [[str]] = []', 'let maps: [{str: str}] = []', 'struct Box { name: str, sum: big }', 'let box = Box("", big(0))', 'let kept: [str] = []', 'let nums: [big] = []', 'let mapped: {str: str} = {}', 'let seen: {str} = set()',
+        r = g.r; g.holds = r.choice([0, .3, .6]); g.splits = r.choice([0, .25, .5]); out = ['struct Shelf { items: [str], table: {str: str} }', 'let shelf = Shelf([], {})', 'let lists: [[str]] = []', 'let maps: [{str: str}] = []', 'struct Box { name: str, sum: big }', 'let box = Box("", big(0))', 'let kept: [str] = []', 'let nums: [big] = []', 'let mapped: {str: str} = {}', 'let seen: {str} = set()',
                         'let pairs: [(str, big)] = []', 'let last = ""', 'let total = big(0)', 'let shown = 0', 'let steps = 0', '',
                         'fn cut(b: big) -> big {', '    if b > (big(1) << 300) or b < (big(-1) << 300) { return b % (big(1) << 130) }', '    return b', '}', '',
                         'fn show(s: str) {', '    shown += 1', '    if shown < 200 { print(s[:200]) }', '}', '']

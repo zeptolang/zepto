@@ -1,0 +1,369 @@
+# The pieces of a split that stay in their function lie in its frame (compiler/ir/escape.zepto), and all the ways in which the list or a piece can
+# leave it, or be known by two names. With ZEPTO_ESCAPE=0, 1 and check this must print the same; escplant.py plants mistakes that it must notice.
+struct Row { name: str, n: int }
+
+struct Shelf { items: [str], rows: [Row], names: {str: int}, all: [[str]] }
+
+let shelf = Shelf([], [], {}, [])
+let last = ""
+let last_list: [str] = []
+
+# Overwrites what lies above in the stack, and makes garbage in the heap.
+fn noise(n: int) -> int {
+    let p = f"noise {n} of,the,frame,and,more,of,it".split(",")
+    let q = f"{n}-{n + 1}-{n + 2}-{n + 3}-{n + 4}-{n + 5}-{n + 6}-{n + 7}".split("-")
+    let t = len(p) + int(q[n % 8]) + len(p[1]) + len(q[7])
+    return if n > 0 { noise(n - 1) + t % 3 } else { t }
+}
+
+fn line(k: int, n: int) -> str {  # n fields, in the heap
+    return ",".join([f"field{k}x{j}" for j in range(n)])
+}
+
+# --- only read ---
+fn read(s: str) -> int {
+    let f = s.split(",")
+    if len(f) < 3 { return -len(f) }
+    let t = noise(2) * 0
+    for x in f { t += len(x) }
+    if f[1] == "b" { t += 1000 }
+    if "c" in f { t += 5000 * (f.index("c") + f.count("c")) }
+    return t + len(f[-1])
+}
+
+fn numbers(s: str) -> int {
+    let a, b, c = s.split(" ")
+    return int(a) * int(b) + int(c)
+}
+
+fn words(s: str) -> int {
+    let w = s.split()
+    return if len(w) > 1 and w[0] == "set" { len(w[1]) } else { len(w) }
+}
+
+fn limited(s: str) -> str {
+    let kv = s.split("=", 1)
+    return if len(kv) == 2 { kv[0] + ":" + kv[1] } else { "?" }
+}
+
+# --- one piece is kept ---
+fn keep_push(s: str) {
+    let f = s.split(",")
+    shelf.items.append(f[1])
+    if f[0] == "" { print("empty") }
+}
+
+fn keep_field(s: str) {
+    let f = s.split(",")
+    shelf.rows.append(Row(f[0], int(f[1])))
+}
+
+fn keep_key(s: str) {
+    let f = s.split(",")
+    shelf.names[f[0]] = shelf.names.get(f[0], 0) + int(f[1])
+}
+
+fn keep_global(s: str) {
+    let f = s.split(",")
+    if len(f) > 1 { last = f[1] }
+}
+
+fn give_back(s: str) -> str {
+    let f = s.split(",")
+    return if len(f) > 2 { f[2] } else { "none" }
+}
+
+fn give_deep(s: str, n: int) -> str {  # through the frames of several calls
+    return if n == 0 { give_back(s) } else { give_deep(s, n - 1) }
+}
+
+fn keep_two(s: str) {  # no place
+    let f = s.split(",")
+    shelf.items.append(f[0])
+    shelf.items.append(f[1])
+}
+
+fn keep_loop(s: str) {  # nor here
+    let f = s.split(",")
+    for x in f { shelf.items.append(x) }
+}
+
+# --- the list itself leaves ---
+fn list_back(s: str) -> [str] {
+    let f = s.split(",")
+    if len(f) == 0 { print("never") }
+    return f
+}
+
+fn list_field(s: str) {
+    let f = s.split(",")
+    shelf.all.append(f)
+}
+
+fn list_global(s: str) {
+    let f = s.split(",")
+    last_list = f
+}
+
+fn put_away(xs: [str]) { shelf.items.append(xs[0]) }
+
+fn list_given(s: str) {  # who gets it keeps a piece
+    let f = s.split(",")
+    put_away(f)
+}
+
+fn list_closure(s: str) -> fn(int) -> str {
+    let f = s.split(",")
+    return i => f[i]
+}
+
+# --- results that are an element under another name ---
+fn least(s: str) -> str {
+    let f = s.split(",")
+    return min(f)
+}
+
+fn most(s: str) {
+    let f = s.split(",")
+    shelf.items.append(max(f))
+}
+
+fn joined(s: str) -> str {  # a join of one element is that element
+    let f = s.split(",")
+    for i, x in enumerate(f) {
+        if x == "0" { f[i] = "zero" }
+    }
+    return "/".join(f)
+}
+
+fn joined_kept(s: str) {
+    let f = s.split(",")
+    shelf.items.append("/".join(f))
+}
+
+fn popped(s: str) -> str {
+    let f = s.split(",")
+    let x = f.pop()
+    return x + str(len(f))
+}
+
+fn sorted_kept(s: str) {
+    let f = s.split(",")
+    let g = sorted(f)
+    shelf.items.append(g[0])
+}
+
+fn sliced(s: str) {
+    let f = s.split(",")
+    shelf.all.append(f[1:])
+}
+
+fn choose(s: str) -> str {
+    let f = s.split(",")
+    let x = if len(f) > 1 { f[1] } else { s }
+    noise(1)
+    return x
+}
+
+# --- the list changes ---
+fn longer(s: str) -> int {
+    let f = s.split(",")
+    for k in range(20) { f.append(f"more{k}") }
+    noise(1)
+    return sum([len(x) for x in f])
+}
+
+fn written(s: str, n: int) -> int {  # a text made here goes into the list and outlives its round
+    let f = s.split(",")
+    for k in range(n) { f[k % len(f)] = f"w{k}" + s[:3] }
+    noise(1)
+    let t = 0
+    for x in f { t = t * 31 % 1000003 + len(x) + ord(x[0]) + ord(x[1]) }
+    return t
+}
+
+fn swapped(s: str) -> str {
+    let f = s.split(",")
+    f[0], f[1] = f[1], f[0]
+    noise(1)
+    return f"{f[0]}|{f[1]}"
+}
+
+# --- loops: the place is used again while something of the round before is read ---
+fn before(n: int) -> int {
+    let old = "none".split(",")
+    let same = 0
+    for k in range(n) {
+        let f = line(k // 2, 3).split(",")
+        if f[0] == old[0] { same += 1 }
+        old = f
+    }
+    return same * 100 + len(old[0])
+}
+
+fn piece_before(n: int) -> int {
+    let old = ""
+    let same = 0
+    for k in range(n) {
+        let f = line(k // 2, 3).split(",")
+        if f[1] == old { same += 1 }
+        old = f[1]
+    }
+    return same * 100 + len(old)
+}
+
+fn best_piece(n: int) -> str {  # one of all rounds
+    let best = ""
+    for k in range(n) {
+        let f = f"{(k * 7919) % 1009:>5},{k},x".split(",")
+        if f[0] > best { best = f[0] }
+    }
+    return best
+}
+
+fn own_piece(s: str) -> str {  # a split of a piece of the same split
+    let t = s
+    let f = t.split(",")
+    for sep in [";", ":", "."] {
+        f = f[len(f) - 1].split(sep)
+    }
+    noise(1)
+    return f[0] + f[-1]
+}
+
+fn two_at_once(n: int) -> int {
+    let t = 0
+    for k in range(n) {
+        let f = line(k, 4).split(",")
+        let g = f[1].split("x")
+        let h = line(k + 1, 4).split(",")
+        noise(0)
+        t += len(f[3]) + int(g[1]) + (if f[0] == h[0] { 1000 } else { 0 }) + len(h)
+    }
+    return t
+}
+
+fn piece_stays(s: str, n: int) -> int {  # its list does not
+    let t = 0
+    for k in range(n) {
+        let a = line(k, 3).split(",")[1]
+        let b = s.split(";")[0]
+        let c = line(k, 2).split("d")[1]
+        if a == f"field{k}x1" and b == "first" and c == f"{k}x0,fiel" { t += 1 }
+    }
+    return t
+}
+
+fn line_changes(n: int) -> str {  # the text that was split is overwritten while its pieces are read
+    let s = "a,b,c"
+    let out = ""
+    for k in range(n) {
+        let f = s.split(",")
+        s = f"{k}{f[0]},{f[2]}{k},{f[1]}"
+        noise(0)
+        out = f[0] + "-" + f[1] + "-" + f[2]
+    }
+    return out + "|" + s
+}
+
+fn grown(n: int) -> int {  # and here it grows
+    let s = "a,b,c"
+    let t = 0
+    for k in range(n) {
+        let f = s[:20].split(",")
+        s += f",{k}"
+        noise(0)
+        t += len(f[0]) + len(f[-1]) + (if f[1] == "b" { 1 } else { 1000 })
+    }
+    return t
+}
+
+fn on_some_ways(n: int) -> int {  # the place holds nothing at first, and is left in more than one way
+    let t = 0
+    for k in range(n) {
+        if k % 3 == 1 { continue }
+        let s = line(k, 5)
+        if k % 5 == 4 {
+            let f = s.split(",")
+            if len(f[4]) > 9 { break }
+            t += len(f[4])
+        }
+    }
+    noise(2)
+    return t
+}
+
+fn deep(s: str, n: int) -> int {
+    let f = s.split(",")
+    if n == 0 or len(f) < 2 { return len(f[0]) }
+    let got = deep(f"{n}{f[1]},{f[0]}", n - 1)
+    return got * 3 % 1000003 + len(f[0]) + ord(f[0][0]) + len(f[1])
+}
+
+# --- errors ---
+fn fails(s: str) -> int {
+    let f = s.split(",")
+    if f[0] == "bad" { fail(f[1]) }
+    return int(f[1])
+}
+
+fn caught(s: str) -> str {
+    let f = s.split(",")
+    try {
+        return str(fails(s)) + f[0]
+    } catch e {
+        noise(1)
+        return e + "/" + f[1]
+    }
+}
+
+# --- what lies in a frame itself: short texts and separators ---
+fn short(k: int) -> str {
+    let f = f"{k},{k + 1},{k * 2}".split(",")
+    noise(1)
+    shelf.items.append(f[1])
+    return f[0] + f[2]
+}
+
+fn separator(k: int) -> int {
+    let f = "1-22--333-4444".split("-" + (if k % 2 == 0 { "" } else { "-" }))
+    noise(1)
+    return len(f) * 100 + len(f[-1])
+}
+
+# --- the memory of the text that was split goes back ---
+fn long_text(n: int) -> int {
+    let s = ",".join([f"piece{k}" for k in range(n)])
+    let f = s.split(",")
+    let few = s[:60].split(",")
+    let t = 0
+    for k in range(200) { t += len(line(k, 40)) }
+    return len(f) + len(few[0]) + len(f[n - 1]) + t % 10
+}
+
+fn main() {
+    for s in ["a,b,c", "a,b", "", "x,b,c,d,e,f,g,h", "x,b,c,d,e,f,g,h,i", "é,b,ü" * 20, ",,,", "k" * 60 + "," + "m" * 70 + ",z"] {
+        print(read(s), joined(s), choose(s), least(s), give_deep(s, 3), len(list_back(s)))
+    }
+    print(numbers("12 30 7"), words("set  name value"), words(""), words("  a b c d e f g h i j "), limited("a=b=c"), limited("a"), limited("=" + "v" * 50))
+    let wide = "w" * 50
+    for k in range(40) {
+        let s = f"name{k % 7},{k},{wide}{k}"
+        for f in [keep_push, keep_field, keep_key, keep_global, keep_two, keep_loop, list_field, list_global, list_given, most, joined_kept, sorted_kept, sliced] { f(s) }
+        keep_push(s)
+        keep_field(s)
+        keep_key(s)
+        joined_kept(f"one{k}")
+        most(f"m{k}")
+        noise(k % 3)
+    }
+    print(last, last_list, len(shelf.items), len(shelf.all))
+    print(shelf.items[:20], shelf.items[-9:])
+    print([f"{r.name}{r.n}" for r in shelf.rows[-5:]], shelf.names, shelf.all[3], shelf.all[-1])
+    let get = list_closure("p,q,r")
+    noise(3)
+    print(get(0), get(2), popped("a,b,c"), popped("one"), longer("a,b"), written("aa,bb,cc", 7), written("aa", 2), swapped("left,right"), joined("0"), joined("0,1,0"))
+    print(before(50), piece_before(50), best_piece(3000), own_piece("a,b;c:d.e"), own_piece("abc"), two_at_once(50), piece_stays("first;second", 30), line_changes(6), grown(40), on_some_ways(200))
+    print(deep("abc,de", 30), caught("bad,reason"), caught("x,12"), caught("x,y"), [short(k) for k in range(5)], separator(0), separator(1), long_text(3000))
+    print(shelf.items[-5:])
+}

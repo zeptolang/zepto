@@ -213,6 +213,8 @@ void store_release(void) { abort(); }
 u64 store_used(void) { return 0; }
 u64 store_took, store_shared, store_shared_free, st_most_held;
 void (*rt_shrink)(void), (*rt_not_here)(bool room);
+Str *(*rt_full_because)(void);
+i64 worker_me;
 i64 (*rt_data_fd)(void);
 bool (*rt_data_rest)(void);
 void (*rt_data_news)(void), (*rt_data_settle)(void), (*rt_data_not_mine)(void);

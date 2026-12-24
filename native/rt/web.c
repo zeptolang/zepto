@@ -1212,7 +1212,7 @@ static __attribute__((noinline)) void stack_clear(void) {
 static i64 pos_from;    // the clock of the start, the same in all processes; -1: nobody asks
 static u64 pos_version; // before the run went on for the last time
 static void pos_look(void) {
-    if (!pos_from) pos_from = env_(S("ZEPTO_TEST_POS")) ? rt_now() / 1000 : -1;
+    if (!pos_from) pos_from = test_switch(S("ZEPTO_TEST_POS")) ? rt_now() / 1000 : -1;
     if (pos_from > 0 && view_on) pos_version = view_version();
 }
 static i64 pos_now(void) {

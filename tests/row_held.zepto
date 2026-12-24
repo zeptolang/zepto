@@ -1,0 +1,284 @@
+# A part of a row that is read while other code changes the row. It is a copy, as it was when it was read; the `self` of a
+# method is the part itself. Every line has the same twice: read in place, and as SPEC.md says it (first the copy, or a struct
+# that is in no table).
+struct Part {
+    qty: int
+    tags: [str] = []
+
+    fn total(self, b: Box) -> int {  # only looks at self, and changes the row by another way
+        b.parts[0].qty += 1
+        b.parts[0].qty += 1
+        return self.qty
+    }
+
+    fn deep(self) -> int {
+        bump_first()
+        bump_first()
+        return self.qty * 100 + len(self.tags)
+    }
+
+    fn plus(self, n: int) -> int {
+        return self.qty + n
+    }
+
+    fn all_tags(self, b: Box) -> [str] {
+        b.parts[0].tags.append("late")
+        b.parts[0].tags.append("later")
+        return self.tags
+    }
+
+    fn sum_up(self, b: Box) {  # changes another column twice, which needs nothing
+        b.n += self.qty
+        b.n += self.qty
+    }
+}
+
+table Box {
+    parts: [Part] = []
+    xs: [int] = []
+    m: {str: int} = {}
+    by: {str: [int]} = {}
+    grid: [[int]] = []
+    seen: {int} = set()
+    last: Part? = none
+    n: int = 0
+}
+
+struct Plain { parts: [Part] = [], n: int = 0 }
+
+fn fresh() -> Box {
+    for b in Box {
+        b.delete()
+    }
+    return Box.add(parts=[Part(1, ["a"]), Part(2, ["b"])], xs=[1, 2, 3], m={"a": 1, "b": 2}, by={"k": [1, 2]}, grid=[[1, 2], [3, 4]], seen={1, 2}, last=Part(7))
+}
+
+fn bump_first() {
+    let b = Box.all()[0]
+    b.parts[0].qty += 1
+    b.parts[0].tags.append("x")
+}
+
+# Changes the column twice, the first time all that is in it, and gives 0.
+fn poke(b: Box, col: str = "xs") -> int {
+    for _ in range(2) {
+        match col {
+            "xs" => b.xs.insert(0, 50)
+            "grid" => b.grid[0].insert(0, 50)
+            "by" => b.by["k"].insert(0, 50)
+            "parts" => {
+                for i in [1, 0] {
+                    b.parts[i].qty += 10
+                }
+            }
+            "m" => {
+                for k in ["b", "a"] {
+                    b.m[k] += 10
+                }
+            }
+            _ => b.seen.add(len(b.seen) + 1)
+        }
+    }
+    return 0
+}
+
+fn same(what: str, a: str, b: str) {
+    print(if a == b { "same" } else { "DIFFERENT" }, what, a, if a == b { "" } else { b })
+}
+
+fn loops() {
+    let b = fresh()
+    let got: [int] = []
+    for x in b.xs {
+        got.append(x)
+        poke(b)
+    }
+    same("for", str(got), "[1, 2, 3]")
+    b = fresh()
+    got = []
+    for p in b.parts {
+        poke(b, "parts")
+        got.append(p.qty)
+    }
+    same("for, struct", str(got), "[1, 2]")
+    b = fresh()
+    for x in b.xs {
+        b.xs.append(x * 10)
+    }
+    same("append in the loop", str(b.xs), "[1, 2, 3, 10, 20, 30]")
+    b = fresh()
+    got = []
+    for x in b.xs {
+        b.xs.clear()
+        got.append(x)
+    }
+    same("clear in the loop", str(got), "[1, 2, 3]")
+    b = fresh()
+    got = []
+    for i, x in enumerate(b.xs) {
+        poke(b)
+        got.append(i * 1000 + x)
+    }
+    same("enumerate", str(got), "[1, 1002, 2003]")
+    b = fresh()
+    got = []
+    for x, y in zip(b.xs, b.grid[0]) {
+        poke(b)
+        poke(b, "grid")
+        got.append(x * 1000 + y)
+    }
+    same("zip", str(got), "[1001, 2002]")
+    b = fresh()
+    let seen = ""
+    for k, v in b.m.items() {
+        b.m["b"] = 50
+        b.m["c"] = 60
+        seen += f"{k}{v} "
+    }
+    same("items", seen, "a1 b2 ")
+    b = fresh()
+    seen = ""
+    for k in b.m {
+        b.m[k + "!"] = 5
+        seen += k
+    }
+    same("keys", seen, "ab")
+    b = fresh()
+    seen = ""
+    for k, v in b.by.items() {
+        poke(b, "by")
+        seen += f"{k}{v} "
+    }
+    same("items, lists", seen, "k[1, 2] ")
+    b = fresh()
+    got = []
+    for x in b.seen {
+        poke(b, "seen")
+        got.append(x)
+    }
+    same("set", str(got), "[1, 2]")
+    b = fresh()
+    got = []
+    for x in b.grid[0] {
+        poke(b, "grid")
+        got.append(x)
+    }
+    same("list in a list", str(got), "[1, 2]")
+    b = fresh()
+    got = []
+    for x in reversed(b.xs) {
+        poke(b)
+        got.append(x)
+    }
+    same("reversed", str(got), "[3, 2, 1]")
+    b = fresh()
+    same("comprehension", str([x + poke(b) for x in b.xs]), "[1, 2, 3]")
+    b = fresh()
+    same("comprehension, if", str([x for x in b.xs if poke(b) == 0]), "[1, 2, 3]")
+    b = fresh()
+    same("two in one", str([x * y + poke(b, "grid") for x in b.xs for y in b.grid[0]])[:9], "[1, 2, 10")
+    b = fresh()
+    same("comprehension, struct", str([p.plus(poke(b, "parts")) for p in b.parts]), "[1, 2]")
+    b = fresh()
+    let kept = [p for p in b.parts if poke(b, "parts") == 0]
+    kept[0].qty = 500
+    same("kept", f"{kept[0].qty} {kept[1].qty} {b.parts[0].qty}", "500 2 41")
+}
+
+fn values() {
+    let b = fresh()
+    same("index", str(b.xs[poke(b)]), "50")
+    b = fresh()
+    same("index of a list in a list", str(b.grid[0][poke(b, "grid")]), "50")
+    b = fresh()
+    same("field of an element", str(b.parts[poke(b, "parts") + 1].qty), "22")
+    b = fresh()
+    same("slice", str(b.xs[poke(b):]), "[50, 50, 1, 2, 3]")
+    b = fresh()
+    same("get", str(b.m.get("b", poke(b, "m"))), "22")
+    b = fresh()
+    same("index of", str(b.xs.index(2 + poke(b))), "3")
+    b = fresh()
+    same("count", str(b.xs.count(50 + poke(b))), "2")
+    b = fresh()
+    same("zip", str(list(zip(b.xs, [poke(b), 1, 2]))), "[(1, 0), (2, 1), (3, 2)]")
+    b = fresh()
+    same("enumerate", str(list(enumerate(b.xs, poke(b)))), "[(0, 1), (1, 2), (2, 3)]")
+    b = fresh()
+    same("sum", str(sum(b.xs, poke(b))), "6")
+    b = fresh()
+    same("map", str(map((x: int) => x + poke(b), b.xs)), "[1, 2, 3]")
+    b = fresh()
+    same("filter", str(filter((x: int) => poke(b) == 0, b.xs)), "[1, 2, 3]")
+    b = fresh()
+    same("sorted", str(sorted(b.xs, key=(x: int) => poke(b) - x)), "[3, 2, 1]")
+    b = fresh()
+    let f = (x: int) => x + poke(b)
+    same("function value", str(map(f, b.xs)), "[1, 2, 3]")
+    b = fresh()
+    same("index after a method", str(b.xs[b.parts[0].deep() + poke(b) - 303]), "50")
+}
+
+fn methods() {
+    let b = fresh()
+    let s = b.parts[0]
+    let p = Plain(b.parts)
+    same("method", str(b.parts[0].total(b)), "3")
+    b = fresh()
+    same("method, far away", str(b.parts[0].deep()), "303")
+    b = fresh()
+    same("method, the value changes the row", str(b.parts[0].plus(poke(b, "parts"))), "21")
+    b = fresh()
+    let tags = b.parts[0].all_tags(b)
+    b.parts[0].tags.append("last")
+    same("what a method gives back", str(tags), "['a', 'late', 'later']")
+    b = fresh()
+    b.parts[0].sum_up(b)
+    same("another column", str(b.n), "2")
+    b = fresh()
+    for p in b.parts {
+        b.n += p.qty
+    }
+    same("another column in a loop", str(b.n), "3")
+    for q in b.parts {
+        for r in Box {
+            r.n += q.qty
+        }
+    }
+    same("another column by another name", str(b.n), "6")
+    print(s.qty, p.parts[0].qty)
+}
+
+# What changes the row stands beside what reads it.
+fn beside() {
+    let b = fresh()
+    same("pop in print", f"{(b.xs, b.xs.pop(), b.xs)}", "([1, 2, 3], 3, [1, 2])")
+    b = fresh()
+    same("pop in a list", str([b.xs, [b.xs.pop()], b.xs]), "[[1, 2, 3], [3], [1, 2]]")
+    b = fresh()
+    same("max of pops", f"{max(b.xs.pop(), b.xs.pop())} {b.xs}", "3 [1]")
+    b = fresh()
+    same("sum and pop", f"{sum(b.xs, b.xs.pop())} {b.xs}", "9 [1, 2]")
+    b = fresh()
+    b.xs[b.xs.pop() - 2] = 9
+    b.xs[poke(b)] += 1
+    same("index of a change", str(b.xs), "[51, 50, 1, 9]")
+    b = fresh()
+    b.grid[poke(b, "grid")].append(b.grid[0].pop())
+    same("append of a pop", str(b.grid), "[[50, 50, 1, 2], [3, 4]]")
+    b = fresh()
+    b.parts[poke(b, "parts")].tags.append("t")
+    same("part of an element", str(b.parts[0]), "Part(qty=21, tags=['a', 't'])")
+    b = fresh()
+    for p in b.parts {
+        b.parts.append(Part(p.qty * 10))
+    }
+    same("append structs", str([p.qty for p in b.parts]), "[1, 2, 10, 20]")
+}
+
+fn main() {
+    beside()
+    loops()
+    values()
+    methods()
+}

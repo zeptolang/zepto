@@ -16,7 +16,7 @@ fn refuse(what: str) -> str {
 
 struct NVal { r: int, t: Type }
 
-struct NLoop { brk: int, cont: int, tries: int }
+struct NLoop { brk: int, cont: int, tries: int, holds: int }
 
 let no_reg = -1
 
@@ -41,6 +41,7 @@ struct NG {
     once: {str: NVal} = {}  # the row that is being changed and indexes in it, by the expr_key of what gives them (row_of)
     loops: [NLoop] = []
     tries: [int] = []
+    holds: [NHold] = []  # the rows that are held here (hold_row)
     ret: Type = ty_void
     variants: {str: Variant} = {}  # variants without values, by their Go name
     captured: {str} = set()  # variables that a function value uses: they live in cells
@@ -286,6 +287,7 @@ struct NG {
         self.cell = set()
         self.loops = []
         self.tries = []
+        self.holds = []
         self.ret = prune(ret)
         for id, t in params {
             let r = self.reg(t)
@@ -418,7 +420,7 @@ struct NG {
                 self.enter(head)
                 self.branch_cond(cond, bd, after)
                 self.enter(bd)
-                self.loops.append(NLoop(after, head, len(self.tries)))
+                self.loops.append(NLoop(after, head, len(self.tries), len(self.holds)))
                 self.block(body, no_reg)
                 self.loops.pop()
                 self.jmp(head)
@@ -433,7 +435,7 @@ struct NG {
             ReturnS(_, x) => {
                 let v = NVal(no_reg, ty_void)
                 if x != none { v = self.expr(x) }
-                if len(self.tries) > 0 { self.leave_tries(0) }
+                self.leave(0, 0)
                 let i = Ins("ret")
                 if self.ret.k != KVoid and v.r != no_reg {
                     i.a = v.r
@@ -460,9 +462,23 @@ struct NG {
 
     fn break_continue(self, brk: bool) {
         let l = self.loops[-1]
-        if len(self.tries) > l.tries { self.leave_tries(l.tries) }
+        self.leave(l.tries, l.holds)
         self.jmp(if brk { l.brk } else { l.cont })
         self.enter(self.new_block())
+    }
+
+    # leave ends the tries and lets go of the rows that began behind the first ones, the last one first: the program goes on
+    # outside of them.
+    fn leave(self, tries: int, holds: int) {
+        let depth = len(self.tries)
+        for h in reversed(self.holds[holds:]) {
+            if depth > h.tries {
+                self.leave_tries(h.tries)
+                depth = h.tries
+            }
+            self.rt("table_let_go", none, [table_addr(self, h.table), h.row])
+        }
+        if depth > tries { self.leave_tries(tries) }
     }
 
     fn leave_tries(self, depth: int) {
@@ -556,7 +572,7 @@ struct NG {
         }
         self.enter(bd)
         self.assign_pat(pat, NVal(i, ty_int), true)
-        self.loops.append(NLoop(after, next, len(self.tries)))
+        self.loops.append(NLoop(after, next, len(self.tries), len(self.holds)))
         body()
         self.loops.pop()
         self.jmp(next)
@@ -654,12 +670,16 @@ struct NG {
             let rn = self.raw_node(lt)
             value = self.mk(Binary(self.syn_pos(), op, rn, x), self.c.assign_ts.get(pos_key(p)) ?? lt)
             let cur = self.expr(target)
-            let k = lt.k
-            if op == "+" and k == KList {
-                self.rt("list_extend", none, [cur.r, self.expr(x).r])
-                return
-            } elif op == "|" and k == KSet {
-                self.rt("map_update", none, [cur.r, self.expr(x).r])
+            if alters(lt, op) {  # the one that the variable has now, also if x gives it another one
+                let id = id_sym!.id
+                let again = if id in self.globals or id in self.cell { runs_code(self, [x]) } else { assigns([x]) }
+                if again {
+                    let t = self.reg(cur.t)
+                    self.mov(t, cur.r)
+                    cur = NVal(t, cur.t)
+                }
+                alter(self, lt, op, cur.r, self.expr(x).r)
+                if again { place_of(self, target).set(NVal(cur.r, self.vty(target))) }
                 return
             }
             if cur.r in self.is_var {

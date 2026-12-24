@@ -25,7 +25,8 @@ _Noreturn void sim_exit(i64 code);
 
 // --- what table.c sets for web.c, record.c and test_rt.c, which are not here ---
 void (*rt_data_open)(Str *dir), (*rt_data_close)(void), (*rt_tx_undo)(void), (*rt_tables_reset)(void), (*rt_journal_compact)(void);
-i64 (*rt_tx_commit)(void), (*rt_data_sync)(void), (*rt_data_losses)(void), (*rt_tables_changing)(void);
+i64 (*rt_tx_commit)(void), (*rt_data_sync)(void), (*rt_data_losses)(void), (*rt_tables_wait)(void);
+void (*rt_tables_go_on)(i64);
 bool (*rt_tx_changed)(void), (*rt_data_lost)(i64 no), (*rt_data_in_doubt)(void);
 
 // --- the parts of core.c and gc.c ---

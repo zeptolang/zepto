@@ -1,0 +1,305 @@
+# The part of a row that a method works on goes into a list, a struct or a function, and changes under a name that it has there: a
+# loop over the same part, read out of the row, goes over a copy.
+
+struct Holder {
+    box: Box? = none
+
+    fn take(self, b: Box) {
+        self.box = b
+    }
+}
+
+let g_l: [Box] = []
+
+struct Box {
+    xs: [int] = [1, 2, 3]
+
+    # l2 is another name of l; the part goes into l2
+    fn alias_list(self, r: Row) -> [int] {
+        let l: [Box] = []
+        let l2 = l
+        l2.append(self)
+        let out: [int] = []
+        for x in r.box.xs {
+            if len(l[0].xs) < 8 { l[0].xs.append(x) }
+            out.append(x)
+        }
+        self.xs.append(0)
+        return out
+    }
+
+    # the part goes into a struct through a function
+    fn through_param(self, r: Row) -> [int] {
+        let h = Holder()
+        stash(h, self)
+        let out: [int] = []
+        for x in r.box.xs {
+            if len(h.box!.xs) < 8 { h.box!.xs.append(x) }
+            out.append(x)
+        }
+        self.xs.append(0)
+        return out
+    }
+
+    # through a function that gives back a list
+    fn through_result(self, r: Row) -> [int] {
+        the_list().append(self)
+        let out: [int] = []
+        for x in r.box.xs {
+            if len(g_l[0].xs) < 8 { g_l[0].xs.append(x) }
+            out.append(x)
+        }
+        self.xs.append(0)
+        g_l.clear()
+        return out
+    }
+
+    fn through_two(self, r: Row) -> [int] {
+        let h = Holder()
+        let k = h
+        k.box = self
+        let out: [int] = []
+        for x in r.box.xs {
+            if len(h.box!.xs) < 8 { h.box!.xs.append(x) }
+            out.append(x)
+        }
+        self.xs.append(0)
+        return out
+    }
+
+    fn method_store(self, r: Row) -> [int] {
+        let h = Holder()
+        h.take(self)
+        let out: [int] = []
+        for x in r.box.xs {
+            if len(h.box!.xs) < 8 { h.box!.xs.append(x) }
+            out.append(x)
+        }
+        self.xs.append(0)
+        return out
+    }
+
+    fn list_param(self, r: Row) -> [int] {
+        let l: [[int]] = []
+        add_to(l, self.xs)
+        let out: [int] = []
+        for x in r.box.xs {
+            if len(l[0]) < 8 { l[0].append(x) }
+            out.append(x)
+        }
+        self.xs.append(0)
+        return out
+    }
+
+    fn direct(self, r: Row) -> [int] {
+        let l = self.xs
+        let out: [int] = []
+        for x in r.box.xs {
+            if len(l) < 8 { l.append(x) }
+            out.append(x)
+        }
+        self.xs.append(0)
+        return out
+    }
+}
+
+fn the_list() -> [Box] {
+    return g_l
+}
+
+fn stash(h: Holder, b: Box) {
+    h.box = b
+}
+
+fn add_to(l: [[int]], b: [int]) {
+    l.append(b)
+}
+
+table Row { box: Box }
+
+fn by_way() {
+    let r = Row.add(box=Box())
+    print("direct", r.box.direct(r), r.box.xs)
+    r = Row.add(box=Box())
+    print("alias_list", r.box.alias_list(r), r.box.xs)
+    r = Row.add(box=Box())
+    print("through_param", r.box.through_param(r), r.box.xs)
+    r = Row.add(box=Box())
+    print("through_result", r.box.through_result(r), r.box.xs)
+    r = Row.add(box=Box())
+    print("through_two", r.box.through_two(r), r.box.xs)
+    r = Row.add(box=Box())
+    print("method_store", r.box.method_store(r), r.box.xs)
+    r = Row.add(box=Box())
+    print("list_param", r.box.list_param(r), r.box.xs)
+}
+
+struct P {
+    n: int
+    xs: [int] = [1, 2, 3]
+
+    fn group(self, r: B) -> [int] {
+        let by: {int: [P]} = {}
+        by.setdefault(self.n, []).append(self)
+        let out: [int] = []
+        for x in r.p.xs {
+            if len(by[self.n][0].xs) < 8 { by[self.n][0].xs.append(x) }
+            out.append(x)
+        }
+        return out
+    }
+
+    fn own(self, r: B) -> [int] {
+        let q = Q(1)
+        self.qs.append(q)
+        let out: [int] = []
+        for x in r.p.qs[-1].t {
+            if len(q.t) < 8 { q.t.append(x) }
+            out.append(x)
+        }
+        return out
+    }
+
+    qs: [Q] = []
+
+    fn pair(self, r: B) -> [int] {
+        let ps = [(self, 1)]
+        let out: [int] = []
+        for x in r.p.xs {
+            for a, k in ps {
+                if len(a.xs) < 8 { a.xs.append(x) }
+            }
+            out.append(x)
+        }
+        return out
+    }
+
+    fn nested(self, r: B) -> [int] {
+        let m = {"a": {"b": [self]}}
+        let out: [int] = []
+        for x in r.p.xs {
+            let i = m["a"]
+            if len(i["b"][0].xs) < 8 { i["b"][0].xs.append(x) }
+            out.append(x)
+        }
+        return out
+    }
+
+    fn closure(self, r: B) -> [int] {
+        let add = adder(self)
+        let out: [int] = []
+        for x in r.p.xs {
+            add(x)
+            out.append(x)
+        }
+        return out
+    }
+
+    fn sorted_out(self, r: B) -> [int] {
+        let l = sorted([self], key=p => p.n)
+        let k = l[::-1] + []
+        let out: [int] = []
+        for x in r.p.xs {
+            if len(k[0].xs) < 8 { k[0].xs.append(x) }
+            out.append(x)
+        }
+        return out
+    }
+
+    fn global(self, r: B) -> [int] {
+        g_p = self
+        let out: [int] = []
+        for x in r.p.xs {
+            touch(x)
+            out.append(x)
+        }
+        g_p = none
+        return out
+    }
+
+    fn popped(self, r: B) -> [int] {
+        let l = [self]
+        let m: [P] = []
+        m.extend(l)
+        let out: [int] = []
+        let p = m.pop()
+        for x in r.p.xs {
+            if len(p.xs) < 8 { p.xs.append(x) }
+            out.append(x)
+        }
+        return out
+    }
+
+    fn swapped(self, r: B) -> [int] {
+        let a = P(0)
+        let b = self
+        a, b = b, a
+        let out: [int] = []
+        for x in r.p.xs {
+            if len(a.xs) < 8 { a.xs.append(x) }
+            out.append(x)
+        }
+        return out
+    }
+
+    fn cond(self, r: B) -> [int] {
+        let a = P(0)
+        if len(self.xs) > 1 { a = self }
+        let e: P? = none
+        e = a
+        let out: [int] = []
+        for x in r.p.xs {
+            if e != none {
+                if len(e.xs) < 8 { e.xs.append(x) }
+            }
+            out.append(x)
+        }
+        return out
+    }
+}
+
+let g_p: P? = none
+
+fn touch(x: int) {
+    if g_p != none {
+        if len(g_p!.xs) < 8 { g_p!.xs.append(x) }
+    }
+}
+
+fn adder(p: P) -> fn(int) -> int {
+    return (x: int) => {
+        if len(p.xs) < 8 { p.xs.append(x) }
+        return 0
+    }
+}
+
+struct Q { n: int, t: [int] = [1, 2, 3] }
+table B { p: P = P(1) }
+
+fn idioms() {
+    let r = B.add()
+    print("group", r.p.group(r))
+    r = B.add()
+    print("own", r.p.own(r))
+    r = B.add()
+    print("pair", r.p.pair(r))
+    r = B.add()
+    print("nested", r.p.nested(r))
+    r = B.add()
+    print("closure", r.p.closure(r))
+    r = B.add()
+    print("sorted_out", r.p.sorted_out(r))
+    r = B.add()
+    print("global", r.p.global(r))
+    r = B.add()
+    print("popped", r.p.popped(r))
+    r = B.add()
+    print("swapped", r.p.swapped(r))
+    r = B.add()
+    print("cond", r.p.cond(r))
+}
+
+fn main() {
+    by_way()
+    idioms()
+}

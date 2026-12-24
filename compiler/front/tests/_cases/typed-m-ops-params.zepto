@@ -751,34 +751,34 @@ fn run(i: int, f: float, g: big, b: bool, s: str, o: int?, fo: float?, so: str?,
     let s7916 = s
     s7916 *= 7
     print(s7916)
-    let xs8646 = xs
+    let xs8646 = xs.copy()
     xs8646 += xs
     print(xs8646)
-    let xs8670 = xs
+    let xs8670 = xs.copy()
     xs8670 *= i
     print(xs8670)
-    let xs8684 = xs
+    let xs8684 = xs.copy()
     xs8684 *= 7
     print(xs8684)
-    let fl8839 = fl
+    let fl8839 = fl.copy()
     fl8839 += fl
     print(fl8839)
-    let fl8862 = fl
+    let fl8862 = fl.copy()
     fl8862 *= i
     print(fl8862)
-    let fl8876 = fl
+    let fl8876 = fl.copy()
     fl8876 *= 7
     print(fl8876)
-    let st9048 = st
+    let st9048 = st.copy()
     st9048 -= st
     print(st9048)
-    let st9176 = st
+    let st9176 = st.copy()
     st9176 &= st
     print(st9176)
-    let st9192 = st
+    let st9192 = st.copy()
     st9192 |= st
     print(st9192)
-    let st9208 = st
+    let st9208 = st.copy()
     st9208 ^= st
     print(st9208)
     print(divmod(i, i), min(i, i), max(i, i), pow(i, i))

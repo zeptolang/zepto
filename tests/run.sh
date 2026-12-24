@@ -109,7 +109,7 @@ ZEPTO_CLANG=none "$zepto" build --release example.zepto -o "$tmp/none" > "$tmp/g
 tested testing/shop "every test"; same testing/shop.some.out
 tested testing/shop "no such test"; same testing/shop.none.out
 ZEPTO_RUNTIME_TESTS=1 ZEPTO_TEST_SECONDS=1 tested testing/slow; same testing/slow.out
-for t in alias text page same names own_request own_row fetch forms answers params rules inside refs unique events own moves lists numbers tries partial; do tested testing/$t; same testing/$t.out; done
+for t in alias text page same names own_request own_row fetch held forms answers params rules inside refs unique events own moves lists numbers tries partial; do tested testing/$t; same testing/$t.out; done
 "$zepto" test ../examples/polls > "$tmp/got" 2>&1 || { echo "FAIL the tests of examples/polls"; cat "$tmp/got"; bad=1; }
 # the same through LLVM: the module is written everywhere, and compiled where clang is
 lib=$(python3 -c 'import os, sys; print(os.path.dirname(os.path.dirname(os.path.realpath(sys.argv[1]))))' "$zepto")/lib/zepto # it may be a link
@@ -148,11 +148,15 @@ try 12 python3 test_base64.py "$zepto"
 try 20 python3 lost.py "$zepto"
 for seed in 1 2; do try 20 python3 top_sort.py "$zepto" $seed; done
 mark "comparison with Python, Base64, lost changes, sorting"
+try 20 python3 places.py "$zepto"
+mark "the same program in other places"
 
 fi
 if part fuzz; then
 
 python3 fuzz/zfuzz.py "$zepto" --quick --out "$tmp/fuzz" > "$tmp/fuzz.log" 2>&1 || { echo "FAIL fuzz: the programs are kept in tests/fuzz/last-failure (see tests/fuzz/README.md)"; rm -rf fuzz/last-failure; cp -r "$tmp/fuzz" fuzz/last-failure; cp "$tmp/fuzz.log" fuzz/last-failure/; tail -15 "$tmp/fuzz.log"; bad=1; }
+try 20 python3 fuzz/inplace.py "$zepto" --seed 1
+try 20 python3 fuzz/inplace.py "$zepto" --seed 2 --cases 20
 mark fuzzer
 
 # what a program calls its own things must not matter: names that mean something inside the compiler, and neutral ones

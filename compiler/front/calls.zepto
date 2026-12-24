@@ -354,6 +354,16 @@ fn methods_of(t: Type) -> [FnDecl] {
     return []
 }
 
+# shown_by gives the method `str` with which print(e), str(e) and f"{e}" show e, if its type has one. A list of such values is shown without it.
+fn shown_by(c: Checker, e: Expr) -> FnDecl? {
+    let t = c.types_at.get(expr_key(e))
+    if t == none { return none }
+    for m in methods_of(t) {
+        if m.name == "str" and m.has_self and len(m.params) == 0 { return m }
+    }
+    return none
+}
+
 fn user_method(c: Checker, e: CallX, m: FnDecl, recv: Expr?) -> Type {
     call_info(c, e).method = m
     bind_args(c, e, m.params, f"`{m.name}`")

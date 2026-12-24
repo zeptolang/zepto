@@ -768,34 +768,34 @@ fn run() {
     let Gs7916 = Gs
     Gs7916 *= 7
     print(Gs7916)
-    let Gxs8646 = Gxs
+    let Gxs8646 = Gxs.copy()
     Gxs8646 += Gxs
     print(Gxs8646)
-    let Gxs8670 = Gxs
+    let Gxs8670 = Gxs.copy()
     Gxs8670 *= Gi
     print(Gxs8670)
-    let Gxs8684 = Gxs
+    let Gxs8684 = Gxs.copy()
     Gxs8684 *= 7
     print(Gxs8684)
-    let Gfl8839 = Gfl
+    let Gfl8839 = Gfl.copy()
     Gfl8839 += Gfl
     print(Gfl8839)
-    let Gfl8862 = Gfl
+    let Gfl8862 = Gfl.copy()
     Gfl8862 *= Gi
     print(Gfl8862)
-    let Gfl8876 = Gfl
+    let Gfl8876 = Gfl.copy()
     Gfl8876 *= 7
     print(Gfl8876)
-    let Gst9048 = Gst
+    let Gst9048 = Gst.copy()
     Gst9048 -= Gst
     print(Gst9048)
-    let Gst9176 = Gst
+    let Gst9176 = Gst.copy()
     Gst9176 &= Gst
     print(Gst9176)
-    let Gst9192 = Gst
+    let Gst9192 = Gst.copy()
     Gst9192 |= Gst
     print(Gst9192)
-    let Gst9208 = Gst
+    let Gst9208 = Gst.copy()
     Gst9208 ^= Gst
     print(Gst9208)
     print(divmod(Gi, Gi), min(Gi, Gi), max(Gi, Gi), pow(Gi, Gi))

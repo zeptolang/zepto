@@ -42,6 +42,8 @@ extern bool rt_arena_on;
 
 i64 (*rt_fetch_changed)(void);
 bool (*rt_fetch_stored)(void);
+extern i64 (*rt_tables_wait)(void); // table.h: also in a test or a playback, where nothing waits, a method sees what it would see in a service
+extern void (*rt_tables_go_on)(i64 held);
 
 static const Desc str_desc = {K_STR, 0};
 static void *new_headers(void) { return map_new((Desc *)&str_desc, SCAN, SCAN); }
@@ -1711,7 +1713,9 @@ Response *fetch_(Str *url, Str *method, Str *body, void *headers, f64 timeout, i
     if (rt_fetch_changed && rt_fetch_changed()) failc("fetch must come before the first change to a table: call fetch first, then change rows");
     if (!(timeout > 0)) failc("fetch: the timeout must be more than 0 seconds");
     rt_seen = true; // the other side sees it, even if its answer comes before this route has to wait
+    i64 held = rt_tables_wait ? rt_tables_wait() : 0;
     Response *r = in_test ? 0 : rec_run ? rec_fetch(url, method, body, headers, timeout, public) : fetch_now(url, method, body, headers, timeout, public);
+    if (rt_tables_go_on) rt_tables_go_on(held);
     if (r && rec_on != REC_PLAY) return r;
     Address *a = address_parse(url); // a test needs no fake answer to see that an address is refused, and a playback does not ask for it
     NetAddr to;

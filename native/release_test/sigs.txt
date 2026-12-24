@@ -672,6 +672,7 @@ table_add	ptr	ptr,ptr	nounwind
 table_after	void	ptr,ptr	nounwind
 table_all	ptr	ptr,i64,ptr	nounwind
 table_before	void	ptr,ptr	nounwind
+table_before_held	i64	ptr,ptr	nounwind
 table_broken	i1	ptr,ptr,ptr,ptr	nounwind
 table_collisions	i64	ptr,ptr,i1	nounwind
 table_count	i64	ptr,i64,ptr	nounwind
@@ -682,7 +683,9 @@ table_drop	void	ptr,i64	nounwind
 table_find	ptr	ptr,i64,ptr	nounwind
 table_get	ptr	ptr,i64	nounwind
 table_give_up	void	i64	nounwind
+table_hold	void	ptr,ptr	nounwind
 table_last	i64	ptr	nofree norecurse nosync nounwind willreturn memory(read, inaccessiblemem: none)
+table_let_go	void	ptr,ptr	nounwind
 table_list	ptr	ptr	nounwind
 table_load	void	ptr,ptr	nounwind
 table_may_double	void	ptr,i64,i1	nofree nosync nounwind memory(readwrite, inaccessiblemem: none)
@@ -693,10 +696,12 @@ table_set_last	void	ptr,i64	nofree norecurse nosync nounwind willreturn memory(r
 table_size	i64	ptr	nofree norecurse nosync nounwind willreturn memory(read, inaccessiblemem: none)
 tables_changing	i64		nofree norecurse nosync nounwind willreturn memory(read, argmem: none, inaccessiblemem: none)
 tables_empty	void		nounwind
+tables_go_on	void	i64	nofree norecurse nosync nounwind willreturn memory(write, argmem: none, inaccessiblemem: none)
 tables_init	void	ptr	nounwind
 tables_opened	void		nofree norecurse nosync nounwind willreturn memory(write, argmem: none, inaccessiblemem: none)
 tables_reset	void		nounwind
 tables_start	void		nounwind
+tables_wait	i64		nounwind
 text_own	ptr	ptr	nounwind
 text_ret	ptr	ptr,ptr,i64,ptr	nounwind
 tls_wire	void	ptr	nounwind

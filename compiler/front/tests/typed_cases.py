@@ -35,7 +35,7 @@ def ops_items(v):
         for op in ["+=", "-=", "*=", "/=", "//=", "%=", "**=", "<<=", ">>=", "&=", "|=", "^="]:
             for c in names + ["7", "0.5"]:
                 k = f"{n}{len(items)}"
-                items.append(("", [f"let {k} = {n}", f"{k} {op} {c}", f"print({k})"]))
+                items.append(("", [f"let {k} = {n}{'.copy()' if n.lstrip('G') in ('xs', 'fl', 'st', 'm') else ''}", f"{k} {op} {c}", f"print({k})"]))
     for a in names:
         for c in names:
             items.append(("", [f"print(divmod({a}, {c}), min({a}, {c}), max({a}, {c}), pow({a}, {c}))"]))

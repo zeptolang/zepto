@@ -124,6 +124,62 @@ fn store_items(g: NG, l: int, et: Type, xs: [NVal]) {
     }
 }
 
+fn index_expr(g: NG, e: Expr, x: Expr, ie: Expr, t: Type) -> NVal {
+    let xt = g.vty(x)
+    let br = g.c.borrowed.get(expr_key(e), false)
+    if xt.k == KTuple {
+        let n = g.c.tuple_fields.get(expr_key(e))
+        let idx = if n != none { n! } else { int(g.int_lit(ie)!) }
+        return own(g, e, br, g.load(g.expr(x).r, 8 * idx, t))
+    }
+    let a = g.operands([x, ie])
+    let lit = g.int_lit(ie)
+    if xt.k == KStr {
+        if lit != none and lit! < 0 { return NVal(g.rt("strBack", t, [a[0].r, a[1].r]), t) }
+        return NVal(g.rt("strAt", t, [a[0].r, a[1].r]), t)
+    }
+    if xt.k == KList {
+        if lit == none and not computed_index(g, ie) {
+            g.rt("listAtCheck", ty_int, [a[1].r, g.list_len(a[0].r)])
+        }
+        return own(g, e, br, g.elem_load(a[0].r, g.list_index(a[0].r, a[1], ie), t))
+    }
+    if xt.k == KMap {
+        return own(g, e, br, g.unword(g.rt("map_at", ty_int, [a[0].r, g.word(a[1])]), t))
+    }
+    fail(refuse(f"an index on {xt.str()}"))
+}
+
+fn slice_expr(g: NG, x: Expr, lo: Expr?, hi: Expr?, step: Expr?, t: Type) -> NVal {
+    let xs = [x]
+    let slot = [0, 0, 0]
+    for i, y in enumerate([lo, hi, step]) {
+        if y != none {
+            slot[i] = len(xs)
+            xs.append(y!)
+        }
+    }
+    let a = g.operands(xs)
+    let args = [a[0].r]
+    for i, y in enumerate([lo, hi]) {
+        if y == none {
+            args.append(g.konst(0))
+            args.append(g.konst(0))
+        } else {
+            let lit = g.int_lit(y!)
+            args.append(a[slot[i]].r)
+            args.append(g.konst(if lit != none and lit! < 0 { 2 } else { 1 }))
+        }
+    }
+    if step != none {
+        args.append(a[slot[2]].r)
+    } else {
+        args.append(g.konst(1))
+    }
+    let fname = if g.vty(x).k == KList { "listSlice" } else { "strSlice" }
+    return NVal(g.rt(fname, t, args), t)
+}
+
 fn expr_data(g: NG, e: Expr, t: Type) -> NVal {
     match e {
         NoneLit(_) => return NVal(g.konst(0), t)
@@ -144,58 +200,19 @@ fn expr_data(g: NG, e: Expr, t: Type) -> NVal {
             return NVal(p, t)
         }
         Index(_, x, ie) => {
-            let xt = g.vty(x)
-            let br = g.c.borrowed.get(expr_key(e), false)
-            if xt.k == KTuple {
-                let n = g.c.tuple_fields.get(expr_key(e))
-                let idx = if n != none { n! } else { int(g.int_lit(ie)!) }
-                return own(g, e, br, g.load(g.expr(x).r, 8 * idx, t))
-            }
-            let a = g.operands([x, ie])
-            let lit = g.int_lit(ie)
-            if xt.k == KStr {
-                if lit != none and lit! < 0 { return NVal(g.rt("strBack", t, [a[0].r, a[1].r]), t) }
-                return NVal(g.rt("strAt", t, [a[0].r, a[1].r]), t)
-            }
-            if xt.k == KList {
-                if lit == none and not computed_index(g, ie) {
-                    g.rt("listAtCheck", ty_int, [a[1].r, g.list_len(a[0].r)])
-                }
-                return own(g, e, br, g.elem_load(a[0].r, g.list_index(a[0].r, a[1], ie), t))
-            }
-            if xt.k == KMap {
-                return own(g, e, br, g.unword(g.rt("map_at", ty_int, [a[0].r, g.word(a[1])]), t))
-            }
-            fail(refuse(f"an index on {xt.str()}"))
+            if hold_key(e, "[") in g.c.row_holds { return of_held_row(g, x, () => index_expr(g, e, x, ie, t)) }
+            return index_expr(g, e, x, ie, t)
         }
         Slice(_, x, lo, hi, step) => {
-            let xs = [x]
-            let slot = [0, 0, 0]
-            for i, y in enumerate([lo, hi, step]) {
-                if y != none {
-                    slot[i] = len(xs)
-                    xs.append(y!)
-                }
-            }
-            let a = g.operands(xs)
-            let args = [a[0].r]
-            for i, y in enumerate([lo, hi]) {
-                if y == none {
-                    args.append(g.konst(0))
-                    args.append(g.konst(0))
-                } else {
-                    let lit = g.int_lit(y!)
-                    args.append(a[slot[i]].r)
-                    args.append(g.konst(if lit != none and lit! < 0 { 2 } else { 1 }))
-                }
-            }
-            if step != none {
-                args.append(a[slot[2]].r)
+            let v = if hold_key(e, "[") in g.c.row_holds {
+                of_held_row(g, x, () => slice_expr(g, x, lo, hi, step, t))
             } else {
-                args.append(g.konst(1))
+                slice_expr(g, x, lo, hi, step, t)
             }
-            let fname = if g.vty(x).k == KList { "listSlice" } else { "strSlice" }
-            return NVal(g.rt(fname, t, args), t)
+            if g.c.borrowed.get(expr_key(x), false) and t.k == KList and copyable(t.elem()) and row_field_info(g, x) != none {
+                return g.unword(g.rt("value_copy", ty_int, [made_by_rt(g, t), g.word(v)]), t)  # what is in it is the row's
+            }
+            return v
         }
         Field(_, x, name, _) => return field_expr(g, e, x, name, t)
         Match(_, x, arms) => return gen_match(g, t, x, arms)
@@ -463,7 +480,7 @@ fn loop_data(g: NG, e: Expr, pat: LetPat, body: fn()) {
     let next = g.new_block()
     let after = g.new_block()
     let run = (step: fn()) => {
-        g.loops.append(NLoop(after, next, len(g.tries)))
+        g.loops.append(NLoop(after, next, len(g.tries), len(g.holds)))
         body()
         g.loops.pop()
         g.jmp(next)
@@ -538,6 +555,8 @@ fn loop_data(g: NG, e: Expr, pat: LetPat, body: fn()) {
     } elif "i" in fl and split {
         let m_arg = g.argv(e)[0]
         let m = g.expr(m_arg)
+        let changed = g.c.items_copied.get(expr_key(e))
+        if changed != none { m = copied_if_one_of(g, m, changed) }
         let mt = prune(m.t)
         map_loop(g, m.r, (held: int, j: int) => {
             g.assign_pat(pat.subs[0], map_key(g, held, j, mt), true)
@@ -720,32 +739,160 @@ fn assign_place(g: NG, p: Pos, target: Expr, op: str, x: Expr) {
         return
     }
     let lt = g.raw_type(target, p)
-    let extends = op == "+" and lt.k == KList or op == "|" and lt.k == KSet
+    let inside = alters(lt, op)
     let part = match target {
-        Index(_, of, _) | Field(_, of, _, _) => if extends { target } else { of }
+        Index(_, of, _) | Field(_, of, _, _) => if inside { target } else { of }
         _ => target
     }
-    let held = row_of(g, target, [x], part)
+    let stays = hold_key(target, op) in g.c.row_holds and hold_key(target, op + "?") not in g.c.row_holds  # held, and x cannot wait
+    let held = row_of(g, target, if stays { [] } else { [x] }, part)
     assign_op(g, p, target, op, x, held)
     row_done(g, held)
+}
+
+# alter does to op= x for a list or set of type t.
+fn alter(g: NG, t: Type, op: str, to: int, x: int) {
+    if op == "+" {
+        g.rt("list_extend", none, [to, x])
+    } elif op == "|" {
+        g.rt("map_update", none, [to, x])
+    } elif op == "&" {
+        let gone = g.rt("set_difference", t, [to, x])
+        map_loop(g, gone, (held: int, j: int) => { g.rt("set_discard", none, [to, map_word(g, held, j)]) }, () => {})
+    } else {
+        let some = g.new_block()
+        let nothing = g.new_block()
+        let done = g.new_block()
+        if op == "*" { g.brc(5, x, no_reg, 1, some, nothing) } else { g.brc(0, to, x, 0, nothing, some) }  # s -= s, s ^= s
+        g.enter(nothing)
+        g.rt(if op == "*" { "list_clear" } else { "map_clear" }, none, [to])
+        g.jmp(done)
+        g.enter(some)
+        if op == "*" {
+            g.rt("list_extend", none, [to, g.rt("listRepeat", t, [to, g.opi("add", x, -1)])])
+        } elif op == "-" {
+            map_loop(g, x, (held: int, j: int) => { g.rt("set_discard", none, [to, map_word(g, held, j)]) }, () => {})
+        } else {
+            map_loop(g, x, (held: int, j: int) => {
+                let k = map_word(g, held, j)
+                let out = g.new_block()
+                let into = g.new_block()
+                let next = g.new_block()
+                g.br(g.rt("map_has", ty_bool, [to, k]), out, into)
+                g.enter(out)
+                g.rt("set_discard", none, [to, k])
+                g.jmp(next)
+                g.enter(into)
+                g.rt("set_add", none, [to, k])
+                g.jmp(next)
+                g.enter(next)
+            }, () => {})
+        }
+        g.jmp(done)
+        g.enter(done)
+    }
+}
+
+# is_inside tells of x.f whether the list lies in its struct (embed.zepto): then nothing ever gives the field another one.
+fn is_inside(g: NG, target: Expr) -> bool {
+    match target {
+        Field(_, x, name, _) => {
+            let sd = g.vty(x).sdecl!
+            return field_key(sd, field_index(sd, name)) in g.embedded.at
+        }
+        _ => return false
+    }
+}
+
+# map_there gives the map x, a name or a field of one, before a loop that uses it. The program may know only inside of the loop
+# that x is not none, or what x is a field of: if it is, the code goes on at `none_there`.
+fn map_there(g: NG, x: Expr, none_there: int) -> int {
+    let known = g.c.unwraps.get(expr_key(x), false)
+    if known { g.c.unwraps[expr_key(x)] = false }
+    let v = match x {
+        Field(_, inner, name, _) => {
+            let s = g.vty(inner).sdecl!
+            load_field(g, map_there(g, inner, none_there), s, field_index(s, name)).r
+        }
+        _ => g.expr(x).r
+    }
+    if known {
+        g.c.unwraps[expr_key(x)] = true
+        let there = g.new_block()
+        g.br(v, there, none_there)
+        g.enter(there)
+    }
+    return v
+}
+
+# copied_if_one_of gives a copy of the map m if it is one of the maps xs, or if there are none.
+fn copied_if_one_of(g: NG, m: NVal, xs: [Expr]) -> NVal {
+    let out = g.reg(m.t)
+    g.mov(out, m.r)
+    let copy = g.new_block()
+    let done = g.new_block()
+    for x in xs {
+        let next = g.new_block()
+        g.brc(0, out, map_there(g, x, next), 0, copy, next)
+        g.enter(next)
+    }
+    g.jmp(if len(xs) == 0 { copy } else { done })
+    g.enter(copy)
+    g.mov(out, g.rt("map_copy", m.t, [out]))
+    g.jmp(done)
+    g.enter(done)
+    return NVal(out, m.t)
 }
 
 # assign_op is target op= x. held is the row that target is a part of, if it is one.
 fn assign_op(g: NG, p: Pos, target: Expr, op: str, x: Expr, held: RowHeld?) {
     let lt = g.raw_type(target, p)
     let pl = place_of(g, target)
-    let extends = op == "+" and lt.k == KList or op == "|" and lt.k == KSet
     let place = () => if held != none and part_again(g, held) { place_of(g, target) } else { pl }  # after x
     let rn = g.raw_node(lt)
     let bin = g.mk(Binary(g.syn_pos(), op, rn, x), g.c.assign_ts.get(pos_key(p)) ?? lt)
     let ot = g.vty(target)
-    if extends {
+    if alters(lt, op) {
+        if held == none {  # the one that is there now, also if x puts another one in its place
+            let to = pl.get()
+            alter(g, lt, op, if ot.k == KOpt { g.unwrap(to).r } else { to.r }, g.expr(x).r)
+            if runs_code(g, [x]) and not is_inside(g, target) { pl.set(to) }
+            return
+        }
+        if hold_key(target, op) in g.c.row_holds {  # the same, while the row keeps its lists where they are
+            hold_row(g, held)
+            let to = pl.get()
+            let list = if ot.k == KOpt { g.unwrap(to).r } else { to.r }
+            let rhs = g.expr(x).r
+            let same = hold_ends_in_change(g)
+            let done = g.new_block()
+            if hold_key(target, op + "?") in g.c.row_holds {
+                let here = g.new_block()
+                let again = g.new_block()
+                g.br(same, here, again)
+                g.enter(again)
+                let now = place().get()
+                if ot.k == KOpt { now = g.unwrap(now) }
+                if op != "+" { note_move(g, held.row, held.table, held.col, target, lt) }
+                alter(g, lt, op, now.r, rhs)
+                g.jmp(done)
+                g.enter(here)
+            }
+            if op != "+" { note_move(g, held.row, held.table, held.col, target, lt) }
+            alter(g, lt, op, list, rhs)
+            pl.set(to)
+            g.jmp(done)
+            g.enter(done)
+            g.rt("table_after", none, [table_addr(g, held.table), held.row])
+            return
+        }
         let rhs = g.expr(x).r
         let to = place().get()
         if ot.k == KOpt { to = g.unwrap(to) }  # x may have made it none
-        if held != none { row_before(g, held.table, held.row) }
-        g.rt(if op == "+" { "list_extend" } else { "map_update" }, none, [to.r, rhs])
-        if held != none { g.rt("table_after", none, [table_addr(g, held.table), held.row]) }
+        row_before(g, held.table, held.row)
+        if op != "+" { note_move(g, held.row, held.table, held.col, target, lt) }
+        alter(g, lt, op, to.r, rhs)
+        g.rt("table_after", none, [table_addr(g, held.table), held.row])
         return
     }
     if ot.k == KOpt {

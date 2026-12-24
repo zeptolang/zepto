@@ -120,6 +120,7 @@ fn closure(g: NG, params: [(str, Type)], body: Block, ret: Type, decl_params: [P
     let cell = g.cell
     let loops = g.loops
     let tries = g.tries
+    let holds = g.holds
     let r = g.ret
     let pos = g.pos
     let quiet = g.quiet
@@ -147,6 +148,7 @@ fn closure(g: NG, params: [(str, Type)], body: Block, ret: Type, decl_params: [P
     g.cell = cell
     g.loops = loops
     g.tries = tries
+    g.holds = holds
     g.ret = r
     g.pos = pos
     g.quiet = quiet
@@ -933,15 +935,18 @@ fn map_loop(g: NG, m: int, bind: fn(int, int), body: fn()) {
     g.enter(bd)
     g.emit(Ins("add", i, j, imm=1))
     bind(hold, j)
-    g.loops.append(NLoop(after, head, len(g.tries)))
+    g.loops.append(NLoop(after, head, len(g.tries), len(g.holds)))
     body()
     g.loops.pop()
     g.jmp(head)
     g.enter(after)
 }
 
+# map_word is key j as the word that the functions of the runtime take.
+fn map_word(g: NG, m: int, j: int) -> int { return g.rt("map_key", ty_int, [m, j]) }
+
 fn map_key(g: NG, m: int, j: int, t: Type) -> NVal {
-    return g.unword(g.rt("map_key", ty_int, [m, j]), prune(t.args[0]))
+    return g.unword(map_word(g, m, j), prune(t.args[0]))
 }
 
 fn map_val(g: NG, m: int, j: int, t: Type) -> NVal {

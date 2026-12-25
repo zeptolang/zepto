@@ -36,7 +36,6 @@ REFUSED = {
     "tests/fuzz/found/30-if-branch-set.zepto": "a fault: `{3}` as the value of a branch is read as a block",
     "tests/rename/found/type_named_gcd.zepto": "a fault: KNOWN-ISSUES.md, a type with the name of a built-in function",
     "tests/oracle/tests/ok/b_values.zepto": "open: `divmod` of two floats (tests/oracle/FOUND.md, 12)",
-    "tests/native/test_web.zepto": "a fault of the test: it has never compiled (`parse_json(...)[...]`, a map with values of two types)",
 }
 
 

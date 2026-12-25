@@ -10,7 +10,8 @@ and writes down every step, `zcheck` (proofs/Main.lean) decides whether each ste
 IR, which may call what no runtime has.
 A program that the front end refuses is not checked at all. So only those may be refused that are meant to be (the folders of REFUSED) and those
 that REFUSED names one by one; there is no number of others that is let through. Exit status 1 if any function is not accepted, if one of the IR was
-not looked at, if the executable has other code, if another program of this checkout is refused, or if one that REFUSED names is not."""
+not looked at, if the executable has other code, if `zc` ends with anything but 0 or 1 (that is no refusal), if another program of
+this checkout is refused, or if one that should be is not."""
 import concurrent.futures, importlib.util, os, re, shutil, subprocess, sys, tempfile
 
 from words import differs
@@ -20,8 +21,9 @@ root = os.path.abspath(os.path.join(here, "..", ".."))
 ZCHECK = os.environ.get("ZCHECK", os.path.join(root, "proofs", ".lake", "build", "bin", "zcheck"))
 LIMIT = 120  # seconds for one run of it, some tens of programs; it takes a few, but code with a wrong jump can have millions of ways through it
 
-# What the front end refuses, seen from the top of the checkout. A folder (with / at its end) holds nothing else, and so does every folder with the
-# name `errors`; where right programs lie beside them, each one is named.
+# What the front end refuses, seen from the top of the checkout: everything in a folder named here (with / at its end) or with the name `errors`, but
+# for TAKEN, and single programs where right ones lie beside them.
+TAKEN = {"tests/errors/early.zepto"}  # right, with warnings
 REFUSED = {
     "tests/oracle/tests/no/": "on purpose: the programs that the interpreter must refuse",
     "tests/fuzz/found/32-row-copy-loop.zepto": "on purpose: a change that would be lost",
@@ -100,9 +102,10 @@ def main():
             shutil.copyfile(item, src)
         else: src = item
         if src:
-            r = subprocess.run([zc, "emit-ir", src, "-o", ir, *target], capture_output=True, text=True)
-            if r.returncode or not os.path.exists(ir):
-                refused.append(item)
+            r = subprocess.run([zc, "emit-ir", src, "-o", ir, *target], capture_output=True, text=True, errors="backslashreplace")
+            if r.returncode or not os.path.exists(ir):  # it refuses with 1; anything else (a signal, a fault of its own, no IR) is no refusal
+                if r.returncode == 1: refused.append(item)
+                else: crashed.append((item, f"zc emit-ir ended with {r.returncode}{'' if r.returncode else ' and wrote nothing'}: {r.stderr[-200:]}"))
                 return None
         r = subprocess.run([irdump, ir, base + ".dump"] + ([os.path.join(root, "build", "rt_amd64.elf")] if x86 else []), capture_output=True, text=True)
         if r.returncode:
@@ -143,14 +146,14 @@ def main():
             fn, bad, tries = fn + f, bad + b, tries + t
             for l in out: print(l)
     if not keep: shutil.rmtree(tmp)
-    for item, m in crashed: print(f"irdump failed: {item}: {m}")
+    for item, m in crashed: print(f"failed: {item}: {m}")
     path = lambda i: os.path.relpath(i, root) if isinstance(i, str) else "tests/native/rand.py"
     no = {path(i) for i in refused}
-    named = lambda p: p in REFUSED or "errors" in p.split(os.sep) or any(d.endswith("/") and p.startswith(d) for d in REFUSED)
+    wrong = lambda p: p not in TAKEN and (p in REFUSED or "errors" in p.split(os.sep) or any(d.endswith("/") and p.startswith(d) for d in REFUSED))
     for p in sorted(no):
-        if not p.startswith("..") and not named(p): print(f"the front end refuses {p}, so nothing of it is checked: a fault, or a line in REFUSED (check.py)"); bad += 1
-    for p in sorted({path(i) for i in items} - no):
-        if p in REFUSED or any(d.endswith("/") and p.startswith(d) for d in REFUSED): print(f"the front end takes {p}, which REFUSED (check.py) names: take the line out, or a fault"); bad += 1
+        if not p.startswith("..") and not wrong(p): print(f"the front end refuses {p}, so nothing of it is checked: a fault, or a line in REFUSED (check.py)"); bad += 1
+    for p in sorted({path(i) for i in items} - no - {path(i) for i, _ in crashed}):
+        if not p.startswith("..") and wrong(p): print(f"the front end takes {p}, which it should refuse (REFUSED in check.py): a fault, or take the line out"); bad += 1
     print(f"{len(items)} programs ({len(refused)} refused by the front end), {fn} functions, {bad} not accepted, {tries} with try")
     sys.exit(1 if bad or crashed or not fn else 0)
 

@@ -2,7 +2,7 @@
 #define ZEPTO_RT_VISIBLE
 #include "../rt/rt.h"
 #include "../rt/sys.h"
-typedef struct { void (*main)(void); void (*init)(void); u8 *globals, *globals_end, *rtdata, *rtdata_end; i64 os; u8 *text, *lines; } ProgInfo;
+typedef struct { void (*main)(void); void (*init)(void); u8 *globals, *globals_end, *rtdata, *rtdata_end; i64 os; u8 *text, *lines; void *calls; } ProgInfo;
 typedef struct TryFrame { struct TryFrame *prev; u64 w[21]; } TryFrame; // 176 bytes on both processors
 _Noreturn void rt_start(i64 argc, char **argv, char **envp, ProgInfo *info);
 void rt_gc(void);

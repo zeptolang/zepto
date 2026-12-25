@@ -569,6 +569,7 @@ rt_free_block	void	ptr,i64	nounwind
 rt_gc_for	void	i32	nofree norecurse nosync nounwind willreturn memory(write, argmem: none, inaccessiblemem: none)
 rt_gc_from	void	ptr	nounwind
 rt_gc_init	void	ptr,ptr,ptr,ptr,ptr	nounwind
+rt_gc_leave	void		nounwind
 rt_gc_owe	void	i64	nofree norecurse nosync nounwind willreturn memory(readwrite, argmem: none, inaccessiblemem: none)
 rt_gc_poll	void		nounwind
 rt_gc_scan	void	ptr,ptr	nounwind
@@ -713,6 +714,7 @@ st_spell	ptr	ptr,ptr	nounwind
 st_text	ptr	ptr	nounwind
 st_unify	ptr	ptr,ptr	nounwind
 st_unseen	ptr		nounwind
+start_or_make_executable	void	ptr	nounwind
 store_alloc	ptr	i64	nounwind
 store_alloc_now	ptr	i64	nounwind
 store_block	ptr	ptr,i64	nofree norecurse nosync nounwind memory(read, inaccessiblemem: none)

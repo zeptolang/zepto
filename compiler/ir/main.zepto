@@ -3,6 +3,7 @@
 # program put together by compiler/ir/build.sh. The commands:
 # zc build PATH [-o OUT] [--target T] [--rt RUNTIME] [--tls TLS]                           an executable
 # zc test PATH -o OUT [--target T] [--rt RUNTIME] [--tls TLS]                              a test executable
+# zc run PATH [--rt RUNTIME] [--tls TLS] --self ZEPTO -- ARGS | zc test PATH [...] -- ARGS              macOS: made in memory and started there (native/rt/start.c)
 # zc emit-ir [--test] PATH -o OUT [--target T] [--rt RUNTIME]                              the text of the module
 # zc link IR -o OUT [--rt RUNTIME] [--tls TLS]                                             the executable of a text of a module (compiler/native)
 # zc build|test --release PATH -o OUT.ll | zc lltable DSYM OUT | zc lltable -code PROGRAM  the release build (compiler/llvm/, native/release_test/ll.sh)
@@ -57,7 +58,7 @@ fn main() {
     if cmd == "diff" { exit(diff_command(a)) }
     if cmd == "lltable" { exit(ll_table_main(a)) }  # compiler/llvm/lltable.zepto
     if is_tool(a) { exit(tools_command(a)) }  # tools/main.zepto: spec, explore, hostile
-    if cmd != "build" and cmd != "test" and cmd != "emit-ir" and cmd != "link" { zc_usage() }
+    if cmd != "build" and cmd != "run" and cmd != "test" and cmd != "emit-ir" and cmd != "link" { zc_usage() }
     let path = ""
     let out = ""
     let target = host_target()
@@ -67,9 +68,14 @@ fn main() {
     let release = false  # build or test --release: the module as LLVM IR in OUT, for native/release_test/ll.sh (compiler/llvm/)
     let player = false
     let inline = ""  # --inline FILE: the same for `zc link --release`, with functions of the runtime from FILE (compiler/llvm/inline.zepto)
+    let start = -1  # where the arguments of the program begin
     let i = 1
     while i < len(a) {
         let x = a[i]
+        if x == "--" {
+            start = i + 1
+            break
+        }
         if x == "-o" and i + 1 < len(a) {
             out = a[i + 1]
             i += 2
@@ -81,6 +87,8 @@ fn main() {
             i += 2
         } elif x == "--tls" and i + 1 < len(a) {
             tls_path = a[i + 1]
+            i += 2
+        } elif x == "--self" and i + 1 < len(a) {  # directly before `--`: the command `zepto`, for start_or_make_executable
             i += 2
         } elif x == "--inline" and i + 1 < len(a) {
             inline = a[i + 1]
@@ -113,11 +121,12 @@ fn main() {
     let rt = read_runtime(rt_path)
     if player { rp_player(rt.syms) }
     if cmd == "link" {
+        if start >= 0 { start_program(linked, rt, rt_path, tls_path, start) }  # for tests: the same program, from its text
         if out == "" { zc_usage() }
         write_executable(out, linked, rt, rt_path, tls_path)
         return
     }
-    if (cmd == "emit-ir" or cmd == "test") and out == "" { zc_usage() }
+    if (cmd == "emit-ir" or cmd == "test") and out == "" and start < 0 or cmd == "run" and start < 0 { zc_usage() }
     let files, dir = load_files(path)
     let found = elsewhere(path)  # its help names `zepto check`; the Go compiler names the command it runs
     let hint_cmd = if testing { "test" } else { "build" }
@@ -149,7 +158,11 @@ fn main() {
     }
     if release {
         if out == "" { zc_usage() }
-        ll_release(out, read_ir(ir_text(m, target)), target, rt_path, tls_path, inline)
+        ll_release(out, own_ir(m, target), target, rt_path, tls_path, inline)
+        return
+    }
+    if start >= 0 {
+        start_program(own_ir(m, target), rt, rt_path, tls_path, start)
         return
     }
     if out == "" {
@@ -162,13 +175,27 @@ fn main() {
             out = path
         }
     }
-    # The executable is made from the text, as compiler/native reads it: one path for both commands.
-    write_executable(out, read_ir(ir_text(m, target)), rt, rt_path, tls_path)
+    write_executable(out, own_ir(m, target), rt, rt_path, tls_path)
+}
+
+# start_program makes the program and goes over into it; it comes back only with an error.
+fn start_program(m: Module, rt: RtImage, rt_path: str, tls_path: str, start: int) {
+    try {
+        let image = build(m, rt, load_tls_for(m, rt_path, tls_path), signed=false)
+        make_executable(f"\x00start {start}\x00" + image)  # start_or_make_executable, see write_executable
+    } catch e {
+        eprint(e)
+        exit(1)
+    }
 }
 
 fn write_executable(out: str, m: Module, rt: RtImage, rt_path: str, tls_path: str) {
     write_program(out, () => {
         let tls = load_tls_for(m, rt_path, tls_path)
+        if env("ZEPTO_STARTS") == "1" and m.target == "darwin/arm64" {  # the compiler itself (release/build.sh)
+            use_starts(m)
+            rt.syms["make_executable"] = rt.syms["start_or_make_executable"]
+        }
         return if m.target.endswith("/amd64") { build_x86(m, rt, tls) } else { build(m, rt, tls) }  # compiler/x86/
     })
 }

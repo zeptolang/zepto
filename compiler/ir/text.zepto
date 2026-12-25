@@ -55,6 +55,32 @@ fn ir_text(m: Module, target: str) -> str {
     return "".join(out)
 }
 
+# own_ir is the module as read_ir(ir_text(m, target)) gives it, without the way through the text: what the back end gets from `zc build`
+# must be what it gets from `zc link`. So everything that it may change is new here, above all the arguments of instructions, which
+# copies share (copy_ins); the blocks are numbered by their place, and the names of the data are in order. It takes the module: a block
+# of m is empty when it has been copied, so that the program is not in memory twice.
+fn own_ir(m: Module, target: str) -> Module {
+    let r = Module(target=target, main_fn=m.main_fn, init_fn=m.init_fn, bss=m.bss, opt=m.opt, tls=m.tls, files=m.files.copy(), data=m.data.copy())
+    for name in sorted(m.data_sym.keys()) { r.data_sym[name] = m.data_sym[name] }
+    for d in m.data_rel { r.data_rel.append(DataRel(d.off, d.sym, d.add)) }
+    for f in m.funcs {
+        let g = Func(f.name, params=f.params.copy(), cls=f.cls.copy(), frame_words=f.frame_words, noregs=f.noregs, where_name=f.where_name)
+        for bi, b in enumerate(f.blocks) {
+            let nb = IrBlock(bi)
+            for x in b.ins {
+                let i = x.copy()
+                i.args = x.args.copy()
+                if x.hdr { i.part = 0 }
+                nb.ins.append(i)
+            }
+            b.ins = []
+            g.blocks.append(nb)
+        }
+        r.funcs.append(g)
+    }
+    return r
+}
+
 # put_word writes n bytes of v, little-endian, at b[at:]; v is never negative here (sizes, kinds, numbers
 # of variants).
 fn put_word(b: [int], at: int, n: int, v: int) {

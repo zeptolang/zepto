@@ -48,6 +48,7 @@ fn x86_module(m: Module, rt: RtImage, darwin: bool) -> MachProgram {
         }
         p.all.append(Placed(len(p.text), out.rels))
         p.text.extend(out.w)
+        f.blocks = []  # see compile_module
     }
     line_table(m, lines)
     return p

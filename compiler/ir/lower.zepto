@@ -1,6 +1,7 @@
 # lower gives the whole checked program as a Module.
 
-fn lower(c: Checker, files: [Source], rts: {str: int}, testing: bool = false, release: bool = false) -> Module {
+# last: nobody needs c afterwards, so it is emptied as soon as the instructions are made.
+fn lower(c: Checker, files: [Source], rts: {str: int}, testing: bool = false, release: bool = false, last: bool = false) -> Module {
     let p = c.prog
     let g = NG(c, Module(main_fn="f_main", init_fn="init_globals"), rts)
     for s in p.structs {
@@ -111,6 +112,7 @@ fn lower(c: Checker, files: [Source], rts: {str: int}, testing: bool = false, re
         g.later = g.later[1:]
         f()
     }
+    if last { forget_code(c) }
     # the blocks were named by their number in g.made; the text names them by their place in the function
     for f in g.m.funcs {
         for b in f.blocks {
@@ -125,6 +127,24 @@ fn lower(c: Checker, files: [Source], rts: {str: int}, testing: bool = false, re
     fast_loops(g.m, g.facts, release)  # copies instructions, so settle has to come first
     flat_sums(g.m, sides)
     return g.m
+}
+
+# forget_code drops what the checker wrote down about expressions and the bodies of functions: with the tokens more than half of the memory of
+# the compiler. The passes over the instructions ask only for the declarations of structs.
+fn forget_code(c: Checker) {
+    c.types_at = {}
+    c.ident_syms = {}
+    c.calls = {}
+    c.convs = {}
+    c.unwraps = {}
+    c.cmp_ts = {}
+    c.assign_ts = {}
+    c.call_flags = {}
+    c.fn_values = {}
+    c.route_fns = {}
+    c.migrate_fns = {}
+    c.test_fns = {}
+    for f in c.prog.fns + methods_of_program(c) { f.body = Block(f.body.pos, f.body.end, []) }
 }
 
 fn global_slots(g: NG, q: LetPat) {
@@ -206,7 +226,9 @@ fn compile_source(files: [Source], dir: bool, hint: fn(str) -> str, rts: {str: i
     if not testing { c!.prog.tests = [] }
     gen_refused = ""
     try {
-        let m = lower(c!, files, rts, testing, release)
+        for s in c!.prog.structs { s.src = none }  # they hold all tokens of their file, and the checker has done with them
+        for g in c!.prog.migrates { g.src = none }
+        let m = lower(c!, files, rts, testing, release, last=true)
         if places { escape(m, rts) }  # escape.zepto
         return NCompiled(m)
     } catch e {

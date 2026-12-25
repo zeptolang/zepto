@@ -228,6 +228,7 @@ typedef struct ProgInfo { // core.c
     u8 *globals, *globals_end, *rtdata, *rtdata_end;
     i64 os;
     u8 *text, *lines;
+    void *calls;
 } ProgInfo;
 _Noreturn void rt_start(i64 argc, char **argv, char **envp, ProgInfo *info);
 #ifdef __APPLE__

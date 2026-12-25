@@ -43,9 +43,11 @@ package() {
 ZEPTO= sh compiler/ir/build.sh build/zc-src
 "$zepto" build build/zc-src -o build/zc1
 package build/zc1 $host build/stage1
+export ZEPTO_STARTS=1 # from here on the compiler for macOS can start a program in its place (native/rt/start.c); no other program can
 build/stage1/bin/zepto build build/zc-src -o build/zc2
 package build/zc2 $host build/zepto
 build/zepto/bin/zepto build build/zc-src -o build/zc3
+unset ZEPTO_STARTS
 cmp build/zc2 build/zc3 || die "no fixed point: the compiler built by itself builds another compiler"
 if cmp -s build/zc1 build/zc2; then say "fixed point: the first build already"; else say "fixed point: the second build"; fi
 
@@ -53,7 +55,7 @@ if [ "$1" = dev ]; then say "build/zepto/bin/zepto is ready"; exit; fi
 
 for t in "$@"; do
     name=zepto-$version-$(echo "$t" | tr / -)
-    build/zepto/bin/zepto build --target "$t" build/zc-src -o build/zc-target
+    ZEPTO_STARTS=1 build/zepto/bin/zepto build --target "$t" build/zc-src -o build/zc-target
     [ $t != $host ] || cmp build/zc-target build/zc2
     package build/zc-target "$t" "$out/$name"
     python3 release/pack.py "$out/$name" "$out/$name.tar.gz"

@@ -80,6 +80,15 @@ compile() {
     fi
 }
 
+# direct run|test PATH ARGS, on a Mac: zc makes the program in memory and goes over into it, in one process and without a file,
+# because macOS looks at each new file before its first start for 0.15 to 0.25 s (native/rt/start.c). Where the system
+# forbids code in memory (a strict sandbox), zc calls this command again with ZEPTO_FILE=1, and then it takes a file.
+direct() {
+    [ "$host" = darwin/arm64 ] && [ -z "$byfile" ] || return 0
+    how=$1 path=$2; shift 2
+    exec "$lib/zc" "$how" "$path" --target "$host" --rt "${ZEPTO_RT:-$lib/rt_arm64.elf}" --tls "$lib/tls_arm64.elf" --self "$self" -- "$@"
+}
+
 # tool SCRIPT ARGS: a script of tools/ or replay/, which finds the compiler and its runtime by these variables
 tool() {
     script=$lib/$1; shift
@@ -106,6 +115,7 @@ program() {
     return $status
 }
 
+byfile=${ZEPTO_FILE-}; unset ZEPTO_FILE # the program does not see it
 cmd=$1
 [ $# = 0 ] || shift
 release= target=$host file= out= new=
@@ -186,6 +196,7 @@ check | build | run)
         compile build "$file" "$new" || { status=$?; [ ! -e "$new" ] || rm -f "$new"; exit $status; }
         log=$(mv -f "$new" "$out" 2>&1) || { rm -f "$new"; echo "zepto: cannot write the program to $out: ${log##*: }" >&2; exit 2; } ;;
     run)
+        direct run "$file" "$@"
         temp
         compile build "$file" "$tmp/prog" || exit
         program "$tmp/prog" "$@" ;;
@@ -212,6 +223,7 @@ test) # the path may be left out: one argument that is no file or folder is the 
         esac
     fi
     [ -z "$how" ] || tool zt test --hostile "$file" "$@"
+    direct test "$file" "$@"
     temp
     compile test "$file" "$tmp/prog" || exit
     program "$tmp/prog" "$@" ;;

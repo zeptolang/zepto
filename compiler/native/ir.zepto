@@ -49,6 +49,7 @@ struct Module {
     bss: int = 0
     opt: bool = true
     tls: bool = false
+    starts: bool = false  # the program can start another one in its place (native/rt/start.c): only the compiler
     files: [str] = []
     data: [int] = []
     data_sym: {str: int} = {}
@@ -63,6 +64,12 @@ fn use_tls(m: Module) {
     let sym = add_data(m, [0] * 24)
     m.data_sym["$tls"] = m.data_sym[sym]
     m.data_rel.append(DataRel(m.data_sym["$tls"], "$tlsimage", 0))
+}
+
+# use_starts makes the data "$calls": three functions of macOS, bound by dyld (native/rt/start.c).
+fn use_starts(m: Module) {
+    m.starts = true
+    m.data_sym["$calls"] = m.data_sym[add_data(m, [0] * 24)]
 }
 
 # The conditions, by their number in the text: eq ne lt le gt ge ult uge.

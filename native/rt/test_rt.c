@@ -1,6 +1,7 @@
 // Native test runner (`zepto test --native`): assert formatting with nearDifference, stdout and
 // route-error capture, global/table/fetch isolation, per-test timeouts, same-failure collapsing,
 // and exactly the output of version 0.2.7 and before.
+#include "start.h"
 #include "desc.h"
 #include "record.h"
 #include "rt.h"
@@ -381,6 +382,7 @@ static bool parse_resume(Str *s, i64 *from, i64 *failed, i64 *pid) {
     return true;
 }
 
+void rt_gc_leave(void); // gc.c
 static char *resume_envp[4096];
 static char resume_var[128];
 
@@ -414,6 +416,12 @@ static _Noreturn void resume_exec(i64 next_i, i64 failed, i64 pid) {
     }
     resume_envp[n++] = resume_var;
     resume_envp[n] = 0;
+    // A program that zc started in memory (start.c) has no file and begins again in its place.
+    const Again *g = (const Again *)rt_argv[0];
+    if (rt_os != 0 && g && !memcmp(g->mark, AGAIN_MARK, 4) && !memcmp(g->mark, AGAIN_MARK, sizeof g->mark)) {
+        rt_gc_leave();
+        g->begin(resume_envp, resume_var);
+    }
     sys_call(221, 59, (i64)rt_argv[0], (i64)rt_argv, (i64)resume_envp, 0, 0, 0); // execve
     sys_exit(1);
 }

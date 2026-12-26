@@ -98,7 +98,7 @@ def files(zepto, work, pool, target):
     jobs = []
     for d in ("tests/native", "tests", "tests/both", "examples", "native/release_test", "compiler/native/tests/_cases", "compiler/x86/tests"):
         for f in sorted(glob.glob(f"{root}/{d}/*.zepto")):
-            if os.path.basename(f) in ("test_events.zepto", "test_web.zepto", "tls.zepto"):  # they wait for somebody, or never compiled
+            if os.path.basename(f) in ("test_events.zepto", "tls.zepto"):  # they wait for somebody
                 continue
             stem = glob.escape(f[:-6])
             jobs.append((os.path.relpath(f, root), sorted(glob.glob(stem + ".in") + glob.glob(stem + "-*.in")) or ["/dev/null"]))

@@ -63,6 +63,8 @@ the message shows the block and the two values; mostly the finder of claims (`Ge
 `Simp.lean` lacks a rule (one lemma in `SimpProof.lean`). `zcheck gave no answer`: mostly a branch that leads somewhere else than the IR says; run
 it on one program after the other to see which.
 
+A new test that the front end must refuse: put it in a folder named `errors`, or name it in `REFUSED` in `tests/check.py`; any other that is refused makes the parts `programs` fail.
+
 A new step of the compiler (behind `optimize`, say): the parts `programs` fail with "other code than the dump" until `dump/main.zepto` or `dump/x86.zepto` takes
 it too; between which two dumps it stands decides which comparison looks at it. The same message comes from a `build/zc` that is older than the sources.
 `laws` counts the places that write memory or read a header (`known` in `tests/laws.py`): if a number is wrong, read the new places, and change the

@@ -37,21 +37,22 @@ def main():
                 for line in detail.splitlines()[:30]:
                     print(f"       {line}")
 
-    def compare(label, args, cwd=root, env={}, same_err=True):
+    def compare(label, args, cwd=root, env={}, same_err=True, ran=""):  # ran: the last line. Two that refuse a program agree, too
         r = reference.run(["test"] + args, cwd=cwd, env=env)
         ref = r.returncode, r.stdout, r.stderr
         nat = run_cmd([zepto, "test"] + args, cwd, dict(plain_env, **env))
         # the usage has lines of its own in each version, and with same_err=False 0.2.7 says before it what is wrong
         same = [(code, out, re.sub(rb"(?ms)^usage:$.*", b"usage", err)[0 if same_err else -5:]) for code, out, err in (ref, nat)]
+        if ran and ref[1].decode("utf-8", "replace").splitlines()[-1:] != [ran]: label += f": the reference does not end with `{ran}`"; same[0] = None
         check(same[0] == same[1], label, "".join(
             f"--- {who}: exit {code}, stdout ({len(out)} B), stderr\n{out.decode('utf-8', 'replace')[:1200]}\n{err.decode('utf-8', 'replace')[:400]}\n"
             for who, (code, out, err) in (("reference", ref), ("native", nat))))
 
     try:
         # 1. Core differential test files: assert, web/call, events
-        compare("test_assert.zepto (full)", ["tests/native/test_assert.zepto"])
-        compare("test_web.zepto (full)", ["tests/native/test_web.zepto"])
-        compare("test_events.zepto (full)", ["tests/native/test_events.zepto"])
+        compare("test_assert.zepto (full)", ["tests/native/test_assert.zepto"], ran="35 tests, 31 failed")
+        compare("test_web.zepto (full)", ["tests/native/test_web.zepto"], ran="11 tests, 8 failed")
+        compare("test_events.zepto (full)", ["tests/native/test_events.zepto"], ran="2 tests, 1 failed")
 
         # 2. All non-table tests/testing/* suites
         for name in ("answers", "page", "same", "text"):

@@ -162,15 +162,17 @@ test "globals initialized with call do not leak lastCall and every does not run"
 test "CRUD methods, query, headers, token, partial, and canonical response headers" {
     let c1 = call("POST", "/items", body=NewItem("tea", 5), token="ann")
     assert c1.status == 201 and c1.type == "application/json"
-    let c2 = call("POST", "/items", body={"title": "cup", "stock": 1}, token="bob")
+    let c2 = call("POST", "/items", body="{\"title\": \"cup\", \"stock\": 1}", token="bob")
     assert c2.status == 201
     let filtered: [Item] = parse_json(call("GET", "/items?min_stock=3").body)
     assert [i.title for i in filtered] == ["tea"]
 
     let p = call("PATCH", "/items/1", body={"title": "green tea"}, token="ann")
-    assert p.status == 200 and parse_json(p.body)["title"] == "green tea"
+    let patched: Item = parse_json(p.body)
+    assert p.status == 200 and patched.title == "green tea" and patched.owner == "ann" and patched.stock == 5
     let put_r = call("PUT", "/items/1", body={"stock": 12})
-    assert put_r.status == 200 and parse_json(put_r.body)["stock"] == 12
+    let changed: Item = parse_json(put_r.body)
+    assert put_r.status == 200 and changed.stock == 12
     let del_r = call("DELETE", "/items/2")
     assert del_r.status == 204 and del_r.body == ""
 
@@ -222,9 +224,10 @@ test "forms, cookies, uploads, raw body, str?, and 413 body limit" {
 
     let some: str? = "raw text"
     let nothing: str? = none
-    assert parse_json(call("POST", "/echo-raw", body=some).body) == {"body": "raw text", "ct": "text/plain; charset=utf-8"}
-    assert parse_json(call("POST", "/echo-raw", body=nothing).body) == {"body": "", "ct": "none"}
-    assert parse_json(call("POST", "/echo-raw").body) == {"body": "", "ct": "none"}
+    let echoed: [{str: str}] = [parse_json(call("POST", "/echo-raw", body=b).body) for b in [some, nothing]]
+    assert echoed == [{"body": "raw text", "ct": "text/plain; charset=utf-8"}, {"body": "", "ct": "none"}]
+    let bare: {str: str} = parse_json(call("POST", "/echo-raw").body)
+    assert bare == {"body": "", "ct": "none"}
 
     let huge = "x" * 1000001
     assert call("POST", "/echo-raw", body=huge).status == 413
@@ -280,6 +283,7 @@ test "fails: serve in test" {
     serve(port=8000, data="data")
 }
 
+# It does not serve: the tests that build and run every program of this folder would wait for somebody.
 fn main() {
-    serve(port=8000, data="data")
+    print(healthy, call("GET", "/health").body, call("GET", "/nowhere").status)
 }

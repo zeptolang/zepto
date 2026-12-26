@@ -8,8 +8,10 @@ and writes down every step, `zcheck` (proofs/Main.lean) decides whether each ste
 --x86: the code for x86-64 (build/irdump-x86 and build/rt_amd64.elf, both from proofs/dump/build-x86.sh).
 --exe: of each program zc makes the executable, too, and its code must be that of the dump, function for function (words.py); not of a module of
 IR, which may call what no runtime has.
-Programs the front end refuses are counted apart: the tests of its errors, and at most 20 others of this checkout (12 on 22 Dec 2026). Exit status 1 if any
-function is not accepted, if one of the IR was not looked at, or if the executable has other code."""
+A program that the front end refuses is not checked at all. So only those may be refused that are meant to be (the folders of REFUSED) and those
+that REFUSED names one by one; there is no number of others that is let through. Exit status 1 if any function is not accepted, if one of the IR was
+not looked at, if the executable has other code, if `zc` ends with anything but 0 or 1 (that is no refusal), if another program of
+this checkout is refused, or if one that should be is not."""
 import concurrent.futures, importlib.util, os, re, shutil, subprocess, sys, tempfile
 
 from words import differs
@@ -19,12 +21,44 @@ root = os.path.abspath(os.path.join(here, "..", ".."))
 ZCHECK = os.environ.get("ZCHECK", os.path.join(root, "proofs", ".lake", "build", "bin", "zcheck"))
 LIMIT = 120  # seconds for one run of it, some tens of programs; it takes a few, but code with a wrong jump can have millions of ways through it
 
+# What the front end refuses, seen from the top of the checkout: everything in a folder named here (with / at its end) or with the name `errors`, but
+# for TAKEN, and single programs where right ones lie beside them.
+TAKEN = {"tests/errors/early.zepto"}  # right, with warnings
+REFUSED = {
+    "tests/oracle/tests/no/": "on purpose: the programs that the interpreter must refuse",
+    "tests/fuzz/found/32-row-copy-loop.zepto": "on purpose: a change that would be lost",
+    "tests/fuzz/found/32-row-copy-method.zepto": "on purpose: a change that would be lost",
+    "tests/fuzz/found/32-row-copy-optional.zepto": "on purpose: a change that would be lost",
+    "tests/fuzz/corpus/tests_web_store.zepto": "rightly: text for the fuzzer, older than the error for a change that would be lost",
+    "tests/rename/compat/other_order.zepto": "on purpose: its own type in place of a built-in one",
+    "tests/rename/compat/own_date.zepto": "on purpose: its own type in place of a built-in one",
+    "tests/rename/compat/own_request.zepto": "on purpose: its own type in place of a built-in one",
+    "tests/rename/compat/own_response.zepto": "on purpose: its own type in place of a built-in one",
+    # These should compile. Whoever repairs one takes its line out.
+    "tests/fuzz/found/30-if-branch-set.zepto": "a fault: `{3}` as the value of a branch is read as a block",
+    "tests/rename/found/type_named_gcd.zepto": "a fault: KNOWN-ISSUES.md, a type with the name of a built-in function",
+    "tests/oracle/tests/ok/b_values.zepto": "open: `divmod` of two floats (tests/oracle/FOUND.md, 12)",
+}
+
 
 def load(name, path):
     spec = importlib.util.spec_from_file_location(name, path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+def whole(items, top):
+    """The programs, where a folder below `top` that has a main.zepto is one program, whatever else lies in it (tests/files/shop has files that a
+    build of the folder leaves out, and diff.py takes it apart for them)."""
+    out = []
+    for i in items:
+        d, found = os.path.dirname(i), i
+        while len(d) > len(top.rstrip("/")):
+            if os.path.isfile(os.path.join(d, "main.zepto")): found = d
+            d = os.path.dirname(d)
+        if found not in out: out.append(found)
+    return out
 
 
 def main():
@@ -44,7 +78,7 @@ def main():
     for p in paths:
         if p.endswith(".ir"): items.append(p)
         elif os.path.isfile(p) or any(f == "main.zepto" for f in os.listdir(p)): items.append(p)
-        else: items += zdiff.programs(p, True)
+        else: items += whole(zdiff.programs(p, True), p)
     if int(opt["sample"]): items = items[::max(1, len(items) // int(opt["sample"]))]
     if int(opt["random"]):
         zrand = load("zrand", os.path.join(root, "tests", "native", "rand.py"))
@@ -68,9 +102,10 @@ def main():
             shutil.copyfile(item, src)
         else: src = item
         if src:
-            r = subprocess.run([zc, "emit-ir", src, "-o", ir, *target], capture_output=True, text=True)
-            if r.returncode or not os.path.exists(ir):
-                refused.append(item)
+            r = subprocess.run([zc, "emit-ir", src, "-o", ir, *target], capture_output=True, text=True, errors="backslashreplace")
+            if r.returncode or not os.path.exists(ir):  # it refuses with 1; anything else (a signal, a fault of its own, no IR) is no refusal
+                if r.returncode == 1: refused.append(item)
+                else: crashed.append((item, f"zc emit-ir ended with {r.returncode}{'' if r.returncode else ' and wrote nothing'}: {r.stderr[-200:]}"))
                 return None
         r = subprocess.run([irdump, ir, base + ".dump"] + ([os.path.join(root, "build", "rt_amd64.elf")] if x86 else []), capture_output=True, text=True)
         if r.returncode:
@@ -111,9 +146,14 @@ def main():
             fn, bad, tries = fn + f, bad + b, tries + t
             for l in out: print(l)
     if not keep: shutil.rmtree(tmp)
-    for item, m in crashed: print(f"irdump failed: {item}: {m}")
-    known = [p for p in (os.path.relpath(i, root) if isinstance(i, str) else "tests/native/rand.py" for i in refused) if not p.startswith("..") and "errors" not in p.split(os.sep)]
-    if len(known) > 20: print(f"the front end refuses {len(known)} programs that are not in a folder `errors`: {known}"); bad += 1
+    for item, m in crashed: print(f"failed: {item}: {m}")
+    path = lambda i: os.path.relpath(i, root) if isinstance(i, str) else "tests/native/rand.py"
+    no = {path(i) for i in refused}
+    wrong = lambda p: p not in TAKEN and (p in REFUSED or "errors" in p.split(os.sep) or any(d.endswith("/") and p.startswith(d) for d in REFUSED))
+    for p in sorted(no):
+        if not p.startswith("..") and not wrong(p): print(f"the front end refuses {p}, so nothing of it is checked: a fault, or a line in REFUSED (check.py)"); bad += 1
+    for p in sorted({path(i) for i in items} - no - {path(i) for i, _ in crashed}):
+        if not p.startswith("..") and wrong(p): print(f"the front end takes {p}, which it should refuse (REFUSED in check.py): a fault, or take the line out"); bad += 1
     print(f"{len(items)} programs ({len(refused)} refused by the front end), {fn} functions, {bad} not accepted, {tries} with try")
     sys.exit(1 if bad or crashed or not fn else 0)
 
